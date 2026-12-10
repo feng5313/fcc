@@ -3093,7 +3093,8 @@ void ParticleUI::updateAndRender(float dt) {
   }
 }
 
-void ParticleUI::renderUI() {
+// 帧级tick — refine3项19自renderUI提取(纯搬运; 面板开关无关)
+void ParticleUI::particleUiFrameTicks() {
   // #10321风主二令: 水波发射器每帧自愈tick(天气模式) — renderer每帧调用
   // renderUI(面板开关无关), 面板slot重建clearEmitters后模块id失效时
   // 按type签名校验重建; 须在视频模式/showUI_早退之前(独立于面板生命周期)
@@ -3104,7 +3105,10 @@ void ParticleUI::renderUI() {
 
   // #2605: 器物类型启动注册重试环(就绪门+幂等; 面板关闭也须跑)
   particles::artifactFrameTick();
+}
 
+// 视频/3D模型模式强制关闭面板 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiVideoModeGuard() {
   // 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
   // 视频播放时粒子GL冻结(与视频NV-DX抢设备, pumpParticleAsync直接return),
   // 面板无意义且编辑会写入视频路径的持久化配置。强制关闭+结束十字星拖拽,
@@ -3119,22 +3123,10 @@ void ParticleUI::renderUI() {
       dbgPrint("[particle_ui] 视频/3D模型模式: 粒子面板已强制关闭\n");
     }
   }
-  if (!showUI_) {
-    psnap::close(snap_);
-    panelRectValid_ = false;
-    emitIconDragging_ = false; // 面板关闭时复位图标拖拽
-    emitIconRotating_ = false; // #12295 面板关闭时复位摆放旋转拖拽
-    variantPickOpen_ = false;  // 面板关闭时关自选窗口
-    return;
-  }
+}
 
-  // ── 每次打开时重新定位: 对齐图片右边缘和顶部 (统一吸附管理器) ──
-  bool justOpened = !snap_.wasOpen;
-  psnap::frame(snap_, {/*snapX*/ 1, /*snapY*/ 3,
-                       /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                       /*estW*/ uiPx(340.0f), /*estH*/ uiPx(600.0f),
-                       /*name*/ "particle"});
-
+// 打开时从slot设置恢复面板成员 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiReopenRestore(bool justOpened) {
   // 面板打开时: 从当前slot的已保存设置恢复面板成员变量
   // 确保面板显示值 = 实际运行值, 避免旧面板状态覆盖emitter/environment
   if (justOpened) {
@@ -3155,34 +3147,10 @@ void ParticleUI::renderUI() {
         emitterIds_ = slotEmitterGroups_[slot];
     }
   }
+}
 
-  float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
-  float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
-
-  if (justOpened) {
-    // 面板宽度自适应字号: 基准340px × uiPanelScale (字体放大等比放大防裁切)
-    // (位置/吸附/跟随由 psnap::frame 统一处理)
-    ImGui::SetNextWindowSize(ImVec2(uiPx(340.0f), uiPx(600.0f)),
-                             ImGuiCond_FirstUseEver);
-  }
-  ImGui::SetNextWindowSizeConstraints(
-      ImVec2(uiPx(300.0f), 100.0f),
-      ImVec2(uiPx(500.0f), (std::min)(uiPx(2000.0f), realSH - 16.0f)));
-
-  ImGuiWindowFlags flags =
-      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
-
-  if (!ImGui::Begin(_(u8"特效编辑"), &showUI_, flags)) {
-    psnap::end(snap_); // 折叠/裁剪时仍需维护吸附状态机
-    panelRectValid_ = false;
-    ImGui::End();
-    return;
-  }
-
-  float contentW = ImGui::GetWindowContentRegionMax().x -
-                   ImGui::GetWindowContentRegionMin().x;
-  ImGui::PushItemWidth(contentW * 0.5f);
-
+// 多配置Slot选择区 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderSlotBar(float contentW) {
   // === 多配置Slot选择 ===
   // 粒子面板是编辑工具: 切换只改变编辑目标; 新增/删除即时作用于显示
   // (数据在场即激活, #10227)
@@ -3397,11 +3365,10 @@ void ParticleUI::renderUI() {
       }
     }
   }
+}
 
-  // #2432需求2: 导入向导弹窗(文件解析/参数确认/脚本生成装载)
-  particles::drawImportWizard();
-
-  ImGui::Separator();
+// 自定义预设按钮列表 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderPresetList(float contentW) {
   // 自定义预设按钮 (带改名和删除按钮)
   // 改名会话目标越界(预设列表已变)防御复位, 防会话悬挂
   if (editingPresetId_ >= 0) {
@@ -3486,8 +3453,10 @@ void ParticleUI::renderUI() {
     }
     ImGui::PopID();
   }
+}
 
-  ImGui::Separator();
+// 保存为预设/导入按钮行 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderPresetActionRow(float contentW) {
   // "自定义" + "保存为预设" + "导入" 按钮在同一行，与"自定义"间隔20px
   ImGui::TextColored(getAccentColor(), _(u8"自定义"));
   ImGui::SameLine();
@@ -3535,6 +3504,10 @@ void ParticleUI::renderUI() {
   // (#13542)自slot选择区移此 — 位于"保存为预设"按钮右侧
   if (ImGui::Button(TI(u8"导入", "##importslot").c_str()))
     particles::openImportFileDialog();
+}
+
+// 粒子类型按钮网格 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderTypeButtons(float contentW) {
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
       _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"电场"),
@@ -3635,12 +3608,10 @@ void ParticleUI::renderUI() {
   for (auto& [tid, tname] : s_dynTypeBtns) {
       drawDynTypeBtn(tid, tname.c_str());
   }
+}
 
-  const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
-  // v52: 环境参数折叠类别整体移至面板底部 (见下方「碰撞」原位置)
-
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _(u8"粒子参数"));
+// 恢复默认按钮 — refine3项19自renderUI提取(纯搬运; 保留类型/变体)
+void ParticleUI::particleUiRenderRestoreDefaultsBtn() {
   // "恢复默认"按钮(#13542): 位于"粒子参数"标题文字右侧
   ImGui::SameLine();
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
@@ -3779,1461 +3750,1473 @@ void ParticleUI::renderUI() {
     else
       restoreDefaults();
   }
-  // (自定义参数永久开启, 不再有开关)
-  bool anyVfxChanged = false;
+}
+
+// 模型分类下拉+自选按钮+变体切换 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderVariantSelect() {
+  int prevTexIdx = paramTexIdx_;
+  // 贴图选择 — 按selectedType_显示对应类型变体名称
   {
-    ImGui::BeginDisabled(isRipple);
-    int prevTexIdx = paramTexIdx_;
-    // 贴图选择 — 按selectedType_显示对应类型变体名称
-    {
-      const char *variantNames[kMaxVariantsPerType];   // 动态注册变体域上限kMaxVariantsPerType(256)
-      // 内置switch+registry动态域合并提取到fillVariantNames
-      // (与"自选"窗口共用单一数据源, 零行为变化)
-      int variantCount = fillVariantNames(selectedType_, variantNames);
-      // 随机模式第0项标签: 无变体域(雨)=标准, 其余=随机 (原switch内联语义)
-      const char *baseLabel = (variantCount == 0) ? _(u8"标准") : _(u8"随机");
-      int maxIdx = variantCount;
-      // 未注册动态类型(扩展缺席/冷启动注册前窗口期) — 禁止假域
-      // 钳制改写paramTexIdx_(悬空id若被钳到10兜底域, 指定变体选择会被
-      // 改写为随机+auto-save破坏性落盘)。域与自选列表原样保留, 扩展
-      // register_type/variant按名复活后恢复真实域(maxIdx=0下拉已禁用)。
-      const bool dynUnreg =
-          selectedType_ >= (int)ParticleType::Count &&
-          selectedType_ < kMaxParticleTypes &&
-          !ParticleRegistry::instance().getTypeMeta(selectedType_);
-      if (!dynUnreg) {
-        if (paramTexIdx_ < 0)
-          paramTexIdx_ = 0;
-        if (paramTexIdx_ > maxIdx)
-          paramTexIdx_ = maxIdx;
-      }
-      // 仅1种变体(maxIdx==0): 禁用
-      ImGui::BeginDisabled(maxIdx == 0);
-      // 滑条→下拉框 — 36变体级动态域滑条拖不准也看
-      // 不全名; 数据源/切换路径与原滑条完全一致(paramTexIdx_变更→下方
-      // prevTexIdx比较走applyTypeDefaults全路径)
-      {
-        std::vector<const char *> items;
-        items.reserve((size_t)maxIdx + 1);
-        items.push_back(baseLabel);
-        for (int i = 0; i < maxIdx; i++) items.push_back(variantNames[i]);
-        pComboInt(TI(u8"分类", "##tex").c_str(), &paramTexIdx_, 0,
-                  maxIdx, items.data());
-      }
-      ImGui::EndDisabled();
-      // 模型自选按钮 — 分类=随机且变体数>1时显示于下拉框右侧;
-      // 点击打开自选窗口(每变体数量滑条, 全0=随机模式)
-      if (paramTexIdx_ == 0 && maxIdx > 1) {
-        // 自选列表长度对齐当前变体域(lua运行期注册可变, 多截少补0)
-        if (variantCountN_ > maxIdx)
-          variantCountN_ = maxIdx;
-        if (variantCountN_ < maxIdx) {
-          for (int i = variantCountN_; i < maxIdx; i++)
-            variantCounts_[i] = 0;
-          variantCountN_ = maxIdx;
-        }
-        ImGui::SameLine(0, uiPx(6));
-        if (ImGui::Button(TI(u8"自选", "##vpick").c_str())) {
-          // 窗口初值=持久化自选数据(无则全0)
-          variantPickBufN_ = maxIdx;
-          for (int i = 0; i < maxIdx; i++)
-            variantPickBuf_[i] =
-                (i < variantCountN_) ? (std::max)(variantCounts_[i], 0) : 0;
-          variantPickOpen_ = true;
-          variantPickPlaced_ = false; // 重新定位(主面板可能已移动)
-        }
-        if (ImGui::IsItemHovered())
-          uiTip("%s",
-                            _(u8"自选各分类的粒子数量; 全部为0时随机"));
-      }
-      // 自选窗口(主面板内容渲染完后于独立小窗口绘制, 见renderUI末尾)
-      // 切换模型分类: 与"恢复默认"按钮走完全相同的代码路径
-      if (paramTexIdx_ != prevTexIdx) {
-        const int keepType = selectedType_;
-        const int keepTex = paramTexIdx_;
-        // renderUI在主线程, applyTypeDefaults仅投递owner异步执行 —
-        // 若非原子: UI线程paramTexIdx_=keepTex → owner线程全量重置
-        // paramTexIdx_=0(覆盖keepTex!) → 后投递的rebuild读到0 → 变体选择
-        // 丢失弹回随机。整包闭包路由owner原子执行: 重置→恢复→rebuild无窗口。
-        auto switchVariant = [this, keepType, keepTex]() {
-        applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
-        paramTexIdx_ = keepTex; // 重置后恢复用户所选变体 (applyTypeDefaults清0)
-        // 雪雹陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
-        // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
-        // 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
-        // applyTypeDefaults的getDefaultMass=0.1); 陨石发射率默认1
-        if (keepType == (int)ParticleType::SnowHail) {
-          if (keepTex >= 7) {
-            particleCount_ = 3;
-            paramMass_ = 10.0f;
-            paramEmitRate_ = 1.0f;
-          } else if (keepTex >= 5) {
-            paramMass_ = 3.0f;
-          }
-        }
-        // 轻飘物家族(#2475): 全家族统一默认质量0.03 — applyTypeDefaults
-        // 走getDefaultMass单一来源, 变体切换不按变体覆写(GPU同信任面板)
-        // 关闭自定义颜色 (流光已是多模型)
-        useCustomColor_ = false;
-        // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
-        if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
-          int isv = paramTexIdx_ - 1;
-          const auto& ic = InsectConfigManager::instance().get(isv);
-          paramHue_ = ic.colorHue;
-          paramSaturation_ = ic.colorSat;
-          paramLightness_ = ic.colorLit;
-          paramSize_ = ic.sizeBase;
-          vfxA_ = ic.wingFreq;
-          vfxB_ = ic.glow;
-          vfxC_ = ic.mouseAttract;
-          vfxF_ = ic.flySpeed; // 变体默认飞行速度
-          mouseAttract_ = vfxC_;
-          anisoMode_ = ic.anisoEnabled ? 1 : 0;
-          anisoR_ = ic.anisoR;
-          anisoG_ = ic.anisoG;
-          anisoB_ = ic.anisoB;
-          anisoStrength_ = ic.anisoStrength;
-          normalMapEnabled_ = ic.normalMapEnabled;
-          normalStrength_ = 0.3f;
-        }
-        // 器物(#2605风主#12286): 变体级各向异性材质默认
-        // (啤酒瓶/易拉罐/瓷花瓶/宝箱=玻璃/金属/瓷釉/金漆aniso开)
-        if (selectedType_ >= (int)ParticleType::Count &&
-            isArtifactType(selectedType_) && paramTexIdx_ > 0) {
-          ArtifactAniso ad = artifactAnisoDefault(paramTexIdx_ - 1);
-          anisoMode_ = ad.on ? 1 : 0;
-          anisoR_ = ad.r;
-          anisoG_ = ad.g;
-          anisoB_ = ad.b;
-          anisoStrength_ = ad.strength;
-          // #12367 风主令: 指定变体=摆放静物 → 默认发射位置=固定位置;
-          // 下方reassertPlacementDefaults补齐(0.5,0.5)/半径0/count1/life30
-          // (随机变体paramTexIdx_==0走applyTypeDefaults类型默认mode1顶部下落)
-          emitPositionMode_ = 4;
-        }
-        if ((ParticleType)selectedType_ == ParticleType::Bird && paramTexIdx_ > 0) {
-          paramSize_ = getBirdSizeBase(paramTexIdx_ - 1);
-          particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
-          vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
-          paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
-          // 变体默认发射位置(-1=保持类型默认全图)
-          int birdMode = getBirdEmitMode(paramTexIdx_ - 1);
-          if (birdMode >= 0)
-            emitPositionMode_ = birdMode;
-        }
-        // 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
-        if ((ParticleType)selectedType_ == ParticleType::Fish && paramTexIdx_ > 0) {
-          int fsvU2 = paramTexIdx_ - 1;
-          paramSize_ = getFishSizeBase(fsvU2);
-          particleCount_ = getFishParticleCount(fsvU2);
-          vfxA_ = getFishSwimHz(fsvU2);
-          paramEmitRate_ = getFishEmitRate(fsvU2);
-          vfxE_ = 0.55f;
-          // 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
-          vfxC_ = getFishMouseAttract(fsvU2);
-          mouseAttract_ = vfxC_;
-        }
-        // 动态注册类型 —
-        // 变体切换应用注册的推荐粒数(register_variant count; 如掠食鱼1-3/
-        // 群游小鱼18), 与内置鱼群变体切换同语义
-        if (selectedType_ >= (int)ParticleType::Count && paramTexIdx_ > 0) {
-          int rc = ParticleRegistry::instance().variantRecommendedCount(
-              selectedType_, paramTexIdx_ - 1);
-          if (rc > 0)
-            particleCount_ = rc;
-          // 变体尺寸默认(巨鱼3/小鱼10)同步应用
-          float szDef = ParticleRegistry::instance().variantSizeDefault(
-              selectedType_, paramTexIdx_ - 1);
-          if (szDef >= 0.0f)
-            paramSize_ = szDef;
-        }
-        // (#2674)轻飘物·肥皂泡(v9)变体切换大小默认3.0 (三路径同步)
-        if ((ParticleType)selectedType_ == ParticleType::Dandelion &&
-            paramTexIdx_ > 0) {
-          float bsz = dandelionVariantSizeDefault(paramTexIdx_ - 1);
-          if (bsz >= 0.0f)
-            paramSize_ = bsz;
-        }
-        // 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
-        if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
-          int fsv = paramTexIdx_ - 1;
-          if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
-        }
-        // (#2641/#2669)烟雾变体切换: 按名字语义默认表(共享函数单一来源, 三路径同步)
-        if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0) {
-          int ssv = paramTexIdx_ - 1;
-          applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
-              paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
-              paramMass_, paramAlpha_, emitRadius_, emitPosY_,
-              vfxA_, vfxB_, vfxC_, vfxD_);
-          emitPosX_ = 0.5f;
-          // #12791 全10变体支持自定义色(同setPanelVariant)
-          getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
-        }
-        // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
-        // — 流星不是负质量上升的流光! 正质量陨石下坠 + 顶部划落 + 高速短命 +
-        // 零风感零湍流(弹道直线) (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
-        if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
-          int ssv = paramTexIdx_ - 1;
-          vfxA_ = sparkBlinkDefault(ssv);
-          vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
-          if (ssv == particles::kSparkFieldVariant) {  // (#2919)电场: 专属默认(单源)
-            applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
-                                    paramSize_, paramLife_, paramSpeed_, paramMass_,
-                                    emitRadius_, vfxA_, vfxB_, vfxC_, paramAlpha_);
-            emitPosX_ = 0.5f;
-            emitPosY_ = 0.5f;
-            glowR_ = particles::kFieldGlowR; glowG_ = particles::kFieldGlowG; glowB_ = particles::kFieldGlowB;
-          }
-          if (ssv == 0) {
-            // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
-            // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
-            paramLife_ = 30.0f;   // 顶格30=无限寿命
-            paramEmitRate_ = 10.0f;
-            particleCount_ = 1;
-            emitPositionMode_ = 4;
-            emitPosX_ = 0.5f;
-            emitPosY_ = 0.5f;
-            emitRadius_ = 0.1f;
-            paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
-            vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
-          }
-          if (ssv == 8) {
-            paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
-            paramLife_ = 1.8f;         // 短暂划过即烧蚀殆尽
-            paramSize_ = 12.0f;        // 火球头部基准
-            paramEmitRate_ = 0.3f;     // 流星默认0.3颗/秒 (罕见天象)
-            particleCount_ = 50;       // 流星默认50 (非流星模型300)
-            emitPositionMode_ = 1;     // 顶部进入大气层
-            paramWindFactor_ = 0.0f;   // 平流层不受风 (弹道直线, 湍流漂移shader端已压制)
-          }
-          if (ssv == 9) {
-            // 彩虹: 复用雨「固定位置」mode4全屏拱形FS(同setPanelVariant sv9块,
-            // 三处路径同步维护) — 数量/发射率1+寿命30无限(单粒常驻衬景,
-            // 彩虹本体是FS弧) + 圆心0.5,0.5/半径0.3/弧占比36%/方位0.4/
-            // 不透明度0=最清晰(EmitterConfig默认1=弧不可见须显式归零)
-            particleCount_ = 1;
-            paramEmitRate_ = 1.0f;
-            paramLife_ = 30.0f;
-            emitPositionMode_ = 4;
-            emitPosX_ = 0.5f;
-            emitPosY_ = 0.5f;
-            emitRadius_ = 0.3f;
-            paramSize_ = 30.0f;
-            viewAngle_ = 0.4f;
-            paramAlpha_ = 0.0f;
-            vfxD_ = sparkRainbowBrightnessDefault();   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
-          }
-        }
-        // #12295: mode4下变体切换(UI下拉/面板滑条)重断言摆放默认
-        reassertPlacementDefaults();
-        pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
-        rebuildCurrentSlotEmitter();
-        currentPreset_ = -1;
-        }; // end switchVariant lambda
-        if (!onParticleOwnerThread() && particleRouteActive())
-          particleRunOnOwner(switchVariant);
-        else
-          switchVariant();
-      }
+    const char *variantNames[kMaxVariantsPerType];   // 动态注册变体域上限kMaxVariantsPerType(256)
+    // 内置switch+registry动态域合并提取到fillVariantNames
+    // (与"自选"窗口共用单一数据源, 零行为变化)
+    int variantCount = fillVariantNames(selectedType_, variantNames);
+    // 随机模式第0项标签: 无变体域(雨)=标准, 其余=随机 (原switch内联语义)
+    const char *baseLabel = (variantCount == 0) ? _(u8"标准") : _(u8"随机");
+    int maxIdx = variantCount;
+    // 未注册动态类型(扩展缺席/冷启动注册前窗口期) — 禁止假域
+    // 钳制改写paramTexIdx_(悬空id若被钳到10兜底域, 指定变体选择会被
+    // 改写为随机+auto-save破坏性落盘)。域与自选列表原样保留, 扩展
+    // register_type/variant按名复活后恢复真实域(maxIdx=0下拉已禁用)。
+    const bool dynUnreg =
+        selectedType_ >= (int)ParticleType::Count &&
+        selectedType_ < kMaxParticleTypes &&
+        !ParticleRegistry::instance().getTypeMeta(selectedType_);
+    if (!dynUnreg) {
+      if (paramTexIdx_ < 0)
+        paramTexIdx_ = 0;
+      if (paramTexIdx_ > maxIdx)
+        paramTexIdx_ = maxIdx;
     }
-    // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
-    // 非环境参数帧间快照 (质量/大小/寿命/速度/发射率) —
-    // 变更时清除该类型所有粒子重发射 (水波/雨豁免; 风感度属环境参数不触发)
-    const float snapMass = paramMass_, snapSize = paramSize_;
-    const float snapLife = paramLife_, snapSpeed = paramSpeed_;
-    const float snapEmit = paramEmitRate_;
-    pSliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f,
-                 20.0f, "%.3f", 0.001f);  // #2725: 微调步进0.001(原自动推导0.01)
+    // 仅1种变体(maxIdx==0): 禁用
+    ImGui::BeginDisabled(maxIdx == 0);
+    // 滑条→下拉框 — 36变体级动态域滑条拖不准也看
+    // 不全名; 数据源/切换路径与原滑条完全一致(paramTexIdx_变更→下方
+    // prevTexIdx比较走applyTypeDefaults全路径)
     {
-      // #2902风主令: 全类型风感度统一 0~2 线性, 默认1.0
-      // (0=完全不受风, 1=基准效果=旧观感, 2=加倍; 旧0~15/漂浮类0~1分域废除,
-      //  旧档>2持久化值钳回2)
-      paramWindFactor_ = std::clamp(paramWindFactor_, 0.0f, 2.0f);
-      pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
-                   0.0f, 2.0f, "%.3f", 0.001f);
+      std::vector<const char *> items;
+      items.reserve((size_t)maxIdx + 1);
+      items.push_back(baseLabel);
+      for (int i = 0; i < maxIdx; i++) items.push_back(variantNames[i]);
+      pComboInt(TI(u8"分类", "##tex").c_str(), &paramTexIdx_, 0,
+                maxIdx, items.data());
     }
-    {
-      ParticleType spt = (ParticleType)selectedType_;
-      if (spt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
-          spt == ParticleType::Smoke) {
-        pSliderFloat(TI(u8"大小(随机上限)", "##size").c_str(),
-                     &paramSize_, 0.0f, 1000.0f, "%.3f");
-        if (pSliderWasHovered())
-          uiTip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
-      } else if (spt == ParticleType::Firework) {
-        if (paramSize_ > 3.0f)
-          paramSize_ = 1.0f; // 弹体上限→寿命系数
-        pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 0.0f,
-                     3.0f, "%.3f");
-        if (pSliderWasHovered())
-          uiTip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
-      } else {
-        {
-          float szMin = 0.0f; // 大小滑条最小值0, 全类型生效
-          float szMax = 150.0f;
-          if (spt == ParticleType::Fire) {
-            szMin = 0.0f;
-            szMax = 160.0f;
-          } else if (spt == ParticleType::Rain) {
-            // 雨大小=彩虹占圆形百分比(0~100%, 固定位置模式);
-            // 全屏程序化雨丝粒径由shader物理标定, 该滑条对普通雨无效果
-            szMin = 0.0f;
-            szMax = 100.0f;
-          } else if (spt >= ParticleType::Count &&
-                     (int)spt < kMaxParticleTypes) {
-            // 动态注册类型大小滑条上限 — 变体声明
-            // sizeMax(巨鱼30)优先, 未声明=100; 最小值全局0
-            szMax = 100.0f;
-            int svSel = paramTexIdx_ - 1;
-            if (svSel >= 0) {
-              float vm = ParticleRegistry::instance().variantSizeMax(
-                  (int)spt, svSel);
-              if (vm > 0.0f)
-                szMax = vm;
-            }
-          } else if (spt == ParticleType::Bird ||
-                     spt == ParticleType::Leaf ||
-                     spt == ParticleType::Petal ||
-                     spt == ParticleType::Dandelion ||
-                     spt == ParticleType::Paper ||
-                     spt == ParticleType::Spark ||
-                     spt == ParticleType::Fish ||
-                     spt == ParticleType::SnowHail ||
-                     spt == ParticleType::Insect)
-            szMax = 30.0f;
-          // 流光·光影(sv0锁定): 点光光照半径需要大画布 — 上限放宽覆盖
-          // 4K全屏对角(半径=2×paramSize, 半径滑条联动同域)
-          if (spt == ParticleType::Spark && paramTexIdx_ == 1)
-            szMax = 4096.0f;
-          // 流光·彩虹(sv9锁定): 大小=彩虹弧占圆形周长%(0~100, 同雨彩虹语义)
-          if (spt == ParticleType::Spark && paramTexIdx_ == 10)
-            szMax = 100.0f;
-          if (paramSize_ > szMax)
-            paramSize_ = szMax;
-          pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
-                       szMax, "%.3f");
-          // 器物随机模式大小语义(#12506/#12548风主令: 完全去除随机大小,
-          // 固定用各变体默认大小 — cs_emit直读变体shape.x×sizeScale, 本滑条不参与)
-          if (particles::isArtifactType((int)spt) && paramTexIdx_ == 0 &&
-              pSliderWasHovered())
-            uiTip("%s",
-                _(u8"随机模式: 各器物用变体默认固定大小(无随机浮动), "
-                  u8"此滑条不生效; 指定变体或摆放时滑条=精确大小"));
-          // 雨大小=彩虹占比语义提示
-          if (spt == ParticleType::Rain && pSliderWasHovered())
-            uiTip("%s",
-                _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
-                  u8"普通(全图/顶部)雨该参数无视觉效果"));
-        }
-      }
-    }
-    pSliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
-                 30.0f, "%.3f");
-    // 鸟寿命约定提示 — 30(顶格)=无限(鸟群常驻), 同火焰寿命约定
-    if (selectedType_ == (int)ParticleType::Bird && ImGui::IsItemHovered())
-        uiTip("%s", _(u8"鸟: 30(顶格)=无限寿命(鸟群常驻); <30=有限寿命(±15%错峰)"));
-    // 视角(俯→仰)滑条位于「发射位置」上方
-    // (始终可见; 与粒子渲染相关, 水波时禁用)
-    ImGui::BeginDisabled(isRipple);
-    pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
-                 0.0f, 1.0f, "%.3f");
     ImGui::EndDisabled();
-    // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
-    if ((ParticleType)selectedType_ == ParticleType::Rain &&
-        emitPositionMode_ == 4 && pSliderWasHovered())
-      uiTip("%s",
-          _(u8"视角=彩虹弧中心位置: 0.5=顶部, 0/1=底部, "
-            u8"0~0.5经左侧线性过渡, 0.5~1经右侧线性过渡"));
-    // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
-    {
-      // 5=全屏 — 该slot粒子单独全屏显示(默认管线+
-      // 鼠标穿透, 粒子覆盖区域并入窗口命中区域), 不影响其他slot; 全屏鱼群
-      // 不受水面mask约束。水波(图片域效果)不提供全屏。
-      const bool allowFs = !isRipple;
-      const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
-                                    _(u8"逆风侧"), _(u8"固定位置"),
-                                    _(u8"全屏")};
-      int modeMax = allowFs ? 5 : 4;
-      // 风主令#12378: 彩虹(sv9锁定)只可「固定位置」— 彩虹弧仅mode4有
-      // 意义(圆心/半径/方位语义), 禁用滑条并强制归位(防挂起请求/旧档写入)
-      const bool rbLockMode =
-          selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
-      if (rbLockMode) {
+    // 模型自选按钮 — 分类=随机且变体数>1时显示于下拉框右侧;
+    // 点击打开自选窗口(每变体数量滑条, 全0=随机模式)
+    if (paramTexIdx_ == 0 && maxIdx > 1) {
+      // 自选列表长度对齐当前变体域(lua运行期注册可变, 多截少补0)
+      if (variantCountN_ > maxIdx)
+        variantCountN_ = maxIdx;
+      if (variantCountN_ < maxIdx) {
+        for (int i = variantCountN_; i < maxIdx; i++)
+          variantCounts_[i] = 0;
+        variantCountN_ = maxIdx;
+      }
+      ImGui::SameLine(0, uiPx(6));
+      if (ImGui::Button(TI(u8"自选", "##vpick").c_str())) {
+        // 窗口初值=持久化自选数据(无则全0)
+        variantPickBufN_ = maxIdx;
+        for (int i = 0; i < maxIdx; i++)
+          variantPickBuf_[i] =
+              (i < variantCountN_) ? (std::max)(variantCounts_[i], 0) : 0;
+        variantPickOpen_ = true;
+        variantPickPlaced_ = false; // 重新定位(主面板可能已移动)
+      }
+      if (ImGui::IsItemHovered())
+        uiTip("%s",
+                          _(u8"自选各分类的粒子数量; 全部为0时随机"));
+    }
+    // 自选窗口(主面板内容渲染完后于独立小窗口绘制, 见renderUI末尾)
+    // 切换模型分类: 与"恢复默认"按钮走完全相同的代码路径
+    if (paramTexIdx_ != prevTexIdx) {
+      const int keepType = selectedType_;
+      const int keepTex = paramTexIdx_;
+      // renderUI在主线程, applyTypeDefaults仅投递owner异步执行 —
+      // 若非原子: UI线程paramTexIdx_=keepTex → owner线程全量重置
+      // paramTexIdx_=0(覆盖keepTex!) → 后投递的rebuild读到0 → 变体选择
+      // 丢失弹回随机。整包闭包路由owner原子执行: 重置→恢复→rebuild无窗口。
+      auto switchVariant = [this, keepType, keepTex]() {
+      applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
+      paramTexIdx_ = keepTex; // 重置后恢复用户所选变体 (applyTypeDefaults清0)
+      // 雪雹陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
+      // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
+      // 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
+      // applyTypeDefaults的getDefaultMass=0.1); 陨石发射率默认1
+      if (keepType == (int)ParticleType::SnowHail) {
+        if (keepTex >= 7) {
+          particleCount_ = 3;
+          paramMass_ = 10.0f;
+          paramEmitRate_ = 1.0f;
+        } else if (keepTex >= 5) {
+          paramMass_ = 3.0f;
+        }
+      }
+      // 轻飘物家族(#2475): 全家族统一默认质量0.03 — applyTypeDefaults
+      // 走getDefaultMass单一来源, 变体切换不按变体覆写(GPU同信任面板)
+      // 关闭自定义颜色 (流光已是多模型)
+      useCustomColor_ = false;
+      // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
+      if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
+        int isv = paramTexIdx_ - 1;
+        const auto& ic = InsectConfigManager::instance().get(isv);
+        paramHue_ = ic.colorHue;
+        paramSaturation_ = ic.colorSat;
+        paramLightness_ = ic.colorLit;
+        paramSize_ = ic.sizeBase;
+        vfxA_ = ic.wingFreq;
+        vfxB_ = ic.glow;
+        vfxC_ = ic.mouseAttract;
+        vfxF_ = ic.flySpeed; // 变体默认飞行速度
+        mouseAttract_ = vfxC_;
+        anisoMode_ = ic.anisoEnabled ? 1 : 0;
+        anisoR_ = ic.anisoR;
+        anisoG_ = ic.anisoG;
+        anisoB_ = ic.anisoB;
+        anisoStrength_ = ic.anisoStrength;
+        normalMapEnabled_ = ic.normalMapEnabled;
+        normalStrength_ = 0.3f;
+      }
+      // 器物(#2605风主#12286): 变体级各向异性材质默认
+      // (啤酒瓶/易拉罐/瓷花瓶/宝箱=玻璃/金属/瓷釉/金漆aniso开)
+      if (selectedType_ >= (int)ParticleType::Count &&
+          isArtifactType(selectedType_) && paramTexIdx_ > 0) {
+        ArtifactAniso ad = artifactAnisoDefault(paramTexIdx_ - 1);
+        anisoMode_ = ad.on ? 1 : 0;
+        anisoR_ = ad.r;
+        anisoG_ = ad.g;
+        anisoB_ = ad.b;
+        anisoStrength_ = ad.strength;
+        // #12367 风主令: 指定变体=摆放静物 → 默认发射位置=固定位置;
+        // 下方reassertPlacementDefaults补齐(0.5,0.5)/半径0/count1/life30
+        // (随机变体paramTexIdx_==0走applyTypeDefaults类型默认mode1顶部下落)
         emitPositionMode_ = 4;
-        modeMax = 4;
       }
-      if (emitPositionMode_ > modeMax)
-        emitPositionMode_ = modeMax; // 水波旧档mode5回退
-      int prevMode = emitPositionMode_;
-      // 程序化切换请求消费(requestEmitMode写入; 物理鼠标禁用场景的
-      // E2E入口) — 在prevMode快照后应用, 下方 prevMode != emitPositionMode_
-      // 判定走与用户拖滑条完全相同的切换处理链。面板关闭时挂起待开(同物理
-      // 滑条语义)。
-      {
-        int want = pendingEmitMode_.exchange(-1);
-        if (want >= 0) {
-          if (want > modeMax)
-            want = modeMax; // 水波无全屏, 与上方旧档回退同钳
-          emitPositionMode_ = want;
+      if ((ParticleType)selectedType_ == ParticleType::Bird && paramTexIdx_ > 0) {
+        paramSize_ = getBirdSizeBase(paramTexIdx_ - 1);
+        particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
+        vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
+        paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
+        // 变体默认发射位置(-1=保持类型默认全图)
+        int birdMode = getBirdEmitMode(paramTexIdx_ - 1);
+        if (birdMode >= 0)
+          emitPositionMode_ = birdMode;
+      }
+      // 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
+      if ((ParticleType)selectedType_ == ParticleType::Fish && paramTexIdx_ > 0) {
+        int fsvU2 = paramTexIdx_ - 1;
+        paramSize_ = getFishSizeBase(fsvU2);
+        particleCount_ = getFishParticleCount(fsvU2);
+        vfxA_ = getFishSwimHz(fsvU2);
+        paramEmitRate_ = getFishEmitRate(fsvU2);
+        vfxE_ = 0.55f;
+        // 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
+        vfxC_ = getFishMouseAttract(fsvU2);
+        mouseAttract_ = vfxC_;
+      }
+      // 动态注册类型 —
+      // 变体切换应用注册的推荐粒数(register_variant count; 如掠食鱼1-3/
+      // 群游小鱼18), 与内置鱼群变体切换同语义
+      if (selectedType_ >= (int)ParticleType::Count && paramTexIdx_ > 0) {
+        int rc = ParticleRegistry::instance().variantRecommendedCount(
+            selectedType_, paramTexIdx_ - 1);
+        if (rc > 0)
+          particleCount_ = rc;
+        // 变体尺寸默认(巨鱼3/小鱼10)同步应用
+        float szDef = ParticleRegistry::instance().variantSizeDefault(
+            selectedType_, paramTexIdx_ - 1);
+        if (szDef >= 0.0f)
+          paramSize_ = szDef;
+      }
+      // (#2674)轻飘物·肥皂泡(v9)变体切换大小默认3.0 (三路径同步)
+      if ((ParticleType)selectedType_ == ParticleType::Dandelion &&
+          paramTexIdx_ > 0) {
+        float bsz = dandelionVariantSizeDefault(paramTexIdx_ - 1);
+        if (bsz >= 0.0f)
+          paramSize_ = bsz;
+      }
+      // 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
+      if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
+        int fsv = paramTexIdx_ - 1;
+        if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
+      }
+      // (#2641/#2669)烟雾变体切换: 按名字语义默认表(共享函数单一来源, 三路径同步)
+      if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0) {
+        int ssv = paramTexIdx_ - 1;
+        applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
+            paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
+            paramMass_, paramAlpha_, emitRadius_, emitPosY_,
+            vfxA_, vfxB_, vfxC_, vfxD_);
+        emitPosX_ = 0.5f;
+        // #12791 全10变体支持自定义色(同setPanelVariant)
+        getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
+      }
+      // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
+      // — 流星不是负质量上升的流光! 正质量陨石下坠 + 顶部划落 + 高速短命 +
+      // 零风感零湍流(弹道直线) (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
+      if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
+        int ssv = paramTexIdx_ - 1;
+        vfxA_ = sparkBlinkDefault(ssv);
+        vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+        if (ssv == particles::kSparkFieldVariant) {  // (#2919)电场: 专属默认(单源)
+          applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
+                                  paramSize_, paramLife_, paramSpeed_, paramMass_,
+                                  emitRadius_, vfxA_, vfxB_, vfxC_, paramAlpha_);
+          emitPosX_ = 0.5f;
+          emitPosY_ = 0.5f;
+          glowR_ = particles::kFieldGlowR; glowG_ = particles::kFieldGlowG; glowB_ = particles::kFieldGlowB;
         }
-      }
-      if (rbLockMode)
-        ImGui::BeginDisabled(); // 彩虹恒固定位置, 滑条只读展示
-      pSliderInt(
-          TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, modeMax,
-          posModeNames[emitPositionMode_ > modeMax ? 0 : emitPositionMode_]);
-      if (rbLockMode)
-        ImGui::EndDisabled();
-      if (emitPositionMode_ == 4) {
-        // 固定位置: 显示X/Y滑条
-        bool posXChanged = pSliderFloat(TI(u8"位置X", "##emitpx").c_str(),
-                                        &emitPosX_, 0.0f, 1.0f, "%.3f");
-        bool posYChanged = pSliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
-                                        &emitPosY_, 0.0f, 1.0f, "%.3f");
-        // 半径滑动条 (0~1, 对应图片长/宽中较大者; 0=点发射)
-        bool radiusChanged = pSliderFloat(
-            TI(u8"半径", "##emitr").c_str(), &emitRadius_, 0.0f, 1.0f, "%.3f");
-        // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
-        // 4公式一致) 不重建emitter以避免粒子重置;
-        // scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
-        if ((posXChanged || posYChanged || radiusChanged) &&
-            !emitterIds_.empty() && g_particleSystem) {
-          for (int id : emitterIds_) {
-            EmitterConfig *emp = emById(id); // 路由(mode4恒主系统, 防御统一)
-            if (!emp)
-              continue;
-            EmitterConfig &em = *emp;
-            // Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
-            float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
-            float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
-            // 已有粒子实时跟随 — 位置差写入一次性shift(GPU平移)
-            em.shiftX += nx - em.posX;
-            em.shiftY += ny - em.posY;
-            em.posX = nx;
-            em.posY = ny;
-            // 半径变化原地更新发射圆盘 (粒子继续存活, 新粒子按新半径出生)
-            // 鱼 er≤0.5 → size哨兵0=出生单点(x,y)+域全图
-            // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
-            float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
-                       (std::max)(scopeW_, scopeH_);
-            if (selectedType_ == (int)ParticleType::Spark &&
-                paramTexIdx_ == particles::kSparkFieldVariant + 1) {
-              // (#2919)电场(sv7): 半径=影响范围实时联动(fieldRangePx单源→
-              // dirCone.z→CS有效半径; 出生恒精确点, 不改shape/sizeX/Y)
-              em.fieldRangePx = er;
-            } else if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
-              // 光影(sv0): 半径滑条=光照范围 — paramSize_联动(VS实时读
-              // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
-              paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
-              em.sizeOverride = paramSize_;
-            } else if (selectedType_ == (int)ParticleType::Rain ||
-                       (selectedType_ == (int)ParticleType::Spark &&
-                        paramTexIdx_ == 10)) {
-              // 雨/流光彩虹固定位置 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
-              em.shape = EmitterShape::DiskXY;
-              em.sizeX = er;
-              em.sizeY = er;
-              em.sizeZ = 40.0f;
-            } else if (er > 0.5f) {
-              em.shape = EmitterShape::DiskXY;
-              em.sizeX = er;
-              em.sizeY = er;
-              em.sizeZ = 40.0f;
-            } else if (selectedType_ == (int)ParticleType::Fish ||
-                       (selectedType_ >= (int)ParticleType::Count &&
-                        selectedType_ < kMaxParticleTypes &&
-                        ParticleRegistry::instance().behaviorOf(selectedType_) ==
-                            (int)ParticleType::Fish)) {
-              // isFish行为域判定(behaviorOf==Fish, 含动态鱼类型) —
-              // 不能只特判内置st==Fish。
-              em.shape = EmitterShape::Box;
-              em.sizeX = 0.0f;
-              em.sizeY = 0.0f;
-              em.sizeZ = 0.0f;
-            } else if (isPlacementDomainType(selectedType_)) {
-              // #12295 摆放域半径→0: Box0精确点(与applyEmitterPose case4
-              // 同式) — uploadEmitterData随之置冻结标志, pin块钉死免物理
-              em.shape = EmitterShape::Box;
-              em.sizeX = 0.0f;
-              em.sizeY = 0.0f;
-              em.sizeZ = 0.0f;
-            }
-          }
+        if (ssv == 0) {
+          // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
+          // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
+          paramLife_ = 30.0f;   // 顶格30=无限寿命
+          paramEmitRate_ = 10.0f;
+          particleCount_ = 1;
+          emitPositionMode_ = 4;
+          emitPosX_ = 0.5f;
+          emitPosY_ = 0.5f;
+          emitRadius_ = 0.1f;
+          paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
+          vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
         }
-      }
-      if (prevMode != emitPositionMode_) {
-        // 雨「固定位置」=彩虹模式 / 流光·彩虹变体(sv9)mode4 — 切入即给
-        // 彩虹观感默认: 圆心居中xy=0.5,0.5; 半径0.3; 大小=彩虹占圆形% 36;
-        // 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左)
-        // (雨另给雨丝密度0.2/粗细0.2/水花0.3轻雨衬彩虹; 流光保持变体默认衬景)
-        if (emitPositionMode_ == 4 &&
-            (selectedType_ == (int)ParticleType::Rain ||
-             (selectedType_ == (int)ParticleType::Spark &&
-              paramTexIdx_ == 10))) {
+        if (ssv == 8) {
+          paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
+          paramLife_ = 1.8f;         // 短暂划过即烧蚀殆尽
+          paramSize_ = 12.0f;        // 火球头部基准
+          paramEmitRate_ = 0.3f;     // 流星默认0.3颗/秒 (罕见天象)
+          particleCount_ = 50;       // 流星默认50 (非流星模型300)
+          emitPositionMode_ = 1;     // 顶部进入大气层
+          paramWindFactor_ = 0.0f;   // 平流层不受风 (弹道直线, 湍流漂移shader端已压制)
+        }
+        if (ssv == 9) {
+          // 彩虹: 复用雨「固定位置」mode4全屏拱形FS(同setPanelVariant sv9块,
+          // 三处路径同步维护) — 数量/发射率1+寿命30无限(单粒常驻衬景,
+          // 彩虹本体是FS弧) + 圆心0.5,0.5/半径0.3/弧占比36%/方位0.4/
+          // 不透明度0=最清晰(EmitterConfig默认1=弧不可见须显式归零)
+          particleCount_ = 1;
+          paramEmitRate_ = 1.0f;
+          paramLife_ = 30.0f;
+          emitPositionMode_ = 4;
           emitPosX_ = 0.5f;
           emitPosY_ = 0.5f;
           emitRadius_ = 0.3f;
-          paramSize_ = 36.0f;
+          paramSize_ = 30.0f;
           viewAngle_ = 0.4f;
-          if (selectedType_ == (int)ParticleType::Rain) {
-            vfxA_ = 0.2f;
-            vfxB_ = 0.2f;
-            vfxC_ = 0.3f;
-          }
-        }
-        // #12295 摆放模式(风主#12295): 叶族/纸片/器物/导入3D模型切「固定位置」
-        // → 静物摆放默认: 最大粒子数1 / 寿命30顶格(cs_emit≥29.9=1e5无限常驻) /
-        // 位置居中(0.5,0.5) / 半径0(精确点+免物理冻结)。随后下方owner job内
-        // 重断言后rebuild(防排队job覆盖)。
-        // (#2919)电场(sv7)发射位置切换 — 最大粒子数随位置分档(固定位置1/其余12):
-        // 全图多电极才能跨图异性放电, 固定位置多粒会叠在同一点成死白团(#14861)。
-        // 下方rebuildCurrentSlotEmitter按新粒数重建, 与滑条显示一致。
-        if (selectedType_ == (int)ParticleType::Spark &&
-            paramTexIdx_ == particles::kSparkFieldVariant + 1)
-          particleCount_ = fieldCountDefaultForMode(emitPositionMode_);
-        reassertPlacementDefaults();
-        // 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
-        // 显示在桌面暗底上, 面板默认/图片亮底调校值会偏暗; 直接改面板滑条
-        // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
-        if (emitPositionMode_ == 5 && prevMode != 5)
-          lightDirStr_ = 1.0f;
-        // 切入全屏(非5→5)对称钩子 — 当前类型注册了fsEnterDefaults时
-        // 面板状态变量设为声明值(在全屏光照置1之后调用, 后写获胜可覆盖), 使
-        // 滑条显示与随后的重建初值一致; 与fsExitDefaults完全对称。
-        const bool fsEnter = (emitPositionMode_ == 5 && prevMode != 5);
-        if (fsEnter)
-          applyFsEnterDefaultsToPanel();
-        // 切出全屏(5→非5)对称分支 — 当前类型注册了fsExitDefaults时
-        // 面板状态变量先设为声明值, 随后在同一owner job内rebuild(按声明值建
-        // 发射器)+emitter参数整体写声明值(含sizeVariance等无面板成员映射的
-        // 字段)。未声明/非动态注册类型零变化(与原路径等价单job rebuild)。
-        const bool fsExit = (prevMode == 5 && emitPositionMode_ != 5);
-        if (fsExit)
-          applyFsExitDefaultsToPanel();
-        pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
-        if (fsExit)
-          particleRunOnOwner([this] {
-            rebuildCurrentSlotEmitter();        // owner线程内直跑
-            applyFsExitDefaultsToEmitters();    // rebuild后新id补声明值
-          });
-        else if (fsEnter)
-          // 与fsExit同款owner job — 重建后emitter=声明值(不依赖面板
-          // 推送链; FS切入=跨系统重建新id, 面板旧值/守护自愈语义同fsExit侧)
-          particleRunOnOwner([this] {
-            rebuildCurrentSlotEmitter();
-            applyFsEnterDefaultsToEmitters();   // rebuild后新id补声明值
-          });
-        else if (emitPositionMode_ == 4 && isPlacementDomainType(selectedType_))
-          // #12295 摆放域切固定位置: 必须在owner job内重断言摆放默认再重建 —
-          // 面板改值与rebuild之间可能夹着先前排队的owner job(如select_type的
-          // applyTypeDefaults会写回类型默认粒数12/寿命/位置), 若仅依赖上方
-          // 面板赋值, rebuild会读到被覆盖后的旧值(症状: 摆放模式出现12个
-          // 冻结粒子叠中心)。job内重断言=后写获胜, 与UI滑条显示一致。
-          particleRunOnOwner([this] {
-            reassertPlacementDefaults();
-            rebuildCurrentSlotEmitter();
-          });
-        else
-          rebuildCurrentSlotEmitter();
-      }
-    }
-    {
-      // 全部粒子发射率统一 0~30 (支持<1小数发射率, 如流星0.3/秒)
-      // GPU emitAccumulator 浮点累积天然支持小数发射率 (0.3/s ≈ 每3.3秒1颗)
-      float emitMin = 0.0f, emitMax = 30.0f;
-      // 椋鸟(#2327): 锁定椋鸟变体(paramTexIdx 1-based=8)时上限500
-      // — murmuration大群集结默认50/秒(300只6秒满群, 上限5000只)
-      if (selectedType_ == (int)ParticleType::Bird && paramTexIdx_ == 8)
-        emitMax = 500.0f;
-      if (paramEmitRate_ > emitMax)
-        paramEmitRate_ = emitMax;
-      if (paramEmitRate_ < emitMin)
-        paramEmitRate_ = emitMin;
-      pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
-                   emitMin, emitMax, "%.3f");
-    }
-    if (isRipple && pSliderWasHovered())
-      uiTip("%s",
-                        _(u8"全图水波不发射粒子; 在图上移动/点击产生水波"));
-    // === 最大粒子数 (v52: 从环境参数类别移到发射率下方) ===
-    {
-      // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
-      const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
-      const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
-      // UI上限与 createCustomEmitter 加载上限逐类型一致 —
-      // 面板所见=持久化所存=重启所见 (体积天气上限=性能防护, 注释见 createCustomEmitter)
-      // 上限表在particleCountCapOf(与自选窗口/多emitter钳制同源);
-      // Bird锁定变体按变体放宽(椋鸟5000, #2327)
-      int countMax =
-          particleCountCapOf(selectedType_, panelCountCapVariant(selectedType_, paramTexIdx_));
-      // #2905风主令: 烟雾最大粒子数调节范围0~100(下限0=完全关闭发射;
-      // 其余类型保持下限1)
-      const int countMin = (selectedType_ == (int)ParticleType::Smoke) ? 0 : 1;
-      // 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
-      const bool vpickActive = variantPickActiveNow();
-      if (particleCount_ > countMax)
-        particleCount_ = countMax;
-      if (particleCount_ < countMin)
-        particleCount_ = countMin;
-      ImGui::BeginDisabled(vpickActive);
-      if (pSliderInt(TI(countLabel, "##count").c_str(), &particleCount_, countMin,
-                     countMax)) {
-        // 原地更新已有emitter的maxParticles, 不重建emitter
-        // 重建会丢失per-emitter状态并触发initialFill爆发
-        if (!emitterIds_.empty() && g_particleSystem) {
-          int nEm = (int)emitterIds_.size();
-          for (int id : emitterIds_) {
-            EmitterConfig *emp = emById(id); // 路由
-            if (!emp)
-              continue;
-            // #2905: 均分允许0(烟雾下限0=关闭发射; 旧max(,1)钳死下限)
-            emp->maxParticles = (countMin == 0) ? (particleCount_ / nEm)
-                                                : std::max(particleCount_ / nEm, 1);
-          }
+          paramAlpha_ = 0.0f;
+          vfxD_ = sparkRainbowBrightnessDefault();   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
         }
       }
+      // #12295: mode4下变体切换(UI下拉/面板滑条)重断言摆放默认
+      reassertPlacementDefaults();
+      pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
+      rebuildCurrentSlotEmitter();
+      currentPreset_ = -1;
+      }; // end switchVariant lambda
+      if (!onParticleOwnerThread() && particleRouteActive())
+        particleRunOnOwner(switchVariant);
+      else
+        switchVariant();
+    }
+  }
+}
+
+// 核心参数滑条区 — refine3项19自renderUI提取(纯搬运; 快照→清粒子内聚本域)
+void ParticleUI::particleUiRenderCoreParams(bool isRipple) {
+  // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
+  // 非环境参数帧间快照 (质量/大小/寿命/速度/发射率) —
+  // 变更时清除该类型所有粒子重发射 (水波/雨豁免; 风感度属环境参数不触发)
+  const float snapMass = paramMass_, snapSize = paramSize_;
+  const float snapLife = paramLife_, snapSpeed = paramSpeed_;
+  const float snapEmit = paramEmitRate_;
+  pSliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f,
+               20.0f, "%.3f", 0.001f);  // #2725: 微调步进0.001(原自动推导0.01)
+  {
+    // #2902风主令: 全类型风感度统一 0~2 线性, 默认1.0
+    // (0=完全不受风, 1=基准效果=旧观感, 2=加倍; 旧0~15/漂浮类0~1分域废除,
+    //  旧档>2持久化值钳回2)
+    paramWindFactor_ = std::clamp(paramWindFactor_, 0.0f, 2.0f);
+    pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
+                 0.0f, 2.0f, "%.3f", 0.001f);
+  }
+  {
+    ParticleType spt = (ParticleType)selectedType_;
+    if (spt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
+        spt == ParticleType::Smoke) {
+      pSliderFloat(TI(u8"大小(随机上限)", "##size").c_str(),
+                   &paramSize_, 0.0f, 1000.0f, "%.3f");
+      if (pSliderWasHovered())
+        uiTip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
+    } else if (spt == ParticleType::Firework) {
+      if (paramSize_ > 3.0f)
+        paramSize_ = 1.0f; // 弹体上限→寿命系数
+      pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 0.0f,
+                   3.0f, "%.3f");
+      if (pSliderWasHovered())
+        uiTip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
+    } else {
+      {
+        float szMin = 0.0f; // 大小滑条最小值0, 全类型生效
+        float szMax = 150.0f;
+        if (spt == ParticleType::Fire) {
+          szMin = 0.0f;
+          szMax = 160.0f;
+        } else if (spt == ParticleType::Rain) {
+          // 雨大小=彩虹占圆形百分比(0~100%, 固定位置模式);
+          // 全屏程序化雨丝粒径由shader物理标定, 该滑条对普通雨无效果
+          szMin = 0.0f;
+          szMax = 100.0f;
+        } else if (spt >= ParticleType::Count &&
+                   (int)spt < kMaxParticleTypes) {
+          // 动态注册类型大小滑条上限 — 变体声明
+          // sizeMax(巨鱼30)优先, 未声明=100; 最小值全局0
+          szMax = 100.0f;
+          int svSel = paramTexIdx_ - 1;
+          if (svSel >= 0) {
+            float vm = ParticleRegistry::instance().variantSizeMax(
+                (int)spt, svSel);
+            if (vm > 0.0f)
+              szMax = vm;
+          }
+        } else if (spt == ParticleType::Bird ||
+                   spt == ParticleType::Leaf ||
+                   spt == ParticleType::Petal ||
+                   spt == ParticleType::Dandelion ||
+                   spt == ParticleType::Paper ||
+                   spt == ParticleType::Spark ||
+                   spt == ParticleType::Fish ||
+                   spt == ParticleType::SnowHail ||
+                   spt == ParticleType::Insect)
+          szMax = 30.0f;
+        // 流光·光影(sv0锁定): 点光光照半径需要大画布 — 上限放宽覆盖
+        // 4K全屏对角(半径=2×paramSize, 半径滑条联动同域)
+        if (spt == ParticleType::Spark && paramTexIdx_ == 1)
+          szMax = 4096.0f;
+        // 流光·彩虹(sv9锁定): 大小=彩虹弧占圆形周长%(0~100, 同雨彩虹语义)
+        if (spt == ParticleType::Spark && paramTexIdx_ == 10)
+          szMax = 100.0f;
+        if (paramSize_ > szMax)
+          paramSize_ = szMax;
+        pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
+                     szMax, "%.3f");
+        // 器物随机模式大小语义(#12506/#12548风主令: 完全去除随机大小,
+        // 固定用各变体默认大小 — cs_emit直读变体shape.x×sizeScale, 本滑条不参与)
+        if (particles::isArtifactType((int)spt) && paramTexIdx_ == 0 &&
+            pSliderWasHovered())
+          uiTip("%s",
+              _(u8"随机模式: 各器物用变体默认固定大小(无随机浮动), "
+                u8"此滑条不生效; 指定变体或摆放时滑条=精确大小"));
+        // 雨大小=彩虹占比语义提示
+        if (spt == ParticleType::Rain && pSliderWasHovered())
+          uiTip("%s",
+              _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
+                u8"普通(全图/顶部)雨该参数无视觉效果"));
+      }
+    }
+  }
+  pSliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
+               30.0f, "%.3f");
+  // 鸟寿命约定提示 — 30(顶格)=无限(鸟群常驻), 同火焰寿命约定
+  if (selectedType_ == (int)ParticleType::Bird && ImGui::IsItemHovered())
+      uiTip("%s", _(u8"鸟: 30(顶格)=无限寿命(鸟群常驻); <30=有限寿命(±15%错峰)"));
+  // 视角(俯→仰)滑条位于「发射位置」上方
+  // (始终可见; 与粒子渲染相关, 水波时禁用)
+  ImGui::BeginDisabled(isRipple);
+  pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
+               0.0f, 1.0f, "%.3f");
+  ImGui::EndDisabled();
+  // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
+  if ((ParticleType)selectedType_ == ParticleType::Rain &&
+      emitPositionMode_ == 4 && pSliderWasHovered())
+    uiTip("%s",
+        _(u8"视角=彩虹弧中心位置: 0.5=顶部, 0/1=底部, "
+          u8"0~0.5经左侧线性过渡, 0.5~1经右侧线性过渡"));
+  // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
+  {
+    // 5=全屏 — 该slot粒子单独全屏显示(默认管线+
+    // 鼠标穿透, 粒子覆盖区域并入窗口命中区域), 不影响其他slot; 全屏鱼群
+    // 不受水面mask约束。水波(图片域效果)不提供全屏。
+    const bool allowFs = !isRipple;
+    const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
+                                  _(u8"逆风侧"), _(u8"固定位置"),
+                                  _(u8"全屏")};
+    int modeMax = allowFs ? 5 : 4;
+    // 风主令#12378: 彩虹(sv9锁定)只可「固定位置」— 彩虹弧仅mode4有
+    // 意义(圆心/半径/方位语义), 禁用滑条并强制归位(防挂起请求/旧档写入)
+    const bool rbLockMode =
+        selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+    if (rbLockMode) {
+      emitPositionMode_ = 4;
+      modeMax = 4;
+    }
+    if (emitPositionMode_ > modeMax)
+      emitPositionMode_ = modeMax; // 水波旧档mode5回退
+    int prevMode = emitPositionMode_;
+    // 程序化切换请求消费(requestEmitMode写入; 物理鼠标禁用场景的
+    // E2E入口) — 在prevMode快照后应用, 下方 prevMode != emitPositionMode_
+    // 判定走与用户拖滑条完全相同的切换处理链。面板关闭时挂起待开(同物理
+    // 滑条语义)。
+    {
+      int want = pendingEmitMode_.exchange(-1);
+      if (want >= 0) {
+        if (want > modeMax)
+          want = modeMax; // 水波无全屏, 与上方旧档回退同钳
+        emitPositionMode_ = want;
+      }
+    }
+    if (rbLockMode)
+      ImGui::BeginDisabled(); // 彩虹恒固定位置, 滑条只读展示
+    pSliderInt(
+        TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, modeMax,
+        posModeNames[emitPositionMode_ > modeMax ? 0 : emitPositionMode_]);
+    if (rbLockMode)
       ImGui::EndDisabled();
-      if (vpickActive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        uiTip("%s",
-                          _(u8"自选模式下数量由「自选」窗口逐分类管理"));
-      if (isFw && pSliderWasHovered())
-        uiTip(
-            "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
-    }
-    if ((ParticleType)selectedType_ == ParticleType::Rain) {
-      // 雨速由类型默认speedBase内部标定, 无用户可调项 (paramSpeed_滑条保留但雨不再展示)
-      // 下限0 — 不透明度=彩虹清晰度, 0=最清晰必须可达
-      pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
-                   0.0f, 1.0f, "%.3f");
-      // 固定位置(彩虹)模式下语义提示
-      if (emitPositionMode_ == 4 && pSliderWasHovered())
-        uiTip("%s",
-            _(u8"不透明度=彩虹清晰度: 0最清晰, 1不可见, 线性过渡 "
-              u8"(最清晰时彩虹透明度0.5); 同时控制雨丝浓度。"
-              u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
-    } else if ((ParticleType)selectedType_ == ParticleType::SnowHail) {
-      // 雪雹坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
-      // flake坠速=质量物理(默认mass0.1→450px/s), 用户经"质量"滑条调节
-    }
-    // 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
-    // 由发射器按新参数即时重发 (雨/水波在 killTypeParticles 内部豁免)
-    // 全屏slot粒子在FS系统 — 双系统一并清杀, 否则长寿命粒子(鱼群
-    // 寿命30=无限)永不变新参数=用户所见"改大小/寿命全屏粒子无更新"
-    {
-      const bool emitParamChanged =
-          snapMass != paramMass_ || snapSize != paramSize_ ||
-          snapLife != paramLife_ || snapSpeed != paramSpeed_ ||
-          snapEmit != paramEmitRate_;
-      if (emitParamChanged) {
-        if (g_particleSystem) {
-          g_particleSystem->killTypeParticles(selectedType_);
-          // #12349 器物连带清碎片(碎片持发射器配额, 孤儿碎片不清理会
-          // 阻塞母体重发直至碎片寿终)
-          int shardT = particles::artifactShardTypeId();
-          if (shardT >= 0 && particles::isArtifactType(selectedType_))
-            g_particleSystem->killTypeParticles(shardT);
+    if (emitPositionMode_ == 4) {
+      // 固定位置: 显示X/Y滑条
+      bool posXChanged = pSliderFloat(TI(u8"位置X", "##emitpx").c_str(),
+                                      &emitPosX_, 0.0f, 1.0f, "%.3f");
+      bool posYChanged = pSliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
+                                      &emitPosY_, 0.0f, 1.0f, "%.3f");
+      // 半径滑动条 (0~1, 对应图片长/宽中较大者; 0=点发射)
+      bool radiusChanged = pSliderFloat(
+          TI(u8"半径", "##emitr").c_str(), &emitRadius_, 0.0f, 1.0f, "%.3f");
+      // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
+      // 4公式一致) 不重建emitter以避免粒子重置;
+      // scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
+      if ((posXChanged || posYChanged || radiusChanged) &&
+          !emitterIds_.empty() && g_particleSystem) {
+        for (int id : emitterIds_) {
+          EmitterConfig *emp = emById(id); // 路由(mode4恒主系统, 防御统一)
+          if (!emp)
+            continue;
+          EmitterConfig &em = *emp;
+          // Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
+          float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
+          float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
+          // 已有粒子实时跟随 — 位置差写入一次性shift(GPU平移)
+          em.shiftX += nx - em.posX;
+          em.shiftY += ny - em.posY;
+          em.posX = nx;
+          em.posY = ny;
+          // 半径变化原地更新发射圆盘 (粒子继续存活, 新粒子按新半径出生)
+          // 鱼 er≤0.5 → size哨兵0=出生单点(x,y)+域全图
+          // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
+          float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
+                     (std::max)(scopeW_, scopeH_);
+          if (selectedType_ == (int)ParticleType::Spark &&
+              paramTexIdx_ == particles::kSparkFieldVariant + 1) {
+            // (#2919)电场(sv7): 半径=影响范围实时联动(fieldRangePx单源→
+            // dirCone.z→CS有效半径; 出生恒精确点, 不改shape/sizeX/Y)
+            em.fieldRangePx = er;
+          } else if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
+            // 光影(sv0): 半径滑条=光照范围 — paramSize_联动(VS实时读
+            // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
+            paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
+            em.sizeOverride = paramSize_;
+          } else if (selectedType_ == (int)ParticleType::Rain ||
+                     (selectedType_ == (int)ParticleType::Spark &&
+                      paramTexIdx_ == 10)) {
+            // 雨/流光彩虹固定位置 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
+            em.shape = EmitterShape::DiskXY;
+            em.sizeX = er;
+            em.sizeY = er;
+            em.sizeZ = 40.0f;
+          } else if (er > 0.5f) {
+            em.shape = EmitterShape::DiskXY;
+            em.sizeX = er;
+            em.sizeY = er;
+            em.sizeZ = 40.0f;
+          } else if (selectedType_ == (int)ParticleType::Fish ||
+                     (selectedType_ >= (int)ParticleType::Count &&
+                      selectedType_ < kMaxParticleTypes &&
+                      ParticleRegistry::instance().behaviorOf(selectedType_) ==
+                          (int)ParticleType::Fish)) {
+            // isFish行为域判定(behaviorOf==Fish, 含动态鱼类型) —
+            // 不能只特判内置st==Fish。
+            em.shape = EmitterShape::Box;
+            em.sizeX = 0.0f;
+            em.sizeY = 0.0f;
+            em.sizeZ = 0.0f;
+          } else if (isPlacementDomainType(selectedType_)) {
+            // #12295 摆放域半径→0: Box0精确点(与applyEmitterPose case4
+            // 同式) — uploadEmitterData随之置冻结标志, pin块钉死免物理
+            em.shape = EmitterShape::Box;
+            em.sizeX = 0.0f;
+            em.sizeY = 0.0f;
+            em.sizeZ = 0.0f;
+          }
         }
-        if (g_particleSystemFS) {
-          g_particleSystemFS->killTypeParticles(selectedType_);
-          int shardT = particles::artifactShardTypeId();
-          if (shardT >= 0 && particles::isArtifactType(selectedType_))
-            g_particleSystemFS->killTypeParticles(shardT);
-          fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
+      }
+    }
+    if (prevMode != emitPositionMode_) {
+      // 雨「固定位置」=彩虹模式 / 流光·彩虹变体(sv9)mode4 — 切入即给
+      // 彩虹观感默认: 圆心居中xy=0.5,0.5; 半径0.3; 大小=彩虹占圆形% 36;
+      // 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左)
+      // (雨另给雨丝密度0.2/粗细0.2/水花0.3轻雨衬彩虹; 流光保持变体默认衬景)
+      if (emitPositionMode_ == 4 &&
+          (selectedType_ == (int)ParticleType::Rain ||
+           (selectedType_ == (int)ParticleType::Spark &&
+            paramTexIdx_ == 10))) {
+        emitPosX_ = 0.5f;
+        emitPosY_ = 0.5f;
+        emitRadius_ = 0.3f;
+        paramSize_ = 36.0f;
+        viewAngle_ = 0.4f;
+        if (selectedType_ == (int)ParticleType::Rain) {
+          vfxA_ = 0.2f;
+          vfxB_ = 0.2f;
+          vfxC_ = 0.3f;
+        }
+      }
+      // #12295 摆放模式(风主#12295): 叶族/纸片/器物/导入3D模型切「固定位置」
+      // → 静物摆放默认: 最大粒子数1 / 寿命30顶格(cs_emit≥29.9=1e5无限常驻) /
+      // 位置居中(0.5,0.5) / 半径0(精确点+免物理冻结)。随后下方owner job内
+      // 重断言后rebuild(防排队job覆盖)。
+      // (#2919)电场(sv7)发射位置切换 — 最大粒子数随位置分档(固定位置1/其余12):
+      // 全图多电极才能跨图异性放电, 固定位置多粒会叠在同一点成死白团(#14861)。
+      // 下方rebuildCurrentSlotEmitter按新粒数重建, 与滑条显示一致。
+      if (selectedType_ == (int)ParticleType::Spark &&
+          paramTexIdx_ == particles::kSparkFieldVariant + 1)
+        particleCount_ = fieldCountDefaultForMode(emitPositionMode_);
+      reassertPlacementDefaults();
+      // 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
+      // 显示在桌面暗底上, 面板默认/图片亮底调校值会偏暗; 直接改面板滑条
+      // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
+      if (emitPositionMode_ == 5 && prevMode != 5)
+        lightDirStr_ = 1.0f;
+      // 切入全屏(非5→5)对称钩子 — 当前类型注册了fsEnterDefaults时
+      // 面板状态变量设为声明值(在全屏光照置1之后调用, 后写获胜可覆盖), 使
+      // 滑条显示与随后的重建初值一致; 与fsExitDefaults完全对称。
+      const bool fsEnter = (emitPositionMode_ == 5 && prevMode != 5);
+      if (fsEnter)
+        applyFsEnterDefaultsToPanel();
+      // 切出全屏(5→非5)对称分支 — 当前类型注册了fsExitDefaults时
+      // 面板状态变量先设为声明值, 随后在同一owner job内rebuild(按声明值建
+      // 发射器)+emitter参数整体写声明值(含sizeVariance等无面板成员映射的
+      // 字段)。未声明/非动态注册类型零变化(与原路径等价单job rebuild)。
+      const bool fsExit = (prevMode == 5 && emitPositionMode_ != 5);
+      if (fsExit)
+        applyFsExitDefaultsToPanel();
+      pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
+      if (fsExit)
+        particleRunOnOwner([this] {
+          rebuildCurrentSlotEmitter();        // owner线程内直跑
+          applyFsExitDefaultsToEmitters();    // rebuild后新id补声明值
+        });
+      else if (fsEnter)
+        // 与fsExit同款owner job — 重建后emitter=声明值(不依赖面板
+        // 推送链; FS切入=跨系统重建新id, 面板旧值/守护自愈语义同fsExit侧)
+        particleRunOnOwner([this] {
+          rebuildCurrentSlotEmitter();
+          applyFsEnterDefaultsToEmitters();   // rebuild后新id补声明值
+        });
+      else if (emitPositionMode_ == 4 && isPlacementDomainType(selectedType_))
+        // #12295 摆放域切固定位置: 必须在owner job内重断言摆放默认再重建 —
+        // 面板改值与rebuild之间可能夹着先前排队的owner job(如select_type的
+        // applyTypeDefaults会写回类型默认粒数12/寿命/位置), 若仅依赖上方
+        // 面板赋值, rebuild会读到被覆盖后的旧值(症状: 摆放模式出现12个
+        // 冻结粒子叠中心)。job内重断言=后写获胜, 与UI滑条显示一致。
+        particleRunOnOwner([this] {
+          reassertPlacementDefaults();
+          rebuildCurrentSlotEmitter();
+        });
+      else
+        rebuildCurrentSlotEmitter();
+    }
+  }
+  {
+    // 全部粒子发射率统一 0~30 (支持<1小数发射率, 如流星0.3/秒)
+    // GPU emitAccumulator 浮点累积天然支持小数发射率 (0.3/s ≈ 每3.3秒1颗)
+    float emitMin = 0.0f, emitMax = 30.0f;
+    // 椋鸟(#2327): 锁定椋鸟变体(paramTexIdx 1-based=8)时上限500
+    // — murmuration大群集结默认50/秒(300只6秒满群, 上限5000只)
+    if (selectedType_ == (int)ParticleType::Bird && paramTexIdx_ == 8)
+      emitMax = 500.0f;
+    if (paramEmitRate_ > emitMax)
+      paramEmitRate_ = emitMax;
+    if (paramEmitRate_ < emitMin)
+      paramEmitRate_ = emitMin;
+    pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
+                 emitMin, emitMax, "%.3f");
+  }
+  if (isRipple && pSliderWasHovered())
+    uiTip("%s",
+                      _(u8"全图水波不发射粒子; 在图上移动/点击产生水波"));
+  // === 最大粒子数 (v52: 从环境参数类别移到发射率下方) ===
+  {
+    // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
+    const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
+    const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
+    // UI上限与 createCustomEmitter 加载上限逐类型一致 —
+    // 面板所见=持久化所存=重启所见 (体积天气上限=性能防护, 注释见 createCustomEmitter)
+    // 上限表在particleCountCapOf(与自选窗口/多emitter钳制同源);
+    // Bird锁定变体按变体放宽(椋鸟5000, #2327)
+    int countMax =
+        particleCountCapOf(selectedType_, panelCountCapVariant(selectedType_, paramTexIdx_));
+    // #2905风主令: 烟雾最大粒子数调节范围0~100(下限0=完全关闭发射;
+    // 其余类型保持下限1)
+    const int countMin = (selectedType_ == (int)ParticleType::Smoke) ? 0 : 1;
+    // 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
+    const bool vpickActive = variantPickActiveNow();
+    if (particleCount_ > countMax)
+      particleCount_ = countMax;
+    if (particleCount_ < countMin)
+      particleCount_ = countMin;
+    ImGui::BeginDisabled(vpickActive);
+    if (pSliderInt(TI(countLabel, "##count").c_str(), &particleCount_, countMin,
+                   countMax)) {
+      // 原地更新已有emitter的maxParticles, 不重建emitter
+      // 重建会丢失per-emitter状态并触发initialFill爆发
+      if (!emitterIds_.empty() && g_particleSystem) {
+        int nEm = (int)emitterIds_.size();
+        for (int id : emitterIds_) {
+          EmitterConfig *emp = emById(id); // 路由
+          if (!emp)
+            continue;
+          // #2905: 均分允许0(烟雾下限0=关闭发射; 旧max(,1)钳死下限)
+          emp->maxParticles = (countMin == 0) ? (particleCount_ / nEm)
+                                              : std::max(particleCount_ / nEm, 1);
         }
       }
     }
     ImGui::EndDisabled();
-    // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
-    {
-      ParticleType pt = (ParticleType)selectedType_;
-      // 动态注册类别可携带"面板参数声明"(register_type
-      // panel字段: 扩展自描述滑条=标签/vfx通道/范围/格式/提示, 数据驱动);
-      // 声明存在时通用渲染之 — 核心零类型特判, 任何扩展类别可自定义参数UI。
-      const auto& regPanel =
-          ParticleRegistry::instance().panelParamsOf(selectedType_);
-      const bool hasCustomPanel = !regPanel.empty();
-      bool showVfx =
-          (pt == ParticleType::Rain || pt == ParticleType::Fish ||
-           pt == ParticleType::SnowHail ||
-            pt == ParticleType::Fire || pt == ParticleType::Firework ||
-            pt == ParticleType::Smoke ||  // (#2641)云雾并入, CloudMist死槽
-            pt == ParticleType::Ripple || pt == ParticleType::Bird ||
-           pt == ParticleType::Insect || pt == ParticleType::Spark ||
-           hasCustomPanel);   // (#2919)闪电类别删除(电场参数在Spark分支)
-      if (showVfx) {
-        ImGui::Separator();
-        ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
-        if (isRipple && ImGui::IsItemHovered())
-          uiTip("%s", _(u8"在图上移动/点击鼠标产生水波"));
-        if (pt == ParticleType::Bird) {
-          // 飞鸟: vfxA=扇翅频率, vfxC=鼠标吸引, vfxF=飞行速度 (类昆虫)
-          pSliderFloat(TI(u8"扇翅频率", "##birdflap").c_str(), &vfxA_,
-                       0.0f, 30.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s", _(u8"翅膀扇动频率(Hz). 锁定模型时用该鸟种默认, "
-                                      u8"随机时各鸟种用各自频率"));
-          vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
-          pSliderFloat(TI(u8"鼠标吸引", "##birdattract").c_str(), &vfxC_,
-                       -1.0f, 1.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s",
-                              _(u8"正值吸引(鸟群绕鼠标盘旋), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
-          vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
-          mouseAttract_ = vfxC_;
-          pSliderFloat(TI(u8"飞行速度", "##birdflyspd").c_str(), &vfxF_,
-                       0.0f, 3.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s", _(u8"1=各鸟种原生速度, 0=悬停, 3=三倍速"));
-          vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
-        } else if (pt == ParticleType::Insect) {
-          pSliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_,
-                       0.0f, 30.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip(
-                "%s", _(u8"翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"));
-          vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
-          pSliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_,
-                       0.0f, 1.5f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s", _(u8"昆虫自发光强度: 0=熄灭(含虚幻种类), "
-                                      u8"1.5=爆闪. 虚幻种类默认1.0, 其他默认0"));
-          vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
-          pSliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_,
-                       -1.0f, 1.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s",
-                              _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
-          vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
-          mouseAttract_ = vfxC_;
-          // 飞行速度倍率 — 1=各模型原生速度, 0=悬停, 最大3倍
-          pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxF_,
-                       0.0f, 3.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip(
-                "%s", _(u8"1=各昆虫模型原生速度, 0=悬停, 3=三倍速"));
-          vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
-        } else if (pt == ParticleType::Spark) {
-          // 风主令#12378: 彩虹(sv9锁定)只显示「亮度」滑条(vfxD重语义=
-          // 彩虹透明度0=无弧1=最亮, render弧alpha直读), 闪烁/速度滑条隐藏
-          // (衬景粒零尺寸恒钉死, 参数无意义)
-          const bool rbSv =
-              selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
-          if (rbSv) {
-            pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
-                         0.0f, 1.0f, "%.3f");
-            vfxD_ = std::clamp(vfxD_, 0.0f, 1.0f);
-          } else {
-          // (#2919)流光·电场(sv7): 首位=电场强度(vfxB, ±1000万伏/米, 单位隐藏,
-          // 微调步进0.1), 次位=充能时间(vfxC, 秒, 微调步进0.1)。
-          // 「能量」为隐藏参数(无滑条): 粒子extra2.x, 满能量出生+损失后自动充能。
-          if (paramTexIdx_ == (particles::kSparkFieldVariant + 1)) {
-            pSliderFloat(TI(u8"电场强度", "##efstrength").c_str(), &vfxB_,
-                         -particles::kFieldStrengthMaxKV,
-                         particles::kFieldStrengthMaxKV, "%.0f", 1.0f);
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"电场强度: 正/负号=正/负电场; 0=逐粒子随机±5000万伏/米"
-                            u8"(天然形成正负电场对); 超过空气击穿场强(干燥约300, "
-                            u8"潮湿更低)即电离放电"));
-            vfxB_ = std::clamp(vfxB_, -particles::kFieldStrengthMaxKV,
-                               particles::kFieldStrengthMaxKV);
-            pSliderFloat(TI(u8"充能时间", "##efcharge").c_str(), &vfxC_,
-                         0.0f, 1000.0f, "%.1f", 0.1f);
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"充能时间: 电场能量损失后补满所需时间(默认10秒); "
-                            u8"单次电离只损失部分能量, 正负电场贯通放电损失全部能量"));
-            vfxC_ = std::clamp(vfxC_, 0.0f, 1000.0f);
-          }
-          // 流光: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
-          // 0=恒亮. 渲染期参数(vs每帧读emitter表), 拖动实时生效不清粒子
-          pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
-                       0.0f, 20.0f, "%.3f");
-          vfxA_ = std::clamp(vfxA_, 0.0f, 20.0f);
-          if (pSliderWasHovered() && paramTexIdx_ == (particles::kSparkFieldVariant + 1))
-            uiTip("%s", _(u8"闪烁频率: 单电场随机放电的平均频率(Hz, 默认2); "
-                          u8"单次放电持续0.5~8秒随机, 与充能时间共同决定同屏并存丝数"));
-          // vfxD=亮度 — 全部流光变体点光照亮/变暗像素区域:
-          // 正值照亮(趋向光色/白), 负值变暗; 1.0全白, -1.0全黑, 0=中性无效果
-          // (实时渲染参数: FS每帧读uTypeVfx[4], 拖动即时生效不清粒子)
-          pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
-                       -1.0f, 1.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s",
-                              _(u8"点光亮度: 正值照亮负值变暗像素区域, "
-                                u8"1.0全白, -1.0全黑, 0无效果"));
-          vfxD_ = std::clamp(vfxD_, -1.0f, 1.0f);
-          // vfxF=速度系数 — 全部流光变体运动速度倍率: 1=原生, <0.1静止
-          // (实时参数: CS物理每帧读emitParams.w缩放积分, 拖动即时生效)
-          pSliderFloat(TI(u8"速度系数", "##sparkspeed").c_str(), &vfxF_,
-                       0.0f, 5.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s",
-                              _(u8"运动速度倍率: 1=原生速度, 0.5=半速, 5=五倍速; "
-                                u8"小于0.1时粒子静止"));
-          vfxF_ = std::clamp(vfxF_, 0.0f, 5.0f);
-          }
-        } else {
-          const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
-          // Fish槽位=鱼群专属 —
-          // 不提供雪语义的"蓬松度/闪光/翻滚"三滑条;
-          // 鱼群面板只保留: 尾摆幅度/鼠标吸引 (vfxB/vfxC, 见下方鱼群分支)
-          switch (pt) {
-          case ParticleType::Rain:
-            // 风速走环境「风力/风向」+「风感度」; 密度/粗细/水花(含假水花尺寸)
-            la = u8"密度";
-            lb = u8"雨丝粗细";
-            lc = u8"水花大小";
-            break;
-          case ParticleType::Ripple:
-            // jquery.ripples: 落点半径 / 折射 / (保留槽)
-            la = u8"水面远近";
-            lb = u8"折射幅度";
-            lc = u8"涟漪强度";
-            break;
-          case ParticleType::SnowHail:
-            la = u8"晶透";
-            lb = u8"晶面锐度";
-            lc = u8"不规则度";
-            break;
-          case ParticleType::Fire:
-            la = u8"火焰强度";
-            lb = u8"湍流";
-            lc = u8"热度";
-            break;
-          case ParticleType::Firework:
-            la = u8"爆点亮度";
-            lb = u8"曳尾";
-            lc = u8"余烬闪烁";
-            break;
-          case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 不可达, 同Smoke
-          case ParticleType::Smoke:
-            // (#12902②)全10变体统一三参数: 烟雾密度/烟雾覆盖率/变化速度
-            // (热汽/酸雾/炊烟/黑烟/燃香的扩散速度/升腾速度已废除 —
-            // 扩散=物理端固定档, 升腾=per-variant固定表)
-            la = u8"烟雾密度";
-            lb = u8"烟雾覆盖率";   // (#12797)云层coverage同语义: 门控可见烟比例
-            lc = u8"变化速度";
-            break;
-          default:
-            break;
-          }
-          // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
-          bool isRipple =
-              (pt == ParticleType::Ripple || pt == ParticleType::Splash);
-          // 鱼群(Fish槽位)不显示通用vfxA/B/C三滑条 —
-          // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
-          // 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
-          // 同样跳过通用三滑条
-          bool isFishPanel = (pt == ParticleType::Fish) || hasCustomPanel;
-          bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
-          if (!isFishPanel) {
-            float vfxAMax = isRipple ? 1.0f : 1.5f;
-            const char *vfxAFmt = "%.3f";
-            vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
-            // 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
-            if (pt == ParticleType::Fire && pSliderWasHovered())
-              uiTip("%s",
-                                _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
-                                  u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
-            vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
-            // (#12902②)全10变体统一变化速度0~1.5(烟组升腾0~10已废除)
-            float vfxCMax = isRipple ? 1.0f : 1.5f;
-            vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
-          }
-          anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
-          // v52: 光照设置在面板底部「环境参数」折叠类别
-          if (pt == ParticleType::Firework) {
-            if (fwMaxRandomKinds_ < 1)
-              fwMaxRandomKinds_ = 1;
-            if (fwMaxRandomKinds_ > 10)
-              fwMaxRandomKinds_ = 10;
-            pSliderInt(TI(u8"随机同时种类", "##fwkinds").c_str(),
-                       &fwMaxRandomKinds_, 1, 10);
-            if (pSliderWasHovered())
-              uiTip(
-                  "%s", _(u8"随机模型时, 画面上同时存在的烟花种类上限"));
-            int volPct = (int)lroundf(fwSfxVolume_ * 100.0f);
-            if (volPct < 0)
-              volPct = 0;
-            if (volPct > 100)
-              volPct = 100;
-            if (pSliderInt(TI(u8"音效音量", "##fwsfx").c_str(), &volPct,
-                           0, 100, "%d%%"))
-              fwSfxVolume_ = (float)volPct / 100.0f;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
-          }
-          // #12635-2/#2669 烟雾交互画笔(全局渲染属性非per-emitter; 云交互#2663
-          // 同款语义: 正=生成轨迹烟带/负=驱散吹洞, Shift临时切换驱散×2) —
-          // 直写双系统; 持久化经exportSettings(s.smokeBrushK)auto-save;
-          // 不走anyVfxChanged(会kill重发清烟场)
-          if (pt == ParticleType::Smoke) {
-            // (#12811)烟雾vfx=实时通道直写双系统(不走typeVfx_每帧per-emitter
-            // 后写覆盖=多emitter共存时滑条失效根因; 密度/覆盖率/变化速度/
-            // 升腾速度/交互全部render端逐帧消费, 无需kill+重发清场)
-            // vfxD=云组szHi(无滑条, 变体默认0.8经applySmokeVariantDefaults)
-            if (particles::g_particleSystem)
-              particles::g_particleSystem->setSmokeVfx(vfxA_, vfxB_, vfxC_, vfxD_);
-            if (particles::g_particleSystemFS)
-              particles::g_particleSystemFS->setSmokeVfx(vfxA_, vfxB_, vfxC_, vfxD_);
-            // 当前变体直写(轨迹生成色/march per-variant分支; 0-based)
-            int ssvNow = (paramTexIdx_ > 0) ? (paramTexIdx_ - 1)
-                                            : (isSmokeCloudVariant(0) ? 0 : 5);
-            if (particles::g_particleSystem)
-              particles::g_particleSystem->setSmokeVariantIdx(ssvNow);
-            if (particles::g_particleSystemFS)
-              particles::g_particleSystemFS->setSmokeVariantIdx(ssvNow);
-            if (pSliderFloat(TI(u8"烟雾交互", "##smokebrush").c_str(),
-                             &smokeBrushK_, -1.0f, 1.0f, "%.2f")) {
-              if (particles::g_particleSystem)
-                particles::g_particleSystem->setSmokeBrushK(smokeBrushK_);
-              if (particles::g_particleSystemFS)
-                particles::g_particleSystemFS->setSmokeBrushK(smokeBrushK_);
-            }
-            if (pSliderWasHovered())
-              uiTip("%s",
-                _(u8"鼠标轨迹划过烟雾: 正=生成烟带, 负=驱散吹洞(永久); 按住Shift临时切换驱散并加倍(云交互同款)"));
-          }
-          if (pt == ParticleType::Ripple) {
-            if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"越大消失越快; 0=永不衰减, 0.60=默认, 顶格≈1秒平复"));
-            if (pSliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
-            if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
-          }
-          // 面板声明渲染 — 扩展类别(register_type panel)的
-          // 自描述滑条(标签/vfx通道/范围/格式/提示), 与内置滑条同管线
-          // (vfxX_ → applyCustomParamsToEmitters通用同步/存档)
-          if (hasCustomPanel) {
-            for (const auto& pp : regPanel) {
-              float* val = nullptr;
-              const char* id = "##regvfx";
-              // param="vfxA".."vfxF" → 绑定对应面板状态槽
-              char ch = pp.param.size() >= 4 ? pp.param[3] : '?';
-              switch (ch) {
-                case 'A': val = &vfxA_; id = "##regvfxA"; break;
-                case 'B': val = &vfxB_; id = "##regvfxB"; break;
-                case 'C': val = &vfxC_; id = "##regvfxC"; break;
-                case 'D': val = &vfxD_; id = "##regvfxD"; break;
-                case 'E': val = &vfxE_; id = "##regvfxE"; break;
-                case 'F': val = &vfxF_; id = "##regvfxF"; break;
-                default: break;
-              }
-              if (!val) continue;
-              const char* fmt = pp.fmt.empty() ? "%.3f" : pp.fmt.c_str();
-              bool slidChanged = pSliderFloat(TI(pp.label.c_str(), id).c_str(),
-                                              val, pp.minV, pp.maxV, fmt);
-              if (slidChanged)
-                anyVfxChanged = true;
-              if (pSliderWasHovered() && !pp.tip.empty())
-                uiTip("%s", _(pp.tip.c_str()));
-              *val = std::clamp(*val, pp.minV, pp.maxV);
-              // #2605: 器物密度滑条活接(per-variant) — 当前变体user.x
-              // (随机模式=全部变体); c2浮力按变体覆盖即时生效
-              if (slidChanged &&
-                  particles::isArtifactType(selectedType_) &&
-                  pp.param == "vfxA") {
-                particles::artifactApplyDensity(
-                    selectedType_, paramTexIdx_ - 1, *val);
-              }
-              // #2432需求2(#11494): 导入类型密度滑条活接 — label约定匹配
-              // (生成脚本panel声明同源): 即时ParticleRegistry::setDensity
-              // (物理uTypeDensityArr版本驱动缓存刷新) + 回写脚本CFG防抖热重载。
-              // (#2605器物类型走上方per-variant活接, 不进本分支)
-              if (slidChanged &&
-                  selectedType_ >= (int)ParticleType::Count &&
-                  !particles::isArtifactType(selectedType_) &&
-                  isImportDensityLabel(pp.label)) {
-                const auto *tm =
-                    ParticleRegistry::instance().getTypeMeta(selectedType_);
-                if (tm)
-                  importDensityChanged(tm->name, *val);
-              }
-              // 动态类型
-              // vfxC滑条拖动时同步mouseAttract_(与内置鱼群同语义) —
-              // 否则mouseAttract_停留声明默认值, 用户拉正滑条
-              // CPU仍负值驱散模式=极性失联。
-              if (val == &vfxC_)
-                mouseAttract_ = vfxC_;
-            }
-          }
-          // 鱼群
-          if (pt == ParticleType::Fish) {
-            // 鱼群无独立"水波透视"滑条 —
-            // 必须复用水波(Ripple)的透视参数: 水下近大远小/折射透视全部由
-            // 水波特效的「透视效果」滑条驱动, 鱼群不再有独立透视参数
-            // 无"编队紧凑度"(vfxD)滑条 — 群游间距由
-            // 类型物理标定恒1.0, CS packMul消费同步移除
-            // 鼠标吸引滑条 — 与昆虫/飞鸟完全同源
-            // (vfxC→velParams.z→cs_physics鼠标力块t5/t6/t16共用, 正=绕盘旋/负=驱散)
-            pSliderFloat(TI(u8"鼠标吸引", "##fishattract").c_str(), &vfxC_,
-                         -1.0f, 1.0f, "%.3f");
-            if (pSliderWasHovered())
-              uiTip("%s",
-                                _(u8"正值吸引(鱼群绕鼠标游聚), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
-            vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
-            mouseAttract_ = vfxC_;
-            // 尾摆幅度 (vfxB, 自旧vfxC迁入 — VS sway消费; 0=定帧 glideFish)
-            if (pSliderFloat(TI(u8"尾摆幅度", "##fishsway").c_str(), &vfxB_,
-                             0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
-            vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
-            // 游动速度系数 — 实际游速=物种巡航×系数
-            // (vfxF→emitParams.w→cs_physics maxSpdF×flyMulF/cs_emit与cpuBurst
-            //  出生初速×flyMulF, 0~3与滑条一致; 与飞鸟/昆虫"飞行速度"同管线,
-            // 应用走applyCustomParamsToEmitters通用同步, i18n经TI/_)
-            if (pSliderFloat(TI(u8"游动速度", "##fishspd").c_str(), &vfxF_,
-                             0.0f, 3.0f, "%.2f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
-            vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
-          }
-          // 雪雹 vfxD 发光强度 (无vfxE坠速/vfxF翻滚滑条)
-          // 标签"发光强度" — 同昆虫滑条语义;
-          // 全10变体均消费emitGain
-          if (pt == ParticleType::SnowHail) {
-            if (pSliderFloat(TI(u8"发光强度", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              uiTip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
-            // 雪雹坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
-          }
-          // 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
-          // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
-          if (pt == ParticleType::Fire) {
-            if (vfxE_ < 0.0f) vfxE_ = 0.0f;
-            if (vfxE_ > 360.0f) vfxE_ = 360.0f;
-            const char *jhint =
-                vfxE_ < 0.5f   ? u8" ↑"
-                : vfxE_ < 89.5f ? u8" ↗"
-                : vfxE_ < 90.5f ? u8" →"
-                : vfxE_ < 179.5f ? u8" ↘"
-                : vfxE_ < 180.5f ? u8" ↓"
-                : vfxE_ < 269.5f ? u8" ↙"
-                : vfxE_ < 270.5f ? u8" ←"
-                : vfxE_ < 359.5f ? u8" ↖"
-                                 : u8" ↑";
-            char jetText[48];
-            snprintf(jetText, sizeof(jetText), "%.1f°%s", vfxE_, jhint);
-            if (pSliderFloatText(TI(u8"喷射方向", "##jetdir").c_str(),
-                                 &vfxE_, 0.0f, 360.0f, jetText)) {
-              anyVfxChanged = true;
-              // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
-              // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
-              float jetRad = vfxE_ * 3.14159265f / 180.0f;
-              if (!emitterIds_.empty() && g_particleSystem) {
-                for (int id : emitterIds_) {
-                  EmitterConfig *emp = emById(id); // 路由
-                  if (!emp)
-                    continue;
-                  EmitterConfig &em = *emp;
-                  if (em.type != (int)ParticleType::Fire) continue;
-                  em.dirX = sinf(jetRad);
-                  em.dirY = cosf(jetRad);
-                }
-              }
-            }
-            if (pSliderWasHovered())
-              uiTip("%s",
-                                _(u8"火焰喷射方向; 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
-                                  u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
-          }
-          if (pt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
-              pt == ParticleType::Smoke) {
-            if (pSliderWasHovered()) {
-              // (#12902②)全10变体统一: 密度/覆盖率/变化速度
-              uiTip(
-                  "%s",
-                  _(u8"烟雾密度: 0=不可见, 0.5=半透, 1.5=满浓度; "
-                    u8"烟雾覆盖率: 云层coverage同语义, 控制可见烟团比例; "
-                    u8"变化速度: 形态演化(0=冻结, 0.5=缓滚, 1.5=翻涌)"));
-            }
-          }
-        }
-        // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
-        if (anyVfxChanged) {
-          // 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
-          // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
-          // 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
-          // #12349 器物豁免: vfxA密度/vfxB破损均为实时通道(VS逐帧消费
-          // varParams/emitter值, 碎裂按前值extra2.z选片) — kill+重发会
-          // 重置损伤进程(前值归0)且拖动破损时疯狂重发
-          const bool artNoKill =
-              particles::isArtifactType((int)pt);
-          // (#12811)烟雾豁免: vfx密度/覆盖率/变化速度/升腾全部实时通道
-          // (march/merge逐帧消费, 上方每帧直写) — kill+重发会清场重育
-          // =拖滑条时烟体反复消失重长, 观感「参数无效」且打断场演化
-          const bool smokeNoKill = (pt == ParticleType::Smoke);
-          if (g_particleSystem && !artNoKill && !smokeNoKill) {
-            int kT = (int)pt;
-            g_particleSystem->killTypeParticles(kT);
-            if (g_particleSystemFS) {
-              g_particleSystemFS->killTypeParticles(kT);
-              fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
-            }
-          }
-          // 写入当前 slot 的 emitters
-          for (int id : emitterIds_) {
-            EmitterConfig *emp = emById(id); // 路由
-            if (!emp)
-              continue;
-            EmitterConfig &em = *emp;
-            em.vfxA = vfxA_;
-            em.vfxB = vfxB_;
-            em.vfxC = vfxC_;
-            em.vfxD = vfxD_;
-            em.vfxE = vfxE_;
-            em.vfxF = vfxF_;
-            em.glowR = glowR_;
-            em.glowG = glowG_;
-            em.glowB = glowB_;
-            em.sfxVolume = fwSfxVolume_;
-            em.fwMaxRandomKinds = fwMaxRandomKinds_;
-          }
-          // 透视/半径/折射/强度/衰减: 同步到系统内全部水波 emitter
-          if (pt == ParticleType::Ripple && g_particleSystem) {
-            for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
-              EmitterConfig &em = g_particleSystem->getEmitter(i);
-              if (em.type == (int)ParticleType::Ripple ||
-                  em.type == (int)ParticleType::Splash) {
-                em.vfxA = vfxA_;
-                em.vfxB = vfxB_;
-                em.vfxC = vfxC_;
-                em.vfxD = vfxD_;
-                em.vfxE = vfxE_;
-                em.vfxF = vfxF_;
-              }
-            }
-          }
-        }
-      }
-    }
-    // v45: 自定义颜色 — 随机模型禁用开关, 不显示多余文字
-    ImGui::Separator();
-    const bool randomModel = (paramTexIdx_ == 0);
-    // #2432风主令: 动态注册类型(导入3D模型)随机模式也允许自定义颜色 —
-    // 整组变体统一染色(mesh FS 贴图乘vColor; 纯色材质组=本色不受影响)
-    const bool dynImportType =
-        selectedType_ >= (int)ParticleType::Count && selectedType_ < kMaxParticleTypes &&
-        ParticleRegistry::instance().getTypeMeta(selectedType_) != nullptr;
-    // 昆虫: INI中color_enabled=true的变体强制启用自定义颜色
-    bool forceInsectColor = false;
-    if (!randomModel && (ParticleType)selectedType_ == ParticleType::Insect) {
-      forceInsectColor = InsectConfigManager::instance().get(paramTexIdx_ - 1).colorEnabled;
-    }
-    bool colorEnabled = (useCustomColor_ || forceInsectColor) &&
-                        (!randomModel || dynImportType);
-    // 风主令#12378: 彩虹(sv9锁定)禁用自定义颜色 — 彩虹七色由FS固定
-    const bool rbLockC =
-        selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
-    if (rbLockC)
-      ImGui::BeginDisabled();
-    ImGui::BeginDisabled(isRipple);
-    // v45: 随机模型时禁用颜色开关(导入模型类型除外)
-    if (randomModel && !dynImportType)
-      ImGui::BeginDisabled();
-    if (ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(),
-                        &useCustomColor_)) {
-      // 取消勾选自定义颜色时恢复默认颜色和透明通道:
-      // 颜色由colorEnabled=false→em.colorHue=-1哨兵→GPU实时回本色;
-      // alpha无哨兵(emitter无条件消费), 必须重置面板默认值→panelChanged
-      // (快照含paramAlpha_)同帧推送em.colorAlpha→GPU实时覆盖存量粒子。
-      if (!useCustomColor_)
-        paramAlpha_ = defaultAlphaOf(selectedType_, paramTexIdx_);
-      // 开关当帧重算 — 推送块/色块UI即时反映新状态(否则取消勾选帧
-      // 仍按旧值写用户色/alpha, 勾选帧仍写-1哨兵, 各滞后一帧)
-      colorEnabled = (useCustomColor_ || forceInsectColor) &&
-                     (!randomModel || dynImportType);
-    }
-    if (ImGui::IsItemHovered())
+    if (vpickActive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
       uiTip("%s",
-                        _(u8"关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)"));
-    if (randomModel && !dynImportType)
-      ImGui::EndDisabled();
-    // v45: 颜色选择器仅在启用时显示 (无多余文字标签)
-    if (colorEnabled) {
-      ImGui::SameLine();
-      // HSL → RGB (供色块按钮显示)
-      float h = fmodf(paramHue_, 360.0f) / 360.0f;
-      float C =
-          (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
-      float X = C * (1.0f - fabsf(fmodf(h * 6.0f, 2.0f) - 1.0f));
-      float M = paramLightness_ - C * 0.5f;
-      float col4[4];
-      if (h < 1.0f / 6.0f) {
-        col4[0] = C + M; col4[1] = X + M; col4[2] = M;
-      } else if (h < 2.0f / 6.0f) {
-        col4[0] = X + M; col4[1] = C + M; col4[2] = M;
-      } else if (h < 3.0f / 6.0f) {
-        col4[0] = M; col4[1] = C + M; col4[2] = X + M;
-      } else if (h < 4.0f / 6.0f) {
-        col4[0] = M; col4[1] = X + M; col4[2] = C + M;
-      } else if (h < 5.0f / 6.0f) {
-        col4[0] = X + M; col4[1] = M; col4[2] = C + M;
-      } else {
-        col4[0] = C + M; col4[1] = M; col4[2] = X + M;
+                        _(u8"自选模式下数量由「自选」窗口逐分类管理"));
+    if (isFw && pSliderWasHovered())
+      uiTip(
+          "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
+  }
+  if ((ParticleType)selectedType_ == ParticleType::Rain) {
+    // 雨速由类型默认speedBase内部标定, 无用户可调项 (paramSpeed_滑条保留但雨不再展示)
+    // 下限0 — 不透明度=彩虹清晰度, 0=最清晰必须可达
+    pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
+                 0.0f, 1.0f, "%.3f");
+    // 固定位置(彩虹)模式下语义提示
+    if (emitPositionMode_ == 4 && pSliderWasHovered())
+      uiTip("%s",
+          _(u8"不透明度=彩虹清晰度: 0最清晰, 1不可见, 线性过渡 "
+            u8"(最清晰时彩虹透明度0.5); 同时控制雨丝浓度。"
+            u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
+  } else if ((ParticleType)selectedType_ == ParticleType::SnowHail) {
+    // 雪雹坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
+    // flake坠速=质量物理(默认mass0.1→450px/s), 用户经"质量"滑条调节
+  }
+  // 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
+  // 由发射器按新参数即时重发 (雨/水波在 killTypeParticles 内部豁免)
+  // 全屏slot粒子在FS系统 — 双系统一并清杀, 否则长寿命粒子(鱼群
+  // 寿命30=无限)永不变新参数=用户所见"改大小/寿命全屏粒子无更新"
+  {
+    const bool emitParamChanged =
+        snapMass != paramMass_ || snapSize != paramSize_ ||
+        snapLife != paramLife_ || snapSpeed != paramSpeed_ ||
+        snapEmit != paramEmitRate_;
+    if (emitParamChanged) {
+      if (g_particleSystem) {
+        g_particleSystem->killTypeParticles(selectedType_);
+        // #12349 器物连带清碎片(碎片持发射器配额, 孤儿碎片不清理会
+        // 阻塞母体重发直至碎片寿终)
+        int shardT = particles::artifactShardTypeId();
+        if (shardT >= 0 && particles::isArtifactType(selectedType_))
+          g_particleSystem->killTypeParticles(shardT);
       }
-      col4[3] = paramAlpha_;
-      std::string btnId =
-          std::string("##colbtn") + std::to_string((int)selectedType_);
-      if (ColorPopupButton4(btnId.c_str(), col4)) {
-        // 点击调色板自动勾选自定义颜色开关
-        useCustomColor_ = true;
-        // RGB → HSL 回写 (粒子系统内部使用 HSL 存储颜色)
-        float r = col4[0], g = col4[1], b = col4[2];
-        float maxVal = fmaxf(r, fmaxf(g, b));
-        float minVal = fminf(r, fminf(g, b));
-        float newL = (maxVal + minVal) * 0.5f;
-        float newS = 0, newH = 0;
-        if (maxVal != minVal) {
-          float d = maxVal - minVal;
-          newS = newL > 0.5f ? d / (2.0f - maxVal - minVal)
-                             : d / (maxVal + minVal);
-          if (maxVal == r)
-            newH = fmodf((g - b) / d + (g < b ? 6.0f : 0.0f), 6.0f) * 60.0f;
-          else if (maxVal == g)
-            newH = ((b - r) / d + 2.0f) * 60.0f;
-          else
-            newH = ((r - g) / d + 4.0f) * 60.0f;
-        }
-        paramHue_ = newH;
-        paramSaturation_ = newS;
-        paramLightness_ = newL;
-        paramAlpha_ = col4[3];
+      if (g_particleSystemFS) {
+        g_particleSystemFS->killTypeParticles(selectedType_);
+        int shardT = particles::artifactShardTypeId();
+        if (shardT >= 0 && particles::isArtifactType(selectedType_))
+          g_particleSystemFS->killTypeParticles(shardT);
+        fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
       }
-    }
-    // 星尘开关: 仅炫彩蝶(isv=8)/小精灵(isv=9)变体显示, 放在颜色调色板按钮右边
-    // paramTexIdx_: 0=随机, N=N-1 → 炫彩蝶=9, 小精灵=10
-    if ((ParticleType)selectedType_ == ParticleType::Insect &&
-        (paramTexIdx_ == 9 || paramTexIdx_ == 10)) {
-      ImGui::SameLine();
-      ImGui::Checkbox(TI(u8"星尘", "##stardust").c_str(), &stardustEnabled_);
-    }
-    if (rbLockC)
-      ImGui::EndDisabled(); // 彩虹: 自定义颜色组禁用结束
-    // v46: 各向异性 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
-    // 风主令#12378: 彩虹(sv9锁定)禁用各向异性/法线贴图(对FS弧无意义)
-    {
-      ImGui::Separator();
-      if (rbLockC)
-        ImGui::BeginDisabled();
-      bool anisoEnabled = (anisoMode_ >= 1);
-      ImGui::Checkbox(TI(u8"异向偏色", "##aniso").c_str(), &anisoEnabled);
-      if (ImGui::IsItemHovered())
-        uiTip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
-      if (anisoEnabled && anisoMode_ == 0) {
-        anisoMode_ = 1;
-        anisoR_ = 0.529f;
-        anisoG_ = 0.808f;
-        anisoB_ = 0.922f;
-      } else if (!anisoEnabled) {
-        anisoMode_ = 0;
-      }
-      if (anisoEnabled) {
-        ImGui::SameLine();
-        // 色块按钮 + 弹出选择器 (统一调色板组件)
-        float fcol[4] = {anisoR_, anisoG_, anisoB_, 1.0f};
-        std::string fbtnId =
-            std::string("##anisobtn") + std::to_string((int)selectedType_);
-        if (ColorPopupButton4(fbtnId.c_str(), fcol)) {
-          anisoR_ = fcol[0];
-          anisoG_ = fcol[1];
-          anisoB_ = fcol[2];
-        }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(uiPx(120));
-        pSliderFloat(TI(u8"强度", "##anisoStr").c_str(), &anisoStrength_,
-                     0.0f, 2.0f, "%.3f");
-      }
-    }
-    // 法线贴图开关 (各向异性下方)
-    {
-      ImGui::Checkbox(TI(u8"凹凸贴图", "##normalmap").c_str(),
-                      &normalMapEnabled_);
-      if (normalMapEnabled_) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(uiPx(120));
-        pSliderFloat(TI(u8"强度", "##normstr").c_str(), &normalStrength_,
-                     0.0f, 1.0f, "%.3f");
-      }
-      // 开启时最后item是">"按钮(IsItemHovered可hover)+滑条本体(pSliderWasHovered);
-      // 关闭时最后item是Checkbox
-      if (ImGui::IsItemHovered() ||
-          (normalMapEnabled_ && pSliderWasHovered()))
-        uiTip(
-            "%s",
-            _(u8"程序化生成的凹凸贴图, 影响高光和异向偏色的方向性效果"));
-    }
-    if (rbLockC)
-      ImGui::EndDisabled(); // 彩虹: 各向异性+法线贴图禁用结束
-    ImGui::EndDisabled(); // 关闭 粒子参数区 的 BeginDisabled(isRipple)
-
-    // v52: 方向光照/环境光/外部风力叠加/像素碰撞 已并入面板底部「环境参数」折叠类别
-    // per-emitter 实时写入仍在下方emitter循环中
-
-    if (!emitterIds_.empty() && g_particleSystem) {
-      // 本块把面板
-      // 成员写入当前slot发射器, 必须变更驱动 — 打包全部被写字段与上次推送
-      // 快照比对, 无变化零写入。若每帧无条件全量覆写, 后果: 面板打开期间
-      // 外部修改(RPC emitters.update / 扩展watchdog自愈)一帧内被面板陈旧值
-      // 清洗, 与扩展周期自愈对撞=参数永不出头+每周期一帧跳变=用户所见"爆闪"。
-      // 交互变更(滑条/
-      // 开关/选色)才全量推送一次, last-writer-wins语义与anyVfxChanged块一致。
-      float sf[48] = {0};
-      int si2[12] = {0};
-      {
-        const float* fp[] = {
-            &paramWindFactor_, &paramSize_,    &paramLife_,
-            &paramSpeed_,      &paramMass_,    &paramEmitRate_,
-            &paramHue_,        &paramSaturation_, &paramLightness_,
-            &paramAlpha_,      &vfxA_,         &vfxB_,
-            &vfxC_,            &vfxD_,         &vfxE_,
-            &vfxF_,            &glowR_,        &glowG_,
-            &glowB_,           &fwSfxVolume_,  &anisoR_,
-            &anisoG_,          &anisoB_,       &anisoStrength_,
-            &normalStrength_,  &lightDirRoll_, &lightDirPitch_,
-            &lightDirStr_,     &envAmbientCoef_, &breezeScale_,
-            &airwaveScale_,    &viewAngle_};
-        // 循环界必须取自数组本身(不能硬编码条目数,
-        // 否则越界读栈垃圾指针解引用 — 无扩展环境面板SEH风暴;
-        // 恰好可读时垃圾float每帧变→panelChanged恒真, 防闪烁静默失效)
-        constexpr int kFpN = (int)(sizeof(fp) / sizeof(fp[0]));
-        static_assert(kFpN <= 48, "fp[] exceeds sf[48] snapshot");
-        for (int pi = 0; pi < kFpN; pi++) sf[pi] = *fp[pi];
-        si2[0] = particleCount_;  si2[1] = selectedType_;
-        si2[2] = paramTexIdx_;    si2[3] = anisoMode_;
-        si2[4] = fwMaxRandomKinds_; si2[5] = paramMeshIdx_;
-        si2[6] = (int)useCustomColor_;  si2[7] = (int)normalMapEnabled_;
-        si2[8] = (int)stardustEnabled_; si2[9] = (int)pixelCollision_;
-      }
-      bool panelChanged = !panelPushShadow_.valid ||
-                          memcmp(sf, panelPushShadow_.f, sizeof(sf)) != 0 ||
-                          memcmp(si2, panelPushShadow_.i, sizeof(si2)) != 0;
-      if (panelChanged) {
-        panelPushShadow_.valid = true;
-        memcpy(panelPushShadow_.f, sf, sizeof(sf));
-        memcpy(panelPushShadow_.i, si2, sizeof(si2));
-      int nEm = (int)emitterIds_.size();
-      // 自选模式 — maxParticles/emitRate按各emitter变体的自选数量
-      // 分配(按em.textureIndex查variantCounts_表), 禁止均分覆写创建时分配
-      bool vpick = variantPickActiveNow();
-      int vpickTotal = 0;
-      if (vpick) {
-        for (int i = 0; i < variantCountN_; i++)
-          vpickTotal += (std::max)(variantCounts_[i], 0);
-        if (vpickTotal <= 0)
-          vpick = false; // 防御(ActiveNow已保证非全0)
-      }
-      for (int id : emitterIds_) {
-        EmitterConfig *emp = emById(id); // 路由
-        if (!emp)
-          continue;
-        EmitterConfig &em = *emp;
-        em.windFactorOverride = paramWindFactor_;
-        em.sizeOverride = paramSize_;
-        em.lifeOverride = paramLife_;
-        em.speedOverride = paramSpeed_;
-        em.massOverride = paramMass_;
-        if (vpick && em.textureIndex >= 0 &&
-            em.textureIndex < variantCountN_ &&
-            variantCounts_[em.textureIndex] > 0) {
-          // 自选emitter: 数量/发射率=该变体占比(与createCustomEmitter同式)
-          // 上限per-variant(Bird锁定变体放宽: 椋鸟5000, #2327)
-          int qty = variantCounts_[em.textureIndex];
-          const int vpickCap = particleCountCapOf(
-              selectedType_,
-              panelCountCapVariant(selectedType_, em.textureIndex + 1));
-          em.maxParticles = std::clamp(qty, 1, (std::max)(vpickCap, 1));
-          em.emitRate = paramEmitRate_ * (float)qty / (float)vpickTotal;
-        } else {
-          em.emitRate = paramEmitRate_;
-          em.maxParticles = std::max(particleCount_ / nEm, 1);
-        }
-        // v38: useCustomColor_关闭 或随机模型 → hue=-1 哨兵 → GPU用默认色
-        // 昆虫锁定变体 + INI colorEnabled=true: 强制自定义色;
-        // 此时若用户从未改色(useCustomColor_关闭, paramHue_为其它类型/旧档残留的stale值),
-        // 用该变体INI经典色, 禁止把stale色相写入发射器 (与创建路径/applyTypeDefaults统一)
-        bool insectForcedColor = false;
-        float insectH = 0.f, insectS = 0.f, insectL = 0.f;
-        if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
-          const auto& ic = InsectConfigManager::instance().get(paramTexIdx_ - 1);
-          if (ic.colorEnabled) {
-            insectForcedColor = true;
-            if (!useCustomColor_) {
-              insectH = ic.colorHue;
-              insectS = ic.colorSat;
-              insectL = ic.colorLit;
-            }
-          }
-        }
-        if (!colorEnabled) {
-          em.colorHue = -1.0f;
-          em.colorSaturation = -1.0f;
-          em.colorLightness = -1.0f;
-        } else if (insectForcedColor && !useCustomColor_) {
-          em.colorHue = insectH;
-          em.colorSaturation = insectS;
-          em.colorLightness = insectL;
-        } else {
-          em.colorHue = paramHue_;
-          em.colorSaturation = paramSaturation_;
-          em.colorLightness = paramLightness_;
-        }
-        // 雨: 透明度始终可调 (随机模型下颜色锁定, alpha 仍生效)
-        em.colorAlpha = paramAlpha_;
-        em.vfxA = vfxA_;
-        em.vfxB = vfxB_;
-        em.vfxC = vfxC_;
-        em.vfxD = vfxD_;
-        em.vfxE = vfxE_;
-        em.vfxF = vfxF_;
-        em.glowR = glowR_;
-        em.glowG = glowG_;
-        em.glowB = glowB_;
-        em.sfxVolume = fwSfxVolume_;
-        em.fwMaxRandomKinds = fwMaxRandomKinds_;
-        em.anisoR = (anisoMode_ >= 1) ? anisoR_ : 0.0f;
-        em.anisoG = (anisoMode_ >= 1) ? anisoG_ : 0.0f;
-        em.anisoB = (anisoMode_ >= 1) ? anisoB_ : 0.0f;
-        em.anisoStrength = (anisoMode_ >= 1) ? anisoStrength_ : 0.0f;
-        em.normalMapEnabled = normalMapEnabled_;
-        em.normalStrength = normalStrength_;
-        // per-emitter 光照/环境光/风力系数 (面板滑条实时写入当前slot的emitter)
-        em.lightDirRoll = lightDirRoll_;
-        em.lightDirPitch = lightDirPitch_;
-        em.lightDirStr = lightDirStr_;
-        em.envAmbientCoef = envAmbientCoef_;
-        em.breezeScale = breezeScale_;
-        em.airwaveScale = airwaveScale_;
-        // 视角 per-emitter (视角滑条只影响当前slot粒子, 禁全局)
-        em.viewAngle = viewAngle_;
-        em.stardustEnabled = stardustEnabled_;
-        em.pixelCollision = pixelCollision_;
-        // (#14817) 火焰sep发射分离覆写已删(同applyCustomParamsToEmitters):
-        // 发射域由applyEmitterPose按模式每帧单源管理
-        if (paramMeshIdx_ == 0)
-          em.shape = EmitterShape::Box;
-        else if (paramMeshIdx_ == 1)
-          em.shape = EmitterShape::Sphere;
-        else if (paramMeshIdx_ == 2)
-          em.shape = EmitterShape::Disk;
-        else if (paramMeshIdx_ == 3)
-          em.shape = EmitterShape::Cone;
-      }
-      } // end if (panelChanged)
     }
   }
+}
 
-  // v52: 环境参数折叠类别位于面板底部 (默认折叠)
-  // 内含: 方向光照4参数 + 微风/声浪系数 + 像素碰撞
-  // (视角滑条在主面板「发射位置」上方, 水波时禁用)
-  // (风力/风向/湍流滑条已废除 — 粒子受风统一为全局微风/声浪风力风向+全局湍流,
-  //  微风面板调节; 水波风生微波同步改用全局风)
+// 特效参数区 — refine3项19自renderUI提取(纯搬运; anyVfxChanged内聚本域)
+void ParticleUI::particleUiRenderVfxParams(bool isRipple) {
+  // (自定义参数永久开启, 不再有开关)
+  bool anyVfxChanged = false;
+  // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
+  {
+    ParticleType pt = (ParticleType)selectedType_;
+    // 动态注册类别可携带"面板参数声明"(register_type
+    // panel字段: 扩展自描述滑条=标签/vfx通道/范围/格式/提示, 数据驱动);
+    // 声明存在时通用渲染之 — 核心零类型特判, 任何扩展类别可自定义参数UI。
+    const auto& regPanel =
+        ParticleRegistry::instance().panelParamsOf(selectedType_);
+    const bool hasCustomPanel = !regPanel.empty();
+    bool showVfx =
+        (pt == ParticleType::Rain || pt == ParticleType::Fish ||
+         pt == ParticleType::SnowHail ||
+         pt == ParticleType::Fire || pt == ParticleType::Firework ||
+         pt == ParticleType::Smoke ||  // (#2641)云雾并入, CloudMist死槽
+         pt == ParticleType::Ripple || pt == ParticleType::Bird ||
+         pt == ParticleType::Insect || pt == ParticleType::Spark ||
+         hasCustomPanel);   // (#2919)闪电类别删除(电场参数在Spark分支)
+    if (showVfx) {
+      ImGui::Separator();
+      ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
+      if (isRipple && ImGui::IsItemHovered())
+        uiTip("%s", _(u8"在图上移动/点击鼠标产生水波"));
+      if (pt == ParticleType::Bird) {
+        // 飞鸟: vfxA=扇翅频率, vfxC=鼠标吸引, vfxF=飞行速度 (类昆虫)
+        pSliderFloat(TI(u8"扇翅频率", "##birdflap").c_str(), &vfxA_,
+                     0.0f, 30.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s", _(u8"翅膀扇动频率(Hz). 锁定模型时用该鸟种默认, "
+                                    u8"随机时各鸟种用各自频率"));
+        vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
+        pSliderFloat(TI(u8"鼠标吸引", "##birdattract").c_str(), &vfxC_,
+                     -1.0f, 1.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s",
+                            _(u8"正值吸引(鸟群绕鼠标盘旋), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
+        vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
+        mouseAttract_ = vfxC_;
+        pSliderFloat(TI(u8"飞行速度", "##birdflyspd").c_str(), &vfxF_,
+                     0.0f, 3.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s", _(u8"1=各鸟种原生速度, 0=悬停, 3=三倍速"));
+        vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
+      } else if (pt == ParticleType::Insect) {
+        pSliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_,
+                     0.0f, 30.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip(
+              "%s", _(u8"翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"));
+        vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
+        pSliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_,
+                     0.0f, 1.5f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s", _(u8"昆虫自发光强度: 0=熄灭(含虚幻种类), "
+                                    u8"1.5=爆闪. 虚幻种类默认1.0, 其他默认0"));
+        vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
+        pSliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_,
+                     -1.0f, 1.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s",
+                            _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
+        vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
+        mouseAttract_ = vfxC_;
+        // 飞行速度倍率 — 1=各模型原生速度, 0=悬停, 最大3倍
+        pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxF_,
+                     0.0f, 3.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip(
+              "%s", _(u8"1=各昆虫模型原生速度, 0=悬停, 3=三倍速"));
+        vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
+      } else if (pt == ParticleType::Spark) {
+        // 风主令#12378: 彩虹(sv9锁定)只显示「亮度」滑条(vfxD重语义=
+        // 彩虹透明度0=无弧1=最亮, render弧alpha直读), 闪烁/速度滑条隐藏
+        // (衬景粒零尺寸恒钉死, 参数无意义)
+        const bool rbSv =
+            selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+        if (rbSv) {
+          pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
+                       0.0f, 1.0f, "%.3f");
+          vfxD_ = std::clamp(vfxD_, 0.0f, 1.0f);
+        } else {
+        // (#2919)流光·电场(sv7): 首位=电场强度(vfxB, ±1000万伏/米, 单位隐藏,
+        // 微调步进0.1), 次位=充能时间(vfxC, 秒, 微调步进0.1)。
+        // 「能量」为隐藏参数(无滑条): 粒子extra2.x, 满能量出生+损失后自动充能。
+        if (paramTexIdx_ == (particles::kSparkFieldVariant + 1)) {
+          pSliderFloat(TI(u8"电场强度", "##efstrength").c_str(), &vfxB_,
+                       -particles::kFieldStrengthMaxKV,
+                       particles::kFieldStrengthMaxKV, "%.0f", 1.0f);
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"电场强度: 正/负号=正/负电场; 0=逐粒子随机±5000万伏/米"
+                          u8"(天然形成正负电场对); 超过空气击穿场强(干燥约300, "
+                          u8"潮湿更低)即电离放电"));
+          vfxB_ = std::clamp(vfxB_, -particles::kFieldStrengthMaxKV,
+                             particles::kFieldStrengthMaxKV);
+          pSliderFloat(TI(u8"充能时间", "##efcharge").c_str(), &vfxC_,
+                       0.0f, 1000.0f, "%.1f", 0.1f);
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"充能时间: 电场能量损失后补满所需时间(默认10秒); "
+                          u8"单次电离只损失部分能量, 正负电场贯通放电损失全部能量"));
+          vfxC_ = std::clamp(vfxC_, 0.0f, 1000.0f);
+        }
+        // 流光: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
+        // 0=恒亮. 渲染期参数(vs每帧读emitter表), 拖动实时生效不清粒子
+        pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
+                     0.0f, 20.0f, "%.3f");
+        vfxA_ = std::clamp(vfxA_, 0.0f, 20.0f);
+        if (pSliderWasHovered() && paramTexIdx_ == (particles::kSparkFieldVariant + 1))
+          uiTip("%s", _(u8"闪烁频率: 单电场随机放电的平均频率(Hz, 默认2); "
+                        u8"单次放电持续0.5~8秒随机, 与充能时间共同决定同屏并存丝数"));
+        // vfxD=亮度 — 全部流光变体点光照亮/变暗像素区域:
+        // 正值照亮(趋向光色/白), 负值变暗; 1.0全白, -1.0全黑, 0=中性无效果
+        // (实时渲染参数: FS每帧读uTypeVfx[4], 拖动即时生效不清粒子)
+        pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
+                     -1.0f, 1.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s",
+                          _(u8"点光亮度: 正值照亮负值变暗像素区域, "
+                            u8"1.0全白, -1.0全黑, 0无效果"));
+        vfxD_ = std::clamp(vfxD_, -1.0f, 1.0f);
+        // vfxF=速度系数 — 全部流光变体运动速度倍率: 1=原生, <0.1静止
+        // (实时参数: CS物理每帧读emitParams.w缩放积分, 拖动即时生效)
+        pSliderFloat(TI(u8"速度系数", "##sparkspeed").c_str(), &vfxF_,
+                     0.0f, 5.0f, "%.3f");
+        if (pSliderWasHovered())
+          uiTip("%s",
+                          _(u8"运动速度倍率: 1=原生速度, 0.5=半速, 5=五倍速; "
+                            u8"小于0.1时粒子静止"));
+        vfxF_ = std::clamp(vfxF_, 0.0f, 5.0f);
+        }
+      } else {
+        const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
+        // Fish槽位=鱼群专属 —
+        // 不提供雪语义的"蓬松度/闪光/翻滚"三滑条;
+        // 鱼群面板只保留: 尾摆幅度/鼠标吸引 (vfxB/vfxC, 见下方鱼群分支)
+        switch (pt) {
+        case ParticleType::Rain:
+          // 风速走环境「风力/风向」+「风感度」; 密度/粗细/水花(含假水花尺寸)
+          la = u8"密度";
+          lb = u8"雨丝粗细";
+          lc = u8"水花大小";
+          break;
+        case ParticleType::Ripple:
+          // jquery.ripples: 落点半径 / 折射 / (保留槽)
+          la = u8"水面远近";
+          lb = u8"折射幅度";
+          lc = u8"涟漪强度";
+          break;
+        case ParticleType::SnowHail:
+          la = u8"晶透";
+          lb = u8"晶面锐度";
+          lc = u8"不规则度";
+          break;
+        case ParticleType::Fire:
+          la = u8"火焰强度";
+          lb = u8"湍流";
+          lc = u8"热度";
+          break;
+        case ParticleType::Firework:
+          la = u8"爆点亮度";
+          lb = u8"曳尾";
+          lc = u8"余烬闪烁";
+          break;
+        case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 不可达, 同Smoke
+        case ParticleType::Smoke:
+          // (#12902②)全10变体统一三参数: 烟雾密度/烟雾覆盖率/变化速度
+          // (热汽/酸雾/炊烟/黑烟/燃香的扩散速度/升腾速度已废除 —
+          // 扩散=物理端固定档, 升腾=per-variant固定表)
+          la = u8"烟雾密度";
+          lb = u8"烟雾覆盖率";   // (#12797)云层coverage同语义: 门控可见烟比例
+          lc = u8"变化速度";
+          break;
+        default:
+          break;
+        }
+        // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
+        bool isRipple =
+            (pt == ParticleType::Ripple || pt == ParticleType::Splash);
+        // 鱼群(Fish槽位)不显示通用vfxA/B/C三滑条 —
+        // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
+        // 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
+        // 同样跳过通用三滑条
+        bool isFishPanel = (pt == ParticleType::Fish) || hasCustomPanel;
+        bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
+        if (!isFishPanel) {
+          float vfxAMax = isRipple ? 1.0f : 1.5f;
+          const char *vfxAFmt = "%.3f";
+          vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
+          // 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
+          if (pt == ParticleType::Fire && pSliderWasHovered())
+            uiTip("%s",
+                              _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
+                                u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
+          vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
+          // (#12902②)全10变体统一变化速度0~1.5(烟组升腾0~10已废除)
+          float vfxCMax = isRipple ? 1.0f : 1.5f;
+          vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
+        }
+        anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
+        // v52: 光照设置在面板底部「环境参数」折叠类别
+        if (pt == ParticleType::Firework) {
+          if (fwMaxRandomKinds_ < 1)
+            fwMaxRandomKinds_ = 1;
+          if (fwMaxRandomKinds_ > 10)
+            fwMaxRandomKinds_ = 10;
+          pSliderInt(TI(u8"随机同时种类", "##fwkinds").c_str(),
+                     &fwMaxRandomKinds_, 1, 10);
+          if (pSliderWasHovered())
+            uiTip(
+                "%s", _(u8"随机模型时, 画面上同时存在的烟花种类上限"));
+          int volPct = (int)lroundf(fwSfxVolume_ * 100.0f);
+          if (volPct < 0)
+            volPct = 0;
+          if (volPct > 100)
+            volPct = 100;
+          if (pSliderInt(TI(u8"音效音量", "##fwsfx").c_str(), &volPct,
+                         0, 100, "%d%%"))
+            fwSfxVolume_ = (float)volPct / 100.0f;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
+        }
+        // #12635-2/#2669 烟雾交互画笔(全局渲染属性非per-emitter; 云交互#2663
+        // 同款语义: 正=生成轨迹烟带/负=驱散吹洞, Shift临时切换驱散×2) —
+        // 直写双系统; 持久化经exportSettings(s.smokeBrushK)auto-save;
+        // 不走anyVfxChanged(会kill重发清烟场)
+        if (pt == ParticleType::Smoke) {
+          // (#12811)烟雾vfx=实时通道直写双系统(不走typeVfx_每帧per-emitter
+          // 后写覆盖=多emitter共存时滑条失效根因; 密度/覆盖率/变化速度/
+          // 升腾速度/交互全部render端逐帧消费, 无需kill+重发清场)
+          // vfxD=云组szHi(无滑条, 变体默认0.8经applySmokeVariantDefaults)
+          if (particles::g_particleSystem)
+            particles::g_particleSystem->setSmokeVfx(vfxA_, vfxB_, vfxC_, vfxD_);
+          if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->setSmokeVfx(vfxA_, vfxB_, vfxC_, vfxD_);
+          // 当前变体直写(轨迹生成色/march per-variant分支; 0-based)
+          int ssvNow = (paramTexIdx_ > 0) ? (paramTexIdx_ - 1)
+                                          : (isSmokeCloudVariant(0) ? 0 : 5);
+          if (particles::g_particleSystem)
+            particles::g_particleSystem->setSmokeVariantIdx(ssvNow);
+          if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->setSmokeVariantIdx(ssvNow);
+          if (pSliderFloat(TI(u8"烟雾交互", "##smokebrush").c_str(),
+                           &smokeBrushK_, -1.0f, 1.0f, "%.2f")) {
+            if (particles::g_particleSystem)
+              particles::g_particleSystem->setSmokeBrushK(smokeBrushK_);
+            if (particles::g_particleSystemFS)
+              particles::g_particleSystemFS->setSmokeBrushK(smokeBrushK_);
+          }
+          if (pSliderWasHovered())
+            uiTip("%s",
+              _(u8"鼠标轨迹划过烟雾: 正=生成烟带, 负=驱散吹洞(永久); 按住Shift临时切换驱散并加倍(云交互同款)"));
+        }
+        if (pt == ParticleType::Ripple) {
+          if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"越大消失越快; 0=永不衰减, 0.60=默认, 顶格≈1秒平复"));
+          if (pSliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.3f")) anyVfxChanged = true;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
+          if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.3f")) anyVfxChanged = true;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
+        }
+        // 面板声明渲染 — 扩展类别(register_type panel)的
+        // 自描述滑条(标签/vfx通道/范围/格式/提示), 与内置滑条同管线
+        // (vfxX_ → applyCustomParamsToEmitters通用同步/存档)
+        if (hasCustomPanel) {
+          for (const auto& pp : regPanel) {
+            float* val = nullptr;
+            const char* id = "##regvfx";
+            // param="vfxA".."vfxF" → 绑定对应面板状态槽
+            char ch = pp.param.size() >= 4 ? pp.param[3] : '?';
+            switch (ch) {
+              case 'A': val = &vfxA_; id = "##regvfxA"; break;
+              case 'B': val = &vfxB_; id = "##regvfxB"; break;
+              case 'C': val = &vfxC_; id = "##regvfxC"; break;
+              case 'D': val = &vfxD_; id = "##regvfxD"; break;
+              case 'E': val = &vfxE_; id = "##regvfxE"; break;
+              case 'F': val = &vfxF_; id = "##regvfxF"; break;
+              default: break;
+            }
+            if (!val) continue;
+            const char* fmt = pp.fmt.empty() ? "%.3f" : pp.fmt.c_str();
+            bool slidChanged = pSliderFloat(TI(pp.label.c_str(), id).c_str(),
+                                            val, pp.minV, pp.maxV, fmt);
+            if (slidChanged)
+              anyVfxChanged = true;
+            if (pSliderWasHovered() && !pp.tip.empty())
+              uiTip("%s", _(pp.tip.c_str()));
+            *val = std::clamp(*val, pp.minV, pp.maxV);
+            // #2605: 器物密度滑条活接(per-variant) — 当前变体user.x
+            // (随机模式=全部变体); c2浮力按变体覆盖即时生效
+            if (slidChanged &&
+                particles::isArtifactType(selectedType_) &&
+                pp.param == "vfxA") {
+              particles::artifactApplyDensity(
+                  selectedType_, paramTexIdx_ - 1, *val);
+            }
+            // #2432需求2(#11494): 导入类型密度滑条活接 — label约定匹配
+            // (生成脚本panel声明同源): 即时ParticleRegistry::setDensity
+            // (物理uTypeDensityArr版本驱动缓存刷新) + 回写脚本CFG防抖热重载。
+            // (#2605器物类型走上方per-variant活接, 不进本分支)
+            if (slidChanged &&
+                selectedType_ >= (int)ParticleType::Count &&
+                !particles::isArtifactType(selectedType_) &&
+                isImportDensityLabel(pp.label)) {
+              const auto *tm =
+                  ParticleRegistry::instance().getTypeMeta(selectedType_);
+              if (tm)
+                importDensityChanged(tm->name, *val);
+            }
+            // 动态类型
+            // vfxC滑条拖动时同步mouseAttract_(与内置鱼群同语义) —
+            // 否则mouseAttract_停留声明默认值, 用户拉正滑条
+            // CPU仍负值驱散模式=极性失联。
+            if (val == &vfxC_)
+              mouseAttract_ = vfxC_;
+          }
+        }
+        // 鱼群
+        if (pt == ParticleType::Fish) {
+          // 鱼群无独立"水波透视"滑条 —
+          // 必须复用水波(Ripple)的透视参数: 水下近大远小/折射透视全部由
+          // 水波特效的「透视效果」滑条驱动, 鱼群不再有独立透视参数
+          // 无"编队紧凑度"(vfxD)滑条 — 群游间距由
+          // 类型物理标定恒1.0, CS packMul消费同步移除
+          // 鼠标吸引滑条 — 与昆虫/飞鸟完全同源
+          // (vfxC→velParams.z→cs_physics鼠标力块t5/t6/t16共用, 正=绕盘旋/负=驱散)
+          pSliderFloat(TI(u8"鼠标吸引", "##fishattract").c_str(), &vfxC_,
+                       -1.0f, 1.0f, "%.3f");
+          if (pSliderWasHovered())
+            uiTip("%s",
+                              _(u8"正值吸引(鱼群绕鼠标游聚), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
+          vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
+          mouseAttract_ = vfxC_;
+          // 尾摆幅度 (vfxB, 自旧vfxC迁入 — VS sway消费; 0=定帧 glideFish)
+          if (pSliderFloat(TI(u8"尾摆幅度", "##fishsway").c_str(), &vfxB_,
+                           0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
+          vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
+          // 游动速度系数 — 实际游速=物种巡航×系数
+          // (vfxF→emitParams.w→cs_physics maxSpdF×flyMulF/cs_emit与cpuBurst
+          //  出生初速×flyMulF, 0~3与滑条一致; 与飞鸟/昆虫"飞行速度"同管线,
+          // 应用走applyCustomParamsToEmitters通用同步, i18n经TI/_)
+          if (pSliderFloat(TI(u8"游动速度", "##fishspd").c_str(), &vfxF_,
+                           0.0f, 3.0f, "%.2f")) anyVfxChanged = true;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
+          vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
+        }
+        // 雪雹 vfxD 发光强度 (无vfxE坠速/vfxF翻滚滑条)
+        // 标签"发光强度" — 同昆虫滑条语义;
+        // 全10变体均消费emitGain
+        if (pt == ParticleType::SnowHail) {
+          if (pSliderFloat(TI(u8"发光强度", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+          if (pSliderWasHovered())
+            uiTip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
+          // 雪雹坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
+        }
+        // 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
+        // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
+        if (pt == ParticleType::Fire) {
+          if (vfxE_ < 0.0f) vfxE_ = 0.0f;
+          if (vfxE_ > 360.0f) vfxE_ = 360.0f;
+          const char *jhint =
+              vfxE_ < 0.5f   ? u8" ↑"
+              : vfxE_ < 89.5f ? u8" ↗"
+              : vfxE_ < 90.5f ? u8" →"
+              : vfxE_ < 179.5f ? u8" ↘"
+              : vfxE_ < 180.5f ? u8" ↓"
+              : vfxE_ < 269.5f ? u8" ↙"
+              : vfxE_ < 270.5f ? u8" ←"
+              : vfxE_ < 359.5f ? u8" ↖"
+                               : u8" ↑";
+          char jetText[48];
+          snprintf(jetText, sizeof(jetText), "%.1f°%s", vfxE_, jhint);
+          if (pSliderFloatText(TI(u8"喷射方向", "##jetdir").c_str(),
+                               &vfxE_, 0.0f, 360.0f, jetText)) {
+            anyVfxChanged = true;
+            // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
+            // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+            float jetRad = vfxE_ * 3.14159265f / 180.0f;
+            if (!emitterIds_.empty() && g_particleSystem) {
+              for (int id : emitterIds_) {
+                EmitterConfig *emp = emById(id); // 路由
+                if (!emp)
+                  continue;
+                EmitterConfig &em = *emp;
+                if (em.type != (int)ParticleType::Fire) continue;
+                em.dirX = sinf(jetRad);
+                em.dirY = cosf(jetRad);
+              }
+            }
+          }
+          if (pSliderWasHovered())
+            uiTip("%s",
+                              _(u8"火焰喷射方向; 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
+                                u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
+        }
+        if (pt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
+            pt == ParticleType::Smoke) {
+          if (pSliderWasHovered()) {
+            // (#12902②)全10变体统一: 密度/覆盖率/变化速度
+            uiTip(
+                "%s",
+                _(u8"烟雾密度: 0=不可见, 0.5=半透, 1.5=满浓度; "
+                  u8"烟雾覆盖率: 云层coverage同语义, 控制可见烟团比例; "
+                  u8"变化速度: 形态演化(0=冻结, 0.5=缓滚, 1.5=翻涌)"));
+          }
+        }
+      }
+      // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
+      if (anyVfxChanged) {
+        // 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
+        // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
+        // 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
+        // #12349 器物豁免: vfxA密度/vfxB破损均为实时通道(VS逐帧消费
+        // varParams/emitter值, 碎裂按前值extra2.z选片) — kill+重发会
+        // 重置损伤进程(前值归0)且拖动破损时疯狂重发
+        const bool artNoKill =
+            particles::isArtifactType((int)pt);
+        // (#12811)烟雾豁免: vfx密度/覆盖率/变化速度/升腾全部实时通道
+        // (march/merge逐帧消费, 上方每帧直写) — kill+重发会清场重育
+        // =拖滑条时烟体反复消失重长, 观感「参数无效」且打断场演化
+        const bool smokeNoKill = (pt == ParticleType::Smoke);
+        if (g_particleSystem && !artNoKill && !smokeNoKill) {
+          int kT = (int)pt;
+          g_particleSystem->killTypeParticles(kT);
+          if (g_particleSystemFS) {
+            g_particleSystemFS->killTypeParticles(kT);
+            fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
+          }
+        }
+        // 写入当前 slot 的 emitters
+        for (int id : emitterIds_) {
+          EmitterConfig *emp = emById(id); // 路由
+          if (!emp)
+            continue;
+          EmitterConfig &em = *emp;
+          em.vfxA = vfxA_;
+          em.vfxB = vfxB_;
+          em.vfxC = vfxC_;
+          em.vfxD = vfxD_;
+          em.vfxE = vfxE_;
+          em.vfxF = vfxF_;
+          em.glowR = glowR_;
+          em.glowG = glowG_;
+          em.glowB = glowB_;
+          em.sfxVolume = fwSfxVolume_;
+          em.fwMaxRandomKinds = fwMaxRandomKinds_;
+        }
+        // 透视/半径/折射/强度/衰减: 同步到系统内全部水波 emitter
+        if (pt == ParticleType::Ripple && g_particleSystem) {
+          for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+            EmitterConfig &em = g_particleSystem->getEmitter(i);
+            if (em.type == (int)ParticleType::Ripple ||
+                em.type == (int)ParticleType::Splash) {
+              em.vfxA = vfxA_;
+              em.vfxB = vfxB_;
+              em.vfxC = vfxC_;
+              em.vfxD = vfxD_;
+              em.vfxE = vfxE_;
+              em.vfxF = vfxF_;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// 自定义颜色/各向异性/法线贴图 — refine3项19自renderUI提取(纯搬运; 返回colorEnabled供推送块)
+bool ParticleUI::particleUiRenderColorAniso(bool isRipple) {
+  // v45: 自定义颜色 — 随机模型禁用开关, 不显示多余文字
   ImGui::Separator();
+  const bool randomModel = (paramTexIdx_ == 0);
+  // #2432风主令: 动态注册类型(导入3D模型)随机模式也允许自定义颜色 —
+  // 整组变体统一染色(mesh FS 贴图乘vColor; 纯色材质组=本色不受影响)
+  const bool dynImportType =
+      selectedType_ >= (int)ParticleType::Count && selectedType_ < kMaxParticleTypes &&
+      ParticleRegistry::instance().getTypeMeta(selectedType_) != nullptr;
+  // 昆虫: INI中color_enabled=true的变体强制启用自定义颜色
+  bool forceInsectColor = false;
+  if (!randomModel && (ParticleType)selectedType_ == ParticleType::Insect) {
+    forceInsectColor = InsectConfigManager::instance().get(paramTexIdx_ - 1).colorEnabled;
+  }
+  bool colorEnabled = (useCustomColor_ || forceInsectColor) &&
+                      (!randomModel || dynImportType);
+  // 风主令#12378: 彩虹(sv9锁定)禁用自定义颜色 — 彩虹七色由FS固定
+  const bool rbLockC =
+      selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+  if (rbLockC)
+    ImGui::BeginDisabled();
+  ImGui::BeginDisabled(isRipple);
+  // v45: 随机模型时禁用颜色开关(导入模型类型除外)
+  if (randomModel && !dynImportType)
+    ImGui::BeginDisabled();
+  if (ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(),
+                      &useCustomColor_)) {
+    // 取消勾选自定义颜色时恢复默认颜色和透明通道:
+    // 颜色由colorEnabled=false→em.colorHue=-1哨兵→GPU实时回本色;
+    // alpha无哨兵(emitter无条件消费), 必须重置面板默认值→panelChanged
+    // (快照含paramAlpha_)同帧推送em.colorAlpha→GPU实时覆盖存量粒子。
+    if (!useCustomColor_)
+      paramAlpha_ = defaultAlphaOf(selectedType_, paramTexIdx_);
+    // 开关当帧重算 — 推送块/色块UI即时反映新状态(否则取消勾选帧
+    // 仍按旧值写用户色/alpha, 勾选帧仍写-1哨兵, 各滞后一帧)
+    colorEnabled = (useCustomColor_ || forceInsectColor) &&
+                   (!randomModel || dynImportType);
+  }
+  if (ImGui::IsItemHovered())
+    uiTip("%s",
+                      _(u8"关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)"));
+  if (randomModel && !dynImportType)
+    ImGui::EndDisabled();
+  // v45: 颜色选择器仅在启用时显示 (无多余文字标签)
+  if (colorEnabled) {
+    ImGui::SameLine();
+    // HSL → RGB (供色块按钮显示)
+    float h = fmodf(paramHue_, 360.0f) / 360.0f;
+    float C =
+        (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
+    float X = C * (1.0f - fabsf(fmodf(h * 6.0f, 2.0f) - 1.0f));
+    float M = paramLightness_ - C * 0.5f;
+    float col4[4];
+    if (h < 1.0f / 6.0f) {
+      col4[0] = C + M; col4[1] = X + M; col4[2] = M;
+    } else if (h < 2.0f / 6.0f) {
+      col4[0] = X + M; col4[1] = C + M; col4[2] = M;
+    } else if (h < 3.0f / 6.0f) {
+      col4[0] = M; col4[1] = C + M; col4[2] = X + M;
+    } else if (h < 4.0f / 6.0f) {
+      col4[0] = M; col4[1] = X + M; col4[2] = C + M;
+    } else if (h < 5.0f / 6.0f) {
+      col4[0] = X + M; col4[1] = M; col4[2] = C + M;
+    } else {
+      col4[0] = C + M; col4[1] = M; col4[2] = X + M;
+    }
+    col4[3] = paramAlpha_;
+    std::string btnId =
+        std::string("##colbtn") + std::to_string((int)selectedType_);
+    if (ColorPopupButton4(btnId.c_str(), col4)) {
+      // 点击调色板自动勾选自定义颜色开关
+      useCustomColor_ = true;
+      // RGB → HSL 回写 (粒子系统内部使用 HSL 存储颜色)
+      float r = col4[0], g = col4[1], b = col4[2];
+      float maxVal = fmaxf(r, fmaxf(g, b));
+      float minVal = fminf(r, fminf(g, b));
+      float newL = (maxVal + minVal) * 0.5f;
+      float newS = 0, newH = 0;
+      if (maxVal != minVal) {
+        float d = maxVal - minVal;
+        newS = newL > 0.5f ? d / (2.0f - maxVal - minVal)
+                           : d / (maxVal + minVal);
+        if (maxVal == r)
+          newH = fmodf((g - b) / d + (g < b ? 6.0f : 0.0f), 6.0f) * 60.0f;
+        else if (maxVal == g)
+          newH = ((b - r) / d + 2.0f) * 60.0f;
+        else
+          newH = ((r - g) / d + 4.0f) * 60.0f;
+      }
+      paramHue_ = newH;
+      paramSaturation_ = newS;
+      paramLightness_ = newL;
+      paramAlpha_ = col4[3];
+    }
+  }
+  // 星尘开关: 仅炫彩蝶(isv=8)/小精灵(isv=9)变体显示, 放在颜色调色板按钮右边
+  // paramTexIdx_: 0=随机, N=N-1 → 炫彩蝶=9, 小精灵=10
+  if ((ParticleType)selectedType_ == ParticleType::Insect &&
+      (paramTexIdx_ == 9 || paramTexIdx_ == 10)) {
+    ImGui::SameLine();
+    ImGui::Checkbox(TI(u8"星尘", "##stardust").c_str(), &stardustEnabled_);
+  }
+  if (rbLockC)
+    ImGui::EndDisabled(); // 彩虹: 自定义颜色组禁用结束
+  // v46: 各向异性 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
+  // 风主令#12378: 彩虹(sv9锁定)禁用各向异性/法线贴图(对FS弧无意义)
+  {
+    ImGui::Separator();
+    if (rbLockC)
+      ImGui::BeginDisabled();
+    bool anisoEnabled = (anisoMode_ >= 1);
+    ImGui::Checkbox(TI(u8"异向偏色", "##aniso").c_str(), &anisoEnabled);
+    if (ImGui::IsItemHovered())
+      uiTip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
+    if (anisoEnabled && anisoMode_ == 0) {
+      anisoMode_ = 1;
+      anisoR_ = 0.529f;
+      anisoG_ = 0.808f;
+      anisoB_ = 0.922f;
+    } else if (!anisoEnabled) {
+      anisoMode_ = 0;
+    }
+    if (anisoEnabled) {
+      ImGui::SameLine();
+      // 色块按钮 + 弹出选择器 (统一调色板组件)
+      float fcol[4] = {anisoR_, anisoG_, anisoB_, 1.0f};
+      std::string fbtnId =
+          std::string("##anisobtn") + std::to_string((int)selectedType_);
+      if (ColorPopupButton4(fbtnId.c_str(), fcol)) {
+        anisoR_ = fcol[0];
+        anisoG_ = fcol[1];
+        anisoB_ = fcol[2];
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(uiPx(120));
+      pSliderFloat(TI(u8"强度", "##anisoStr").c_str(), &anisoStrength_,
+                   0.0f, 2.0f, "%.3f");
+    }
+  }
+  // 法线贴图开关 (各向异性下方)
+  {
+    ImGui::Checkbox(TI(u8"凹凸贴图", "##normalmap").c_str(),
+                    &normalMapEnabled_);
+    if (normalMapEnabled_) {
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(uiPx(120));
+      pSliderFloat(TI(u8"强度", "##normstr").c_str(), &normalStrength_,
+                   0.0f, 1.0f, "%.3f");
+    }
+    // 开启时最后item是">"按钮(IsItemHovered可hover)+滑条本体(pSliderWasHovered);
+    // 关闭时最后item是Checkbox
+    if (ImGui::IsItemHovered() ||
+        (normalMapEnabled_ && pSliderWasHovered()))
+      uiTip(
+          "%s",
+          _(u8"程序化生成的凹凸贴图, 影响高光和异向偏色的方向性效果"));
+  }
+  if (rbLockC)
+    ImGui::EndDisabled(); // 彩虹: 各向异性+法线贴图禁用结束
+  return colorEnabled;
+}
+
+// panelChanged变更驱动推送 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiPushPanelToEmitters(bool colorEnabled) {
+  // v52: 方向光照/环境光/外部风力叠加/像素碰撞 已并入面板底部「环境参数」折叠类别
+  // per-emitter 实时写入仍在下方emitter循环中
+
+  if (!emitterIds_.empty() && g_particleSystem) {
+    // 本块把面板
+    // 成员写入当前slot发射器, 必须变更驱动 — 打包全部被写字段与上次推送
+    // 快照比对, 无变化零写入。若每帧无条件全量覆写, 后果: 面板打开期间
+    // 外部修改(RPC emitters.update / 扩展watchdog自愈)一帧内被面板陈旧值
+    // 清洗, 与扩展周期自愈对撞=参数永不出头+每周期一帧跳变=用户所见"爆闪"。
+    // 交互变更(滑条/
+    // 开关/选色)才全量推送一次, last-writer-wins语义与anyVfxChanged块一致。
+    float sf[48] = {0};
+    int si2[12] = {0};
+    {
+      const float* fp[] = {
+          &paramWindFactor_, &paramSize_,    &paramLife_,
+          &paramSpeed_,      &paramMass_,    &paramEmitRate_,
+          &paramHue_,        &paramSaturation_, &paramLightness_,
+          &paramAlpha_,      &vfxA_,         &vfxB_,
+          &vfxC_,            &vfxD_,         &vfxE_,
+          &vfxF_,            &glowR_,        &glowG_,
+          &glowB_,           &fwSfxVolume_,  &anisoR_,
+          &anisoG_,          &anisoB_,       &anisoStrength_,
+          &normalStrength_,  &lightDirRoll_, &lightDirPitch_,
+          &lightDirStr_,     &envAmbientCoef_, &breezeScale_,
+          &airwaveScale_,    &viewAngle_};
+      // 循环界必须取自数组本身(不能硬编码条目数,
+      // 否则越界读栈垃圾指针解引用 — 无扩展环境面板SEH风暴;
+      // 恰好可读时垃圾float每帧变→panelChanged恒真, 防闪烁静默失效)
+      constexpr int kFpN = (int)(sizeof(fp) / sizeof(fp[0]));
+      static_assert(kFpN <= 48, "fp[] exceeds sf[48] snapshot");
+      for (int pi = 0; pi < kFpN; pi++) sf[pi] = *fp[pi];
+      si2[0] = particleCount_;  si2[1] = selectedType_;
+      si2[2] = paramTexIdx_;    si2[3] = anisoMode_;
+      si2[4] = fwMaxRandomKinds_; si2[5] = paramMeshIdx_;
+      si2[6] = (int)useCustomColor_;  si2[7] = (int)normalMapEnabled_;
+      si2[8] = (int)stardustEnabled_; si2[9] = (int)pixelCollision_;
+    }
+    bool panelChanged = !panelPushShadow_.valid ||
+                        memcmp(sf, panelPushShadow_.f, sizeof(sf)) != 0 ||
+                        memcmp(si2, panelPushShadow_.i, sizeof(si2)) != 0;
+    if (panelChanged) {
+      panelPushShadow_.valid = true;
+      memcpy(panelPushShadow_.f, sf, sizeof(sf));
+      memcpy(panelPushShadow_.i, si2, sizeof(si2));
+    int nEm = (int)emitterIds_.size();
+    // 自选模式 — maxParticles/emitRate按各emitter变体的自选数量
+    // 分配(按em.textureIndex查variantCounts_表), 禁止均分覆写创建时分配
+    bool vpick = variantPickActiveNow();
+    int vpickTotal = 0;
+    if (vpick) {
+      for (int i = 0; i < variantCountN_; i++)
+        vpickTotal += (std::max)(variantCounts_[i], 0);
+      if (vpickTotal <= 0)
+        vpick = false; // 防御(ActiveNow已保证非全0)
+    }
+    for (int id : emitterIds_) {
+      EmitterConfig *emp = emById(id); // 路由
+      if (!emp)
+        continue;
+      EmitterConfig &em = *emp;
+      em.windFactorOverride = paramWindFactor_;
+      em.sizeOverride = paramSize_;
+      em.lifeOverride = paramLife_;
+      em.speedOverride = paramSpeed_;
+      em.massOverride = paramMass_;
+      if (vpick && em.textureIndex >= 0 &&
+          em.textureIndex < variantCountN_ &&
+          variantCounts_[em.textureIndex] > 0) {
+        // 自选emitter: 数量/发射率=该变体占比(与createCustomEmitter同式)
+        // 上限per-variant(Bird锁定变体放宽: 椋鸟5000, #2327)
+        int qty = variantCounts_[em.textureIndex];
+        const int vpickCap = particleCountCapOf(
+            selectedType_,
+            panelCountCapVariant(selectedType_, em.textureIndex + 1));
+        em.maxParticles = std::clamp(qty, 1, (std::max)(vpickCap, 1));
+        em.emitRate = paramEmitRate_ * (float)qty / (float)vpickTotal;
+      } else {
+        em.emitRate = paramEmitRate_;
+        em.maxParticles = std::max(particleCount_ / nEm, 1);
+      }
+      // v38: useCustomColor_关闭 或随机模型 → hue=-1 哨兵 → GPU用默认色
+      // 昆虫锁定变体 + INI colorEnabled=true: 强制自定义色;
+      // 此时若用户从未改色(useCustomColor_关闭, paramHue_为其它类型/旧档残留的stale值),
+      // 用该变体INI经典色, 禁止把stale色相写入发射器 (与创建路径/applyTypeDefaults统一)
+      bool insectForcedColor = false;
+      float insectH = 0.f, insectS = 0.f, insectL = 0.f;
+      if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
+        const auto& ic = InsectConfigManager::instance().get(paramTexIdx_ - 1);
+        if (ic.colorEnabled) {
+          insectForcedColor = true;
+          if (!useCustomColor_) {
+            insectH = ic.colorHue;
+            insectS = ic.colorSat;
+            insectL = ic.colorLit;
+          }
+        }
+      }
+      if (!colorEnabled) {
+        em.colorHue = -1.0f;
+        em.colorSaturation = -1.0f;
+        em.colorLightness = -1.0f;
+      } else if (insectForcedColor && !useCustomColor_) {
+        em.colorHue = insectH;
+        em.colorSaturation = insectS;
+        em.colorLightness = insectL;
+      } else {
+        em.colorHue = paramHue_;
+        em.colorSaturation = paramSaturation_;
+        em.colorLightness = paramLightness_;
+      }
+      // 雨: 透明度始终可调 (随机模型下颜色锁定, alpha 仍生效)
+      em.colorAlpha = paramAlpha_;
+      em.vfxA = vfxA_;
+      em.vfxB = vfxB_;
+      em.vfxC = vfxC_;
+      em.vfxD = vfxD_;
+      em.vfxE = vfxE_;
+      em.vfxF = vfxF_;
+      em.glowR = glowR_;
+      em.glowG = glowG_;
+      em.glowB = glowB_;
+      em.sfxVolume = fwSfxVolume_;
+      em.fwMaxRandomKinds = fwMaxRandomKinds_;
+      em.anisoR = (anisoMode_ >= 1) ? anisoR_ : 0.0f;
+      em.anisoG = (anisoMode_ >= 1) ? anisoG_ : 0.0f;
+      em.anisoB = (anisoMode_ >= 1) ? anisoB_ : 0.0f;
+      em.anisoStrength = (anisoMode_ >= 1) ? anisoStrength_ : 0.0f;
+      em.normalMapEnabled = normalMapEnabled_;
+      em.normalStrength = normalStrength_;
+      // per-emitter 光照/环境光/风力系数 (面板滑条实时写入当前slot的emitter)
+      em.lightDirRoll = lightDirRoll_;
+      em.lightDirPitch = lightDirPitch_;
+      em.lightDirStr = lightDirStr_;
+      em.envAmbientCoef = envAmbientCoef_;
+      em.breezeScale = breezeScale_;
+      em.airwaveScale = airwaveScale_;
+      // 视角 per-emitter (视角滑条只影响当前slot粒子, 禁全局)
+      em.viewAngle = viewAngle_;
+      em.stardustEnabled = stardustEnabled_;
+      em.pixelCollision = pixelCollision_;
+      // (#14817) 火焰sep发射分离覆写已删(同applyCustomParamsToEmitters):
+      // 发射域由applyEmitterPose按模式每帧单源管理
+      if (paramMeshIdx_ == 0)
+        em.shape = EmitterShape::Box;
+      else if (paramMeshIdx_ == 1)
+        em.shape = EmitterShape::Sphere;
+      else if (paramMeshIdx_ == 2)
+        em.shape = EmitterShape::Disk;
+      else if (paramMeshIdx_ == 3)
+        em.shape = EmitterShape::Cone;
+    }
+    } // end if (panelChanged)
+  }
+}
+
+// 环境参数折叠类别 — refine3项19自renderUI提取(纯搬运; 区段Separator由主函数编排)
+void ParticleUI::particleUiRenderEnvParams(bool isRipple) {
   if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
 
   // 视角(俯→仰)滑条在主面板「发射位置」上方
@@ -5291,8 +5274,10 @@ void ParticleUI::renderUI() {
                   &pixelCollision_);
   ImGui::EndDisabled();
   } // 环境参数折叠类别 (默认折叠)
+}
 
-  ImGui::Separator();
+// 自动持久化 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderAutoSave() {
   // 自动持久化: 用户修改任何参数时, 自动保存到当前媒体的.fcc.json
   // (无需手动绑定按钮 — 设置随媒体自动加载/保存)
   {
@@ -5334,26 +5319,10 @@ void ParticleUI::renderUI() {
       }
     }
   }
+}
 
-  ImGui::PopItemWidth();
-
-  // ── 面板吸附/跟随/拖拽磁吸/夹屏: psnap::end 统一收尾 (#2603) ──
-  psnap::end(snap_);
-
-  // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
-  ImVec2 finalPos = ImGui::GetWindowPos();
-  ImVec2 finalSize = ImGui::GetWindowSize();
-  panelLeft_ = finalPos.x;
-  panelTop_ = finalPos.y;
-  panelRight_ = finalPos.x + finalSize.x;
-  panelBottom_ = finalPos.y + finalSize.y;
-  panelRectValid_ = true;
-
-  ImGui::End();
-
-  // 模型自选窗口(独立小窗口, 主面板之后渲染; 面板矩形已就绪供定位)
-  renderVariantPicker();
-
+// 固定发射位置十字星图标 — refine3项19自renderUI提取(纯搬运)
+void ParticleUI::particleUiRenderEmitIcons() {
   // ── 固定发射位置十字星图标 — 全部固定位置slot同时显示 ──
   // (面板关闭时renderUI早退, 不走这里)
   if (isEmitIconVisible()) {
@@ -5420,6 +5389,119 @@ void ParticleUI::renderUI() {
     }
     (void)hasHover; (void)hovX; (void)hovY;
   }
+}
+
+void ParticleUI::renderUI() {
+  // ── 编排函数(refine3项19: 原2328行按域拆分为16个域函数, 纯搬运) ──
+  particleUiFrameTicks();
+  particleUiVideoModeGuard();
+
+  if (!showUI_) {
+    psnap::close(snap_);
+    panelRectValid_ = false;
+    emitIconDragging_ = false; // 面板关闭时复位图标拖拽
+    emitIconRotating_ = false; // #12295 面板关闭时复位摆放旋转拖拽
+    variantPickOpen_ = false;  // 面板关闭时关自选窗口
+    return;
+  }
+
+  // ── 每次打开时重新定位: 对齐图片右边缘和顶部 (统一吸附管理器) ──
+  bool justOpened = !snap_.wasOpen;
+  psnap::frame(snap_, {/*snapX*/ 1, /*snapY*/ 3,
+                       /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                       /*estW*/ uiPx(340.0f), /*estH*/ uiPx(600.0f),
+                       /*name*/ "particle"});
+
+  particleUiReopenRestore(justOpened);
+
+  float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+  float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
+
+  if (justOpened) {
+    // 面板宽度自适应字号: 基准340px × uiPanelScale (字体放大等比放大防裁切)
+    // (位置/吸附/跟随由 psnap::frame 统一处理)
+    ImGui::SetNextWindowSize(ImVec2(uiPx(340.0f), uiPx(600.0f)),
+                             ImGuiCond_FirstUseEver);
+  }
+  ImGui::SetNextWindowSizeConstraints(
+      ImVec2(uiPx(300.0f), 100.0f),
+      ImVec2(uiPx(500.0f), (std::min)(uiPx(2000.0f), realSH - 16.0f)));
+
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
+
+  if (!ImGui::Begin(_(u8"特效编辑"), &showUI_, flags)) {
+    psnap::end(snap_); // 折叠/裁剪时仍需维护吸附状态机
+    panelRectValid_ = false;
+    ImGui::End();
+    return;
+  }
+
+  float contentW = ImGui::GetWindowContentRegionMax().x -
+                   ImGui::GetWindowContentRegionMin().x;
+  ImGui::PushItemWidth(contentW * 0.5f);
+
+  particleUiRenderSlotBar(contentW);
+
+  // #2432需求2: 导入向导弹窗(文件解析/参数确认/脚本生成装载)
+  particles::drawImportWizard();
+
+  ImGui::Separator();
+  particleUiRenderPresetList(contentW);
+
+  ImGui::Separator();
+  particleUiRenderPresetActionRow(contentW);
+  particleUiRenderTypeButtons(contentW);
+
+  const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
+  // v52: 环境参数折叠类别整体移至面板底部 (见下方「碰撞」原位置)
+
+  ImGui::Separator();
+  ImGui::TextColored(getAccentColor(), _(u8"粒子参数"));
+  particleUiRenderRestoreDefaultsBtn();
+
+  // (自定义参数永久开启, 不再有开关)
+  {
+    ImGui::BeginDisabled(isRipple);
+    particleUiRenderVariantSelect();
+    particleUiRenderCoreParams(isRipple);
+    ImGui::EndDisabled();
+    particleUiRenderVfxParams(isRipple);
+    const bool colorEnabled = particleUiRenderColorAniso(isRipple);
+    particleUiPushPanelToEmitters(colorEnabled);
+  }
+
+  // v52: 环境参数折叠类别位于面板底部 (默认折叠)
+  // 内含: 方向光照4参数 + 微风/声浪系数 + 像素碰撞
+  // (视角滑条在主面板「发射位置」上方, 水波时禁用)
+  // (风力/风向/湍流滑条已废除 — 粒子受风统一为全局微风/声浪风力风向+全局湍流,
+  //  微风面板调节; 水波风生微波同步改用全局风)
+  ImGui::Separator();
+  particleUiRenderEnvParams(isRipple);
+
+  ImGui::Separator();
+  particleUiRenderAutoSave();
+
+  ImGui::PopItemWidth();
+
+  // ── 面板吸附/跟随/拖拽磁吸/夹屏: psnap::end 统一收尾 (#2603) ──
+  psnap::end(snap_);
+
+  // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
+  ImVec2 finalPos = ImGui::GetWindowPos();
+  ImVec2 finalSize = ImGui::GetWindowSize();
+  panelLeft_ = finalPos.x;
+  panelTop_ = finalPos.y;
+  panelRight_ = finalPos.x + finalSize.x;
+  panelBottom_ = finalPos.y + finalSize.y;
+  panelRectValid_ = true;
+
+  ImGui::End();
+
+  // 模型自选窗口(独立小窗口, 主面板之后渲染; 面板矩形已就绪供定位)
+  renderVariantPicker();
+
+  particleUiRenderEmitIcons();
 }
 
 bool initParticleUI(int screenW, int screenH) {
