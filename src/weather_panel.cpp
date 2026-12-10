@@ -215,8 +215,23 @@ static void customPresetUI(bool sky) {
 // 天空分区: 总开关 + 预设 + 时间昼夜 + 大气 + 体积云
 // (线框属性=天空 / 独立面板共用)
 // ============================================================================
+// (#3296) 拷贝-提交尾: 帧内 gen 未变(无外部权威发布)且本地有编辑 → 整体
+// 原子发布(波陡约束随提交生效); 外部已发布(预设/时刻滑条/降水按钮等) →
+// 放弃本帧本地编辑防覆盖(下帧重拷贝对齐)
+static void commitPanelParams(uint64_t gen0, const Params& p) {
+    if (paramsPublishGen() != gen0) return;
+    if (p == params()) return;
+    mutateParams([&](Params& dst) {
+        dst = p;
+        clampWaveOn(dst);
+    });
+}
+
 void skySection() {
-    Params& p = params();
+    // (#3296) 拷贝-提交模式: sliderF 指针写本地副本, 尾部整体原子发布;
+    // 帧内函数型写者(预设/时刻/降水)已权威发布时 gen 变化 → 放弃本地防覆盖
+    const uint64_t gen0 = paramsPublishGen();
+    Params p = params();
     const State& st = state();
 
     // #9750: "动态天空"勾选框移除 (风主指示, 天气面板+局部物理属性面板同源) —
@@ -385,6 +400,7 @@ void skySection() {
     // 走参数默认值)
     sliderF(_("边缘融合"), &p.edgeFadeSky, 0.0f, 1.0f);
     sliderF(_("场景光照影响"), &p.lightInfluence, 0.0f, 2.0f);
+    commitPanelParams(gen0, p);
 }
 
 // ============================================================================
@@ -446,7 +462,9 @@ static void rippleFxSection() {
 // 水面分区: 海洋/水波 模式选择 + 海洋参数 (线框属性=水面)
 // ============================================================================
 void waterSection() {
-    Params& p = params();
+    // (#3296) 拷贝-提交模式(同 skySection)
+    const uint64_t gen0 = paramsPublishGen();
+    Params p = params();
 
     // ── 海洋预设 (风主钦定: 置于水面模式上方; 保存/恢复默认/应用/改名/删除) ──
     sectionTitle(_("海洋预设"));
@@ -470,6 +488,7 @@ void waterSection() {
         // 水波(涟漪特效)参数区 (#10231): "水波"按钮已从特效编辑面板删除,
         // 特效/环境参数改在此处调节 (无水波slot时现场自动补槽)
         rippleFxSection();
+        commitPanelParams(gen0, p);   // 早退路径同样提交(oceanEnabled 模式写)
         return;
     }
 
@@ -481,8 +500,9 @@ void waterSection() {
     sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 10.0f, "%.2f");
     sliderF(_("波长 (米)"), &p.waveLength, 0.0f, 60.0f, "%.0f");
     // #10189 风主令: 波陡物理约束 — 波长下限=波高×2 (超 Stokes 极限
-    // 陡度 FFT 位移自交叠撕裂); 拖波高自动推高波长, 压波长受波高钳制
-    clampWaveCoupling();
+    // 陡度 FFT 位移场自交叠撕裂); 拖波高自动推高波长, 压波长受波高钳制
+    // (#3296) 本地副本上约束(提交时随 dst=p 一并生效)
+    clampWaveOn(p);
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);
     sliderF(_("细节波"), &p.waveDetail, 0.0f, 2.0f);
     sliderF(_("波速"), &p.waveSpeed, 0.0f, 3.0f);   // 0=最缓(地板0.05, 仍缓慢动态 #3028)
@@ -557,6 +577,7 @@ void waterSection() {
     sliderF(_("云影强度"), &p.cloudShadow, 0.0f, 1.0f);
     sliderF(_("交互波强度"), &p.rippleStr, 0.0f, 2.0f);
     sliderF(_("岸边坡度"), &p.shoreSlope, 0.02f, 1.0f, "%.2f");
+    commitPanelParams(gen0, p);
 }
 
 } // namespace ui

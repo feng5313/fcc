@@ -6494,7 +6494,7 @@ bool weatherLoadFromOverlay(const std::string &path) {
   weather::Params p;
   if (!weather::paramsFromJsonString(it->second, p))
     return false;
-  weather::params() = p;
+  weather::mutateParams([&p](weather::Params& dst) { dst = p; });   // 整体原子发布
   return true;
 }
 

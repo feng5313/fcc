@@ -6,11 +6,13 @@
 // ============================================================================
 #include "weather_system.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -47,7 +49,12 @@ namespace weather {
 
 namespace {
 
-Params g_params;
+// (#3296/refine3 项9a) Params 快照原子交换: env setter(Lua/RPC 线程)跨线程
+// 写 vs 渲染线程读=数据竞争+多字段不一致视图 → 写侧互斥拷贝-改-原子发布;
+// 读侧 thread_local 持有快照(shared_ptr 保活, 引用在本线程下次调用前有效)
+static std::mutex g_paramsWriteMx;
+static std::shared_ptr<const Params> g_snap = std::make_shared<const Params>();
+static std::atomic<uint64_t> g_publishGen{0};   // 发布代数(面板提交冲突检测)
 State g_state;
 float g_cycleT = -1.0f;            // autoCycle 运行钟(小时): ≥0 有效, -1=待播种。
                                    // 循环只推进本钟(派生进 State::timeOfDay),
@@ -90,7 +97,22 @@ float airMassKY(float cosZenith) {
 
 } // namespace
 
-Params& params() { return g_params; }
+const Params& params() {
+    static thread_local std::shared_ptr<const Params> t_hold;
+    t_hold = std::atomic_load(&g_snap);
+    return *t_hold;
+}
+void mutateParams(const std::function<void(Params&)>& f) {
+    std::lock_guard<std::mutex> lk(g_paramsWriteMx);
+    Params p(*g_snap);
+    f(p);
+    std::atomic_store(&g_snap,
+                      std::make_shared<const Params>(std::move(p)));
+    g_publishGen.fetch_add(1, std::memory_order_relaxed);
+}
+uint64_t paramsPublishGen() {
+    return g_publishGen.load(std::memory_order_relaxed);
+}
 const State& state() { return g_state; }
 
 // ---- 大气同源标定 (常数与 sky_common.hlsl skTauAerosol/skPathCap 一致) ----
@@ -112,7 +134,7 @@ float hazeAmbientMul(float turbidity) {
 void setTimeOfDay(float t) {
     if (t < 0.0f) t = 0.0f;
     if (t >= 24.0f) t -= 24.0f * floorf(t / 24.0f);
-    g_params.timeOfDay = t;
+    mutateParams([&](Params& p) { p.timeOfDay = t; });
     g_cycleT = t;   // autoCycle 关闭时帧循环会复位本钟, 无副作用
 }
 
@@ -133,9 +155,10 @@ bool skyDragActive(double now) {
 // 日落线卡死无法跨昼夜, 时间轮回下太阳沿弧线连续沉升, 昼夜平滑切换。
 void dragSun(float dxPx, float dispW) {
     if (dispW < 1.0f) return;
-    Params& p = g_params;
-    p.sunAzimuth += dxPx * (360.0f / dispW);   // 拖右=太阳右移 (yaw+)
-    p.sunAzimuth -= 360.0f * floorf(p.sunAzimuth / 360.0f);   // wrap [0,360)
+    mutateParams([&](Params& p) {
+        p.sunAzimuth += dxPx * (360.0f / dispW);   // 拖右=太阳右移 (yaw+)
+        p.sunAzimuth -= 360.0f * floorf(p.sunAzimuth / 360.0f);   // wrap [0,360)
+    });
     g_lastSkyDragT = platformGetTime();
 }
 
@@ -147,16 +170,16 @@ void dragSun(float dxPx, float dispW) {
 // 夜晚与 dragStars 叠加: 星空跟手转动 + 时间同步变化 (风主令)。
 void dragSkyTime(float dyPx, float dispH) {
     if (dispH < 1.0f) return;
-    Params& p = g_params;
     const float t = g_state.timeOfDay;   // 生效时刻 (autoCycle=运行钟)
     float tNew = t + dyPx * (24.0f / dispH);   // 拖下=时间前进
     while (tNew >= 24.0f) tNew -= 24.0f;
     while (tNew < 0.0f) tNew += 24.0f;
-    const float yawOld = (t - 12.0f) / 12.0f * 180.0f + (p.sunAzimuth - 180.0f);
+    const float yawOld = (t - 12.0f) / 12.0f * 180.0f
+                       + (params().sunAzimuth - 180.0f);
     float az = yawOld - (tNew - 12.0f) / 12.0f * 180.0f + 180.0f;
     az -= 360.0f * floorf(az / 360.0f);   // wrap [0,360)
     setTimeOfDay(tNew);
-    p.sunAzimuth = az;
+    mutateParams([&](Params& p) { p.sunAzimuth = az; });
     g_lastSkyDragT = platformGetTime();
 }
 
@@ -167,13 +190,14 @@ void dragSkyTime(float dyPx, float dispH) {
 // #13708-3 缩略图风暴)。
 void dragStars(float dxPx, float dyPx, float dispW) {
     if (dispW < 1.0f) return;
-    Params& p = g_params;
-    const float degPerPx = 360.0f / dispW;   // 一图宽=整轮 (与太阳同基准)
-    p.starYaw += dxPx * degPerPx;            // +=图案右移
-    p.starPitch += dyPx * degPerPx;          // +=图案下移
-    if (p.starYaw > 180.0f) p.starYaw -= 360.0f;
-    if (p.starYaw < -180.0f) p.starYaw += 360.0f;
-    p.starPitch = (std::min)((std::max)(p.starPitch, -85.0f), 85.0f);
+    mutateParams([&](Params& p) {
+        const float degPerPx = 360.0f / dispW;   // 一图宽=整轮 (与太阳同基准)
+        p.starYaw += dxPx * degPerPx;            // +=图案右移
+        p.starPitch += dyPx * degPerPx;          // +=图案下移
+        if (p.starYaw > 180.0f) p.starYaw -= 360.0f;
+        if (p.starYaw < -180.0f) p.starYaw += 360.0f;
+        p.starPitch = (std::min)((std::max)(p.starPitch, -85.0f), 85.0f);
+    });
     g_lastSkyDragT = platformGetTime();
 }
 
@@ -207,7 +231,7 @@ void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
     if (R0Out) memcpy(R0Out, R0, sizeof(R0));
     memcpy(R, R0, sizeof(R0));
     // 用户拖转 Ru=RotX(pitch)·RotY(yaw) 世界系左乘 (与 dragStars 增量对应)
-    const Params& p = g_params;
+    const Params& p = params();
     if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
         const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
         const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
@@ -231,13 +255,13 @@ void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
 // 尺寸同源 → 滚一格盘直径恰增减该像素数); 域 0.2~30 度。
 void zoomSkyBody(int body, int dir, float stepPx, float dispH) {
     if (dir == 0 || dispH < 1.0f) return;
-    Params& p = g_params;
-    const float fovDeg = p.fovVRad() * 57.2957795f;
-    float dDeg = dir * (std::max)(stepPx, 0.1f) * fovDeg / dispH;
-    float* dst = (body == 1) ? &p.sunDiskSize
-              : (body == 2) ? &p.moonDiskSize : nullptr;
-    if (!dst) return;
-    *dst = (std::min)((std::max)(*dst + dDeg, 0.2f), 30.0f);
+    if (body != 1 && body != 2) return;
+    const float fovDeg = params().fovVRad() * 57.2957795f;
+    const float dDeg = dir * (std::max)(stepPx, 0.1f) * fovDeg / dispH;
+    mutateParams([&](Params& p) {
+        float& dst = (body == 1) ? p.sunDiskSize : p.moonDiskSize;
+        dst = (std::min)((std::max)(dst + dDeg, 0.2f), 30.0f);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -301,13 +325,17 @@ float coverageFromRatio(float ratio) { return covRatioLookup(ratio); }
 float ratioFromCoverage(float cov)   { return covRatioReverse(cov); }
 
 void setCloudCoverage(float cov) {
-    g_params.cloudCoverage = clampf(cov, 0.0f, 1.0f);
-    g_params.cloudCoverageRatio = covRatioReverse(g_params.cloudCoverage);
+    mutateParams([&](Params& p) {
+        p.cloudCoverage = clampf(cov, 0.0f, 1.0f);
+        p.cloudCoverageRatio = covRatioReverse(p.cloudCoverage);
+    });
 }
 
 void setCloudCoverageRatio(float ratio) {
-    g_params.cloudCoverageRatio = clampf(ratio, 0.0f, 1.0f);
-    g_params.cloudCoverage = covRatioLookup(g_params.cloudCoverageRatio);
+    mutateParams([&](Params& p) {
+        p.cloudCoverageRatio = clampf(ratio, 0.0f, 1.0f);
+        p.cloudCoverage = covRatioLookup(p.cloudCoverageRatio);
+    });
 }
 
 // 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
@@ -322,23 +350,29 @@ void setCloudCoverageRatio(float ratio) {
 // #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认 (Params 默认值单一来源),
 // 降水档遗留的阴云参数随之解除 (演进自 #2525 "关闭不回滚" 语义)。
 void setPrecipKind(int k) {
-    g_params.precipKind = k;
-    if (g_liveApply) return;   // 实时天气接管: weather.lua 自带实测云量, 不联动
-    float covMin = 0.0f, denMin = 0.0f;
-    switch (k) {
-        case 1:  covMin = 0.65f; denMin = 0.60f; break;  // 雨 (雨层云, 偶有云隙)
-        case 3:  covMin = 0.70f; denMin = 0.55f; break;  // 雪 (蔽光层云均匀亮灰)
-        case 4:  covMin = 0.85f; denMin = 0.80f; break;  // 冰雹 (积雨云强对流最厚最暗)
-        default:
-            if (k == 0) {   // 关: 复位云量默认 (#2528)
-                Params d;   // 默认值单一来源, 避免硬编码与头文件漂移
-                setCloudCoverage(d.cloudCoverage);
-                g_params.cloudDensity = d.cloudDensity;
-            }
-            return;         // 其他: 不联动
-    }
-    if (g_params.cloudCoverage < covMin) setCloudCoverage(covMin);
-    if (g_params.cloudDensity < denMin) g_params.cloudDensity = denMin;
+    mutateParams([&](Params& p) {
+        p.precipKind = k;
+        if (g_liveApply) return;   // 实时天气接管: 不联动
+        float covMin = 0.0f, denMin = 0.0f;
+        switch (k) {
+            case 1:  covMin = 0.65f; denMin = 0.60f; break;  // 雨
+            case 3:  covMin = 0.70f; denMin = 0.55f; break;  // 雪
+            case 4:  covMin = 0.85f; denMin = 0.80f; break;  // 冰雹
+            default:
+                if (k == 0) {   // 关: 复位云量默认 (#2528; 默认值单一来源)
+                    Params d;
+                    p.cloudCoverage = d.cloudCoverage;
+                    p.cloudCoverageRatio = d.cloudCoverageRatio;
+                    p.cloudDensity = d.cloudDensity;
+                }
+                return;         // 其他: 不联动
+        }
+        if (p.cloudCoverage < covMin) {
+            p.cloudCoverage = covMin;
+            p.cloudCoverageRatio = covRatioReverse(covMin);
+        }
+        if (p.cloudDensity < denMin) p.cloudDensity = denMin;
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -698,7 +732,7 @@ void persistCustomPresets() {
 
 void saveSkyPreset(const char* name) {
     Params tmp;                   // 非域字段=默认值 (读取端缺省容忍)
-    copySkyFields(tmp, g_params);
+    copySkyFields(tmp, params());
     g_skyPresets.push_back({
         name && *name ? name : autoPresetName(g_skyPresets, "天空"),
         paramsToJsonString(tmp)});
@@ -709,7 +743,7 @@ void applySkyPreset(int idx) {
     if (idx < 0 || idx >= (int)g_skyPresets.size()) return;
     Params tmp;
     if (!paramsFromJsonString(g_skyPresets[idx].paramsJson, tmp)) return;
-    copySkyFields(g_params, tmp);   // 只覆盖天空域
+    mutateParams([&](Params& p) { copySkyFields(p, tmp); });   // 只覆盖天空域
     g_cycleT = -1.0f;               // 预设时刻成为新基线: 运行钟重新播种
     dbgPrint("[weather] 应用天空预设 '%s'\n", g_skyPresets[idx].name.c_str());
 }
@@ -722,13 +756,13 @@ void deleteSkyPreset(int idx) {
 
 void restoreSkyDefaults() {
     Params d;
-    copySkyFields(g_params, d);
+    mutateParams([&](Params& p) { copySkyFields(p, d); });
     g_cycleT = -1.0f;   // 恢复默认后运行钟从默认时刻(8h)重新播种
 }
 
 void saveOceanPreset(const char* name) {
     Params tmp;
-    copyOceanFields(tmp, g_params);
+    copyOceanFields(tmp, params());
     g_oceanPresets.push_back({
         name && *name ? name : autoPresetName(g_oceanPresets, "海洋"),
         paramsToJsonString(tmp)});
@@ -739,7 +773,7 @@ void applyOceanPreset(int idx) {
     if (idx < 0 || idx >= (int)g_oceanPresets.size()) return;
     Params tmp;
     if (!paramsFromJsonString(g_oceanPresets[idx].paramsJson, tmp)) return;
-    copyOceanFields(g_params, tmp);   // 只覆盖海洋域
+    mutateParams([&](Params& p) { copyOceanFields(p, tmp); });  // 只覆盖海洋域
     clampWaveCoupling();              // #10189: 旧预设可能存不合规组合
     dbgPrint("[weather] 应用海洋预设 '%s'\n", g_oceanPresets[idx].name.c_str());
 }
@@ -752,16 +786,18 @@ void deleteOceanPreset(int idx) {
 
 void restoreOceanDefaults() {
     Params d;
-    copyOceanFields(g_params, d);
+    mutateParams([&](Params& p) { copyOceanFields(p, d); });
     clampWaveCoupling();   // #10189 波陡约束 (默认值合规, 统一入口兜底)
 }
 
 // #10189 风主令: 波陡物理约束 — 波长下限 = 波高×2。H/L > 0.5 超过
 // Stokes 极限陡度, FFT 位移场水平位移超过半波长会自交叠撕裂; 面板滑条/
-// env 写入/预设应用/旧档加载全部写入口统一调用 (保存预设走 g_params
-// 快照, g_params 已恒合规, 序列化路径无需处理)。
+// env 写入/预设应用/旧档加载全部写入口统一调用 (保存预设走 params()
+// 快照, 参数已恒合规, 序列化路径无需处理)。
 void clampWaveCoupling() {
-    Params& p = g_params;
+    mutateParams([](Params& p) { clampWaveOn(p); });
+}
+void clampWaveOn(Params& p) {
     if (p.waveLength < p.waveHeight * 2.0f) p.waveLength = p.waveHeight * 2.0f;
 }
 
@@ -769,11 +805,12 @@ void clampWaveCoupling() {
 // 每帧状态派生
 // ---------------------------------------------------------------------------
 void frameUpdate(float dt) {
-    Params& p = g_params;
-
     // #9750: "动态天空"勾选框已移除 — 天空特效开关语义 =「天空」线框存在
     // (与布料/水面特效一致, 线框即开关); 派生状态每帧同步, 持久化字段保留
-    p.skyEnabled = hasSkySurfaceCurves();
+    const bool skyOn = hasSkySurfaceCurves();
+    if (params().skyEnabled != skyOn)   // 值不变零发布(每帧热路径免拷贝)
+        mutateParams([skyOn](Params& p) { p.skyEnabled = skyOn; });
+    const Params& p = params();   // 帧内一致快照(thread_local 持有)
 
     // 自动昼夜循环 (#9736: cycleSpeed=每现实秒对应的特效分钟数, 分/秒;
     // 0=1:1实时(1现实秒=1特效秒), 值越大循环越快)
@@ -948,12 +985,12 @@ void frameUpdate(float dt) {
 // ---------------------------------------------------------------------------
 void loadForImage(const std::string& imagePath) {
     if (!weatherLoadFromOverlay(imagePath)) {
-        g_params = Params();   // 无记录 → 默认 (开关=false)
+        mutateParams([](Params& p) { p = Params(); });   // 无记录 → 默认 (开关=false)
     }
     clampWaveCoupling();   // #10189 波陡约束
     g_cycleT = -1.0f;      // 运行钟失效: autoCycle 从本图手设时刻重新播种
                            // (跨图相位不延续, 与动画钟复位同语义)
-    g_lastSavedJson = paramsToJsonString(g_params);
+    g_lastSavedJson = paramsToJsonString(params());
 }
 
 void resetAnimClock() {
@@ -982,7 +1019,7 @@ void syncWeatherParticles(float dt) {
     particles::ParticleSystem* ps = particles::g_particleSystem;
     if (!ps) return;
 
-    Params& p = g_params;
+    const Params& p = params();
 
     // ── 闪电 (#9656-D / #2919 / #14904): 双泊松分频 — 云内闪 (I=1 平均1次/秒,
     //    云层内部照亮+轻微全图提亮) 与 云外bolt; bolt频率与**风暴强度耦合**
@@ -1402,7 +1439,7 @@ void autoSaveIfChanged(double now) {
     // 全字段比较: timeOfDay 恒为用户手设(autoCycle 运行钟不回写 params),
     // 拨动时刻滑条=用户配置变化正常落盘; 循环漂移不再触发持续重写
     // (旧排除口径的副作用: 手拨时刻永不落盘, 落盘的都是循环漂移快照)
-    std::string curCmp = paramsToJsonString(g_params);
+    std::string curCmp = paramsToJsonString(params());
     if (curCmp == g_lastSavedJson) return;
     // #13708-3 (风主令: 拖动期间不应该更新系统缩略图): 拖动天球期间参数
     // 持续变化, 若照常落盘 → saveToJson 每次强制缩略图重生成 = 卡死风暴。
@@ -1411,7 +1448,7 @@ void autoSaveIfChanged(double now) {
     g_lastSavedJson = curCmp;
     std::string img = weatherCurrentImage();
     if (!img.empty())
-        weatherSaveToOverlay(img, paramsToJsonString(g_params));
+        weatherSaveToOverlay(img, curCmp);
 }
 
 // ---------------------------------------------------------------------------
@@ -1421,15 +1458,15 @@ void registerEnv() {
     auto& env = Env::instance();
     env.registerBool("weather.skyEnabled",
                      [] { return params().skyEnabled; },
-                     [](bool v) { params().skyEnabled = v; },
+                     [](bool v) { mutateParams([v](Params& p) { p.skyEnabled = v; }); },
                      "动态天空总开关(需天空线框)");
     env.registerBool("weather.oceanEnabled",
                      [] { return params().oceanEnabled; },
-                     [](bool v) { params().oceanEnabled = v; },
+                     [](bool v) { mutateParams([v](Params& p) { p.oceanEnabled = v; }); },
                      "3D海洋水面总开关(需水面线框)");
     env.registerBool("weather.oceanWireframe",
                      [] { return params().oceanWireframe; },
-                     [](bool v) { params().oceanWireframe = v; },
+                     [](bool v) { mutateParams([v](Params& p) { p.oceanWireframe = v; }); },
                      "海洋mesh线框叠加显示(#2180 网格几何调试)");
     env.registerFloat("weather.timeOfDay",
                       [] { return params().timeOfDay; },
@@ -1441,48 +1478,48 @@ void registerEnv() {
                       "生效时刻(只读): autoCycle=运行钟当前值, 否则=手设基线");
     env.registerBool("weather.autoCycle",
                      [] { return params().autoCycle; },
-                     [](bool v) { params().autoCycle = v; },
+                     [](bool v) { mutateParams([v](Params& p) { p.autoCycle = v; }); },
                      "自动昼夜循环(推进运行钟, 不改动手设时刻/不落盘)");
     env.registerFloat("weather.cycleSpeed",
                       [] { return params().cycleSpeed; },
-                      [](double v) { params().cycleSpeed = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cycleSpeed = (float)v; }); },
                       "循环速度: 每现实秒=特效分钟数(分/秒, 0=实时)");
     env.registerFloat("weather.sunAzimuth",
                       [] { return params().sunAzimuth; },
-                      [](double v) { params().sunAzimuth = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.sunAzimuth = (float)v; }); },
                       "视线中心方位角(度)");
     env.registerFloat("weather.sunMaxElev",
                       [] { return params().sunMaxElev; },
-                      [](double v) { params().sunMaxElev = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.sunMaxElev = (float)v; }); },
                       "正午太阳高度角(度)");
     env.registerFloat("weather.moonPhase",
                       [] { return params().moonPhase; },
-                      [](double v) { params().moonPhase = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.moonPhase = (float)v; }); },
                       "月相 0新月~0.5满月~1");
     env.registerFloat("weather.starYaw",
                       [] { return params().starYaw; },
-                      [](double v) { params().starYaw = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.starYaw = (float)v; }); },
                       "#2762 星空方位偏转(度, 夜晚右键拖动写入; 天球矩阵叠加)");
     env.registerFloat("weather.starPitch",
                       [] { return params().starPitch; },
-                      [](double v) { params().starPitch = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.starPitch = (float)v; }); },
                       "#2762 星空俯仰偏转(度, 夜晚右键拖动写入)");
     env.registerFloat("weather.sunDiskSize",
                       [] { return params().sunDiskSize; },
-                      [](double v) { params().sunDiskSize = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.sunDiskSize = (float)v; }); },
                       "#2762 太阳盘直径(度, 滚轮悬停缩放)");
     env.registerFloat("weather.moonDiskSize",
                       [] { return params().moonDiskSize; },
-                      [](double v) { params().moonDiskSize = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.moonDiskSize = (float)v; }); },
                       "#2762 月亮盘直径(度, 滚轮悬停缩放)");
     env.registerFloat("weather.turbidity",
                       [] { return params().turbidity; },
-                      [](double v) { params().turbidity =
-                          (float)(v < 0.0 ? 0.0 : (v > 10.0 ? 10.0 : v)); },
+                      [](double v) { mutateParams([v](Params& p) { p.turbidity =
+                           (float)(v < 0.0 ? 0.0 : (v > 10.0 ? 10.0 : v)); }); },
                       "大气浑浊度 0~10 (#9677: 0=纯瑞利湛蓝)");
     env.registerFloat("weather.fogDensity",
                       [] { return params().fogDensity; },
-                      [](double v) { params().fogDensity = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.fogDensity = (float)v; }); },
                       "地平线雾 0~1");
     env.registerFloat("weather.cloudCoverageRatio",
                       [] { return params().cloudCoverageRatio; },
@@ -1494,51 +1531,51 @@ void registerEnv() {
                       "云覆盖率参数 0~1 (shader 消费; 写入同步 coverageRatio #15896)");
     env.registerFloat("weather.cloudDensity",
                       [] { return params().cloudDensity; },
-                      [](double v) { params().cloudDensity = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudDensity = (float)v; }); },
                        "云密度 0~1");
     env.registerFloat("weather.cloudWind",
                       [] { return params().cloudWind; },
-                      [](double v) { params().cloudWind =
-                          (float)(v < 0.0 ? 0.0 : (v > 1000.0 ? 1000.0 : v)); },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudWind =
+                           (float)(v < 0.0 ? 0.0 : (v > 1000.0 ? 1000.0 : v)); }); },
                       "云风速 0~1000 m/s");
     env.registerFloat("weather.cloudWindDir",
                       [] { return params().cloudWindDir; },
-                      [](double v) { params().cloudWindDir = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudWindDir = (float)v; }); },
                       "云风向 0~360度");
     env.registerFloat("weather.cloudAltitude",
                       [] { return params().cloudAltitude; },
-                      [](double v) { params().cloudAltitude = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudAltitude = (float)v; }); },
                       "云底高度 0~4000 m");
     env.registerFloat("weather.cloudThickness",
                       [] { return params().cloudThickness; },
-                      [](double v) { params().cloudThickness = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudThickness = (float)v; }); },
                       "云层厚度 m");
     env.registerFloat("weather.cloudDetail",
                       [] { return params().cloudDetail; },
-                      [](double v) { params().cloudDetail = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudDetail = (float)v; }); },
                       "云细节侵蚀量");
     env.registerFloat("weather.cloudEvolve",
                       [] { return params().cloudEvolve; },
-                      [](double v) { params().cloudEvolve =
-                          (float)(v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v)); },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudEvolve =
+                           (float)(v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v)); }); },
                        "云内部演化速度 0~1");
     env.registerFloat("weather.cloudMouseBrush",
                       [] { return params().cloudMouseBrush; },
-                      [](double v) { params().cloudMouseBrush =
-                          (float)(v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v)); },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudMouseBrush =
+                           (float)(v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v)); }); },
                       "云层轨迹交互 -1驱散~+1生成 (|v|=航迹带宽比例, "
                       "0=关; 鼠标轨迹 #2663)");
     env.registerFloat("weather.starIntensity",
                       [] { return params().starIntensity; },
-                      [](double v) { params().starIntensity = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.starIntensity = (float)v; }); },
                       "星空强度 0~2");
     env.registerFloat("weather.exposure",
                       [] { return params().exposure; },
-                      [](double v) { params().exposure = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.exposure = (float)v; }); },
                       "天空/海洋曝光");
     env.registerFloat("weather.lightInfluence",
                       [] { return params().lightInfluence; },
-                      [](double v) { params().lightInfluence = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.lightInfluence = (float)v; }); },
                       "场景光照影响强度 0~2 (#9631)");
     env.registerInt("weather.precipKind",
                     [] { return params().precipKind; },
@@ -1547,18 +1584,18 @@ void registerEnv() {
                     "开启雨/雪/冰雹自动抬云层覆盖率/密度下限 #2525)");
     env.registerFloat("weather.precipIntensity",
                       [] { return params().precipIntensity; },
-                      [](double v) { params().precipIntensity = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.precipIntensity = (float)v; }); },
                       "降水强度 0~1 (#9656 粒子参数联动)");
     env.registerFloat("weather.lightning",
                       [] { return params().lightning; },
-                      [](double v) { params().lightning = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.lightning = (float)v; }); },
                       "闪电强度 0~1 (#9632)");
     env.registerFloat("weather.flash",
                       [] { return state().flash; }, nullptr,
                       "闪电瞬时亮度(只读)");
     env.registerFloat("weather.horizonV",
                       [] { return params().horizonV; },
-                      [](double v) { params().horizonV = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.horizonV = (float)v; }); },
                       "天际线(图片v): 0=图顶全地面/1=图底全天空, 面板天际线参数=1-v, "
                       "默认0.5; 旧档负值=自动(天空mask底/水面mask顶)");
     env.registerInt("weather.preset", nullptr,
@@ -1572,91 +1609,91 @@ void registerEnv() {
     env.registerFloat("weather.waveHeight",
                       [] { return params().waveHeight; },
                       [](double v) {
-                          params().waveHeight = (float)v;
+                          mutateParams([v](Params& p) { p.waveHeight = (float)v; });
                           clampWaveCoupling();   // #10189: 抬波高推波长下限
                       },
                       "海洋有效波高 m");
     env.registerFloat("weather.waveLength",
                       [] { return params().waveLength; },
                       [](double v) {
-                          params().waveLength = (float)v;
+                          mutateParams([v](Params& p) { p.waveLength = (float)v; });
                           clampWaveCoupling();   // #10189: 压波长受波高下限
                       },
                       "海洋主波长 m");
     env.registerFloat("weather.waveChoppy",
                       [] { return params().waveChoppy; },
-                      [](double v) { params().waveChoppy = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.waveChoppy = (float)v; }); },
                       "波峰陡度 0~2");
     env.registerFloat("weather.waveDetail",
                       [] { return params().waveDetail; },
-                      [](double v) { params().waveDetail = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.waveDetail = (float)v; }); },
                       "细节毛细波 0~2 (#2100: 漏注册env补)");
     env.registerFloat("weather.waveSpeed",
                       [] { return params().waveSpeed; },
-                      [](double v) { params().waveSpeed = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.waveSpeed = (float)v; }); },
                       "波速倍率");
     env.registerFloat("weather.foamAmount",
                       [] { return params().foamAmount; },
-                      [](double v) { params().foamAmount = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.foamAmount = (float)v; }); },
                       "泡沫量 0~2");
     env.registerFloat("weather.shoreSlope",
                       [] { return params().shoreSlope; },
-                      [](double v) { params().shoreSlope = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.shoreSlope = (float)v; }); },
                       "岸边坡度 tan 0.02~1.0 (#10150: 岸沿高=波高的坡面截断,"
                       "破碎带宽=波高/坡度自动算泡沫)");
     env.registerFloat("weather.reflectionStr",
                       [] { return params().reflectionStr; },
-                      [](double v) { params().reflectionStr = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.reflectionStr = (float)v; }); },
                       "反射强度 0~2");
     env.registerFloat("weather.refractionStr",
                       [] { return params().refractionStr; },
-                      [](double v) { params().refractionStr = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.refractionStr = (float)v; }); },
                       "折射强度 0~2");
     env.registerFloat("weather.sunGlitter",
                       [] { return params().sunGlitter; },
-                      [](double v) { params().sunGlitter = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.sunGlitter = (float)v; }); },
                       "太阳耀斑 0~2");
     env.registerFloat("weather.cloudShadow",
                       [] { return params().cloudShadow; },
-                      [](double v) { params().cloudShadow = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.cloudShadow = (float)v; }); },
                       "云影强度 0~1 (0=全局覆盖遮挡; 1=沿光路径云密度光斑) #2100");
     env.registerFloat("weather.camHeight",
                       [] { return params().camHeight; },
-                      [](double v) { params().camHeight = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.camHeight = (float)v; }); },
                        "相机视高 m (域2~60, 默认10)");
     env.registerFloat("weather.camFov",
                       [] { return params().camFov; },
-                      [](double v) { params().camFov = (float)(v < 30.0 ? 30.0
-                                                   : (v > 100.0 ? 100.0 : v)); },
+                      [](double v) { mutateParams([v](Params& p) { p.camFov = (float)(v < 30.0 ? 30.0
+                                                    : (v > 100.0 ? 100.0 : v)); }); },
                        "相机垂直视角(FOV)度 域30~100, 默认62 (#2412)");
     env.registerFloat("weather.clarity",
                       [] { return params().clarity; },
-                      [](double v) { params().clarity = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.clarity = (float)v; }); },
                       "水清澈度 0~1");
     env.registerFloat("weather.rippleStr",
                       [] { return params().rippleStr; },
-                      [](double v) { params().rippleStr = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.rippleStr = (float)v; }); },
                       "交互波强度 0~2");
     env.registerFloat("weather.flowSpeed",
                       [] { return params().flowSpeed; },
-                      [](double v) { params().flowSpeed =
-                          (float)(v < 0.0 ? 0.0 : (v > 10.0 ? 10.0 : v)); },
+                      [](double v) { mutateParams([v](Params& p) { p.flowSpeed =
+                           (float)(v < 0.0 ? 0.0 : (v > 10.0 ? 10.0 : v)); }); },
                       "水流速度 0~10 m/s (#2209 波场平流流水, 0=关)");
     env.registerFloat("weather.flowDir",
                       [] { return params().flowDir; },
-                      [](double v) { params().flowDir = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.flowDir = (float)v; }); },
                       "水流方向 0~360度 (0=画面深处, 90=右; #2209)");
     env.registerFloat("weather.edgeFade",
                       [] { return params().edgeFade; },
-                      [](double v) { params().edgeFade = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.edgeFade = (float)v; }); },
                       "线框边缘融合 0~1 (legacy: 兼容通道, 写入同步两新字段)");
     env.registerFloat("weather.edgeFadeSky",
                       [] { return params().edgeFadeSky; },
-                      [](double v) { params().edgeFadeSky = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.edgeFadeSky = (float)v; }); },
                       "天空线框边缘融合 0~1 (#10112 每种线框mask独立配置)");
     env.registerFloat("weather.edgeFadeWater",
                       [] { return params().edgeFadeWater; },
-                      [](double v) { params().edgeFadeWater = (float)v; },
+                      [](double v) { mutateParams([v](Params& p) { p.edgeFadeWater = (float)v; }); },
                       "水面线框边缘融合 0~1 (海洋blend+天空侧水面遮蔽软边)");
 
     // ── 实时天气 (#2133): UI ↔ lua/weather.lua 共享通道 ──

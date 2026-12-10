@@ -5788,7 +5788,8 @@ static void pmSkyLineDragUpdate(ViewerState &v, bool lmbDown) {
     ImVec2 npos =
         screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
                            cy, dispW, dispH, editor::editorOverlayRotDeg(), false);
-    weather::params().horizonV = std::clamp(npos.y, 0.0f, 1.0f);
+    float hv = std::clamp(npos.y, 0.0f, 1.0f);
+    weather::mutateParams([hv](weather::Params& p) { p.horizonV = hv; });
     v.needsUpdate = true;
   }
 }

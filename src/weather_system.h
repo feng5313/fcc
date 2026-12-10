@@ -14,6 +14,7 @@
 // 时间模型: timeOfDay 0~24h; 太阳 6 点升 18 点落 (方位 -90°→+90° 绕视线
 //   中心), 正午高度 = sunMaxElev; 月亮反相 (+12h)。
 // ============================================================================
+#include <functional>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -179,12 +180,20 @@ struct State {
                                      // 与 ps_sky.hlsl sceneLight 同源) #10077
 };
 
-// 当前生效参数 (全局单实例; 面板/JSON加载写入)
-Params& params();
+// 当前生效参数 (全局单实例; 渲染线程读一致快照 — env setter(Lua/RPC
+// 线程)跨线程写经 mutateParams 原子发布, #3296/refine3 项9a)
+const Params& params();
+// 参数写统一入口: 拷贝-修改-原子发布 (跨线程安全; 面板/输入/env 写均走此)
+void mutateParams(const std::function<void(Params&)>& f);
+// 发布代数(每次 mutate 发布+1) — 面板拷贝-提交模式用它检测外部权威写
+// (预设应用/时刻滑条等函数型写者发布后, 本帧面板本地编辑放弃提交防覆盖)
+uint64_t paramsPublishGen();
 // #10189 风主令: 波陡物理约束 — 波长下限=波高×2 (H/L>0.5 超 Stokes
 // 极限陡度, FFT 位移场自交叠撕裂); 所有 waveHeight/waveLength 写入口
 // (面板滑条/env/预设应用/旧档加载) 统一调用联动
 void clampWaveCoupling();
+// 纯逻辑版(操作传入 Params; 面板拷贝-提交模式内部使用, 免嵌套锁)
+void clampWaveOn(Params& p);
 // 每帧派生状态
 const State& state();
 
