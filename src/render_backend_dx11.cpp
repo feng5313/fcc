@@ -205,6 +205,7 @@ struct EditorPassBlobs {
     ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
     ID3DBlob* maskBlendB = nullptr;   // hlsl/render/adjust_mask_blend_ps.hlsl (#2749)
     ID3DBlob* vectorShadeB = nullptr; // hlsl/render/vector_shade_ps.hlsl (#2820)
+    ID3DBlob* displaceB = nullptr;    // hlsl/render/svg_displace_ps.hlsl (#3199)
     void release() {
         if (eraseClipB) eraseClipB->Release();
         if (compositeB) compositeB->Release();
@@ -357,6 +358,7 @@ public:
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
         SAFE_RELEASE(m_vectorPS); SAFE_RELEASE(m_vectorCB);   // (#2820) 矢量上色pass
+        SAFE_RELEASE(m_displacePS); SAFE_RELEASE(m_displaceCB);   // (#3199) fur像素域位移
         SAFE_RELEASE(m_vectorStopsCB);   // (#3040①) SVG多stop表CB
         SAFE_RELEASE(m_vectorShadeBlend);   // (#2878) straight over
         SAFE_RELEASE(m_polyEdgeBuf); SAFE_RELEASE(m_polyEdgeSRV); m_polyEdgeCap = 0;
@@ -2287,6 +2289,62 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
+    // (#3199) SVG feDisplacementMap 像素域位移pass: fur形状位图按噪声场重采样
+    bool svgDisplacePass(TexHandle srcTex, TexHandle dstTex,
+                         int w, int h, const SvgDisplaceParams& p) override {
+        // 主线程零编译: 缺对象→kick后台+返回false(调用方当帧几何兜底)
+        if (!m_displacePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return false;
+        ID3D11RenderTargetView* rtv = getOrCreateRTV(dstTex);
+        if (!rtv) return false;
+
+        auto* ctx = g_dx11.context;
+        struct DisplaceCB { float dP0[4], dP1[4], dP2[4]; };
+        DisplaceCB dcb = {
+            {p.freqOverSs, p.amp, p.seed, (float)p.octaves},
+            {p.noiseBiasX, p.noiseBiasY, p.offAnimX, p.offAnimY},
+            {(float)w, (float)h, 0.f, 0.f}};
+        if (!m_displaceCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(DisplaceCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_displaceCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_displaceCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &dcb, sizeof(dcb));
+            ctx->Unmap(m_displaceCB, 0);
+        }
+
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1;
+        D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        drawFullscreenQuad(m_adjustVS, m_displacePS, m_adjustIL, m_fullscreenVB,
+                           m_displaceCB, sizeof(DisplaceCB), sit->second.srv);
+
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+        return true;
+    }
+
     // ---- GPU高质量重采样 (#2531): Lanczos3可分离单轴pass ----
     // 视口=dstTex自身尺寸(g_dx11Textures登记的w/h); dir: 0=水平 1=垂直
     bool applyResizePass(TexHandle srcTex, TexHandle dstTex,
@@ -3680,6 +3738,8 @@ private:
     size_t m_textVBCap = 0;                 // 字节容量
     ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl)
     ID3D11PixelShader* m_vectorPS = nullptr;  // (#2820) 矢量线框上色pass
+    ID3D11PixelShader* m_displacePS = nullptr;  // (#3199) fur像素域位移pass
+    ID3D11Buffer* m_displaceCB = nullptr;
     ID3D11Buffer* m_vectorCB = nullptr;       // (#2820) 矢量上色 PS CB
     ID3D11Buffer* m_vectorStopsCB = nullptr; // (#3040①) SVG多stop表 PS CB(b1)
     ID3D11BlendState* m_vectorShadeBlend = nullptr;   // (#2878) straight over
@@ -4144,6 +4204,7 @@ public:
             }
         }
         adoptOne(s_editorPassBlobs.vectorShadeB, &m_vectorPS, "vectorShade");  // (#2820)
+        adoptOne(s_editorPassBlobs.displaceB, &m_displacePS, "svgDisplace");   // (#3199)
         adoptOne(s_editorPassBlobs.filterMiscB, &m_filterMiscPS, "filterMisc");
         adoptOne(s_editorPassBlobs.maskBlendB, &m_maskBlendPS, "adjustMaskBlend");   // (#2749)
         s_editorPassBlobs.release();
@@ -4341,6 +4402,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/filter_misc_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.filterMiscB},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", &s_editorPassBlobs.maskBlendB},  // (#2749)
         {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", &s_editorPassBlobs.vectorShadeB},     // (#2820)
+        {"hlsl/render/svg_displace_ps.hlsl", "ps_5_0", &s_editorPassBlobs.displaceB},        // (#3199)
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
@@ -4982,6 +5044,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/poly_coverage_cs.hlsl", "cs_5_0", "render"},
         {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", "render"},   // (#2820) 矢量上色
+        {"hlsl/render/svg_displace_ps.hlsl", "ps_5_0", "render"},   // (#3199) fur像素域位移
         {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", "render"},   // (#2749)
         {"hlsl/render/mask_combine_ps.hlsl", "ps_5_0", "render"},       // (#2849) 蒙版组合

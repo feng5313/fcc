@@ -337,6 +337,17 @@ static void splitSemi(const std::string& s, std::vector<std::string>& out) {
         pos = p + 1;
     }
 }
+// (#3199) 段内逗号子字段切分(feDropShadow段30)
+static void splitComma(const std::string& s, std::vector<std::string>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        auto p = s.find(',', pos);
+        if (p == std::string::npos) { out.push_back(s.substr(pos)); break; }
+        out.push_back(s.substr(pos, p - pos));
+        pos = p + 1;
+    }
+}
 static void parseRGBA(const std::string& s, unsigned char out4[4]) {
     int v[4] = {out4[0], out4[1], out4[2], out4[3]};
     size_t pos = 0, idx = 0;
@@ -427,6 +438,23 @@ static void parseSvgBypass(const std::vector<std::string>& f, FcpVectorStyle& st
         int o = atoi(f[29].c_str());
         if (o >= 1 && o <= 5) st.furOct = o;
     }
+    if (f.size() > 30) {                                    // (#3199) feDropShadow段30
+        // sigma;dx+8;dy+8;r,g,b,a;group(dx/dy+8偏移编码带符号, 见format侧)
+        std::vector<std::string> g;
+        splitComma(f[30], g);
+        auto numF = [&g](size_t i) { return i < g.size() ? (float)std::atof(g[i].c_str()) : 0.f; };
+        st.shadowSigma = std::max(0.f, numF(0));
+        st.shadowDx = numF(1) - 8.f;
+        st.shadowDy = numF(2) - 8.f;
+        if (g.size() >= 7) {
+            st.shadowCol[0] = (unsigned char)std::clamp(atoi(g[3].c_str()), 0, 255);
+            st.shadowCol[1] = (unsigned char)std::clamp(atoi(g[4].c_str()), 0, 255);
+            st.shadowCol[2] = (unsigned char)std::clamp(atoi(g[5].c_str()), 0, 255);
+            st.shadowCol[3] = (unsigned char)std::clamp(atoi(g[6].c_str()), 0, 255);
+        }
+        st.shadowGroup = g.size() >= 8 ? atoi(g[7].c_str()) : 0;
+    }
+    if (f.size() > 31) st.furSeed = atoi(f[31].c_str());    // (#3199) feTurbulence seed
 }
 void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
     out.clear();
@@ -517,6 +545,20 @@ std::string formatFccVStyle(const FcpVectorStyle& st) {
     s += seg;
     // (#3196) 段29: feTurbulence numOctaves(频谱层数; 旧档缺段=默认2兼容)
     snprintf(seg, sizeof seg, ";%d", st.furOct);
+    s += seg;
+    // (#3199) 段30: feDropShadow(sigma;dx+8;dy+8;r,g,b,a;group) — dx/dy+8偏移
+    // 编码带符号(token转义'-'→','与负号冲突, 沿用段24 fx/fy先例); 0=无投影
+    bool hasShadow = st.shadowSigma > 0.01f && st.shadowGroup > 0;
+    snprintf(seg, sizeof seg, ";%.4f;%.4f;%.4f;%d,%d,%d,%d;%d",
+             hasShadow ? st.shadowSigma : 0.f,
+             hasShadow ? st.shadowDx + 8.f : 8.f,
+             hasShadow ? st.shadowDy + 8.f : 8.f,
+             hasShadow ? st.shadowCol[0] : 0, hasShadow ? st.shadowCol[1] : 0,
+             hasShadow ? st.shadowCol[2] : 0, hasShadow ? st.shadowCol[3] : 0,
+             hasShadow ? st.shadowGroup : 0);
+    s += seg;
+    // (#3199) 段31: feTurbulence seed(SVG规范缺省0; 旧档缺段=0兼容)
+    snprintf(seg, sizeof seg, ";%d", st.furSeed);
     s += seg;
     return s;
 }

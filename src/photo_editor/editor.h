@@ -395,6 +395,12 @@ struct Layer {
         float furScale = 0.f;             // (#3182①) 毛绒位移振幅(画布px; 重载重解析)
         float furFreq = 0.f;              // (#3182①) 毛绒噪声频率(周期/px)
         int   furOct = 2;                 // (#3196) feTurbulence numOctaves(频谱层数)
+        int   furSeed = 0;                // (#3199) feTurbulence seed(SVG缺省0; 段31)
+        // (#3199) feDropShadow组投影(段30; 祖先容器filter解析; shadowSigma>0=有)
+        float shadowSigma = 0.f;          // stdDeviation(画布px; 0=无投影)
+        float shadowDx = 0.f, shadowDy = 0.f;   // 阴影偏移(画布px)
+        uint8_t shadowCol[4] = {0,0,0,0};       // flood-color×flood-opacity(straight RGBA)
+        int   shadowGroup = 0;            // 投影组实例id(0=非成员; 同id曲线集合=组员文档序连续)
     };
     std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
     // (#3039 X13) SVG旁路置脏: 该曲线锚点被编辑 → D token原文失效(清空),

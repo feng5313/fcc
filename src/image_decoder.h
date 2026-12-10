@@ -74,6 +74,14 @@ struct SvgVecCurve {
     float furScale = 0.f;                           // (#3182①) feDisplacementMap scale(毛绒位移振幅画布px; 0=无毛绒)
     float furFreq = 0.f;                            // (#3182①) feTurbulence baseFrequency(噪声频率 周期/px)
     int   furOct = 2;                               // (#3196) feTurbulence numOctaves(缺省2)
+    int   furSeed = 0;                              // (#3199) feTurbulence seed(SVG缺省0)
+    // (#3199) feDropShadow组投影: 祖先容器(含匿名组)filter引用解析。
+    // shadowGroup=所属投影组实例id(preScan容器帧槽位, 同id曲线集合=组员且
+    // SVG文档序连续); shadowCol含flood-opacity; sigma/dx/dy画布px。
+    float shadowSigma = 0.f;
+    float shadowDx = 0.f, shadowDy = 0.f;
+    uint8_t shadowCol[4] = {0,0,0,0};
+    int   shadowGroup = 0;                          // 0=非投影组成员
 };
 
 // (#3041 S2b) <text>/<tspan> 独立扫描条目 — nanosvg 不解析文本, 由 svgScanTextItems

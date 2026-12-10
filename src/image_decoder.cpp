@@ -126,6 +126,11 @@ struct SvgSrcElem {
     float clipChain[6] = {1, 0, 0, 1, 0, 0};   // 引用元素累积变换(user space, 含自身 transform)
     int docShapeIdx = 0;                // 收集序(=shapes.size() at push)
     std::string groups;                 // (#3042) 祖先容器 id 链(空格分隔, 根→叶; 组级动画目标解析)
+    // (#3199) feDropShadow 组投影: 最近带 filter 属性祖先容器的引用 id + 该容器
+    // 帧 append-only 槽位(匿名组也有唯一槽位 id → 组成员精确界定, 同槽位 shape
+    // 集合 = 组员且 SVG 文档序连续)。仅记录最近祖先(嵌套 filter 组未支持)。
+    std::string shadowFilter;
+    int shadowFrame = -1;
 };
 struct SvgAnimRaw {
     std::string href, parentId, raw;
@@ -171,6 +176,7 @@ static size_t svgTagEnd(const std::string& text, size_t lt);
 static size_t svgMatchClose(const std::string& text, size_t from, const std::string& nm);
 static std::string svgPctDec(const std::string& s);
 static std::string svgUrlId(const std::string& v);
+void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]);   // (#3199) feDropShadow flood色
 
 // (#3041) 下降遍历重写: 原版本(pos=endPos 整支跳过)不进入 g/svg/a → 组内 shape
 // 漏采 + naive find("</g") 无深度匹配 → pass2 文档序配对错位。现按容器下降并以
@@ -197,6 +203,8 @@ static void svgPreScanShapes(const std::string& text,
     std::vector<int> frameShapeEnd;
     std::vector<float> frameXf;
     std::vector<int> frameSlotStack;
+    std::vector<std::string> frameFilter;           // (#3199) 每帧 filter 属性(url引用id; 空=无)
+    std::vector<int> frameFilterSlot;               // (#3199) 最近带 filter 的祖先帧槽位(-1=无)
 
     auto topClip = [&]() -> const std::string& {
         for (size_t i = clipStack.size(); i-- > 0; )
@@ -209,7 +217,8 @@ static void svgPreScanShapes(const std::string& text,
         return nullptr;
     };
     auto pushFrame = [&](const std::string& pid, const float* child,
-                         const std::string& clip, const std::string& useRaw) {
+                         const std::string& clip, const std::string& useRaw,
+                         const std::string& filterId = std::string()) {
         parentIds.push_back(pid);
         xfStack.insert(xfStack.end(), child, child + 6);
         clipStack.push_back(clip);
@@ -218,6 +227,9 @@ static void svgPreScanShapes(const std::string& text,
         frameShapeEnd.push_back(-1);
         frameXf.insert(frameXf.end(), child, child + 6);
         frameSlotStack.push_back((int)frameShape0.size() - 1);   // append-only 槽位
+        frameFilter.push_back(filterId);   // (#3199) filter 帧栈与最近带 filter 祖先槽位
+        int lastF = frameFilterSlot.empty() ? -1 : frameFilterSlot.back();
+        frameFilterSlot.push_back(!filterId.empty() ? (int)frameShape0.size() - 1 : lastF);
     };
 
     while (pos < text.size()) {
@@ -314,6 +326,13 @@ static void svgPreScanShapes(const std::string& text,
                 se.docShapeIdx = (int)shapes.size();
                 for (size_t gi = 0; gi < parentIds.size(); gi++)
                     if (!parentIds[gi].empty()) { if (!se.groups.empty()) se.groups += " "; se.groups += parentIds[gi]; }
+                {   // (#3199) 最近带 filter 属性祖先的引用 id + 帧槽位(匿名组也可界定)
+                    int fs = frameFilterSlot.empty() ? -1 : frameFilterSlot.back();
+                    if (fs >= 0 && (size_t)fs < frameFilter.size() && !frameFilter[fs].empty()) {
+                        se.shadowFilter = frameFilter[fs];
+                        se.shadowFrame = fs;
+                    }
+                }
                 UseFrame* uf = topUse();
                 if (uf) { se.useRaw = uf->raw; se.useFirst = !uf->taken; uf->taken = true; }
                 shapes.push_back(std::move(se));
@@ -341,9 +360,12 @@ static void svgPreScanShapes(const std::string& text,
             anims->push_back(std::move(ar));
             pos = endPos; continue;
         }
-        // 容器下降(g/svg/a…): transform/clip/use 链入栈, 闭合出栈配平
+        // 容器下降(g/svg/a…): transform/clip/use/filter 链入栈, 闭合出栈配平
         if (!selfClose && (nm == "g" || nm == "svg" || nm == "a")) {
-            pushFrame(idv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark));
+            std::string filt;                       // (#3199) 容器 filter="url(#id)"
+            svgExtractAttr(body, "filter", filt);
+            pushFrame(idv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark),
+                      svgUrlId(filt));
             pos = gt + 1; continue;
         }
         pos = endPos;
@@ -968,7 +990,7 @@ static void svgScanFilterBlurs(const std::string& text, std::map<std::string, fl
 // in2=noise scale=振幅) = SVG毛绒质感的标准写法; 渲染端对采样点做坐标
 // 重映射扰动近似。
 static void svgScanFilterFur(const std::string& text,
-                              std::map<std::string, std::tuple<float, float, int>>& out) {
+                              std::map<std::string, std::tuple<float, float, int, int>>& out) {
     size_t pos = 0;
     while (pos < text.size()) {
         size_t lt = text.find("<filter", pos);
@@ -995,6 +1017,7 @@ static void svgScanFilterFur(const std::string& text,
                 }
             }
             int oct = 2;   // (#3196) numOctaves(缺省2=规范缺省; furFine=3)
+            int seed = 0;  // (#3199) feTurbulence seed(规范缺省0; s2 fur=7/furFine=11)
             size_t ft = inner.find("<feTurbulence");
             if (ft != std::string::npos) {
                 size_t tgt = svgTagEnd(inner, ft);
@@ -1016,10 +1039,63 @@ static void svgScanFilterFur(const std::string& text,
                         int v = atoi(ov.c_str());
                         if (v >= 1 && v <= 5) oct = v;
                     }
+                    // (#3199) seed 提取(feTurbulence 噪声图案种子; SVG 规范缺省 0)
+                    svgExtractAttr(inner.substr(ft, tgt - ft), "seed", ov);
+                    if (!ov.empty()) seed = atoi(ov.c_str());
                 }
             }
             if (scale > 0.01f && freq > 1e-4f)
-                out[idv] = {scale, freq, oct};
+                out[idv] = {scale, freq, oct, seed};
+        }
+        pos = c + 1;
+    }
+}
+
+// (#3199) filter defs 扫描: feDropShadow 组投影参数映射
+// (filterId→(dx, dy, stdDeviation, flood-color×flood-opacity))。feDropShadow 规范
+// 语义 = feGaussianBlur(SourceAlpha) + feOffset(dx,dy) + feFlood(in 合成) under
+// SourceGraphic; fcc 渲染近似 = 组几何 coverage → flood 色层 → blur → 偏移合成
+// 于组内容下方。同族 blur/fur 扫描模式。
+struct SvgDropShadowParams {
+    float dx = 0.f, dy = 0.f, sigma = 0.f;
+    uint8_t col[4] = {0, 0, 0, 0};   // flood-color × flood-opacity (straight RGBA)
+};
+static void svgScanFilterShadow(const std::string& text,
+                                std::map<std::string, SvgDropShadowParams>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find("<filter", pos);
+        if (lt == std::string::npos) break;
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        std::string idv;
+        svgExtractAttr(body, "id", idv);
+        size_t c = svgMatchClose(text, gt + 1, "filter");
+        if (c == std::string::npos) { pos = gt + 1; continue; }
+        if (!selfClose && !idv.empty()) {
+            std::string inner = text.substr(gt + 1, c - (gt + 1));
+            size_t fds = inner.find("<feDropShadow");
+            if (fds != std::string::npos) {
+                size_t fgt = svgTagEnd(inner, fds);
+                if (fgt != std::string::npos) {
+                    std::string tag = inner.substr(fds, fgt - fds);
+                    SvgDropShadowParams p;
+                    std::string v;
+                    if (svgExtractAttr(tag, "dx", v)) p.dx = (float)atof(v.c_str());
+                    if (svgExtractAttr(tag, "dy", v)) p.dy = (float)atof(v.c_str());
+                    if (svgExtractAttr(tag, "stdDeviation", v)) p.sigma = (float)atof(v.c_str());
+                    float floodOp = 1.f;
+                    if (svgExtractAttr(tag, "flood-opacity", v)) floodOp = (float)atof(v.c_str());
+                    floodOp = std::clamp(floodOp, 0.f, 1.f);
+                    std::string fc = "#000000";   // 规范缺省 flood-color=black
+                    if (svgExtractAttr(tag, "flood-color", v) && !v.empty()) fc = v;
+                    svgUnpackColor(nsvg__parseColor(fc.c_str()), floodOp, p.col);
+                    if (p.sigma > 0.01f || std::abs(p.dx) > 0.01f || std::abs(p.dy) > 0.01f)
+                        out[idv] = p;
+                }
+            }
         }
         pos = c + 1;
     }
@@ -2074,8 +2150,11 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     std::map<std::string, float> filterBlurs;
     svgScanFilterBlurs(srcText, filterBlurs);
     // (#3182①) filter defs 毛绒扫描(feTurbulence+feDisplacementMap)
-    std::map<std::string, std::tuple<float, float, int>> filterFurs;
+    std::map<std::string, std::tuple<float, float, int, int>> filterFurs;
     svgScanFilterFur(srcText, filterFurs);
+    // (#3199) filter defs feDropShadow 组投影扫描(组级 filter 引用解析)
+    std::map<std::string, SvgDropShadowParams> filterShadows;
+    svgScanFilterShadow(srcText, filterShadows);
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
         if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
@@ -2090,6 +2169,8 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         float clipChain[6] = {1, 0, 0, 1, 0, 0};
         std::string groups;      // (#3042) 祖先容器 id 链(动画组级目标)
         int docShapeIdx = -1;    // (#3042) 预扫描文档序(CSS "@shapeN" 目标)
+        std::string shadowFilter;  // (#3199) 最近带 filter 祖先引用 id(组投影)
+        int shadowFrame = -1;      // (#3199) 该祖先帧槽位(组实例 id)
     };
     std::vector<SvgShapePair> pairForShape(visShapes.size());
     std::vector<char> used(srcElems.size(), 0);
@@ -2102,6 +2183,8 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         memcpy(pairForShape[i].clipChain, srcElems[j].clipChain, 24);
         pairForShape[i].groups = srcElems[j].groups;
         pairForShape[i].docShapeIdx = srcElems[j].docShapeIdx;
+        pairForShape[i].shadowFilter = srcElems[j].shadowFilter;   // (#3199)
+        pairForShape[i].shadowFrame = srcElems[j].shadowFrame;
         used[j] = 1;
         if (out.firstShapeIdx < 0 || srcElems[j].docShapeIdx < out.firstShapeIdx)
             out.firstShapeIdx = srcElems[j].docShapeIdx;
@@ -2231,6 +2314,38 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                         c.furScale = std::get<0>(itf->second);
                         c.furFreq = std::get<1>(itf->second);
                         c.furOct = std::get<2>(itf->second);
+                        c.furSeed = std::get<3>(itf->second);
+                    }
+                }
+            }
+            // (#3199) 祖先容器 filter 引用→feDropShadow 组投影(元素自身 filter
+            // 优先已由 shadowFilter 取最近祖先实现; path 级 filter 引用 shadow
+            // 滤镜的场景同表可查)。组实例 id = 祖先帧槽位(匿名组唯一)。
+            if (visIdx >= 0 && visIdx < (int)pairForShape.size()) {
+                const SvgShapePair& pr = pairForShape[(size_t)visIdx];
+                if (!pr.shadowFilter.empty()) {
+                    auto its = filterShadows.find(pr.shadowFilter);
+                    if (its != filterShadows.end()) {
+                        c.shadowSigma = its->second.sigma;
+                        c.shadowDx = its->second.dx;
+                        c.shadowDy = its->second.dy;
+                        memcpy(c.shadowCol, its->second.col, 4);
+                        c.shadowGroup = pr.shadowFrame >= 0 ? pr.shadowFrame + 1 : 0;
+                    }
+                }
+                // (#3199) 元素自身 filter 直接引用 feDropShadow(组级之外单元素投影)
+                if (c.shadowGroup == 0 && !c.srcXml.empty() && !filterShadows.empty()) {
+                    std::string fv2;
+                    if (svgExtractAttr(c.srcXml, "filter", fv2) && !fv2.empty()) {
+                        auto its2 = filterShadows.find(svgUrlId(fv2));
+                        if (its2 != filterShadows.end()) {
+                            c.shadowSigma = its2->second.sigma;
+                            c.shadowDx = its2->second.dx;
+                            c.shadowDy = its2->second.dy;
+                            memcpy(c.shadowCol, its2->second.col, 4);
+                            c.shadowGroup =
+                                (pr.shadowFrame >= 0 ? pr.shadowFrame : pr.docShapeIdx) + 1;
+                        }
                     }
                 }
             }
@@ -2783,6 +2898,12 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         st.furScale = c.furScale;     // (#3182①) 毛绒振幅透传(段27/28序列化)
         st.furFreq = c.furFreq;
         st.furOct = c.furOct;         // (#3196) numOctaves透传(段29序列化)
+        st.furSeed = c.furSeed;       // (#3199) seed透传(段31序列化)
+        st.shadowSigma = c.shadowSigma;   // (#3199) feDropShadow透传(段30序列化)
+        st.shadowDx = c.shadowDx;
+        st.shadowDy = c.shadowDy;
+        memcpy(st.shadowCol, c.shadowCol, 4);
+        st.shadowGroup = c.shadowGroup;
         if (!vstyleStr.empty()) vstyleStr += "|";
         vstyleStr += fcp::formatFccVStyle(st);
         curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式

@@ -57,6 +57,14 @@ struct FcpVectorStyle {
     float furScale = 0.f;                               // (#3182①) feDisplacementMap scale毛绒振幅(画布px; 段27; 0=无)
     float furFreq = 0.f;                                // (#3182①) feTurbulence baseFrequency(周期/px; 段28)
     int   furOct = 2;                                   // (#3196) feTurbulence numOctaves(段29; 缺省2; fractalNoise频谱层数)
+    // (#3199) feDropShadow组投影(段30; 组级filter解析)。shadowSigma>0=有投影;
+    // shadowGroup=所属投影组实例id(svgPreScanShapes容器帧槽位, 匿名组也有唯
+    // 一id), 同id曲线集合=组员(SVG文档序连续); shadowCol含flood-opacity。
+    float shadowSigma = 0.f;                            // feDropShadow stdDeviation(画布px; 0=无)
+    float shadowDx = 0.f, shadowDy = 0.f;               // 阴影偏移(画布px; 序列化+8编码负数, ','转义'-'冲突)
+    unsigned char shadowCol[4] = {0,0,0,0};             // flood-color×flood-opacity(straight RGBA)
+    int   shadowGroup = 0;                              // 投影组实例id(0=非投影组成员)
+    int   furSeed = 0;                                  // (#3199) feTurbulence seed(段31; SVG缺省0; 旧硬编码7=fur滤镜值)
 };
 
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
