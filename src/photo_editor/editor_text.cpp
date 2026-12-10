@@ -374,6 +374,42 @@ static std::wstring u8toW(const std::string& s) {
     return w;
 }
 
+// UTF-8 → UTF-32 codepoint 序列(astral emoji 完整保留, 不经 surrogate 拆裂)
+static std::u32string u8toCp(const std::string& s) {
+    std::u32string out;
+    for (size_t i = 0; i < s.size();) {
+        unsigned c = (unsigned char)s[i];
+        uint32_t cp = c; size_t adv = 1;
+        if (c >= 0xF0 && i + 3 < s.size()) { cp = ((c & 7) << 18) | ((s[i+1] & 63) << 12) | ((s[i+2] & 63) << 6) | (s[i+3] & 63); adv = 4; }
+        else if (c >= 0xE0 && i + 2 < s.size()) { cp = ((c & 15) << 12) | ((s[i+1] & 63) << 6) | (s[i+2] & 63); adv = 3; }
+        else if (c >= 0xC0 && i + 1 < s.size()) { cp = ((c & 31) << 6) | (s[i+1] & 63); adv = 2; }
+        i += adv;
+        out += (char32_t)cp;
+    }
+    return out;
+}
+
+// UTF-32 → UTF-8(含 astral 4 字节分支; 断行重组行文本用)
+static std::string cpToU8(const std::u32string& s) {
+    std::string out;
+    for (char32_t c : s) {
+        uint32_t cp = (uint32_t)c;
+        if (cp < 0x80) out += (char)cp;
+        else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); }
+        else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+        else { out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 0x3F)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+    }
+    return out;
+}
+
+// emoji 疑似段: 主字体缺字形时回退 seguiemj(COLR 彩色)。
+// VS16(U+FE0F)/ZWJ(U+200D) 不在段内: 主字体无此字形 → 直接丢弃不占位
+static bool isEmojiCp(uint32_t cp) {
+    return (cp >= 0x1F000 && cp <= 0x1FAFF) ||   // SMP emoji 主体
+           (cp >= 0x2600 && cp <= 0x27BF) ||     // ☀☕❤⚽ 等 BMP 符号 emoji
+           (cp >= 0x2B00 && cp <= 0x2BFF);       // ⭐⬛ 等
+}
+
 // PDF 字体名规范化: 去子集前缀(ABCDEF+)/'/' 与样式后缀, base14 别名映射到系统字体名
 static std::string resolveFaceName(const TextItem& it) {
     // 家族名优先(UI 选择的系统字体名可靠); 空则用字体文件名去扩展名; 再空默认
@@ -487,6 +523,8 @@ struct GlyphMask {
     int adv = 0;                 // 推进
     int scale = 255;             // 掩码满覆盖值
     std::vector<uint8_t> a;
+    std::vector<uint8_t> rgba;   // 非空=彩色位图模式(seguiemj COLR 合成, RGBA 直通
+                                 // alpha); 此时 a 闲置, stampGlyph 走彩色分支
 };
 
 static const MAT2& idMat() {
@@ -494,7 +532,9 @@ static const MAT2& idMat() {
     return m;
 }
 
-static bool glyphMask(HDC dc, wchar_t ch, GlyphMask& g) {
+static bool glyphMask(HDC dc, uint32_t cp, GlyphMask& g) {
+    if (cp > 0xFFFF) return false;   // GDI 兜底不支撑 astral(该路径仅 fontPath 缺失时罕见走到)
+    wchar_t ch = (wchar_t)cp;
     GLYPHMETRICS gm = {};
     DWORD need = GetGlyphOutlineW(dc, ch, GGO_GRAY8_BITMAP, &gm, 0, nullptr, &idMat());
     if (need == GDI_ERROR) return false;
@@ -523,6 +563,7 @@ struct GlyphSource {
     HDC dc = nullptr;         // GDI 兜底(fontPath 缺失/加载失败)
     HFONT font = nullptr, prev = nullptr;
     bool boldSynth = false, italicSynth = false;
+    float sizePx = 0.f;       // 当前字号(emoji 回退 face 字号同步用)
     GlyphSource() : lk(s_ftMtx) {}
 };
 
@@ -806,6 +847,7 @@ static void gsInit(GlyphSource& gs, const TextItem& it) {
     }
     if (face && FT_Set_Char_Size(face, 0, (FT_Fixed)(it.fontSizePx * 64.0), 72, 72) == 0) {
         gs.face = face;
+        gs.sizePx = it.fontSizePx;
         gs.boldSynth = (it.bold != 0 || it.weight >= 700) &&
                        (face->style_flags & FT_STYLE_FLAG_BOLD) == 0;
         gs.italicSynth = it.italic != 0 && (face->style_flags & FT_STYLE_FLAG_ITALIC) == 0;
@@ -827,6 +869,7 @@ static void gsInit(GlyphSource& gs, const TextItem& it) {
             ReleaseDC(nullptr, gs.dc);
             gs.dc = nullptr; gs.font = nullptr; gs.prev = nullptr;
             gs.face = fb;
+            gs.sizePx = it.fontSizePx;
             gs.boldSynth = (it.bold != 0 || it.weight >= 700) &&
                            (fb->style_flags & FT_STYLE_FLAG_BOLD) == 0;
             gs.italicSynth = it.italic != 0 && (fb->style_flags & FT_STYLE_FLAG_ITALIC) == 0;
@@ -844,8 +887,28 @@ static void gsDone(GlyphSource& gs) {
     gs.dc = nullptr; gs.font = nullptr; gs.prev = nullptr; gs.face = nullptr;
 }
 
-static bool gsGlyph(GlyphSource& gs, wchar_t ch, GlyphMask& g) {
-    if (!gs.face) return glyphMask(gs.dc, ch, g);
+// emoji 回退 face: seguiemj.ttf(COLRv0 矢量彩色), 懒加载+失败永久缓存; 字号同步
+// (调用方持有 s_ftMtx, 静态共享 face 安全)
+static FT_Face ftEmojiFace(float sizePx) {
+    static FT_Face face = nullptr;
+    static bool tried = false;
+    static float faceSize = 0.f;
+    if (!tried) {
+        tried = true;
+        FT_Library lib = ftLib();
+        if (lib && FT_New_Face(lib, "C:\\Windows\\Fonts\\seguiemj.ttf", 0, &face) != 0)
+            face = nullptr;   // 缺失(Win7/精简系统): emoji 丢弃不占位, 与旧行为一致
+    }
+    if (!face) return nullptr;
+    if (faceSize != sizePx) {
+        if (FT_Set_Char_Size(face, 0, (FT_Fixed)(sizePx * 64.0), 72, 72) != 0) return nullptr;
+        faceSize = sizePx;
+    }
+    return face;
+}
+
+static bool gsGlyph(GlyphSource& gs, uint32_t cp, GlyphMask& g) {
+    if (!gs.face) return glyphMask(gs.dc, cp, g);
     FT_Matrix m;
     m.xx = 0x10000; m.xy = 0;
     m.yx = gs.italicSynth ? (FT_Fixed)(0.22 * 65536) : 0;   // 无斜体字面 → 合成斜切
@@ -853,14 +916,46 @@ static bool gsGlyph(GlyphSource& gs, wchar_t ch, GlyphMask& g) {
     FT_Set_Transform(gs.face, gs.italicSynth ? &m : nullptr, nullptr);
     // 默认 hinting 光栅(实测与 PDFium 覆盖一致 ±7%; FT_LOAD_NO_HINTING 会把笔画
     // 加肥 ~50% = "编辑后变粗")
-    if (FT_Load_Char(gs.face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) return false;
-    FT_GlyphSlot sl = gs.face->glyph;
-    if (gs.boldSynth) FT_GlyphSlot_Embolden(sl);   // 无粗体字面 → 合成加粗(含推进)
+    FT_Face useFace = gs.face;
+    FT_Int32 flags = FT_LOAD_RENDER;
+    bool emojiColor = false;
+    if (FT_Load_Char(gs.face, (FT_ULong)cp, flags) != 0) {
+        // 主字体缺字形: emoji 段回退 seguiemj COLR 彩色(不合成粗/斜体);
+        // 其余 codepoint 维持"字形缺失不占位"口径
+        if (!isEmojiCp(cp)) return false;
+        useFace = ftEmojiFace(gs.sizePx);
+        if (!useFace) return false;
+        FT_Set_Transform(useFace, nullptr, nullptr);
+        flags |= FT_LOAD_COLOR;   // COLR 逐层自动合成 → FT_PIXEL_MODE_BGRA
+        emojiColor = true;
+    }
+    if (FT_Load_Char(useFace, (FT_ULong)cp, flags) != 0) return false;
+    FT_GlyphSlot sl = useFace->glyph;
+    if (!emojiColor && gs.boldSynth) FT_GlyphSlot_Embolden(sl);   // 无粗体字面 → 合成加粗(含推进)
     g.adv = (int)(sl->advance.x >> 6);
     const FT_Bitmap& bm = sl->bitmap;
     g.scale = 255;
-    g.w = (int)bm.width; g.h = (int)bm.rows; g.pitch = (int)bm.pitch;
+    g.w = (int)bm.width; g.h = (int)bm.rows;
     g.ox = (int)sl->bitmap_left; g.oy = (int)sl->bitmap_top;
+    if (bm.pixel_mode == FT_PIXEL_MODE_BGRA) {
+        // COLR 彩色位图: 预乘 → 直通 alpha, RGBA 存储(mask 通道闲置)
+        g.pitch = g.w * 4;
+        g.rgba.resize((size_t)g.w * g.h * 4);
+        auto demul = [](uint8_t c, uint8_t a) -> uint8_t {
+            return (a == 0) ? 0 : (uint8_t)std::min(255, (int)(255.0f * c / (float)a + 0.5f));
+        };
+        for (int y = 0; y < g.h; y++) {
+            const uint8_t* src = bm.buffer + (size_t)y * bm.pitch;
+            uint8_t* dst = &g.rgba[(size_t)y * g.w * 4];
+            for (int x = 0; x < g.w; x++) {
+                uint8_t b = src[x*4+0], gg = src[x*4+1], r = src[x*4+2], a = src[x*4+3];
+                dst[x*4+0] = demul(r, a); dst[x*4+1] = demul(gg, a);
+                dst[x*4+2] = demul(b, a); dst[x*4+3] = a;
+            }
+        }
+        return true;
+    }
+    g.pitch = (int)bm.pitch;
     const size_t bytes = (size_t)std::max(0, (int)bm.pitch) * (size_t)std::max(0, (int)bm.rows);
     g.a.assign(bm.buffer, bm.buffer + bytes);
     return true;
@@ -885,7 +980,7 @@ float textItemMeasureWidth(const TextItem& it, const std::string& utf8Prefix) {
     GlyphSource gs;
     gsInit(gs, it);
     float w = 0.f;
-    for (wchar_t ch : u8toW(utf8Prefix)) {
+    for (uint32_t ch : u8toCp(utf8Prefix)) {
         GlyphMask g;
         if (gsGlyph(gs, ch, g)) w += (float)g.adv + it.letterSpacingPx;   // (#2983-R5)
     }
@@ -942,9 +1037,9 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
     const float boxW = (it.w > 0.f) ? it.w * canvasW : 0.f; // (#2983-R5) 对齐参考宽
     // (#2983-R5) 行可视宽: 去尾随空格(无墨迹不占对齐宽), 末字符推进含字距(末
     // 字距不产生墨迹, 从行宽扣除; 与烘焙同一字形后端保证量宽=排版=出图)
-    auto visWidth = [&gs, ls](const std::wstring& s) -> float {
+    auto visWidth = [&gs, ls](const std::u32string& s) -> float {
         size_t e = s.size();
-        while (e > 0 && s[e - 1] == L' ') e--;
+        while (e > 0 && s[e - 1] == U' ') e--;
         float w = 0.f;
         for (size_t k = 0; k < e; k++) {
             GlyphMask g;
@@ -960,7 +1055,7 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
         return bx;
     };
     float baseline = baselineWithDC(gs, it, canvasH);
-    std::wstring full = u8toW(it.text);
+    std::u32string full = u8toCp(it.text);   // astral emoji 完整保留(不经 surrogate 拆裂)
     // (#2952 R1) 未改文本的提取项: 单行直出, 不参与重排(消灭莫名换行, 与看图
     // PDFium 原文行结构一致)
     if (!it.srcRuns.empty() && it.text == it.baseText &&
@@ -973,44 +1068,35 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
     }
     size_t s = 0;
     while (s <= full.size()) {
-        size_t nl = full.find(L'\n', s);
-        size_t segEnd = (nl == std::wstring::npos) ? full.size() : nl;
+        size_t nl = full.find(U'\n', s);
+        size_t segEnd = (nl == std::u32string::npos) ? full.size() : nl;
         size_t i = s;
         while (i < segEnd) {
             // 逐字累加推进(与烘焙同一字形/字距口径; 旧 GetTextExtent 前缀量宽
             // 含 kerning, 会把行腰斩或溢出)
-            size_t j = i, lastFit = i, lastSpace = std::wstring::npos;
+            size_t j = i, lastFit = i, lastSpace = std::u32string::npos;
             float curW = 0.f;
             while (j < segEnd) {
                 GlyphMask g;
-                if (!gsGlyph(gs, full[j], g)) { j++; lastFit = j; continue; }
-                if (full[j] == L' ') lastSpace = j;
+                if (!gsGlyph(gs, (uint32_t)full[j], g)) { j++; lastFit = j; continue; }
+                if (full[j] == U' ') lastSpace = j;
                 if (curW + (float)g.adv + ls > bw && j > i) break;   // (#2983-R5) 含字距
                 curW += (float)g.adv + ls;
                 lastFit = ++j;
             }
             size_t cut = lastFit;
-            if (cut < segEnd && lastSpace != std::wstring::npos && lastSpace + 1 > i && lastSpace + 1 <= cut)
+            if (cut < segEnd && lastSpace != std::u32string::npos && lastSpace + 1 > i && lastSpace + 1 <= cut)
                 cut = lastSpace + 1;   // 空格优先断点
             if (cut == i) cut = i + 1; // 防死循环(超窄)
             TextLine ln;
-            std::wstring seg = full.substr(i, cut - i);
-            ln.x = (it.textAlign != 0) ? alignX(visWidth(seg)) : bx;   // (#2983-R5) 对齐
+            ln.x = (it.textAlign != 0) ? alignX(visWidth(full.substr(i, cut - i))) : bx;   // (#2983-R5) 对齐
             ln.y = baseline;
-            std::string u8;
-            for (wchar_t wc : seg) {
-                uint32_t cp = wc;
-                if (cp >= 0xD800 && cp < 0xE000) continue;
-                if (cp < 0x80) u8 += (char)cp;
-                else if (cp < 0x800) { u8 += (char)(0xC0 | (cp >> 6)); u8 += (char)(0x80 | (cp & 0x3F)); }
-                else { u8 += (char)(0xE0 | (cp >> 12)); u8 += (char)(0x80 | ((cp >> 6) & 0x3F)); u8 += (char)(0x80 | (cp & 0x3F)); }
-            }
-            ln.text = std::move(u8);
+            ln.text = cpToU8(full.substr(i, cut - i));   // astral 4 字节完整编码(旧实现丢弃 surrogate)
             it.lines.push_back(std::move(ln));
             baseline += lineH;
             i = cut;
         }
-        if (nl == std::wstring::npos) break;
+        if (nl == std::u32string::npos) break;
         s = nl + 1;
         if (s == full.size()) { TextLine empty; empty.x = bx; empty.y = baseline; it.lines.push_back(std::move(empty)); }
     }
@@ -1036,13 +1122,28 @@ static void blendPx(uint8_t* rgba, int W, int H, int x, int y,
     p[3] = (uint8_t)oa;
 }
 
-// 单字形盖章(掩码×颜色)
+// 单字形盖章(掩码×颜色; 彩色位图 glyph: 填充 pass 用位图真彩, 阴影/描边用其
+// alpha 作遮罩×pass 颜色)
 static void stampGlyph(uint8_t* rgba, int W, int H, const GlyphMask& g,
                        float penX, float baseline, float offX, float offY,
-                       const uint8_t col[4]) {
+                       const uint8_t col[4], bool useGlyphColor = false) {
     if (g.w <= 0 || g.h <= 0 || col[3] == 0) return;
     const float gx = penX + g.ox + offX;
     const float gy = baseline - g.oy + offY;
+    if (!g.rgba.empty()) {
+        const float aScale = (float)col[3] / 255.f;
+        for (int iy = 0; iy < g.h; iy++) {
+            const uint8_t* src = &g.rgba[(size_t)iy * g.w * 4];
+            for (int ix = 0; ix < g.w; ix++) {
+                uint8_t a = (uint8_t)(src[ix*4+3] * aScale);
+                if (!a) continue;
+                const uint8_t* rgb = useGlyphColor ? &src[ix*4] : col;
+                blendPx(rgba, W, H, (int)(gx + ix + 0.5f), (int)(gy + iy + 0.5f),
+                        rgb[0], rgb[1], rgb[2], a);
+            }
+        }
+        return;
+    }
     // 掩码满覆盖值(g.scale): FreeType 255 / GDI GGO_GRAY8 64 → alpha = 覆盖 × col[3]
     // (#15007) 旧式 /(255*64) 多除 255 → 满灰度 alpha≈1/255 字形全透明
     const float aScale = (float)col[3] / (float)std::max(1, g.scale);
@@ -1072,7 +1173,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
     std::vector<float> pen0;
     for (const auto& ln : work.lines) {
         std::vector<GlyphMask> masks;
-        for (wchar_t c : u8toW(ln.text)) {
+        for (uint32_t c : u8toCp(ln.text)) {
             GlyphMask g;
             if (!gsGlyph(src, c, g)) continue;   // 字形缺失: 不占位(与 PDFium 兜底同口径)
             masks.push_back(std::move(g));
@@ -1106,7 +1207,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
     for (size_t li = 0; li < work.lines.size(); li++) {
         float pen = pen0[li];
         for (const auto& g : lineG[li]) {
-            stampGlyph(rgba, W, H, g, pen, work.lines[li].y, 0, 0, work.color);
+            stampGlyph(rgba, W, H, g, pen, work.lines[li].y, 0, 0, work.color, true);
             pen += (float)g.adv + work.letterSpacingPx;   // (#2983-R5) 字距
         }
     }
