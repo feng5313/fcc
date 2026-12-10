@@ -141,6 +141,13 @@ struct SvgAnimRaw {
     std::vector<int> shapeIdx;
     int hostFrame = -1;
     float parentXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};   // 宿主父帧矩阵(selfT=parent⁻¹·host)
+    // (#3278) 宿主=use 展开帧(fcc-use 旁路): 原 use transform 属性矩阵 useXf。
+    // use 的 x/y(及 symbol viewBox 缩放)不属于 transform 属性成分, SMIL 动画
+    // replace/sum 作用域是 transform, 其余应保留 — 物化域修正:
+    //   replace: hostR=useXf⁻¹·selfT·A (=Txy·[scale]·A)
+    //   sum:    hostL=hostR=useXf⁻¹·selfT·A
+    bool useHost = false;
+    float useXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
 };
 
 static bool svgIsShapeTag(const std::string& n) {
@@ -356,6 +363,20 @@ static void svgPreScanShapes(const std::string& text,
                 if (pslot >= 0 && (size_t)(pslot + 1) * 6 <= frameXf.size())
                     memcpy(ar.parentXf, &frameXf[(size_t)pslot * 6], 24);
                 else nsvg__xformIdentity(ar.parentXf);
+            }
+            {   // (#3278) 宿主帧=use 展开(fcc-use 标记; useStack 与 frameSlotStack
+                // 平行, 栈顶即宿主帧): 提取原 use transform 矩阵与 x/y → 域修正
+                // 补偿量。仅取开标签防子内容属性误命中。
+                if (!useStack.empty() && !useStack.back().raw.empty()) {
+                    size_t ugt = svgTagEnd(useStack.back().raw, 0);
+                    const std::string& uraw = useStack.back().raw;
+                    std::string utag = uraw.substr(0, ugt == std::string::npos
+                                                      ? uraw.size() : ugt);
+                    std::string utf;   // x/y 经 selfT 分解(U⁻¹·selfT)隐式保留
+                    if (svgExtractAttr(utag, "transform", utf) && !utf.empty())
+                        nsvg__parseTransform(ar.useXf, utf.c_str());
+                    ar.useHost = true;
+                }
             }
             anims->push_back(std::move(ar));
             pos = endPos; continue;
@@ -2073,6 +2094,11 @@ static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcTex
             if (!peer || peer->attribute.empty() || peer->attribute == tr.attribute) continue;
             svganim::Value v;
             double tI = (double)tr.begin + (double)k.t * (double)tr.dur;
+            // (#3278) 帧末 k.t=1 → tI=dur 恰落周期边界, trackTiming 回绕取下周期
+            // 首帧值; 物化帧应为周期内 u→1⁻ 极限(末帧值) — 否则 peer 末帧取首帧
+            // 值(速度线 x2 恒首值 1420 → 线长 120 拉伸 1620 = 底部白线过长根因)。
+            // ε 内缩与渲染 lerp(u∈[0,1)) 口径一致(discrete 同取倒数帧)。
+            if (k.t >= 1.0 && tr.dur > 0.f) tI -= (double)tr.dur * 1e-9;
             if (svganim::evalTrack(*peer, tI, v) && v.kind == svganim::Value::Num) {
                 char nb[48];
                 snprintf(nb, sizeof(nb), "%.6g", (double)v.num);
@@ -2662,6 +2688,27 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                     if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), e) == tr.targetCurves.end())
                         tr.targetCurves.push_back(e);
                 std::sort(tr.targetCurves.begin(), tr.targetCurves.end());
+                // (#3278) sibling 链传递扩展: ext 加入的成员同属耦合组(use 展开
+                // 多 shape 组/同 shape 多子路径), 其后继 sibling 亦为组员 — 非传递
+                // 扩展使第 3+ 成员(松树 use 组下层三角)漏入 targetCurves, 拆组
+                // 渲染(#3278 组样式拆分)后该曲线无轨道=静止原地不随树移动根因。
+                {
+                    bool grew = true;
+                    while (grew) {
+                        grew = false;
+                        for (size_t i = 0; i + 1 < out.curves.size(); i++) {
+                            bool hit = std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i)
+                                       != tr.targetCurves.end();
+                            if (hit && out.curves[i + 1].siblingOfPrev &&
+                                std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i + 1)
+                                    == tr.targetCurves.end()) {
+                                tr.targetCurves.push_back((int)i + 1);
+                                grew = true;
+                            }
+                        }
+                    }
+                    std::sort(tr.targetCurves.begin(), tr.targetCurves.end());
+                }
              }
          }
           // (#3158) transform 轨道物化域修正 hostL/hostR 与几何轨道锚点物化:
@@ -2732,19 +2779,37 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                       }
                       hasHost = true;
                   }
-                  if (hasHost && !tr.isCss && isXformAttr(tr.attribute)) {
-                      float L[6];
-                      if (tr.additive == 1) {
-                          memcpy(L, A, 24);                 // sum: hostL=A
-                      } else {                              // replace: hostL=selfT·A
-                          memcpy(L, selfT, 24);
-                          nsvg__xformMultiply(L, A);
-                      }
-                      memcpy(tr.hostL, L, 24);
-                      memcpy(tr.hostR, A, 24);
-                      tr.hasDom = true;
-                  }
-                  if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
+                   if (hasHost && !tr.isCss && isXformAttr(tr.attribute)) {
+                       float L[6];
+                       if (tr.additive == 1) {
+                           memcpy(L, A, 24);                 // sum: hostL=A
+                       } else {                              // replace: hostL=selfT·A
+                           memcpy(L, selfT, 24);
+                           nsvg__xformMultiply(L, A);
+                       }
+                       memcpy(tr.hostL, L, 24);
+                       memcpy(tr.hostR, A, 24);
+                       // (#3278) use 展开宿主补偿: use 的 x/y 与 symbol viewBox 缩放
+                       // 不属于 transform 属性(SMIL replace/sum 作用域之外), 重写
+                       // 烘焙进 selfT 的 use 语义成分需在域修正中保留(浏览器语义,
+                       // A=ancestor·S, U=原 use transform, selfT=U·Txy·[scale]):
+                       //   replace: 最终=q·M·Txy·[scale]·A → hostR=U⁻¹·selfT·A
+                       //   sum:    最终=q·U·M·Txy·[scale]·A → hostL=hostR=U⁻¹·selfT·A
+                       // 无补偿时 replace 把 Txy 一并消去: use 实例动画错位到画布
+                       // 原点(路边小树消失根因)。
+                       if (ai < (int)animRaw.size() && animRaw[ai].useHost) {
+                           float invU[6];
+                           nsvg__xformInverse(invU, animRaw[ai].useXf);
+                           float R[6];
+                           memcpy(R, invU, 24);
+                           nsvg__xformMultiply(R, selfT);     // U⁻¹·selfT
+                           nsvg__xformMultiply(R, A);         // R=U⁻¹·selfT·A
+                           if (tr.additive == 1) memcpy(tr.hostL, R, 24);
+                           memcpy(tr.hostR, R, 24);
+                       }
+                       tr.hasDom = true;
+                   }
+                   if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
                       float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
                       if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG)) {
                           // (#3196) 同宿主几何标量轨道同伴表: 物化帧组合注入

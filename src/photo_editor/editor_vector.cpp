@@ -818,6 +818,49 @@ static bool svgStrokePaintFirst(int paintOrder) {
     return strokeSlot < fillSlot;
 }
 
+// (#3278) sibling 组渲染(边合并+组首样式统一 shade)的连锁兼容判定:
+// 组内**双方都有有效填充**且填充渲染参数不一致 → 拆组 — 异源组(如 use
+// 展开副本: 树干rect褐+树冠path绿)整组被首条样式染色(路边小树全褐根因)。
+// 一方无填充(fill=none, fill+stroke 拆分对)不拆: 无填充曲线不进 fillEdges,
+// fst 取组内首个有效填充曲线; 描边侧同口径。fillRule 随组首 cov 消费也须一致。
+static bool svgFillPaintOn(const Layer::VectorStyle& s) {
+    return s.gradFill && (s.gc1[3] > 0 || s.gc2[3] > 0);
+}
+static bool svgStrokePaintOn(const Layer::VectorStyle& s) {
+    return s.size > 0.01f && s.opacity > 0.01f && s.color[3] > 0;
+}
+static bool svgFillStyleEq(const Layer::VectorStyle& a, const Layer::VectorStyle& b) {
+    if (a.gradFill != b.gradFill || a.gradMode != b.gradMode ||
+        a.spread != b.spread || a.fillRule != b.fillRule) return false;
+    if (memcmp(a.gc1, b.gc1, 4) != 0 || memcmp(a.gc2, b.gc2, 4) != 0) return false;
+    if (a.gx1 != b.gx1 || a.gy1 != b.gy1 || a.gx2 != b.gx2 || a.gy2 != b.gy2 ||
+        a.fx != b.fx || a.fy != b.fy) return false;
+    if (a.nstops != b.nstops) return false;
+    if (a.nstops > 0 && (memcmp(a.stopPos, b.stopPos, sizeof(float) * a.nstops) != 0 ||
+                         memcmp(a.stopCol, b.stopCol, 4 * a.nstops) != 0)) return false;
+    return true;
+}
+static bool svgStrokeStyleEq(const Layer::VectorStyle& a, const Layer::VectorStyle& b) {
+    if (a.snstops != b.snstops || a.smode != b.smode) return false;
+    if (a.snstops > 0) {
+        if (memcmp(a.sstopPos, b.sstopPos, sizeof(float) * a.snstops) != 0 ||
+            memcmp(a.sstopCol, b.sstopCol, 4 * a.snstops) != 0 ||
+            memcmp(a.sgx, b.sgx, sizeof(float) * 4) != 0) return false;
+    } else if (memcmp(a.color, b.color, 4) != 0) return false;
+    if (a.size != b.size || a.opacity != b.opacity) return false;
+    if (a.cap != b.cap || a.join != b.join || a.miter != b.miter) return false;
+    if (a.dashCount != b.dashCount || a.dashOff != b.dashOff) return false;
+    if (a.dashCount > 0 && memcmp(a.dash, b.dash, sizeof(float) * a.dashCount) != 0)
+        return false;
+    return true;
+}
+// 组首 a 与候选 b 是否可并入同组渲染
+static bool svgStyleChainable(const Layer::VectorStyle& a, const Layer::VectorStyle& b) {
+    if (svgFillPaintOn(a) && svgFillPaintOn(b) && !svgFillStyleEq(a, b)) return false;
+    if (svgStrokePaintOn(a) && svgStrokePaintOn(b) && !svgStrokeStyleEq(a, b)) return false;
+    return true;
+}
+
 // (#3182①/#3192①根修) fur毛绒扰动: feTurbulence(fractalNoise)+feDisplacementMap近似 —
 // SVG语义(feDisplacementMap规范)=以噪声场重映射源图形坐标
 // p' = p + scale·(noise(p·baseFrequency) - 0.5); 噪声通道∈[0,1]→(通道-0.5)∈[-0.5,0.5]
@@ -1454,8 +1497,11 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             bool glowCi = ci < data.styles.size() && data.styles[ci].glowSigma > 0.01f;
             if (svgCi && data.styles[ci].sibling == 0) {          // shape组起点(首曲线带srcXml)
                 size_t j = ci + 1;
+                // (#3278) 连锁条件加渲染样式一致性(异色组拆分, 见 svgStyleChainable):
+                // renderSvgGroup 同样 fill/stroke 边合并+组首样式统一 shade。
                 while (j < total && j < data.styles.size() && data.styles[j].svg &&
-                       data.styles[j].sibling == 1) j++;
+                       data.styles[j].sibling == 1 &&
+                       svgStyleChainable(data.styles[ci], data.styles[j])) j++;
                 // (#3199) feDropShadow组区间(同shadowGroup连续shape组): 组内容
                 // 渲染前垫阴影层(feMergeNode shadow在SourceGraphic下)
                 if (data.styles[ci].shadowGroup > 0) {
@@ -2174,9 +2220,12 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
     while (ci < total) {
         bool svgCi = ci < vd.styles.size() && vd.styles[ci].svg;
         if (!svgCi) { slot.groups.clear(); return false; }   // 非SVG曲线(dab链): CPU兜底槽
+        size_t ci0 = ci;
         size_t j = ci + 1;   // 组首(孤立sibling=单曲线组, 同renderSvgGroup兜底口径)
+        // (#3278) 连锁条件加渲染样式一致性(异色组拆分, 见 svgStyleChainable)
         while (j < total && j < vd.styles.size() && vd.styles[j].svg &&
-               vd.styles[j].sibling == 1) j++;
+               vd.styles[j].sibling == 1 &&
+               svgStyleChainable(vd.styles[ci0], vd.styles[j])) j++;
         AnimVecGroup g;
         const Layer::VectorStyle* fst = nullptr;
         const Layer::VectorStyle* sst = nullptr;
