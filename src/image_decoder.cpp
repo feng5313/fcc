@@ -293,7 +293,9 @@ static void svgPreScanShapes(const std::string& text,
         }
         if (nm == "defs") {
             defsDepth++;
-            if (!selfClose) pushFrame("", xfStack.data(), "", "");
+            // (#3290根修) 取栈顶(当前累积)而非 data()栈底 — 嵌套容器内 defs 的
+            // frameXf/clipChain 语义与主 child 计算一致(append-only 栈)。
+            if (!selfClose) pushFrame("", &xfStack[xfStack.size() - 6], "", "");
             pos = gt + 1; continue;
         }
         if (defsDepth > 0 && !svgIsAnimTag(nm) && nm != "linearGradient"
@@ -308,7 +310,7 @@ static void svgPreScanShapes(const std::string& text,
         svgExtractAttr(body, "transform", xfstr);
         svgExtractAttr(body, "fcc-use", useMark);       // (#3041) 重写器展开标记(百分编码原 use 元素)
 
-        float child[6]; memcpy(child, xfStack.data(), 24);
+        float child[6]; memcpy(child, &xfStack[xfStack.size() - 6], 24);
         if (!xfstr.empty()) { float M[6]; nsvg__parseTransform(M, xfstr.c_str()); nsvg__xformMultiply(child, M); }
         std::string ownClip = svgUrlId(clipv);
 
@@ -1472,7 +1474,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
                                    "fill", "fill-opacity", "color", "xml:space" };
             for (const char* k : keys)
                 if (svgExtractAttr(body, k, v)) merged[k] = v;
-            float chain[6]; memcpy(chain, xfStack.data(), 24);
+            float chain[6]; memcpy(chain, &xfStack[xfStack.size() - 6], 24);   // (#3290) 栈顶
             std::string ownT;
             if (svgExtractAttr(body, "transform", ownT)) { float M[6]; nsvg__parseTransform(M, ownT.c_str()); nsvg__xformMultiply(chain, M); }
             float op = opAcc.back() * ownOpacity(body);
@@ -1519,7 +1521,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 if (uw <= 0) uw = (float)pd.w;
                 if (uh <= 0) uh = (float)pd.h;
-                float chain[6]; memcpy(chain, xfStack.data(), 24);
+                float chain[6]; memcpy(chain, &xfStack[xfStack.size() - 6], 24);   // (#3290) 栈顶
                 std::string ownT;
                 if (svgExtractAttr(body, "transform", ownT)) { float M[6]; nsvg__parseTransform(M, ownT.c_str()); nsvg__xformMultiply(chain, M); }
                 float F[6]; memcpy(F, viewT, 24); nsvg__xformMultiply(F, chain);
@@ -1556,7 +1558,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
 
         // 其余容器(g/svg/a/use…): 入栈(闭合出栈), transform/opacity 累积
         if (!selfClose) {
-            float child[6]; memcpy(child, xfStack.data(), 24);
+            float child[6]; memcpy(child, &xfStack[xfStack.size() - 6], 24);
             std::string ts;
             if (svgExtractAttr(body, "transform", ts)) { float M[6]; nsvg__parseTransform(M, ts.c_str()); nsvg__xformMultiply(child, M); }
             std::map<std::string, std::string> frame;
@@ -2809,9 +2811,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                        }
                        tr.hasDom = true;
                    }
-                   if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
-                      float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
-                      if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG)) {
+                    if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
+                       float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                       if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG)) {
                           // (#3196) 同宿主几何标量轨道同伴表: 物化帧组合注入
                           // (hostElem 相等=同一宿主元素原文, 指针安全: anims 后续
                           // 只写字段不 resize)

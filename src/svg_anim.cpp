@@ -1105,19 +1105,23 @@ static void xfInverse(const float m[6], float out[6]) {
 
 void xformDomAdjust(const float hostL[6], const float hostR[6],
                     const float m[6], float out[6]) {
-    // out = hostL⁻¹·m·hostR(行向量复合; 双恒等直通)
+    // (#3290根修) out = hostL·m·hostR⁻¹(行向量复合; 双恒等直通)。
+    // 旧式 hostL⁻¹·m·hostR 方向反: replace 语义 base=p·selfT·A、新锚点=p·M·A
+    // → X=(selfT·A)⁻¹? 行向量下 X=hostL·m·hostR⁻¹ 才使 base·X=p·M·A
+    // (辐条 rotate 绕画布原点大圈乱飞根因; s5.svg 首个栈深≥2+祖先transform
+    // SVG 显形 — 旧 clipChain=I 世界 hostL=hostR=S=I 直通掩盖)。
     static const float kTol = 1e-6f;
     bool idL = std::fabs(hostL[0]-1.f) < kTol && std::fabs(hostL[1]) < kTol &&
-               std::fabs(hostL[2]) < kTol && std::fabs(hostL[3]-1.f) < kTol &&
-               std::fabs(hostL[4]) < kTol && std::fabs(hostL[5]) < kTol;
+                std::fabs(hostL[2]) < kTol && std::fabs(hostL[3]-1.f) < kTol &&
+                std::fabs(hostL[4]) < kTol && std::fabs(hostL[5]) < kTol;
     bool idR = std::fabs(hostR[0]-1.f) < kTol && std::fabs(hostR[1]) < kTol &&
-               std::fabs(hostR[2]) < kTol && std::fabs(hostR[3]-1.f) < kTol &&
-               std::fabs(hostR[4]) < kTol && std::fabs(hostR[5]) < kTol;
+                std::fabs(hostR[2]) < kTol && std::fabs(hostR[3]-1.f) < kTol &&
+                std::fabs(hostR[4]) < kTol && std::fabs(hostR[5]) < kTol;
     if (idL && idR) { memcpy(out, m, 24); return; }
     float inv[6], t1[6];
-    xfInverse(hostL, inv);
-    xfMul(inv, m, t1);
-    xfMul(t1, hostR, out);
+    xfInverse(hostR, inv);
+    xfMul(hostL, m, t1);
+    xfMul(t1, inv, out);
 }
 
 // 完整 transform 列表串(函数序列左乘合成) → 仿射; 失败=false
