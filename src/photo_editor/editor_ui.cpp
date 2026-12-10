@@ -4422,6 +4422,9 @@ void editorTextInputTick(EditorContext& ctx) {
     // (旧漏: 两半代理各自编成非法 2 字节序列 → emoji 显示乱码/丢失)。
     for (int qi = 0; qi < io.InputQueueCharacters.Size; ) {
         unsigned cp = (unsigned)io.InputQueueCharacters[qi++];
+        if (qi == 1)   // (#3286diag 临时) 帧内字符队列快照(仅首个位置打印一次)
+            dbgPrint("[#3286diag] tick queue=%d cp=%04X\n",
+                     io.InputQueueCharacters.Size, cp);
         if (cp >= 0xD800 && cp <= 0xDBFF && qi < io.InputQueueCharacters.Size &&
             (unsigned)io.InputQueueCharacters[qi] >= 0xDC00 &&
             (unsigned)io.InputQueueCharacters[qi] <= 0xDFFF)
@@ -7735,7 +7738,10 @@ static void renderLeftPanel(){
                          txPushEditOp(ctx.textParams.focusLayer,ctx.textParams.focusItem,txBefore,*fi); };
         float fs = fi ? fi->fontSizePx : ctx.textParams.fontSize;
         if(sliderRow("##txFs",&fs,1.f,1000.f,_("字号"))){
-            if(fi)fi->fontSizePx=fs; ctx.textParams.fontSize=fs; dirty=true; snap=true;
+            // (#16195) 框随字号等比缩放 → 排版(换行/对齐)不变
+            if(fi){ const float r=fs/std::max(1.f,fi->fontSizePx);
+                     fi->fontSizePx=fs; fi->w*=r; fi->h*=r; }
+            ctx.textParams.fontSize=fs; dirty=true; snap=true;
         }
         {   // 字体下拉(#14295 样式, 项0=默认): 同步 fontFamily + fontPath(g_fontFamilies 查路径)
             std::vector<const char*> fonts;
@@ -13106,14 +13112,10 @@ static void handleCanvasInteraction(){
                 // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
                 const float hs=uiPx(3.25f);   // (#16192) 方块大小减半
                 const ImVec2* cpos[3]={&c4[0],&c4[2],&c4[3]};
-                const int cedge[3]={5,10,9};
                 for(int k=0;k<3;k++){
-                    const bool hovH=hovE==cedge[k];
+                    // (#16195) 反色实心方块(无描边)
                     dl->AddRectFilled(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
-                                      hovH?IM_COL32(105,190,255,255):IM_COL32(255,255,255,235),
-                                      uiPx(2.f));
-                    dl->AddRect(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
-                                IM_COL32(25,60,95,230),uiPx(2.f),uiPx(1.4f));
+                                      IM_COL32_WHITE,uiPx(2.f));
                 }
                 dl->AddCallback(invertBlendOffCb,nullptr);   // (#16187) 红叉不反色
                 if(focusItem){
