@@ -2255,6 +2255,8 @@
     "燃香": "Incense Smoke",
     "新建蒙版": "New Mask",
     "新建图层": "New Layer",
+    "新建图层，+Ctrl新建动画帧": "New Layer, +Ctrl for New Animation Frame",
+    "新建图层，+Ctrl新建页面": "New Layer, +Ctrl for New Page",
     "上移": "Move Up",
     "下移": "Move Down",
     "合并图层": "Merge Layers",

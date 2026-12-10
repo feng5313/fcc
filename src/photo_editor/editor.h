@@ -781,6 +781,9 @@ struct EditorContext {
     // (#2974风主令#15172) Ctrl+新建图层(动画模式): 新建帧图层组 — addLayerOnNewPage
     // 的帧版(当前帧组上方插入新帧, renumber归一为cur+1, 独显切新帧; 结构改名语义)
     Layer* addLayerOnNewFrame(const std::string& name, int w=0, int h=0);
+    // (#3178风主令) 无组工程开启动画模式自动分帧: 以普通图像层为分隔建帧组,
+    // 每组新建空帧图层作父图层; 无普通图像层则全体一组(见 editor.cpp 实现)
+    void buildFramesFromPixelLayers();
 
     // ---- 用户元数据条目(文本/二进制/音频) ----
     // 编辑时增删改, 保存fcp时写入metadata/manifest.json+data文件; 打开fcp时导入

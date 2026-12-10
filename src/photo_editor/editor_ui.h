@@ -71,6 +71,9 @@ struct LayerPanelDbg {
     std::vector<int>   rowKind, rowRef;
     std::vector<float> rowTop, rowBot;
     float rowLeft=0, rowBtn=0, rowRight=0;  // 行起点X / 图标按钮尺寸 / 行右边界(链接按钮)
+    // (#3178) 顶部按钮行自动化快照: 首按钮左上(屏幕像素)/按钮尺寸 — 动画模式
+    // 等结构开关按钮的 ui_click 注入定位(按钮序固定7个, 间距2)
+    float topOpsX=0, topOpsY=0, topOpsBW=0;
     bool  pressed=false, scrollActive=false;  // 按下锁存 / 跟手滚动手势进行中
     bool  dragMode=false, armed=false, userSized=false;
     bool  pgDrag=false;                // (#15099-3) 整页拖动中

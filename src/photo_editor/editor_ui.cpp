@@ -1520,6 +1520,12 @@ void editorFinishVectorStroke(Layer* strokeLayer,
                 nextVectorLayerName(ctx,true),strokeIdx);   // 自立=矢量线框图层(#2944 保留页前缀)
         if(bindBrush&&!strokeLayer->curveStyles.empty())
             strokeLayer->curveStyles[0].brushBound=true;   // (#14072-2) 仅RPC显式bind
+        // (#16090风主令) 自立笔迹层=新图层: 加入选中集(原选中层保持, active不夺 —
+        // sanitizeSelection要求active∈集合, 原active不在集合时一并纳入)
+        ctx.multiSelectIndices.insert(strokeIdx);
+        if(!ctx.multiSelectIndices.count(ctx.activeLayerIdx))
+            ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+        ctx.sanitizeSelection();
     }
     syncOverlayFromCurveLayers();            // 层结构变化必须同步overlay
     ctx.markDirty();g_viewer.needsUpdate=true;
@@ -1537,9 +1543,22 @@ static Layer* editorBeginVectorStrokeLayer(int at=-1, const char* name=nullptr){
     auto&ctx=editorCtx();
     auto* B=render::g_backend;
     if(ctx.canvasW<=0||ctx.canvasH<=0||!B)return nullptr;
+    // (#16090风主令) 笔迹承载层创建不改选中/活动层(addLayerAt副作用: 强制
+    // active=新层+清多选): 保存原态, 建层后按实际插入位置重定位恢复 —
+    // 新笔迹不夺选中(风主令: 画笔新笔迹不应改变选中图层)
+    const int oldActive=ctx.activeLayerIdx;
+    const std::set<int> oldSel=ctx.multiSelectIndices;
     Layer* nl=ctx.addLayerAt(at<0?(int)ctx.layers.size():at,
                              name?name:nextVectorLayerName(ctx,true));
     if(!nl)return nullptr;
+    int insIdx=-1;
+    for(size_t i=0;i<ctx.layers.size();i++)
+        if(ctx.layers[i].get()==nl){insIdx=(int)i;break;}
+    const auto remap=[&](int i){return (insIdx>=0&&i>=insIdx)?i+1:i;};
+    ctx.activeLayerIdx=remap(oldActive);
+    ctx.multiSelectIndices.clear();
+    for(int i:oldSel)ctx.multiSelectIndices.insert(remap(i));
+    ctx.sanitizeSelection();
     nl->isCurveLayer=true;
     nl->isVectorLayer=true;
     nl->pixels.clear(); nl->pixels.shrink_to_fit();   // 矢量层无像素语义(省内存)
@@ -9415,9 +9434,17 @@ static void renderRightPanel(){
     // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
     {
         ImGui::PushID("topOps"); // bw(按钮尺寸)与面板宽度下限统一由上方计算决定(#13501)
+        // (#3178) 自动化快照: 首按钮左上/尺寸 — 动画模式等按钮的ui_click定位
+        s_panelDbg.topOpsX=ImGui::GetCursorScreenPos().x;
+        s_panelDbg.topOpsY=ImGui::GetCursorScreenPos().y;
+        s_panelDbg.topOpsBW=bw;
         ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层结构操作禁用
         // 新建图层(#2755/#13499): 在第一个(最上层)选中图层上方新建全透明像素图层, 自动命名"图层<id>"禁止同名
-        if(iconBtn(EDI_AddLayer,_("新建图层"),bw)){
+        // (#16087风主令) hover提示随模式说明Ctrl语义: 动画帧/页面分组
+        const char* addLayerTip = ctx.animMode ? _("新建图层，+Ctrl新建动画帧")
+                                  : (ctx.hasPageStructure() ? _("新建图层，+Ctrl新建页面")
+                                                            : _("新建图层"));
+        if(iconBtn(EDI_AddLayer,addLayerTip,bw)){
             int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
             for (int i : ctx.getSelectedIndices()) anchor = std::max(anchor, i);
             if (anchor < 0 || anchor >= (int)ctx.layers.size()) anchor = (int)ctx.layers.size() - 1;
@@ -9427,7 +9454,8 @@ static void renderRightPanel(){
             // (#2974风主令#15172) 动画模式同等语义: Ctrl+新建=在「选中第一个帧组」上方
             // 插入新帧图层组(新层归宿该新帧), 数据结构与页面分层同构
             if ((ImGui::GetIO().KeyMods & ImGuiMod_Ctrl) != 0) {
-                if (ctx.animMode && !ctx.hasPageStructure())
+                // (#16088风主令) 动画模式优先(页面结构并存时组键=frame): Ctrl新建=新帧组
+                if (ctx.animMode)
                     ctx.addLayerOnNewFrame(ctx.uniqueLayerName(_("图层")));
                 else
                     ctx.addLayerOnNewPage(ctx.uniqueLayerName(_("图层")));
@@ -9475,6 +9503,11 @@ static void renderRightPanel(){
         if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode,0,true)){
             ctx.animMode=!ctx.animMode;
             if(ctx.animMode){
+                if(!ctx.hasPageStructure()){
+                    // (#3178风主令) 无组工程开启动画: 以普通图像层为分隔自动建
+                    // 帧组+每组新建空帧父图层(页面工程保持下方page→frame改名语义)
+                    ctx.buildFramesFromPixelLayers();
+                } else {
                 // (#15172/#15159-3) 页→帧改名: 组归属镜像(page=权威; 无页归属=
                 // 公共背景层, 分组结构不变)。帧归属与动画标记独立(标记=渲染开关)。
                 for(auto&l:ctx.layers) if(l) l->frame=(l->page>=0?l->page:-1);
@@ -9488,6 +9521,7 @@ static void renderRightPanel(){
                         render::g_backend->destroyTexture(kv.second.tex);
                 }
                 ctx.pageThumbs.clear();
+                }
             } else {
                 // 帧→页改名: 组归属镜像(frame=权威)
                 for(auto&l:ctx.layers) if(l) l->page=(l->frame>=0?l->frame:-1);

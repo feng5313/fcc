@@ -535,6 +535,8 @@ static bool rpcEditor_info(const char* op, const json& args, json& out) {
                         {"rowTop", lp.rowTop}, {"rowBot", lp.rowBot},
                         {"rowLeft", lp.rowLeft}, {"rowBtn", lp.rowBtn},
                         {"rowRight", lp.rowRight},
+                        {"topOpsX", lp.topOpsX}, {"topOpsY", lp.topOpsY},
+                        {"topOpsBW", lp.topOpsBW},
                         {"pressed", lp.pressed}, {"scrollActive", lp.scrollActive},
                         {"dragFrom", lp.dragFrom},
                         {"followCnt", lp.followCnt}, {"lastTarget", lp.lastTarget},
@@ -1286,12 +1288,33 @@ static bool rpcEditor_stroke(const char* op, const json& args, json& out) {
                     // (#14078) 与鼠标路径同流程: 笔迹承载层→转矢量曲线→向下合并
                     // (#14072-2) bind=true=右键语义: 新曲线自动绑定当前画笔
                     // (#2878) pressures空=控制点全满压(RPC无压力语义)
+                    // (#16090风主令) 矢量笔迹不夺选中: addLayerAt副作用(强制active=
+                    // 新层+清多选)前保存原态, 收尾后恢复 — 合并=选中不变;
+                    // 自立=原选中+新笔迹层(editorFinishVectorStroke自立分支已加,
+                    // 此处恢复覆盖后按存活判定补加)
+                    const int preActive = ctx.activeLayerIdx;
+                    const std::set<int> preSel = ctx.multiSelectIndices;
                     editor::Layer* sl = ctx.addLayerAt(
                         std::clamp(ctx.activeLayerIdx + 1, 0,
                                    (int)ctx.layers.size()),
                         "vectorStrokeRpc");
                     editor::editorFinishVectorStroke(sl, pts, {},
                                                      args.value("bind", false));
+                    bool survived = false;   // 自立=承载层仍在栈中(合并=已删除)
+                    for (auto& l : ctx.layers) if (l.get() == sl) { survived = true; break; }
+                    if (preActive >= 0 && preActive < (int)ctx.layers.size()) {
+                        ctx.activeLayerIdx = preActive;
+                        ctx.multiSelectIndices = preSel;
+                        if (!ctx.multiSelectIndices.count(ctx.activeLayerIdx))
+                            ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                        if (survived && sl) {
+                            int si = -1;
+                            for (int i = 0; i < (int)ctx.layers.size(); i++)
+                                if (ctx.layers[i].get() == sl) { si = i; break; }
+                            if (si >= 0) ctx.multiSelectIndices.insert(si);
+                        }
+                        ctx.sanitizeSelection();
+                    }
                     json res;
                     res["ok"] = true;
                     res["vector"] = true;

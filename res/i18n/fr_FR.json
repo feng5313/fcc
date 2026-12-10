@@ -2211,6 +2211,8 @@
     "燃香": "Fumée d'encens",
     "新建蒙版": "Nouveau masque",
     "新建图层": "Nouveau calque",
+    "新建图层，+Ctrl新建动画帧": "Nouveau calque, +Ctrl pour nouvelle image animée",
+    "新建图层，+Ctrl新建页面": "Nouveau calque, +Ctrl pour nouvelle page",
     "上移": "Monter",
     "下移": "Descendre",
     "合并图层": "Fusionner les calques",

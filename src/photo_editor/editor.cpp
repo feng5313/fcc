@@ -1482,6 +1482,69 @@ Layer* EditorContext::addLayerOnNewFrame(const std::string& name, int w, int h) 
     return ptr;
 }
 
+// (#3178风主令) 无组工程开启动画模式自动分帧: 以普通图像层(风主令"像素图层仅指
+// 普通图像层"=非mask/curve/text, 矢量层恒伴随isCurveLayer)为分隔 — 每个普通图像
+// 层与栈序临近其他层为一组, 每组新建空帧图层作父图层(插入组顶=面板组行正下方),
+// 组内全层设帧归宿(frame=组序, isAnimationFrame 同步); 无普通图像层则全体一组。
+// 帧号=组序(栈底→顶, renumberFrames 幂等兜底); 选择/活动层按指针重定位防插层偏移。
+void EditorContext::buildFramesFromPixelLayers() {
+    if (layers.empty()) return;
+    auto isPixelLayer = [](const Layer* l) {
+        return l && !l->isCurveLayer && !l->isMaskLayer && !l->isTextLayer;
+    };
+    // 选择/活动层指针留档(下方插层会令栈索引整体偏移)
+    Layer* act = (activeLayerIdx >= 0 && activeLayerIdx < (int)layers.size())
+                     ? layers[activeLayerIdx].get() : nullptr;
+    std::set<Layer*> sel;
+    for (int i : multiSelectIndices)
+        if (i >= 0 && i < (int)layers.size() && layers[i]) sel.insert(layers[i].get());
+    // 分隔点=普通图像层栈索引(升序); 无普通图像层→虚拟分隔在栈顶=全体一组
+    std::vector<int> seps;
+    for (int i = 0; i < (int)layers.size(); i++)
+        if (isPixelLayer(layers[i].get())) seps.push_back(i);
+    if (seps.empty()) seps.push_back((int)layers.size() - 1);
+    // 组k区间[lo,hi]: 像素层开新组并带上其后方临近非像素层(栈序, 装饰覆盖宿主
+    // 的渲染语义) — 组k=[seps[k], seps[k+1]-1], 首组含栈底侧前置非像素层,
+    // 末组含栈顶侧尾随非像素层("每个像素层与临近其他层一组")
+    std::vector<std::pair<int, int>> groups;
+    for (int k = 0; k < (int)seps.size(); k++)
+        groups.push_back({k == 0 ? 0 : seps[k],
+                          k == (int)seps.size() - 1 ? (int)layers.size() - 1
+                                                    : seps[k + 1] - 1});
+    const size_t n0 = layers.size();
+    // 逆序组处理: 高位组先插, 低位组插入点不受影响; 各组组顶插入空帧父图层
+    for (int g = (int)groups.size() - 1; g >= 0; g--) {
+        const int hi = groups[g].second;
+        auto fl = std::make_unique<Layer>(
+            ensureUniqueName(_("帧 ") + std::to_string(g + 1), -1), canvasW, canvasH);
+        fl->isAnimationFrame = true;
+        fl->frame = g;
+        layers.insert(layers.begin() + hi + 1, std::move(fl));
+        for (int i = groups[g].first; i <= hi; i++) {
+            Layer* l = layers[i].get();
+            if (!l) continue;
+            l->frame = g;
+            l->isAnimationFrame = true;
+        }
+    }
+    // 指针重定位(各组各插1层, 全表扫描恢复原选中/活动层)
+    activeLayerIdx = -1;
+    if (act)
+        for (int i = 0; i < (int)layers.size(); i++)
+            if (layers[i].get() == act) { activeLayerIdx = i; break; }
+    multiSelectIndices.clear();
+    for (int i = 0; i < (int)layers.size(); i++)
+        if (layers[i] && sel.count(layers[i].get())) multiSelectIndices.insert(i);
+    renumberFrames();                       // 帧号幂等归一(组序已连续, 兜底)
+    const int cf = currentEditFrame();      // 选中/活动层所在帧(无→首帧)
+    setDisplayFrameExclusive(cf >= 0 ? cf : 0);
+    markDirty();
+    compositeDirty = true;                  // 结构变化强制重算(renumber可能零写)
+    markSceneDirtyFull();
+    dbgPrint("[editor] (#3178) 开启动画自动分帧: 组数=%zu 层数=%zu→%zu 活动层=%d\n",
+             groups.size(), n0, layers.size(), activeLayerIdx);
+}
+
 bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l) {
     if (!l || !ctx.pageMode()) return true;
     int cur = ctx.currentEditPage();
@@ -1994,8 +2057,11 @@ Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h)
     if (h <= 0) h = canvasH;
     // (#2974) 动画模式: 新建图层归宿=当前帧组(帧内容层), 位置clamp帧组段内
     // (同页归属规则帧版; 非帧层=用户显式移出帧的公共背景层, 新建默认进帧)
+    // (#16088风主令) 动画模式优先(页面结构并存时组键=frame): 新建归宿当前帧组 —
+    // 原 !hasPageStructure() 条件使页面结构工程动画模式下新层走页分支
+    // frame=-1 掉出所有组, renumberFrames 把穿插段拆碎成每层一帧(风主实测)
     int fr = -1;
-    if (animMode && !hasPageStructure()) {
+    if (animMode) {
         fr = currentEditFrame();
         if (fr < 0) fr = animFrameCount();   // 无帧层动画工程=新帧追加末尾
         if (fr < 0) fr = 0;
