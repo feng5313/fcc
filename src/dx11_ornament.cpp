@@ -28,6 +28,7 @@
 #include "shader_manager.h"     // shader 外部化+热重载
 #include "main_dispatch.h"      // fcc::mainThreadPost (后台编译完成主线程换装)
 #include "shader_build_boilerplate.h"   // #3112 五件套样板
+#include "wind_state.h"         // 风状态机公共骨架 (refine3 项11)
 
 #include <atomic>
 #include <memory>
@@ -283,6 +284,57 @@ void rasterizeOrnamentLayer(const std::vector<ImVec2>& poly, int res,
         out[i] = (std::max)(out[i], binary[i]);
 }
 
+// binary 层一次 3x3 盒模糊 → 羽化环 (本体+轮廓外~1texel)
+static void featherBinary3x3(const std::vector<uint8_t>& src,
+                             std::vector<uint8_t>& dst, int res) {
+    for (int y = 0; y < res; y++)
+        for (int x = 0; x < res; x++) {
+            int s = 0, c = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    int yy = y + dy, xx = x + dx;
+                    if (yy < 0 || yy >= res || xx < 0 || xx >= res)
+                        continue;
+                    s += src[(size_t)yy * (size_t)res + (size_t)xx];
+                    c++;
+                }
+            dst[(size_t)y * (size_t)res + (size_t)x] = (uint8_t)(s / c);
+        }
+}
+
+// 跨层互斥(防相邻挂饰"挖孔") — O(n·layerSz) 增量算法 (refine3 项13):
+//   旧 O(n²) 对每对 (k,j) 重算层 j 羽化环(拷贝+盒模糊)共 n(n-1)/2 次;
+//   本实现每层羽化环只算一次, 前缀并集标志逐层累积 — 层 k 在
+//   ∪_{j<k} 羽化环(bi>8) 处清零, 与旧算法输出逐位等价。
+//   规则(前层优先): 层k的mask 在层0..k-1 本体binary(含羽化环≈轮廓外
+//   ~2texel) 处强制清零 → 后draw在邻居本体/羽化环内 discard,
+//   邻居本体满幅摆动内容完整保留; 羽化环外层k裙边接管平滑衔接
+//   (层j裙边已衰减~0.05·A, 层k场≈0.1·A, 差2~4px<视觉阈值)。
+static void applyCrossLayerExclusion(
+    std::vector<uint8_t>& layers,
+    const std::vector<std::vector<uint8_t>>& binaries, int res) {
+    const size_t nL = binaries.size();
+    if (nL <= 1) return;
+    const size_t layerSz = (size_t)res * (size_t)res;
+    if (layers.size() < nL * layerSz) return;
+    std::vector<uint8_t> bi(layerSz);          // 当前层羽化环
+    std::vector<uint8_t> mask(layerSz, 0);     // j<k 羽化环并集标志
+    for (size_t k = 0; k + 1 < nL; ++k) {
+        // 层 k 在已累积的前缀并集 (j=0..k-1) 处清零 (k=0 时并集空=无操作)
+        uint8_t* mk = layers.data() + k * layerSz;
+        for (size_t i = 0; i < layerSz; ++i)
+            if (mask[i]) mk[i] = 0;
+        // 层 k 羽化环并入并集 (供层 k+1..nL-1 清零判定)
+        featherBinary3x3(binaries[k], bi, res);
+        for (size_t i = 0; i < layerSz; ++i)
+            if (bi[i] > 8) mask[i] = 1;
+    }
+    // 末层只消费并集, 无后继层无需再羽化
+    uint8_t* mk = layers.data() + (nL - 1) * layerSz;
+    for (size_t i = 0; i < layerSz; ++i)
+        if (mask[i]) mk[i] = 0;
+}
+
 void runDetection() {
     double t0 = platformGetTime();
     s_detect.frames.clear();
@@ -483,48 +535,8 @@ void runDetection() {
     s_prevBinaries = binaries;
     s_prevLayerSigmas = s_layerSigmas;
     s_prevLayerSigs = passLayerSigs;
-    // ── 跨层互斥(防相邻挂饰"挖孔") ──
-    //   bb嵌套/逼近时, 后draw的mask裙边blur值在邻居本体处>0.02 →
-    //   以"原样图+小位移"覆盖邻居已画的满幅摆动内容 = 邻居图案缺块(挖孔)。
-    //   规则(前层优先):
-    //     · 层k的mask 在层0..k-1 本体binary(含blur R1 一轮羽化环≈轮廓外
-    //       2texel) 处强制清零 → 后draw在邻居本体/羽化环内 discard,
-    //       邻居本体满幅摆动内容完整保留;
-    //     · 羽化环外层k裙边接管: 层j自己的裙边已衰减到~0.05·A(≈2px),
-    //       层k场在该处≈0.1·A(≈4px), 差2~4px < 视觉阈值, 平滑衔接。
-    {
-        const size_t nL = s_detect.frames.size();
-        if (nL > 1) {
-            const size_t layerSz = (size_t)s_layerRes * (size_t)s_layerRes;
-            for (size_t k = 1; k < nL; ++k) {
-                uint8_t* mk = s_layers.data() + k * layerSz;
-                for (size_t j = 0; j < k; ++j) {
-                    // binary_j 一次3x3盒模糊 → 羽化环(本体+轮廓外~1texel)
-                    std::vector<uint8_t> bi(binaries[j]);
-                    {
-                        const std::vector<uint8_t> src = bi;
-                        for (int y = 0; y < s_layerRes; y++)
-                            for (int x = 0; x < s_layerRes; x++) {
-                                int s = 0, c = 0;
-                                for (int dy = -1; dy <= 1; dy++)
-                                    for (int dx = -1; dx <= 1; dx++) {
-                                        int yy = y + dy, xx = x + dx;
-                                        if (yy < 0 || yy >= s_layerRes ||
-                                            xx < 0 || xx >= s_layerRes)
-                                            continue;
-                                        s += src[(size_t)yy * s_layerRes + xx];
-                                        c++;
-                                    }
-                                bi[(size_t)y * s_layerRes + x] =
-                                    (uint8_t)(s / c);
-                            }
-                    }
-                    for (size_t i = 0; i < layerSz; ++i)
-                        if (bi[i] > 8) mk[i] = 0;
-                }
-            }
-        }
-    }
+    // ── 跨层互斥(防相邻挂饰"挖孔") — O(n·layerSz) 增量羽化 (refine3 项13) ──
+    applyCrossLayerExclusion(s_layers, binaries, s_layerRes);
     s_detect.valid = true;
     s_detect.lastMs = (int64_t)((platformGetTime() - t0) * 1000.0);
     dbgPrint("[挂饰#1697] 线框识别: %zu 个 (res=%d) %lldms\n",
@@ -562,16 +574,14 @@ ID3D11BlendState* s_bsOpaque = nullptr;
 bool s_inited = false;
 int s_shaderGen = -1;   // 绑定 shaderMgr::version() 热重载代数
 
-// 相位时间 (帧率无关积分; 阵风时加速)
-double s_lastTime = 0.0;
-float s_phase = 0.0f;
-
-// 风力幅值平滑 (风起渐显/风停淡出)
-float s_ampSmooth = 0.0f;
-float s_gustSmooth = 0.0f;
-// 风向平滑 (角度最短差一阶低通)
-float s_dirX = 1.0f, s_dirY = 0.0f;
-bool s_dirInit = false;
+// 风状态机 (公共骨架 windstate; τ 域配置: 风向追随更快 0.45 —
+//   悬垂物轻, 风向变化应快速响应; 其余同默认)
+constexpr windstate::Params kWindOrn = [] {
+    windstate::Params p{};
+    p.dirTau = 0.45f;
+    return p;
+}();
+windstate::State s_wind;
 // 松手冲量事件 — 记录(带符号幅值, 激发时刻s_phase口径)
 float s_kickAmp = 0.0f;
 float s_kickT0 = -100.0f;
@@ -617,7 +627,7 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
         kC *= (std::max)(g_config.ornSwayFlex, 0.05f);
         cDamp *= (std::max)(g_config.ornSwayDamp, 0.05f);
         float waveMod = 0.72f + 0.28f *
-            sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
+            sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_wind.phase * 0.30f);
         float thPrev = 0.0f;   // 悬点固定 θ_{-1}=0
         int base = i * kOrnSeg;
         for (int s = 0; s < kOrnSeg; ++s) {
@@ -625,9 +635,9 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
             float mS = mTop + (mBot - mTop) * hs;   // 上重下轻质量插值
             // 驱动力: 偏共振主波 + 沿段行波滞后(0.55rad/段) + 双频似噪
             float drive =
-                sinf((float)s_phase * om0 * 0.85f + sd * 17.0f - hs * 2.75f) +
-                0.28f * sinf((float)s_phase * 0.7f + sd * 3.1f + hs * 1.9f) +
-                0.27f * sinf((float)s_phase * 1.31f + sd * 7.7f);
+                sinf((float)s_wind.phase * om0 * 0.85f + sd * 17.0f - hs * 2.75f) +
+                0.28f * sinf((float)s_wind.phase * 0.7f + sd * 3.1f + hs * 1.9f) +
+                0.27f * sinf((float)s_wind.phase * 1.31f + sd * 7.7f);
             // 力幅标定: F0=10 → 链满风稳态θ≈2.4(共振Q≈2.2, ζ=0.225)
             //   顶到限幅边界; 常规风0.4~0.6→θ≈1.0~1.4 贴近但不饱和
             float F = ampSafe * 10.0f * drive * waveMod *
@@ -1018,45 +1028,11 @@ void frame(const Params& p) {
         }
     }
 
-    // ── 时间/相位/幅值/方向平滑 (帧率无关) ──
+    // ── 时间/相位/幅值/方向平滑 (帧率无关; 公共骨架 windstate) ──
     double now = platformGetTime();
-    if (s_lastTime <= 0.0) s_lastTime = now;
-    float dt = (float)(now - s_lastTime);
-    s_lastTime = now;
-    if (dt < 0.0f) dt = 0.0f;
-    if (dt > 0.25f) dt = 0.25f;
-    s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
-
-    float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收
-    float alpha = 1.0f - expf(-dt / tau);
-    s_ampSmooth += (p.windAmp - s_ampSmooth) * alpha;
-    float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f;
-    float gAlpha = 1.0f - expf(-dt / gTau);
-    s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
-
-    // 风向最短差一阶低通 (τ=0.45s)
-    {
-        float ix = p.windDirX, iy = p.windDirY;
-        float il = sqrtf(ix * ix + iy * iy);
-        if (il > 1e-6f) {
-            ix /= il; iy /= il;
-            if (!s_dirInit) {
-                s_dirX = ix; s_dirY = iy;
-                s_dirInit = true;
-            } else {
-                float cosA = s_dirX * ix + s_dirY * iy;
-                float crossZ = s_dirX * iy - s_dirY * ix;
-                float ang = atan2f(crossZ, cosA);
-                float dAlpha = 1.0f - expf(-dt / 0.45f);
-                float rot = ang * dAlpha;
-                float c = cosf(rot), s = sinf(rot);
-                float nx = s_dirX * c - s_dirY * s;
-                float ny = s_dirX * s + s_dirY * c;
-                float nl = sqrtf(nx * nx + ny * ny);
-                if (nl > 1e-6f) { s_dirX = nx / nl; s_dirY = ny / nl; }
-            }
-        }
-    }
+    float dt = windstate::step(s_wind, kWindOrn, now, p.windAmp, p.gustAmp,
+                               p.windDirX, p.windDirY);
+    (void)dt;   // ornament 域后续无 dt 消费 (chainStep 自持物理时钟)
 
     if (!captureScene()) return;
 
@@ -1069,12 +1045,12 @@ void frame(const Params& p) {
     cb.r1[0] = xf.cosR;
     cb.r1[1] = xf.sinR;
     cb.r1[2] = 1.0f;                      // useMask
-    cb.r1[3] = s_phase;                   // time
+    cb.r1[3] = s_wind.phase;               // time
     cb.r2[0] = (float)g_dx11.width;
     cb.r2[1] = (float)g_dx11.height;
-    cb.r2[2] = s_dirX;
-    cb.r2[3] = s_dirY;
-    float ampSafe = s_ampSmooth;
+    cb.r2[2] = s_wind.dirX;
+    cb.r2[3] = s_wind.dirY;
+    float ampSafe = s_wind.ampSmooth;
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
     {
         // 冲量事件: 松手峰值速度记录→chainStep转Δω注入
@@ -1087,7 +1063,7 @@ void frame(const Params& p) {
         } else if (s_kickState == 1 &&
                    fabsf(vNow) < fmaxf(fabsf(s_vPeak) * 0.35f, 0.10f)) {
             s_kickAmp = fmaxf(-1.0f, fminf(1.0f, s_vPeak * 1.15f));
-            s_kickT0 = (float)s_phase;
+            s_kickT0 = (float)s_wind.phase;
             s_kickState = 0;
             s_vPeak = 0.0f;
         }
@@ -1099,7 +1075,7 @@ void frame(const Params& p) {
             kickImpulse = s_kickAmp * 7.0f;   // Δω(速度突增, 位移连续)
             s_lastKickT0 = s_kickT0;
         }
-        chainStep(ampSafe, s_gustSmooth, kickImpulse);
+        chainStep(ampSafe, s_wind.gustSmooth, kickImpulse);
     }
     // 链段角度上传GPU (float4[kMax*2]: (th0..3),(th4,th5,_,_))
     if (s_segBuf) {
@@ -1115,7 +1091,7 @@ void frame(const Params& p) {
     }
     cb.r3[0] = ampSafe;                   // windAmp(纯微风, kick已走冲量)
     cb.r3[1] = p.windTurb;                // turbAmp
-    cb.r3[2] = s_gustSmooth;              // gustAmp
+    cb.r3[2] = s_wind.gustSmooth;         // gustAmp
     cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
     // 裸bend(不预乘ampSafe): 位移=θ·bend, θ已含风强(F∝ampSafe) —
     //   否则θ∝ampSafe再乘windAmp=ampSafe²双衰减, 弱风幅度过小
@@ -1248,17 +1224,11 @@ void shutdown() {
     SAFE_RELEASE(s_segBuf);
     s_ornCapacity = 0;
     s_shaderGen = -1;
-    s_lastTime = 0.0;
-    s_phase = 0.0f;
-    s_ampSmooth = 0.0f;
-    s_gustSmooth = 0.0f;
+    windstate::reset(s_wind);
     s_kickAmp = 0.0f;
     s_kickT0 = -100.0f;
     s_vPeak = 0.0f;
     s_kickState = 0;
-    s_dirX = 1.0f;
-    s_dirY = 0.0f;
-    s_dirInit = false;
     s_detect = OrnDetectState{};
     s_layers.clear();
     s_layerRes = 512;

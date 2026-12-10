@@ -22,6 +22,7 @@
 #include "weather_system.h"  // 海洋模式: 交互波注入半径加大 (#2100)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 #include "shader_build_boilerplate.h"   // #3112 五件套样板
+#include "wind_state.h"      // 风状态机公共骨架 (refine3 项11)
 
 #include <atomic>
 #include <memory>
@@ -609,17 +610,11 @@ static bool analyticRenderGate() {
     return kRingAnalyticEnable && s_lowMode && batchGateCommon() && s_psRingAnalytic;
 }
 
-// ── 风生微波状态 ──
-double s_windLastTime = 0.0;  // 上帧时间 (dt 用于相位积分)
-float s_windPhase = 0.0f;     // 波相累积 (帧率无关)
-float s_turbPhase = 0.0f;     // 湍流噪声演化时间
-float s_windAmpSmooth = 0.0f; // 微波幅值一阶低通 (风停淡出)
-float s_gustSmooth = 0.0f;    // 阵风强度一阶低通
-// 风向平滑: 开图初始几秒 — 面板风向=随机(每帧重掷) / 微风声浪爆发方向跳变
-// / 幅值低通从 0 爬升期间方向变化 → 波浪方向瞬变紊乱。角度最短差一阶低通,
-// 方向连续旋转 (τ=1.2s), 开图/风向切换平滑过渡无跳变。
-float s_windDirX = 1.0f, s_windDirY = 0.0f; // 平滑后风向 (单位向量)
-bool s_windDirInit = false;                 // 首帧直接采用输入方向
+// ── 风生微波状态 ── (公共骨架 windstate; τ 域配置=全默认: 风向 τ=2.0
+//    水面是大积分器, 方向秒级缓漂读作自然风向渐变)
+constexpr windstate::Params kWindRip = {};
+windstate::State s_wind;
+float s_turbPhase = 0.0f;   // 湍流噪声演化时间 (ripples 域特有, 不入公共骨架)
 
 // GL折射桥: 风生微波参数缓存 (applyRender每帧更新; getWindParams读取)
 // + 落点转发钩子 (dropSegAtImageUV末尾调用 → main_dx11设置的GL队列函数)
@@ -1826,60 +1821,21 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
     cb.hdrOut = dx11HdrOut() ? 1.0f : 0.0f;
 
     // 风生微波: 相位积分 (帧率无关) + 幅值/阵风一阶低通 (风起渐显/风停淡出)
+    //   (公共骨架 windstate; 风向 τ=2.0s — 水面是大积分器, 随机风向每阵风
+    //   重掷(周期~0.4s)时跳变互抵=净漂移读作自然风向渐变, 固定风向滑条跟随 ~2s)
     {
         double now = platformGetTime();
-        if (s_windLastTime <= 0.0) s_windLastTime = now;
-        float dt = (float)(now - s_windLastTime);
-        s_windLastTime = now;
-        if (dt < 0.0f) dt = 0.0f;
-        if (dt > 0.25f) dt = 0.25f;
-        // 波相: 基速 1.0 + 阵风加速 (声浪 → 波浪移动更明显)
-        s_windPhase += dt * (1.0f + s_gustSmooth * 1.5f);
+        float dt = windstate::step(s_wind, kWindRip, now, p.windAmp, p.gustAmp,
+                                   p.windDirX, p.windDirY);
         s_turbPhase += dt;
-        // 幅值平滑: τ≈0.25s 起 / τ≈0.6s 停 (开图快速成型, 风停柔和淡出)
-        float tau = (p.windAmp > s_windAmpSmooth) ? 0.25f : 0.6f;
-        float alpha = 1.0f - expf(-dt / tau);
-        s_windAmpSmooth += (p.windAmp - s_windAmpSmooth) * alpha;
-        float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f; // 阵风: 快起慢收
-        float gAlpha = 1.0f - expf(-dt / gTau);
-        s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
         // 传给 shader
-        // 风向最短差一阶低通: 输入方向跳变(随机风向每帧重掷/微风声浪
-        // 爆发起收)时平滑旋转 — τ=1.2s; 无风输入时保持上次方向(风起不跳向)
-        {
-            float ix = p.windDirX, iy = p.windDirY;
-            float il = sqrt(ix * ix + iy * iy);
-            if (il > 1e-6f) {
-                ix /= il; iy /= il;
-                if (!s_windDirInit) {
-                    s_windDirX = ix; s_windDirY = iy;
-                    s_windDirInit = true;
-                } else {
-                    // 角度最短差: 点积=cos, 符号叉积决定旋转方向
-                    float cosA = s_windDirX * ix + s_windDirY * iy;
-                    float crossZ = s_windDirX * iy - s_windDirY * ix;
-                    float ang = atan2f(crossZ, cosA);   // (-π,π] 最短旋转角
-                    // τ=2.0s (#2518: 风主令"波动均匀正弦感") — 随机风向每阵风重掷
-                    // (周期~0.4s), τ过短(0.45s)追着目标跳 = 波列持续转向的不均匀感;
-                    // 水面是大积分器, 方向应秒级缓漂 (τ>>重掷周期时随机跳变互抵,
-                    // 净漂移≈每秒十几度, 读作自然风向渐变); 固定风向滑条跟随 ~2s
-                    float dAlpha = 1.0f - expf(-dt / 2.0f);
-                    float rot = ang * dAlpha;
-                    float c = cosf(rot), s = sinf(rot);
-                    float nx = s_windDirX * c - s_windDirY * s;
-                    float ny = s_windDirX * s + s_windDirY * c;
-                    float nl = sqrt(nx * nx + ny * ny);
-                    if (nl > 1e-6f) { s_windDirX = nx / nl; s_windDirY = ny / nl; }
-                }
-            } // il≈0: 无风 — 幅值已低通归零, 方向保持待风起
-            cb.windDir[0] = s_windDirX;
-            cb.windDir[1] = s_windDirY;
-        }
-        cb.windAmp = s_windAmpSmooth;
+        cb.windDir[0] = s_wind.dirX;
+        cb.windDir[1] = s_wind.dirY;
+        cb.windAmp = s_wind.ampSmooth;
         cb.turbAmp = p.windTurb;
-        cb.windPhase = s_windPhase;
+        cb.windPhase = s_wind.phase;
         cb.turbPhase = s_turbPhase;
-        cb.gustAmp = s_gustSmooth;
+        cb.gustAmp = s_wind.gustSmooth;
         // 无风保护: 幅值≈0 时清零方向 (shader 早退)
         if (cb.windAmp < 1e-4f) cb.windAmp = 0.0f;
         // [#2518诊断] 风微波链运行期数值 (2s节流, --log/--debug 可见)
@@ -1888,7 +1844,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
             s_windDbgT = now;
             diagLog("WINDDBG input=%.4f smooth=%.4f turb=%.2f gust=%.2f "
                     "cbAmp=%.4f dir=(%.3f,%.3f) phase=%.1f bakeN=%d res=%d\n",
-                    p.windAmp, s_windAmpSmooth, p.windTurb, p.gustAmp, cb.windAmp,
+                    p.windAmp, s_wind.ampSmooth, p.windTurb, p.gustAmp, cb.windAmp,
                     cb.windDir[0], cb.windDir[1], cb.windPhase, s_bakeExecCount, s_res);
         }
     }
@@ -3311,14 +3267,8 @@ void shutdown() {
     s_batchDropN = 0;   // #2514 批注入登记随停机/清场作废 (CPU 镜像免清)
     s_windBakeLastT = -1.0;   // #2419 烘焙节流钟复位
     // 风生微波状态复位
-    s_windLastTime = 0.0;
-    s_windPhase = 0.0f;
+    windstate::reset(s_wind);
     s_turbPhase = 0.0f;
-    s_windAmpSmooth = 0.0f;
-    s_gustSmooth = 0.0f;
-    s_windDirX = 1.0f;
-    s_windDirY = 0.0f;
-    s_windDirInit = false;
 }
 
 } // namespace dx11ripples

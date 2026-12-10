@@ -24,6 +24,7 @@
 #include "image_save.h"         // cliPrint (识别诊断输出)
 #include "viewer.h"
 #include "config.h"             // windFrequency 图片独立参数
+#include "wind_state.h"         // 风状态机公共骨架 (refine3 项11)
 #include "sway_recog_gpu.h"     // v12: 纯 CPU 形态学识别 (本文件仅消费)
 #include "log.h"
 #include "platform_time.h"
@@ -233,18 +234,16 @@ ID3D11Texture2D* s_heightTex = nullptr;
 ID3D11ShaderResourceView* s_heightSrv = nullptr;
 bool s_heightUploaded = false;
 
-// 相位时间 (帧率无关积分; 阵风时加速)
-double s_lastTime = 0.0;
-float s_phase = 0.0f;
-
-// 风力幅值平滑 (风起渐显/风停淡出)
-float s_ampSmooth = 0.0f;
-float s_gustSmooth = 0.0f;
-// 合成风等效风速平滑 (m/s; 草频率档位判据)
+// 风状态机 (公共骨架 windstate; τ 域配置: dt 钳 0.06 保草弹簧
+//   半隐式欧拉稳定域 ωn·dt<1.0, 风向低通 τ=2.0 随机阵向互抵)
+constexpr windstate::Params kWindSway = [] {
+    windstate::Params p{};
+    p.dtMax = 0.06f;
+    return p;
+}();
+windstate::State s_wind;
+// 合成风等效风速平滑 (m/s; 草频率档位判据 — sway 域特有, 不入公共骨架)
 float s_windSpdSmooth = 0.0f;
-// 风向平滑 (角度最短差一阶低通)
-float s_dirX = 1.0f, s_dirY = 0.0f;
-bool s_dirInit = false;
 // 本pass CPU侧耗时 (探针诊断)
 float s_swayMs = 0.0f;
 
@@ -1123,51 +1122,13 @@ void frame(const Params& p) {
             uploadHeightField();       // 设备重建后重传
     }
 
-    // ── 时间/相位/幅值/方向平滑 (帧率无关) ──
-    double now = platformGetTime();
-    if (s_lastTime <= 0.0) s_lastTime = now;
-    float dt = (float)(now - s_lastTime);
-    s_lastTime = now;
-    if (dt < 0.0f) dt = 0.0f;
+    // ── 时间/相位/幅值/方向平滑 (帧率无关; 公共骨架 windstate) ──
     // dt 钳 0.06s: 草弹簧 ωn_max≈14.5rad/s 半隐式欧拉稳定域 ωn·dt<1.0
     //   (0.87 稳定) — 防偶发大 dt 帧数值失稳; 0.06 下 15fps 低帧率机
     //   时间流速≈90% (取值过小会使低帧率下摆动明显变慢)
-    if (dt > 0.06f) dt = 0.06f;
-    s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
-
-    float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收
-    float alpha = 1.0f - expf(-dt / tau);
-    s_ampSmooth += (p.windAmp - s_ampSmooth) * alpha;
-    float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f;
-    float gAlpha = 1.0f - expf(-dt / gTau);
-    s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
-
-    // 风向最短差一阶低通 (τ=0.45s)
-    {
-        float ix = p.windDirX, iy = p.windDirY;
-        float il = sqrtf(ix * ix + iy * iy);
-        if (il > 1e-6f) {
-            ix /= il; iy /= il;
-            if (!s_dirInit) {
-                s_dirX = ix; s_dirY = iy;
-                s_dirInit = true;
-            } else {
-                float cosA = s_dirX * ix + s_dirY * iy;
-                float crossZ = s_dirX * iy - s_dirY * ix;
-                float ang = atan2f(crossZ, cosA);
-                // 方向旋转低通 τ=2.0s: 随机阵向每 0.35s 跳变, τ 过小跟随过快
-                //   → 摆向快速反转 → 位移抵消看不出摆动;
-                //   2.0s 单位矢量旋转插值保模长=1 不归零, 方向缓慢漂移自然
-                float dAlpha = 1.0f - expf(-dt / 2.0f);
-                float rot = ang * dAlpha;
-                float c = cosf(rot), s = sinf(rot);
-                float nx = s_dirX * c - s_dirY * s;
-                float ny = s_dirX * s + s_dirY * c;
-                float nl = sqrtf(nx * nx + ny * ny);
-                if (nl > 1e-6f) { s_dirX = nx / nl; s_dirY = ny / nl; }
-            }
-        }
-    }
+    double now = platformGetTime();
+    float dt = windstate::step(s_wind, kWindSway, now, p.windAmp, p.gustAmp,
+                               p.windDirX, p.windDirY);
 
     // ── sway 覆盖区: 每槽各自 bounds → 屏幕 AABB (双 draw scissor) ──
     //   森林/草地矩形分开绘制: PS 像素 = 两矩形并集(通常远小于 bounds∪ 单矩形,
@@ -1278,7 +1239,8 @@ void frame(const Params& p) {
     probeMark(1);
 
     // ── 弹簧积分步 (每帧; ps_sway 读 oscRd 得各实体 θ — 树+草共用) ──
-    float ampForSolver = (s_ampSmooth < 1e-4f) ? 0.0f : s_ampSmooth;
+    float ampForSolver = (s_wind.ampSmooth < 1e-4f) ? 0.0f
+                                                   : s_wind.ampSmooth;
     // 草频率: 风速(微风/声浪叠加)<swayGrassFreqWindLo → 固定
     //   swayGrassFreqMin; ≥ → 随风速线性升到 swayGrassFreqMax
     {
@@ -1301,9 +1263,9 @@ void frame(const Params& p) {
                       (g_config.swayGrassFreqMax - g_config.swayGrassFreqMin) *
                           (std::min)(t, 1.0f);
     }
-    runSolver(dt, ampForSolver, s_gustSmooth, p.windTurb, s_dirX, s_dirY,
-              (std::max)(g_config.windFrequency, 0.3f), 0.18f, s_phase,
-              grassFreqHz, g_config.swayGrassDriveGain,
+    runSolver(dt, ampForSolver, s_wind.gustSmooth, p.windTurb, s_wind.dirX,
+              s_wind.dirY, (std::max)(g_config.windFrequency, 0.3f), 0.18f,
+              s_wind.phase, grassFreqHz, g_config.swayGrassDriveGain,
               g_config.swayTreeFreqShort, g_config.swayTreeFreqTall,
               g_config.swayTreeFreqHeightRef, (int)s_entities.size());
     probeMark(2);
@@ -1317,16 +1279,16 @@ void frame(const Params& p) {
     cb.r1[0] = xf.cosR;
     cb.r1[1] = xf.sinR;
     cb.r1[2] = 1.0f;                      // useMask
-    cb.r1[3] = s_phase;                   // time
+    cb.r1[3] = s_wind.phase;               // time
     cb.r2[0] = (float)g_dx11.width;
     cb.r2[1] = (float)g_dx11.height;
-    cb.r2[2] = s_dirX;
-    cb.r2[3] = s_dirY;
-    float ampSafe = s_ampSmooth;
+    cb.r2[2] = s_wind.dirX;
+    cb.r2[3] = s_wind.dirY;
+    float ampSafe = s_wind.ampSmooth;
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 真实风幅 (θ 场输入)
     cb.r3[0] = ampSafe;                   // windAmp (微风+声浪已并入)
     cb.r3[1] = p.windTurb;                // turbAmp
-    cb.r3[2] = s_gustSmooth;              // gustAmp
+    cb.r3[2] = s_wind.gustSmooth;         // gustAmp
     cb.r3[3] = (float)((int)s_entities.size());
     cb.r4[0] = 0; cb.r4[1] = 0; cb.r4[2] = 1; cb.r4[3] = 1;
     cb.r5[0] = 0; cb.r5[1] = 0; cb.r5[2] = 1; cb.r5[3] = 1;
@@ -1539,13 +1501,7 @@ void shutdown() {
     s_lineCapacity = 0;
     s_lineCountF = 0;
     s_shaderGen = -1;
-    s_lastTime = 0.0;
-    s_phase = 0.0f;
-    s_ampSmooth = 0.0f;
-    s_gustSmooth = 0.0f;
-    s_dirX = 1.0f;
-    s_dirY = 0.0f;
-    s_dirInit = false;
+    windstate::reset(s_wind);
     s_detect = LineDetectState{};
 }
 
