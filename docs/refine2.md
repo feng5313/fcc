@@ -118,7 +118,7 @@
 | 11 | 巨型函数续拆（>1000 榜 11 项+initBuiltins 586） | P1 | 各1~2d | 3 | 🔄 | 纯搬运+冒烟（settings_ui两函数−95%/−96%+input_handler两函数已拆；其余片待排，sky帧/renderer.cpp避让） |
 | 12 | extern "C" 收拢（新建 dx11_texture_api.h） | P1 | 0.5h | — | ✅ | build 零错+冒烟（8接口单一声明源；后续9文件手抄面+8接口留后续批） |
 | 13 | 四场景基线归档 | P2 | 0.5d | — | ✅ | docs 数值表落档（docs/perf-baseline.md 四场景×五端点+采集命令+9注记） |
-| 14 | env 读放大修复 | P2 | 1~2d | 13 | ⌛ | perf 前后+RPC 回归 |
+| 14 | env 读放大修复 | P2 | 1~2d | 13 | ✅ | perf 前后+RPC 回归（typed直读O(1)+退快照；simple键79倍/dumpConfig33倍提速，255键EQUIV零回归） |
 | 15 | evictTexturesLocked O(1) 化（含 getProcessMemory 出循环） | P2 | 1~2d | 13 | ✅ | msEvict/locks 对比（O(n)→O(1)三方案落地；A/B实测零回归，收益定位复杂度上限改善） |
 | 16 | i18n tr() 扁平缓存/COW | P2 | 1d | 13 | ⌛ | perf+i18n parity |
 | 17 | Sleep/detach 事件化+lock_stats 推广 | P2 | 渐进 | 13 | ⌛ | 各域前后对比 |
@@ -163,5 +163,6 @@
 | 11 | settings_ui 82c6ef1a5/1999c5d27/63c2b1991/99ee7418c + input_handler 5b5b0f7ff/cc5da125b/9ec38ba2d/8af1d5fb7 | renderSettingsWindow 2,615→131、renderContextMenu 1,387→54、dispatchUIAction 889→137、processMouse 2,184→103（均<500）；纯搬运/改写分离逐处diff核验；RPC驱动核验 | — |
 | 12 | 90aeabd3c | dx11_texture_api.h 8接口单一声明源，main_dx11/render_backend_dx11改include经编译器核验；build零错零警告 | — |
 | 13 | 7fb69d13b | docs/perf-baseline.md 四场景×五端点基线+采集命令+9注记；NaN零命中+交叉验证；零src改动 | —（度量基线，供项14/15/16准入） |
+| 14 | a75c85cfa（+6b54eaa87 /perf/env端点） | env读放大修复：config.* get闭包ConfigToJsonSnapshot全量序列化(255键~55µs)→ConfigFieldToJson单键typed直读O(1)+未覆盖键退快照；settings_ui同源表驱动configFieldGetters零漂移；A/B实测simple键55.3→0.70µs(79x)/dumpConfig14.7→0.44ms(33x)/fallback持平；BEFORE/AFTER 255键dump逐键EQUIV+RPC env.set六类型抽查；/perf/idle零回归；build零新警告+ctest10绿+冒烟0+gate绿 | —（读路径提速，行为绝对等价） |
 | 15 | 212c135bd | evictTexturesLocked O(n)→O(1)：s_vramBytes增量+LRU双链/字节索引victim+getProcessMemory出循环(风暴Win32调用1000→≤64)；驱逐语义等价；A/B实测(280张4096×2304逼VRAM驱逐高频)locks全指标持平无回归+msEvict告警前后均0；build零新警告+ctest10绿+冒烟0 | 收益定位复杂度上限改善（本机280条目O(n)仅µs级，差异在噪声内；为缓存增长/弱内存机兜底） |
 | 修复 | dcc898703 | settings_ui g_viewer 直引收敛102→1（文件级单别名，拆分集成修复）；gate g_viewer 回绿 | g_viewer 计数 1,424→1,311≤基线1,402 |
