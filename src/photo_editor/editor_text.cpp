@@ -1032,7 +1032,9 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
     // (#2952 R1) 换行宽=原框宽×1.03: 替换字面量宽与 PDF 推进宽度存在小差,
     // 严格框宽会把本来放得下的编辑文本腰斩(伪换行);
     // (#2983-R5) 不换行(wrapMode=1)→1e9 溢出延伸; 行距=字号×行距倍数
-    const float bw = (it.wrapMode == 0 && it.w > 0.f) ? it.w * canvasW * 1.03f : 1e9f;
+    // (#16190) noWrapNext(尾部键入/粘贴): 本次排版溢出延伸不换行, 框随fit加长
+    const bool nw = it.noWrapNext; it.noWrapNext = false;
+    const float bw = (it.wrapMode == 0 && it.w > 0.f && !nw) ? it.w * canvasW * 1.03f : 1e9f;
     const float lineH = it.fontSizePx * it.lineHeightMul;
     const float ls = it.letterSpacingPx;   // (#2983-R5) 字距: 每字符推进追加
     const float boxL = it.x * canvasW;                      // (#2983-R5) 对齐参考框左

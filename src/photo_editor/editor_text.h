@@ -37,6 +37,7 @@ struct TextItem {
     float letterSpacingPx = 0.f;        // 字距: 每字符推进追加(px, 可负)
     float lineHeightMul = 1.25f;        // 行距: 自动换行行高=字号×此值
     int wrapMode = 0;                   // 换行: 0=按框宽自动换行 1=不换行(溢出延伸)
+    bool noWrapNext = false;            // (#16190) 瞬态: 尾部键入/粘贴一次排版不换行(框自动加长)
     int textAlign = 0;                  // 对齐: 0=左 1=居中 2=右
     uint8_t color[4] = {0, 0, 0, 255};
 

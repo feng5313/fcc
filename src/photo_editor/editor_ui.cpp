@@ -4523,6 +4523,8 @@ void editorTextInputTick(EditorContext& ctx) {
         if (!shift) s_txc.anchor = -1;
     }
     if (changed) {
+        // (#16190) 光标在文本尾部输入/粘贴 → 本次排版不换行, 框自动加长
+        if (s_txc.bytePos >= (int)txt.size()) fi->noWrapNext = true;
         resolveItemFontPath(*fi);   // (#2951) 编辑后字体路径补齐(烘焙/写回用)
         rebakeTextLayer(fl);        // GDI 排版+烘焙=真所见即所得
         ctx.markDirty();
@@ -13095,12 +13097,15 @@ static void handleCanvasInteraction(){
                 const bool hovItem=(li==hovL&&ii==hovI&&!focusItem);
                 // (#16187) 边框/指示器反色渲染(白色+invertBlend回调, result=1-dst)
                 dl->AddCallback(invertBlendOnCb,nullptr);
+                const ImDrawListFlags prevF=dl->Flags;   // (#16191) 关AA=精确单像素硬边
+                dl->Flags&=~(ImDrawListFlags_AntiAliasedLines|ImDrawListFlags_AntiAliasedLinesUseTex);
                 if(focusItem){
-                    dl->AddPolyline(c4,4,IM_COL32_WHITE,uiPx(2.4f),ImDrawFlags_Closed); // 主框
+                    dl->AddPolyline(c4,4,IM_COL32_WHITE,1.0f,ImDrawFlags_Closed); // 主框(单像素)
                 } else {
                     dl->AddPolyline(c4,4,hovItem?IM_COL32_WHITE:IM_COL32(255,255,255,160),
-                                    hovItem?uiPx(2.f):uiPx(1.5f),ImDrawFlags_Closed);
+                                    1.0f,ImDrawFlags_Closed);
                 }
+                dl->Flags=prevF;   // 恢复AA旗标(句柄填充不受影响)
                 if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
                 // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
                 const float hs=uiPx(6.5f);
