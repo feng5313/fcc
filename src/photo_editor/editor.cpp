@@ -4671,6 +4671,7 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         st.glowSigma = c.glowSigma;   // (#3182④) 辉光σ透传(SVG导入)
         st.furScale = c.furScale;     // (#3182①) 毛绒参数透传(SVG导入)
         st.furFreq = c.furFreq;
+        st.furOct = c.furOct;         // (#3196) numOctaves透传
         styles.push_back(st);
         edCurveIdx.push_back((int)styles.size() - 1);
     }

@@ -73,6 +73,7 @@ struct SvgVecCurve {
     float glowSigma = 0.f;                          // (#3182④) feGaussianBlur stdDeviation(画布px; 0=无辉光; filter引用解析)
     float furScale = 0.f;                           // (#3182①) feDisplacementMap scale(毛绒位移振幅画布px; 0=无毛绒)
     float furFreq = 0.f;                            // (#3182①) feTurbulence baseFrequency(噪声频率 周期/px)
+    int   furOct = 2;                               // (#3196) feTurbulence numOctaves(缺省2)
 };
 
 // (#3041 S2b) <text>/<tspan> 独立扫描条目 — nanosvg 不解析文本, 由 svgScanTextItems

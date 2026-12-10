@@ -56,6 +56,7 @@ struct FcpVectorStyle {
     float glowSigma = 0.f;                              // (#3182④) feGaussianBlur辉光σ(画布px; 段26; 0=无辉光)
     float furScale = 0.f;                               // (#3182①) feDisplacementMap scale毛绒振幅(画布px; 段27; 0=无)
     float furFreq = 0.f;                                // (#3182①) feTurbulence baseFrequency(周期/px; 段28)
+    int   furOct = 2;                                   // (#3196) feTurbulence numOctaves(段29; 缺省2; fractalNoise频谱层数)
 };
 
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
