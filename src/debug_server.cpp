@@ -311,6 +311,11 @@ nlohmann::json buildHelpJson() {
        "(G-6 #3111) 空闲态合成基线一次取全: procCpu(全机%/单核%) + threads + "
        "locks(窗口增量与竞争率) + gpu(pass计数) + frame(presented/loop/"
        "lastFrameAge) + wake(sync/screenshot延迟分布)");
+    ep("GET", "/perf/env[?n=200]",
+       "(#3190) env读路径微基准: simple=config.display.preload_count(表区简单"
+       "键)×n + fallback=config.llm.api_key(退全量快照键)×min(n,20) + "
+       "dumpConfig=dumpJson(config.*)×5 — 只出耗时统计不回显字段值; "
+       "env读放大修复前后对比");
     ep("GET", "/actions",
        "全部可调用UI动作清单(内置keybind+插件, 含desc/category)");
     ep("POST", "/action/<name>",
@@ -1123,6 +1128,50 @@ void handleClientImpl(SOCKET client) {
         return;
     }
 
+    // GET /perf/env[?n=200] — env 读路径微基准(#3190 refine2 §4项14 前后对比
+    // 度量设施): simple=config.display.preload_count(表区简单键)×n 计时;
+    // fallback=config.llm.api_key(退全量快照键)×min(n,20) 计时;
+    // dumpConfig=dumpJson("config.")×5 计时。只输出耗时统计, 不回显字段值
+    // (api_key 解密后为敏感明文, 绝不入响应)。
+    if (isGet && path == "/perf/env") {
+        try {
+            long n = strtol(queryParam("n").c_str(), nullptr, 10);
+            if (n <= 0) n = 200;
+            if (n > 20000) n = 20000;
+            auto loopUs = [](const char* name, long iters) {
+                auto t0 = std::chrono::steady_clock::now();
+                Env::JsonRef v;
+                long hits = 0;
+                for (long i = 0; i < iters; i++)
+                    if (Env::instance().getJson(name, v)) ++hits;
+                auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+                return nlohmann::json{{"iters", iters}, {"hits", hits},
+                                      {"totalUs", us},
+                                      {"avgUs", iters ? (double)us / iters : 0.0}};
+            };
+            nlohmann::json j;
+            j["simple"] = loopUs("config.display.preload_count", n);
+            j["fallback"] = loopUs("config.llm.api_key", (std::min)(n, 20L));
+            auto d0 = std::chrono::steady_clock::now();
+            int dumps = 5;
+            size_t keys = 0;
+            for (int i = 0; i < dumps; i++)
+                keys = Env::instance().dumpJson("config.").size();
+            auto dms = std::chrono::duration_cast<
+                std::chrono::duration<double, std::milli>>(
+                std::chrono::steady_clock::now() - d0).count();
+            j["dumpConfig"] = {{"dumps", dumps}, {"keys", keys},
+                               {"totalMs", dms}, {"avgMs", dms / dumps}};
+            j["fieldCount"] = Env::instance().fieldCount();
+            sendJson(client, 200, j);
+        } catch (const std::exception& e) {
+            sendJson(client, 500, {{"error", std::string("perf/env: ") + e.what()}});
+        } catch (...) {
+            sendJson(client, 500, {{"error", "perf/env失败"}});
+        }
+        return;
+    }
     // 序16: GET /wake — 唤醒源注册表审计（全部源+最近判据实时求值+命中计数）。
     // missingCategories≠0 = 必备唤醒类别未注册（结构性漏项，历史 #2678/#13683）。
     if (isGet && path == "/wake") {
