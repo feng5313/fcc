@@ -85,6 +85,10 @@ bool pixelCacheGet(const std::string& path, PixelData& out);
 /// 像素缓存写入（已有更大条目时不覆盖, 防小图降级大缓存）
 void pixelCachePut(const std::string& path, PixelData pd);
 
+/// 像素缓存字节总量（增量记账 O(1) 读, 周期校准; refine3 项18c）
+/// 替代逐调用方全表求和（enqueuePreload 准入节流快照等）。
+size_t pixelCacheBytesApprox();
+
 /// 销毁动画播放器（GIF/WebP/Cursor/FCP）创建的 viewer 独占纹理。
 /// 双后端安全：DX11 走 dx11DestroyTexture，GL 走 glDeleteTextures。
 /// 仅用于 g_viewer.textureIsAnimOwned==true 的纹理（绝不可销毁
