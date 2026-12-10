@@ -1224,6 +1224,23 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (fccWndProcImeComposition(hWnd, msg, (long long)lParam)) return 0;
 
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
+    // (#3286) RPC注入键消息的修饰键同步(与#15109鼠标同思路): PostMessage 不
+    // 更新 GetKeyState, 而 imgui 后端按键处理(UpdateKeyModifiers/Shift特殊
+    // 分支)以 GetKeyState 为准 → 注入的 Ctrl/Shift 组合键永远拿不到
+    // io.KeyCtrl/KeyShift(自动化无法验证选区/剪切/粘贴)。注入期按键由
+    // editor_rpc 把 ctrl/shift/alt 编码进 lParam 保留位25-27 → 此处在 imgui
+    // 后端处理完该消息后补投 io.AddKeyEvent(置后于后端: 后端的物理电平同步
+    // 先入队, 本同步后入队=帧内生效者)。真实输入消息无注入标记, 零影响。
+    if (editor::rpcInputSessionActive() && editor::rpcInputMsgTagged((long long)lParam) &&
+        (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN ||
+         msg == WM_SYSKEYUP) &&
+        ImGui::GetCurrentContext()) {
+        ImGuiIO& io = ImGui::GetIO();
+        const long long lp = (long long)lParam;
+        io.AddKeyEvent(ImGuiMod_Ctrl, (lp & (1LL << 25)) != 0);
+        io.AddKeyEvent(ImGuiMod_Shift, (lp & (1LL << 26)) != 0);
+        io.AddKeyEvent(ImGuiMod_Alt, (lp & (1LL << 27)) != 0);
+    }
     switch (msg) {
     case WM_DESTROY:
         ::PostQuitMessage(0);

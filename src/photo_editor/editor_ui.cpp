@@ -4221,10 +4221,11 @@ static int utf8PrevChar(const std::string& s, int pos) {
     while (p > 0 && (unsigned char)s[p] >= 0x80 && (unsigned char)s[p] < 0xC0) p--;
     return p;
 }
-// UTF-32 → UTF-8 追加
+// UTF-32 → UTF-8 追加(标准公式, 全码点直编; astral 4字节如 U+1F600→F0 9F 98 80)
+// (#3286修) 旧实现先 cp-=0x10000 再用全码点公式 → 输出非法过长序列
+// (U+1F600→F0 8F 98 80)→IME emoji 上屏即乱码(渲染解码成替换符/空块)
 static void utf32ToUtf8(unsigned cp, std::string& out) {
     if (cp >= 0x10000 && cp < 0x110000) {
-        cp -= 0x10000;
         out += (char)(0xF0 | (cp >> 18));
         out += (char)(0x80 | ((cp >> 12) & 63));
         out += (char)(0x80 | ((cp >> 6) & 63));
@@ -4417,18 +4418,11 @@ void editorTextInputTick(EditorContext& ctx) {
         return std::pair<int,int>(std::min(s_txc.anchor, s_txc.bytePos),
                                   std::max(s_txc.anchor, s_txc.bytePos));
     };
-    // 字符队列: imgui 后端整理的 WM_CHAR/IME 字符(UTF-16) — 插入光标位置。
-    // (#3285) emoji 等 astral 码点以 UTF-16 代理对到达: 合并后按 UTF-32 编码
-    // (旧漏: 两半代理各自编成非法 2 字节序列 → emoji 显示乱码/丢失)。
-    for (int qi = 0; qi < io.InputQueueCharacters.Size; ) {
-        unsigned cp = (unsigned)io.InputQueueCharacters[qi++];
-        if (qi == 1)   // (#3286diag 临时) 帧内字符队列快照(仅首个位置打印一次)
-            dbgPrint("[#3286diag] tick queue=%d cp=%04X\n",
-                     io.InputQueueCharacters.Size, cp);
-        if (cp >= 0xD800 && cp <= 0xDBFF && qi < io.InputQueueCharacters.Size &&
-            (unsigned)io.InputQueueCharacters[qi] >= 0xDC00 &&
-            (unsigned)io.InputQueueCharacters[qi] <= 0xDFFF)
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (unsigned)(io.InputQueueCharacters[qi++] - 0xDC00);
+    // 字符队列: imgui 后端 WM_CHAR/IME 整理结果 — 插入光标位置(有选区=替换)。
+    // (#3286) 代理对合并发生在 imgui AddInputCharacterUTF16(IMGUI_USE_WCHAR32,
+    // InputQueueCharacters 恒为完整 UTF-32 码点), 此处无需再合并。
+    for (int qi = 0; qi < io.InputQueueCharacters.Size; qi++) {
+        unsigned cp = (unsigned)io.InputQueueCharacters[qi];
         if (cp < ' ') continue;     // 控制字符走导航键分支(Enter=换行)
         std::string ins;
         utf32ToUtf8(cp, ins);
@@ -4465,7 +4459,8 @@ void editorTextInputTick(EditorContext& ctx) {
             changed = true;
         }
     }
-    // (#3285) 剪贴板: Ctrl+C/X/V/A(选区优先, 无选区复制=全文)
+    // (#3285/#3286) 剪贴板: Ctrl+C/X/V/A。X 无选区 = no-op(标准编辑器语义,
+    // 旧"复制全文不删除"既意外又可能覆盖剪贴板); C 无选区复制=全文(保留)
     if (io.KeyCtrl) {
         if (ImGui::IsKeyPressed(ImGuiKey_C, true)) {
             auto [lo, hi] = selRange();
@@ -4474,10 +4469,8 @@ void editorTextInputTick(EditorContext& ctx) {
                 : txt.c_str());
         } else if (ImGui::IsKeyPressed(ImGuiKey_X, true)) {
             auto [lo, hi] = selRange();
-            ImGui::SetClipboardText(s_txc.anchor >= 0
-                ? txt.substr((size_t)lo, (size_t)(hi - lo)).c_str()
-                : txt.c_str());
             if (s_txc.anchor >= 0) {
+                ImGui::SetClipboardText(txt.substr((size_t)lo, (size_t)(hi - lo)).c_str());
                 txt.erase((size_t)lo, (size_t)(hi - lo));
                 s_txc.bytePos = lo; s_txc.anchor = -1; changed = true;
             }
@@ -4505,25 +4498,35 @@ void editorTextInputTick(EditorContext& ctx) {
         s_txc.bytePos += 1;
         changed = true;
     }
-    const bool shift = io.KeyShift;   // (#3285) Shift=扩展选区(锚点保持)
+    // (#3286修) Shift+导航键 = 扩展选区: 按住 Shift 移动前锚点未锁存则先锁存
+    // 当前光标位(此后移动=选区生长); 无 Shift 的移动收起选区。旧实现只清不
+    // 设 → Shift+方向键光标移动但选区永不建立 = 选文本/剪切全失效的根因。
+    const bool shift = io.KeyShift;
+    auto navAnchor = [&]() {
+        if (shift) {
+            if (s_txc.anchor < 0) s_txc.anchor = s_txc.bytePos;
+        } else {
+            s_txc.anchor = -1;
+        }
+    };
     if (ImGui::IsKeyPressed(ImGuiKey_Home, true)) {
+        navAnchor();
         size_t nl = txt.rfind('\n', (size_t)std::max(0, s_txc.bytePos - 1));
         s_txc.bytePos = nl == std::string::npos ? 0 : (int)nl + 1;
-        if (!shift) s_txc.anchor = -1;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_End, true)) {
+        navAnchor();
         size_t nl = txt.find('\n', (size_t)s_txc.bytePos);
         s_txc.bytePos = nl == std::string::npos ? (int)txt.size() : (int)nl;
-        if (!shift) s_txc.anchor = -1;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && s_txc.bytePos > 0) {
+        navAnchor();
         s_txc.bytePos = utf8PrevChar(txt, s_txc.bytePos);
-        if (!shift) s_txc.anchor = -1;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) &&
         s_txc.bytePos < (int)txt.size()) {
+        navAnchor();
         s_txc.bytePos += utf8CharLen((unsigned char)txt[s_txc.bytePos]);
-        if (!shift) s_txc.anchor = -1;
     }
     if (changed) {
         // (#16190) 光标在文本尾部输入/粘贴 → 本次排版不换行, 框自动加长
@@ -13111,7 +13114,10 @@ static void handleCanvasInteraction(){
                 if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
                 // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
                 const float hs=uiPx(3.25f);   // (#16192) 方块大小减半
-                const ImVec2* cpos[3]={&c4[0],&c4[2],&c4[3]};
+                // (#16195) 方块外移hs: 不与框线重叠(重叠区双重反色失效)
+                const ImVec2 hpos[3]={c4[0]-ImVec2(hs,hs), c4[2]+ImVec2(hs,hs),
+                                     ImVec2(c4[3].x-hs,c4[3].y+hs)};
+                const ImVec2* cpos[3]={&hpos[0],&hpos[1],&hpos[2]};
                 for(int k=0;k<3;k++){
                     // (#16195) 反色实心方块(无描边)
                     dl->AddRectFilled(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),

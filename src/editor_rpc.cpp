@@ -2884,7 +2884,10 @@ static bool rpcEditor_undo_redo(const char* op, const json& args, json& out) {
     //   key { key }              — WM_KEYDOWN+WM_KEYUP 成对(vk 名: backspace/delete/
     //                              enter/esc/tab/left/right/up/down/home/end/space/
     //                              f1-f12/a-z/0-9)
+    //   key { ctrl/shift/alt }   — (#3286) 修饰键注入: 编码进 lParam 保留位,
+    //                              WndProc 同步 io.KeyCtrl/Shift/Alt(组合键可测)
     //   char { text }            — 逐 UTF-16 单元 WM_CHAR(IME 同链落 InputQueue)
+    //   char { cps }             — UTF-32 码点数组(≥0x10000 自动拆代理对)
     //   wheel { delta }          — WM_MOUSEWHEEL(×WHEEL_DELTA, 光标位置可选 x/y)
     //   modifiers: ctrl/shift/alt 布尔(down/up/move/wheel 的 wParam 状态位)
 static bool rpcEditor_input(const char* op, const json& args, json& out) {
@@ -2970,6 +2973,13 @@ static bool rpcEditor_input(const char* op, const json& args, json& out) {
                 if (!vkOf(e.value("key", ""), vk)) { err = "unknown key"; break; }
                 LPARAM lDown = 1 | (e.value("repeat", false) ? (1 << 30) : 0) |
                                ((UINT)MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC) << 16);
+                // (#3286) ctrl/shift/alt 编码进 lParam 保留位25-27 + 注入标记
+                // bit32 → WndProc 在 imgui 后端处理后同步 io.KeyCtrl/Shift/Alt
+                // (PostMessage 不更新 GetKeyState, 组合键注入的必由之路)
+                if (e.value("ctrl", false)) lDown |= (LPARAM)(1 << 25);
+                if (e.value("shift", false)) lDown |= (LPARAM)(1 << 26);
+                if (e.value("alt", false)) lDown |= (LPARAM)(1 << 27);
+                lDown |= (LPARAM)kInjectTag;
                 PostMessageW(g_hwnd, WM_KEYDOWN, (WPARAM)vk, lDown);
                 if (e.value("release", true))
                     PostMessageW(g_hwnd, WM_KEYUP, (WPARAM)vk, lDown | (1 << 31));
