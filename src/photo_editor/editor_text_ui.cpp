@@ -49,12 +49,8 @@ void editorTextBgSync(int page, const std::vector<int>& wantRmIn) {
     ctx.pageBgReqRm = std::move(want);
     ctx.pageBgResult.clear();
     ctx.pageBgDone.store(false);
-    ctx.pageBgThread = std::thread([req, page, &ctx]() {
-        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
-        std::string out;
-        if (res) { out = res; free(res); }
-        ctx.pageBgResult = out;                 // 先写
-        ctx.pageBgDone.store(true);             // 后置(收割方据此读)
+    ctx.pageBgThread = std::thread([req, &ctx]() {
+        editorPageBgFetch(req, ctx);   // (refine3#3) 共用装甲线程体(见 editor_internal.h)
     });
     ctx.pageBgFailed.erase(page);   // (#2952) 会话请求覆盖"无背景"失败备忘(页可恢复)
     dbgPrint("[editor] (#2952) 会话背景删除集请求: P%d rm=%s\n", page + 1, csv.c_str());

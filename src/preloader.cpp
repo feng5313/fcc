@@ -28,13 +28,60 @@ static std::vector<std::thread> g_preloaderThreads;
 // ============================================================================
 // 工作线程
 // ============================================================================
-static void preloaderWorker() {
-#ifdef _WIN32
-    // (#2678) 弱机保护: 后台解码线程低于普通优先级 — 主线程(渲染/输入泵/
-    // 分块上传)优先吃CPU; xin(UHD620)解码满载风暴饿死主线程实锤(首帧pre段
-    // 12.7s、上传被饿13.3s、pres 200-460ms丢鼠标消息)。
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+// (refine3#3) 单项预处理: 跳过判定 + 解码 + 缓存 + 驱逐。自 preloaderWorker
+// 循环体拆出供逐项异常装甲(异常路径见调用处 catch)。
+static void preloaderProcessItem(const std::string& path) {
+    // 跳过视频文件 — 预加载器只处理图片
+    if (ImageList::isVideoFile(utf8ToPath(path))) return;
+    // 跳过动画fcp: 播放器loadAsync自己做渐进解码;
+    // 预加载的静态首帧解码会与播放器抢CPU/IO, 拖慢首帧显示
+    {
+        auto dot = path.find_last_of('.');
+        std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
+        for (auto& c : ext) c = (char)tolower((unsigned char)c);
+        if (ext == ".fcc" && FcpAnimPlayer::isAnimatedFile(path)) return;
+        // FBX 3D 模型由 FbxPlayer 异步加载软渲染, 图片解码必失败
+        // (白耗线程 + 每次浏览 fbx 目录刷"解码失败"日志噪音);
+        // glb/glTF 同理(fastgltf 加载器)
+        if (ext == ".fbx" || ext == ".glb" || ext == ".gltf") return;
+    }
+
+    // 如果已缓存则跳过
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        if (g_pixelCache.find(path) != g_pixelCache.end()) return;
+    }
+    // 如果正在被其它线程解码则跳过 (避免重复解码阻塞队列)
+    {
+        std::lock_guard<std::mutex> lk(g_decodingMutex);
+        if (g_decoding.count(path)) return;
+        g_decoding.insert(path);
+    }
+
+    // 预加载: 只解码到出图快速档 (decodeFileQuick + displayQuickDim)。
+    // JPEG 走 DCT 精确档位(屏幕短边×0.8 → 32MP图落1/4档~350ms, 旧4096
+    // 口径撞1/1全量1.7s/张 — xin预载24张风暴抢满CPU实锤 #2678)。邻居快速
+    // 就绪→切图秒出(短暂糊由hi-res升级补锐, enqueueHiResUpgrade缓存<cap
+    // 自动触发); 全分辨率不再是预载目标(切图后才需要放大看细节)。
+    int quickDim = displayQuickDim();
+
+    PixelData pd = decodeFileQuick(path, quickDim);
+    if (pd.pixels) {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        g_pixelCache[path] = pd;
+        dbgPrint("[预加载] 解码完成: %s %dx%d (orig %dx%d)\n",
+                 path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
+    } else {
+        dbgPrint("[预加载] 解码失败: %s\n", path.c_str());
+    }
+    evictPixelCache(g_viewer.currentSource, g_prevSource);
+    {
+        std::lock_guard<std::mutex> lk(g_decodingMutex);
+        g_decoding.erase(path);
+    }
+}
+
+static void preloaderWorkerLoop() {
     while (true) {
         std::string path;
         {
@@ -52,54 +99,38 @@ static void preloaderWorker() {
             g_preloadQueue.pop_front();
         }
 
-        // 跳过视频文件 — 预加载器只处理图片
-        if (ImageList::isVideoFile(utf8ToPath(path))) continue;
-        // 跳过动画fcp: 播放器loadAsync自己做渐进解码;
-        // 预加载的静态首帧解码会与播放器抢CPU/IO, 拖慢首帧显示
-        {
-            auto dot = path.find_last_of('.');
-            std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
-            for (auto& c : ext) c = (char)tolower((unsigned char)c);
-            if (ext == ".fcc" && FcpAnimPlayer::isAnimatedFile(path)) continue;
-            // FBX 3D 模型由 FbxPlayer 异步加载软渲染, 图片解码必失败
-            // (白耗线程 + 每次浏览 fbx 目录刷"解码失败"日志噪音);
-            // glb/glTF 同理(fastgltf 加载器)
-            if (ext == ".fbx" || ext == ".glb" || ext == ".gltf") continue;
-        }
-
-        // 如果已缓存则跳过
-        {
-            std::lock_guard<std::mutex> lk(g_pixelMutex);
-            if (g_pixelCache.find(path) != g_pixelCache.end()) continue;
-        }
-        // 如果正在被其它线程解码则跳过 (避免重复解码阻塞队列)
-        {
+        // (refine3#3) 逐项异常装甲: 单项失败只丢该项, 线程继续服务;
+        // catch 内补清 g_decoding — 异常路径漏清会永久卡死该路径的重试。
+        try {
+            preloaderProcessItem(path);
+        } catch (const std::exception& e) {
+            LOGW("[预加载] 作业异常(已拦截, 跳过): %s: %s\n", path.c_str(), e.what());
             std::lock_guard<std::mutex> lk(g_decodingMutex);
-            if (g_decoding.count(path)) continue;
-            g_decoding.insert(path);
-        }
-
-        // 预加载: 只解码到出图快速档 (decodeFileQuick + displayQuickDim).
-        // JPEG 走 DCT 精确档位(屏幕短边×0.8 → 32MP图落1/4档~350ms, 旧4096
-        // 口径撞1/1全量1.7s/张 — xin预载24张风暴抢满CPU实锤 #2678)。邻居快速
-        // 就绪→切图秒出(短暂糊由hi-res升级补锐, enqueueHiResUpgrade缓存<cap
-        // 自动触发); 全分辨率不再是预载目标(切图后才需要放大看细节)。
-        int quickDim = displayQuickDim();
-
-        PixelData pd = decodeFileQuick(path, quickDim);
-        if (pd.pixels) {
-            std::lock_guard<std::mutex> lk(g_pixelMutex);
-            g_pixelCache[path] = pd;
-            dbgPrint("[预加载] 解码完成: %s %dx%d (orig %dx%d)\n",
-                     path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
-        } else {
-            dbgPrint("[预加载] 解码失败: %s\n", path.c_str());
-        }
-        evictPixelCache(g_viewer.currentSource, g_prevSource);
-        {
+            g_decoding.erase(path);
+        } catch (...) {
+            LOGW("[预加载] 作业未知异常(已拦截, 跳过): %s\n", path.c_str());
             std::lock_guard<std::mutex> lk(g_decodingMutex);
             g_decoding.erase(path);
         }
+    }
+}
+
+static void preloaderWorker() {
+#ifdef _WIN32
+    // (#2678) 弱机保护: 后台解码线程低于普通优先级 — 主线程(渲染/输入泵/
+    // 分块上传)优先吃CPU; xin(UHD620)解码满载风暴饿死主线程实锤(首帧pre段
+    // 12.7s、上传被饿13.3s、pres 200-460ms丢鼠标消息)。
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    // (refine3#3) 顶层异常装甲: std::thread 入口逃逸异常 = terminate 全进程
+    // (参照 debug_server handleClient 装甲模式)。逐项失败由内层 catch 拦截
+    // (preloaderWorkerLoop), 本层只兜队列段罕见异常, 线程带日志退出。
+    try {
+        preloaderWorkerLoop();
+    } catch (const std::exception& e) {
+        LOGW("[预加载] worker 顶层异常(已拦截, 线程退出): %s\n", e.what());
+    } catch (...) {
+        LOGW("[预加载] worker 顶层未知异常(已拦截, 线程退出)\n");
     }
 }
 

@@ -16,12 +16,33 @@
 #include "editor_ui.h"         // editorTextRebakeLayer
 #include "../viewer.h"         // viewer 场景失效通知(needsUpdate)
 #include "../plugins/plugin_host.h" // PluginHost::makeEditProjectForPath
+#include "../log.h"           // (refine3#3) LOGW: pageBg 线程装甲日志
 
 #ifdef _WIN32
 #include <windows.h>           // MultiByteToWideChar/CP_UTF8(editorReadFileBytesUtf8)
 #endif
 
 namespace editor {
+
+// (refine3#3) 页背景请求线程体: 三处 std::thread 入口共用(editor_text_ui.cpp
+// 会话背景同步 + editor_stratum.cpp 惰性背景两处)。顶层 try/catch 装甲 —
+// std::thread lambda 逃逸异常 = terminate 全进程(参照 debug_server
+// handleClient 装甲模式); 失败也必须完成 pageBgDone 握手: 收割方
+// (pollPageBackground)单飞协议据此释放 pageBgReqPage, 不完成则背景同步
+// 永久停摆; 空结果=收割端失败备忘语义(防重试风暴)。
+void editorPageBgFetch(const std::string& req, EditorContext& ctx) {
+    std::string out;
+    try {
+        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+        if (res) { out = res; free(res); }
+    } catch (const std::exception& e) {
+        LOGW("[editor] pageBg 线程异常(已拦截): %s\n", e.what());
+    } catch (...) {
+        LOGW("[editor] pageBg 线程未知异常(已拦截): req=%s\n", req.c_str());
+    }
+    ctx.pageBgResult = out;                 // 先写
+    ctx.pageBgDone.store(true);             // 后置(收割方据此读)
+}
 
 // (#15065) 主动发起惰性页背景渲染请求(页行点击无层页: "需要显示时才加载")。
 // pollPageBackground 只自动请求当前显示页 — 无层页无法成为显示页(鸡生蛋),
@@ -54,12 +75,8 @@ void editorRequestPageBackground(EditorContext& ctx, int page) {
     ctx.pageBgReqTextless = !ctx.pageBgReqRm.empty();   // 残底版: 收割须替换既有背景层
     ctx.pageBgResult.clear();
     ctx.pageBgDone.store(false);
-    ctx.pageBgThread = std::thread([req, page, &ctx]() {
-        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
-        std::string out;
-        if (res) { out = res; free(res); }
-        ctx.pageBgResult = out;                 // 先写
-        ctx.pageBgDone.store(true);             // 后置(收割方据此读)
+    ctx.pageBgThread = std::thread([req, &ctx]() {
+        editorPageBgFetch(req, ctx);   // (refine3#3) 共用装甲线程体
     });
     dbgPrint("[editor] (#15065) 页行点击惰性背景请求: P%d\n", page + 1);
 }
@@ -358,12 +375,8 @@ void pollPageBackground(EditorContext& ctx) {
             ctx.pageBgReqTextless = !ctx.pageBgReqRm.empty();
             ctx.pageBgResult.clear();
             ctx.pageBgDone.store(false);
-            ctx.pageBgThread = std::thread([req, dp, &ctx]() {
-                char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
-                std::string out;
-                if (res) { out = res; free(res); }
-                ctx.pageBgResult = out;                 // 先写
-                ctx.pageBgDone.store(true);             // 后置(收割方据此读)
+            ctx.pageBgThread = std::thread([req, &ctx]() {
+                editorPageBgFetch(req, ctx);   // (refine3#3) 共用装甲线程体
             });
             dbgPrint("[editor] (#2944) 惰性背景请求: P%d\n", dp + 1);
         }
@@ -656,8 +669,16 @@ static void editorStratumFocusPrefetch(EditorContext& ctx) {
     s_pfHist = l->histId; s_pfItem = fi; s_pfSig = sig;
     s_pfBusy.store(true);
     fcc::threads::spawn("editor/stratum-prefetch", [req = std::move(req)]() {
-        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
-        if (res) free(res);
+        // (refine3#3) 顶层异常装甲: 逃逸异常=terminate 全进程; s_pfBusy 任何
+        // 路径都必须复位(漏置=聚焦预取永久卡死)
+        try {
+            char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+            if (res) free(res);
+        } catch (const std::exception& e) {
+            LOGW("[editor] stratum预取线程异常(已拦截): %s\n", e.what());
+        } catch (...) {
+            LOGW("[editor] stratum预取线程未知异常(已拦截)\n");
+        }
         s_pfBusy.store(false);
     });   // #3115: 命名注册（插件渲染线程，卸载/退出前有界回收）
     dbgPrint("[editor] (#2983-R8) 聚焦预取 stratum: %s\n", csv.c_str());
@@ -816,9 +837,17 @@ bool pollStratumRequests() {
             // 结果不置 done(detach 不等待插件渲染的退出安全语义)。
             uint64_t myEpoch = ctx.stratumEpoch.load();
             ctx.stratumEntry = fcc::threads::spawn("editor/stratum", [req, &ctx, myEpoch]() {
-                char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+                // (refine3#3) 顶层异常装甲: 逃逸异常=terminate 全进程; 失败也必须
+                // 完成 stratumDone 握手(空结果=收割端 stratumFailed 备忘语义)
                 std::string out;
-                if (res) { out = res; free(res); }
+                try {
+                    char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+                    if (res) { out = res; free(res); }
+                } catch (const std::exception& e) {
+                    LOGW("[editor] stratum 线程异常(已拦截): %s\n", e.what());
+                } catch (...) {
+                    LOGW("[editor] stratum 线程未知异常(已拦截): req=%s\n", req.c_str());
+                }
                 {
                     std::lock_guard<std::mutex> lk(ctx.stratumResultMtx);
                     if (ctx.stratumEpoch.load() == myEpoch) {   // 未被弃用

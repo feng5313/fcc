@@ -18,6 +18,9 @@ void releaseNonDisplayLayers(EditorContext& ctx);
 bool editorReadFileBytesUtf8(const std::string& path, std::vector<uint8_t>& out);
 void cancelPageBgRequest(EditorContext& ctx);
 void pollPageBackground(EditorContext& ctx);
+// (refine3#3) 页背景请求线程体: 三处 std::thread 入口共用(顶层异常装甲,
+// 失败也完成 pageBgDone 握手 — 见 editor_stratum.cpp 定义处注释)。
+void editorPageBgFetch(const std::string& req, EditorContext& ctx);
 // stratum 分层渲染管线(#15106/#15112): keep 集签名/新鲜度/挖洞谓词。
 uint64_t stratumKeepSig(const std::vector<int>& keep);
 uint64_t stratumKeepSigM(const std::vector<int>& keep, int M);
