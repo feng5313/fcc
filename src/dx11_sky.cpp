@@ -610,13 +610,18 @@ static double s_blkCalMs = -1.0;   // (#3082 W+T) march 单块真实 GPU 价自�
 // 双端各自硬编码曾致 live 直写与周期块材质错位 = 逆风划云轨迹头部硬边界。
 static constexpr float kCloudAdvectK = 0.6f;
 // (#3139) 平流有效风帽 (天顶视在角速度上限): |W_eff| = |raw|·k ≤ kAdvectOmegaCap·
-// cloudAltitude。动因: dome 方向图+快照重投影的几何近似只在 W_eff·周期 ≪ 视距内
+// kAdvectCapAltM。动因: dome 方向图+快照重投影的几何近似只在 W_eff·周期 ≪ 视距内
 // 成立 — 极端风速 (实测 alt600m·W_eff600m/s → 天顶 57°/s, 地平 0.4°/s, 差动130×)
-// 下跨仰角差动剪切把云团拉斜变长且 slab 高度差重投影误差放大; 帽=7°/s 天顶角速
+// 下跨仰角差动剪切把云团拉斜变长且 slab 高度差重投影误差放大; 帽=标定角速上限
 // 使剪切/重投影残差回到不可辨量级。快照经 advectK 冻结帽值 → 轮换代数相消不变。
 static constexpr float kAdvectOmegaCap = 0.30f;   // rad/s (≈17°/s; 拉伸消失验收
                                                   // 0.12 基础上提速 2.5×, 周期自
                                                   // 适应收紧已把快照残差压回 15m)
+// (#3194 风主令) 帽尺度与云底高度解绑: 旧 W_eff ≤ kAdvectOmegaCap·cloudAltitude 在
+// 云底→0 时把 1000m/s 风钳到 0.3m/s ≈ 静止 (云底拉 0 云层不动, 移动速度随高度滑条
+// 漂移)。帽基准改固定标定高度 (默认云底 600m, 即快照误差保护的标定条件): 云层移动
+// 速度只由云风速参数决定; W_eff·周期 ≪ 中面视距的重投影保护量级不变。
+static constexpr float kAdvectCapAltM = 600.0f;   // 帽角速尺度基准 (固定标定高度, m)
 static float s_advectK = kCloudAdvectK;
 static void snapFreezeCloud(DomeSnap& s, const weather::Params& p) {
     const int em = (int)aq::effectiveMode();
@@ -3996,11 +4001,12 @@ void frame() {
     }
 
     // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
-    // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·altitude — 角速帽随
-    // 海拔自适应 (高云层允许更大世界风速, 天顶角速恒 ≤ 7°/s)
+    // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·kAdvectCapAltM (#3194
+    // 风主令: 帽尺度=固定标定高度, 与云底高度解绑 — 云层移动速度只由云风速
+    // 参数决定, 快照重投影差动剪切保护量级不变)
     {
         const float wr = std::hypot(st.cloudWindX, st.cloudWindZ) * kCloudAdvectK;
-        const float cap = kAdvectOmegaCap * (std::max)(p.cloudAltitude, 1.0f);
+        const float cap = kAdvectOmegaCap * kAdvectCapAltM;
         s_advectK = (wr > cap && wr > 1e-6f)
                         ? kCloudAdvectK * (cap / wr)
                         : kCloudAdvectK;
@@ -5076,8 +5082,10 @@ void frame() {
     // (#3139) 拉伸/回退数值检测: 平板几何视在角速度 ω(θ)=|wind|·sin²θ/altBase
     // (rad/s→deg/s)。跨仰角差动剪切 = 「拉伸变斜长」的直接量化；锚点误差
     // (age+captureT)−timeSec 应恒≈0 (代数相消), 偏离即回退跳变源。
+    // (#3194) altBase 与渲染解绑同源: 层底→中面 (回查锚 #3193 = cloudAltM) —
+    // 旧层底口径在云底 0 时把 ω 放大数百倍 (诊断失真误导后续取证)。
     {
-        const float altB = std::max(cb.cloudBaseF, 1.0f);
+        const float altB = std::max(cb.cloudAltM, 1.0f);
         const float wMag = std::hypot(s_diag.realWind[0], s_diag.realWind[1]);
         static const float kThetaDeg[6] = {5, 15, 30, 45, 60, 85};
         for (int i = 0; i < 6; i++) {
