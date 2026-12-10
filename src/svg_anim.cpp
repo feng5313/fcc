@@ -1615,6 +1615,7 @@ bool s_paused = false;           // (#3085) 控制面板暂停态(矢量帧动�
 double s_speed = 1.0;            // (#3085) 控制面板倍速
 double s_frameDur = 0.0;         // (#3085) 矢量帧动画一轮时长(Σ帧时长; 0=无)
 std::vector<double> s_frameTimes;  // (#3085) 各帧起始时刻(秒, 升序)
+double s_smilDur = 0.0;          // (#3282) SMIL/CSS 动画一轮时长(0=无)
 }
 
 double docTime() { return s_docTime; }
@@ -1625,6 +1626,7 @@ void resetClock() { s_docTime = 0.0; }
 void setActive(uint64_t docKey, bool hasTracks) {
     if (docKey != s_activeKey) {   // 换文档: 归零时钟并恢复播放(播放器同款语义)
         s_activeKey = docKey; s_docTime = 0.0; s_paused = false; s_speed = 1.0;
+        s_smilDur = 0.0;           // (#3282) 时长随文档重置(渲染帧重新登记)
     }
     s_active = hasTracks;
 }
@@ -1645,4 +1647,6 @@ void registerFrameAnim(double duration, const std::vector<double>& frameTimes) {
 bool hasFrameAnim() { return s_frameDur > 0.0; }
 double frameAnimDuration() { return s_frameDur; }
 const std::vector<double>& frameAnimTimes() { return s_frameTimes; }
+void setSmilDuration(double d) { s_smilDur = d > 1e-6 ? d : 0.0; }
+double smilDuration() { return s_smilDur; }
 } // namespace svganim

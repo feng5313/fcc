@@ -223,5 +223,8 @@ void registerFrameAnim(double duration, const std::vector<double>& frameTimes);
 bool hasFrameAnim();
 double frameAnimDuration();
 const std::vector<double>& frameAnimTimes();
+// (#3282) SMIL/CSS 动画一轮时长(看图控制面板进度/seek; 0=无/未登记)
+void setSmilDuration(double d);
+double smilDuration();
 
 } // namespace svganim

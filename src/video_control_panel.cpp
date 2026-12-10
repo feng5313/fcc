@@ -137,7 +137,8 @@ struct AnimCtl {
         case Cursor: return static_cast<CursorPlayer*>(p)->duration();
         case Webm:   return static_cast<WebmPlayer*>(p)->duration();
         case Fbx:    return static_cast<FbxPlayer*>(p)->duration();
-        case VecFrame: return svganim::frameAnimDuration();
+        case VecFrame: return svganim::hasFrameAnim() ? svganim::frameAnimDuration()
+                                                      : svganim::smilDuration();
         default: return 0;
         }
     }
@@ -150,7 +151,8 @@ struct AnimCtl {
         case Webm:   return static_cast<WebmPlayer*>(p)->position();
         case Fbx:    return static_cast<FbxPlayer*>(p)->position();
         case VecFrame: {                       // 一轮内位置(文档时钟 mod 时长)
-            const double D = svganim::frameAnimDuration();
+            const double D = svganim::hasFrameAnim() ? svganim::frameAnimDuration()
+                                                     : svganim::smilDuration();
             const double t = svganim::docTime();
             return D > 0.0 ? std::fmod(t, D) : t;
         }
@@ -179,8 +181,19 @@ struct AnimCtl {
         case Fbx:    static_cast<FbxPlayer*>(p)->stepFrame(dir); break;
         case VecFrame: {                       // 按帧边界跳(帧时刻=统一链登记)
             const std::vector<double>& tk = svganim::frameAnimTimes();
-            const double D = svganim::frameAnimDuration();
-            if (tk.empty() || D <= 0.0) break;
+            const double D = svganim::hasFrameAnim() ? svganim::frameAnimDuration()
+                                                     : svganim::smilDuration();
+            if (tk.empty()) {   // (#3282) SMIL/CSS连续动画: 无帧边界, 按固定时片步进
+                const double step = 0.1;   // (#3282) 单步固定步幅0.1秒
+                double cur = svganim::docTime();
+                if (D > 0.0) cur = std::fmod(cur, D);
+                double nx = cur + dir * step;
+                if (nx < 0.0) nx += D;
+                if (D > 0.0 && nx >= D) nx -= D;
+                svganim::setDocTime(nx);
+                break;
+            }
+            if (D <= 0.0) break;
             const double cur = std::fmod(svganim::docTime(), D);
             int idx = 0;
             for (size_t i = 0; i < tk.size(); i++)
@@ -314,9 +327,9 @@ bool renderVideoControlPanel() {
         }
     } else if (v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated()) {
         anim.kind = AnimCtl::Fcp; anim.p = &v.fcpPlayer;
-    } else if (svganim::hasFrameAnim()) {   // (#3085 F11) .fcc 矢量帧动画统一链
-        // 位图播放器被旁路(image_ops), 但控件契约不变: 暂停/倍速/进度/seek/
-        // 帧步进均作用于统一链文档时钟(svganim docTime)
+    } else if (svganim::hasFrameAnim() || svganim::active()) {   // (#3085 F11/#3282)
+        // .fcc 矢量帧动画统一链 / SVG SMIL/CSS 动画: 位图播放器被旁路,
+        // 控件契约不变: 暂停/倍速/进度/seek/帧步进作用于 svganim 文档时钟
         anim.kind = AnimCtl::VecFrame; anim.p = &s_vecFrameCtlTag;
     } else if (v.gifPlayer.isLoaded() && v.gifPlayer.isAnimated()) {
         anim.kind = AnimCtl::Gif; anim.p = &v.gifPlayer;

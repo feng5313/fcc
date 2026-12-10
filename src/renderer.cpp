@@ -1048,6 +1048,7 @@ struct ViewerVecCacheEntry {
     std::vector<std::vector<const svganim::Track*>> perCurve;   // 指入 tracks
     std::vector<svganim::Base> base;                     // 逐曲线 op 系基值
     bool anyAnim = false;
+    double animDur = 0.0;                                // (#3282) SMIL/CSS 一轮时长(轨道最大结束时刻)
     uint64_t staticSig = 0;                              // 静态内容签名(共享缓存键)
     uint64_t use = 0;
 };
@@ -1124,6 +1125,14 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         for (int ci : tg) if (ci >= 0 && ci < (int)n) ns.perCurve[ci].push_back(&tr);
     }
     ns.anyAnim = !ns.tracks.empty();
+    if (ns.anyAnim) {   // (#3282) 一轮时长=各轨道最大结束时刻(repeatCount=-1按1轮计)
+        for (const auto& tr : ns.tracks) {
+            int rep = tr.repeatCount > 0 ? tr.repeatCount : 1;
+            double e = (double)tr.begin + (double)tr.dur * rep;
+            if (tr.end > 0.0 && e < (double)tr.end) e = (double)tr.end;
+            if (e > ns.animDur) ns.animDur = e;
+        }
+    }
     ns.staticSig = editor::vectorCurveDataSignature(ns.vd);
     if (ns.staticSig == 0) ns.staticSig = 1;
     ns.use = ++s_vsaSlots_clock;
@@ -1384,6 +1393,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // setActive 最后层覆盖=多层文档最后无动画层把时钟覆盖停走)
     uint64_t svgActiveKey = 0;
     bool svgActiveAny = false;
+    double svgActiveDur = 0.0;   // (#3282) SMIL/CSS 一轮时长(各动画层取最大)
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
         if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
@@ -1400,6 +1410,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             svgActiveKey = ve->key;
             svgActiveAny = ve->anyAnim;
         }
+        if (ve->anyAnim && ve->animDur > svgActiveDur) svgActiveDur = ve->animDur;
         // (#2847风主令) 光栅区域与编辑模式同口径: 画布对齐层=可见子区域×显示像素比
         // → 任意放大都清晰且内存由视口有界(旧"画布×ss≤16.7M像素"护栏=放大到一定
         // 比例矢量不再变清晰的根因); 非对齐层回退整幅画布+护栏系数
@@ -1468,7 +1479,10 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // 把 active 覆盖掉(否则帧动画时钟每帧归零=动画停走); 否则按静态矢量层
     // 内容键激活(#3092: 任一层含轨道=激活, 键变=换文档时钟归零)
     if (s_vfa.anim) svganim::setActive(vfaKey, true);
-    else if (svgActiveKey) svganim::setActive(svgActiveKey, svgActiveAny);
+    else {   // (#3282) 无矢量层也调用(键0重置active, 防切图残留旧动画面板)
+        svganim::setActive(svgActiveKey, svgActiveAny);
+        if (svgActiveAny) svganim::setSmilDuration(svgActiveDur);
+    }
     drawFrameAnimHosts();   // (#3085 F11) 帧矢量层=统一链逐帧求值(静态背景之上)
     B->setNearestFilter(false);
 }
