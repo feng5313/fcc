@@ -1032,6 +1032,9 @@ static void svgScanFilterFur(const std::string& text,
                             float b = (float)atof(fv.c_str() + sp + 1);
                             freq = (a + b) * 0.5f;
                         } else freq = (float)atof(fv.c_str());
+                        // (#3208 v16b风主令) 毛发密度加倍: baseFrequency×2
+                        // (单位面积毛刺数翻倍, 振幅不变=毛刺长度不变更密实)
+                        freq *= 2.0f;
                     }
                     // (#3196) numOctaves 提取(1..5 护性能)
                     svgExtractAttr(inner.substr(ft, tgt - ft), "numOctaves", ov);
@@ -1091,7 +1094,15 @@ static void svgScanFilterShadow(const std::string& text,
                     floodOp = std::clamp(floodOp, 0.f, 1.f);
                     std::string fc = "#000000";   // 规范缺省 flood-color=black
                     if (svgExtractAttr(tag, "flood-color", v) && !v.empty()) fc = v;
-                    svgUnpackColor(nsvg__parseColor(fc.c_str()), floodOp, p.col);
+                    // (#3208根修) nsvg__parseColor只打包RGB(alpha=0, 见1229注释) —
+                    // svgUnpackColor的out[3]=0×floodOp=0 → shadowCol alpha恒0 →
+                    // ssp.opacity=0 → feDropShadow全透明不可见(阴影整体丢失根因)。
+                    // flood-color语义=不透明色×flood-opacity: alpha显式组装。
+                    unsigned fcc2 = nsvg__parseColor(fc.c_str());
+                    p.col[0] = (unsigned char)(fcc2 & 0xff);
+                    p.col[1] = (unsigned char)((fcc2 >> 8) & 0xff);
+                    p.col[2] = (unsigned char)((fcc2 >> 16) & 0xff);
+                    p.col[3] = (unsigned char)(floodOp * 255.0f + 0.5f);
                     if (p.sigma > 0.01f || std::abs(p.dx) > 0.01f || std::abs(p.dy) > 0.01f)
                         out[idv] = p;
                 }
@@ -2796,6 +2807,15 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
     if (out.curves.empty() && out.textItems.empty() && out.imageItems.empty()) {
         LOGW("[解码] SVG 无可见内容: %s\n", path.c_str());
         return false;
+    }
+    {   // (#3208取证) shadow链路载入一次性dump: 解析端shadowGroup/sigma非零计数
+        size_t nGrp = 0, nSig = 0;
+        for (const auto& c : out.curves) {
+            if (c.shadowGroup > 0) nGrp++;
+            if (c.shadowSigma > 0.01f) nSig++;
+        }
+        LOGD("[shadowdbg] 解析端 curves=%zu shadowGroup>0=%zu sigma>0=%zu\n",
+             out.curves.size(), nGrp, nSig);
     }
     LOGI("[解码] SVG 矢量: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
              out.width, out.height, out.curves.size(), out.textItems.size(),

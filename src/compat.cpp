@@ -455,6 +455,16 @@ static void parseSvgBypass(const std::vector<std::string>& f, FcpVectorStyle& st
         st.shadowGroup = g.size() >= 8 ? atoi(g[7].c_str()) : 0;
     }
     if (f.size() > 31) st.furSeed = atoi(f[31].c_str());    // (#3199) feTurbulence seed
+    {   // (#3208取证) 首个sigma>0成员的f[30]原文+解码值(col alpha丢失定位)
+        static bool s_dumped2 = false;
+        if (!s_dumped2 && st.shadowSigma > 0.01f) {
+            s_dumped2 = true;
+            fprintf(stderr, "[shadowdbg] 成员f[30]='%s' 解码sig=%.2f dx=%.1f dy=%.1f "
+                    "col=%d,%d,%d,%d grp=%d\n", f[30].c_str(), st.shadowSigma,
+                    st.shadowDx, st.shadowDy, st.shadowCol[0], st.shadowCol[1],
+                    st.shadowCol[2], st.shadowCol[3], st.shadowGroup);
+        }
+    }
 }
 void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
     out.clear();
@@ -548,8 +558,22 @@ std::string formatFccVStyle(const FcpVectorStyle& st) {
     s += seg;
     // (#3199) 段30: feDropShadow(sigma;dx+8;dy+8;r,g,b,a;group) — dx/dy+8偏移
     // 编码带符号(token转义'-'→','与负号冲突, 沿用段24 fx/fy先例); 0=无投影
+    // (#3208根修) 编解码格式不匹配: 旧format用';'分隔把段30写成5个独立段
+    // (sigma/dx/dy/col/group各占一段), parse端splitComma(f[30])只取到sigma单段
+    // → dx/dy/col/group解码全废(shadowGroup恒0=renderShadowLayerGpu从不执行
+    // =动画GPU路径feDropShadow整体缺失根因; 静态路径不经token直拷SvgVecCurve
+    // 故#3199自测有阴影=假阳性)。对齐parse端契约: 单';'段内逗号分隔8元素。
     bool hasShadow = st.shadowSigma > 0.01f && st.shadowGroup > 0;
-    snprintf(seg, sizeof seg, ";%.4f;%.4f;%.4f;%d,%d,%d,%d;%d",
+    {   // (#3208取证) 编码端shadowCol值定位(col alpha丢失链)
+        static bool s_dumpF = false;
+        if (!s_dumpF && hasShadow) {
+            s_dumpF = true;
+            fprintf(stderr, "[shadowdbg] fmt sig=%.2f dx=%.1f dy=%.1f col=%d,%d,%d,%d grp=%d\n",
+                    st.shadowSigma, st.shadowDx, st.shadowDy, st.shadowCol[0],
+                    st.shadowCol[1], st.shadowCol[2], st.shadowCol[3], st.shadowGroup);
+        }
+    }
+    snprintf(seg, sizeof seg, ";%.4f,%.4f,%.4f,%d,%d,%d,%d,%d",
              hasShadow ? st.shadowSigma : 0.f,
              hasShadow ? st.shadowDx + 8.f : 8.f,
              hasShadow ? st.shadowDy + 8.f : 8.f,

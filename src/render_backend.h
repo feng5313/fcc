@@ -376,9 +376,12 @@ public:
                                 int w, int h, const AdjustParams& params) = 0;
   // Separable高斯模糊pass: direction=0=水平, 1=垂直
   // bbox: (#3204) 限域(RT像素, nullptr=全槽) — shadow/glow blur只写bbox+pad域
+  // (#3208) premulIn=true: 输入RT已premul域(矢量链RT, vectorShadePass
+  // SRC_ALPHA blend写入), rgb不再乘a、输出保持premul域; false=straight旧口径
   virtual void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
                              int w, int h, float radius, int direction,
-                             const int bbox[4] = nullptr) = 0;
+                             const int bbox[4] = nullptr,
+                             bool premulIn = false) = 0;
   // ---- GPU高质量重采样 (#2531 画布缩放原图) ----
   // Lanczos3可分离单轴pass (res/shaders/hlsl/render/resize_ps.hlsl):
   // dir: 0=水平(srcLen→dstLen, dstTex尺寸=dstLen×源高) 1=垂直(同理)
@@ -445,16 +448,20 @@ public:
                                   bool straightAlpha = true) {
     (void)dst; (void)clipTex; (void)mvp; (void)straightAlpha;
   }
-  // ② 纹理合成pass: src(straight-alpha)以over合成绘制到dstRT的(ox,oy)像素
+  // ② 纹理合成pass: src以over合成绘制到dstRT的(ox,oy)像素
   // 偏移处(1:1纹素对齐, 越界discard)。clipTex可空, 非空时clip调制src的alpha
   // (按dstRT的uv采样, 通道判定同①)。channelMask=通道写入位掩码(bit0=R bit1=G
   // bit2=B bit3=A, 同paintDabs: 0x7=rgb 0x8=a 0xF=rgba)。
+  // (#3208) srcPremul=true: src为premul域(矢量链RT: fur/shadow/glow,
+  // vectorShadePass SRC_ALPHA blend写入), 走premul over直出;
+  // false=straight源(画笔dab链), 保持旧straight over公式
   virtual void compositeTexPass(TexHandle dstRT, TexHandle srcTex,
                                 TexHandle clipTex, int ox, int oy,
                                 int channelMask = 0xF,
-                                const int bbox[4] = nullptr) {
+                                const int bbox[4] = nullptr,
+                                bool srcPremul = false) {
     (void)dstRT; (void)srcTex; (void)clipTex; (void)ox; (void)oy;
-    (void)channelMask; (void)bbox;
+    (void)channelMask; (void)bbox; (void)srcPremul;
   }
   // (#14072-7/#2878) 边线区域挖除: dst.a *= (1-M), RGB保持(straight存储RGB
   // 不可乘(1-s), #2734黑边)。(#2878)覆盖mask M=saturate(src.a/opacity):

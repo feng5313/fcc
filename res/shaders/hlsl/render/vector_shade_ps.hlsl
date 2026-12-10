@@ -107,9 +107,10 @@ float4 main(PS_IN i) : SV_Target {
         c = lerp(vCol0, vCol1, saturate(t));
     }
     float a = clamp(c.a * alpha, 0.0, 1.0);
-    // (#2878) straight输出(rgb=满强度色, a=覆盖): 矢量RT约定=straight
-    // (消费端ps.hlsl premulSample逐texel rgb*a采样/erase_tex/composite_tex
-    // 同约定)。旧premul输出被straight采样二次乘a=半透明边界cov²暗化
-    // (边线与填充交界黑线根因)。
-    return float4(c.rgb, a);   // straight (blend: SRC_ALPHA / INV_SRC_ALPHA)
+    // (#2878/#3208) 输出straight色(rgb=满强度, a=覆盖) + 固定管线SRC_ALPHA/
+    // INV_SRC_ALPHA混合写入 → 矢量RT落盘内容=rgb*a=**premul域**(render_backend.h
+    // renderMesh premulSample=2铁证: 显示端premul直出)。消费端约束: composite_tex
+    // (srcPremul=1)/blur_ps(premulIn=1)/svg_displace_ps均为premul域端到端;
+    // 任何把本RT当straight消费(rgb再乘a)的链路=半透明区cov²暗化(#3208根修)。
+    return float4(c.rgb, a);   // straight输出(写入经SRC_ALPHA blend=RT premul)
 }

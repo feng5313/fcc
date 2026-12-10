@@ -66,5 +66,5 @@ float4 main(PS_IN i) : SV_Target {
     float n1, n2;
     dFbm2(q, sd, oct, n1, n2);
     float2 suv = (p + float2(n1 - 0.5, n2 - 0.5) * amp) / dP2.zw;
-    return srcTex.Sample(srcSamp, suv);   // straight RGBA 采样直出(clamp寻址=域外源透明→边缘拉丝同浏览器)
+    return srcTex.Sample(srcSamp, suv);   // premul域采样直出(clamp寻址=域外透明→边缘羽化同浏览器; feDisplacementMap浏览器=premul域滤波)
 }

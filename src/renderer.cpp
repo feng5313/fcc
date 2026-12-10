@@ -1235,6 +1235,16 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         vd.styles.push_back(st);
         lastKept = ci;   // (#3182⑤) 链跟踪
     }
+    {   // (#3208取证) token解码端shadow链一次性dump
+        size_t nGrp = 0, nSig = 0, nTok = 0;
+        for (const auto& s : vd.styles) {
+            if (s.shadowGroup > 0) nGrp++;
+            if (s.shadowSigma > 0.01f) nSig++;
+            if (s.svg) nTok++;
+        }
+        LOGD("[shadowdbg] 解码端 styles=%zu shadowGroup>0=%zu sigma>0=%zu svg=%zu\n",
+             vd.styles.size(), nGrp, nSig, nTok);
+    }
     return !vd.anchors.empty();
 }
 
