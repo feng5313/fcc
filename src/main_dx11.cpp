@@ -3005,6 +3005,255 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
 }
 
 
+// (#3313 C6b) mask同步+天气段 — 原mainImpl 4028..4209 纯搬运提取:
+// 水波/地面/天空/障碍/森林/草地 mask 槽栅格化(quiet帧门控+重活限额),
+// 水面/地面/大气 mask → 粒子系统, 天气系统帧推进(时钟/昼夜/粒子/自存)。
+// 无引用传出; s_maskQuiet*/s_weatherImg/s_weatherLastT 帧级statics内化;
+// s_z6cWaterMaskInFlight/s_partWantWater/s_weatherLight 文件级直访。
+static void frameWaterSyncStep(bool contentReady, bool uplwDragFreeze) {
+    // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
+    // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
+    if (contentReady) {
+        const bool anyWater = hasWaterSurfaceCurves();
+        const bool anyGround = hasGroundSurfaceCurves();
+        const bool anySky = hasSkySurfaceCurves();
+        // 障碍 mask 天空存在时同样栅格化 (#9634: 天空/海洋 pass 采样做前景遮挡);
+        // atmos 云雾消费保持 Sky 优先分支不变, ripples 落点避障在天空场景同样合理
+        const bool anyObstacle = hasObstacleCurves();
+        const bool anyForest = hasForestSwayCurves();
+        const bool anyGrass = hasGrassSwayCurves();
+        // 出图后前几帧禁止重栅格化 (prebake 已完成); 只更新启用/停用
+        static int s_maskQuietFrames = 3;
+        static std::string s_maskQuietImg;
+        if (g_overlay.currentImage != s_maskQuietImg) {
+            s_maskQuietImg = g_overlay.currentImage;
+            s_maskQuietFrames = 3;
+        }
+        const bool allowHeavy = (s_maskQuietFrames <= 0);
+        if (s_maskQuietFrames > 0) s_maskQuietFrames--;
+
+        struct MaskJob {
+            fxcurvemask::Slot slot;
+            bool en;
+            int res;
+        };
+        // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
+        //   其余特效槽 256² 默认)
+        // Sky 1024²: 锐角AA基底1.28px (#9656); 扫描线栅格化后单次~几ms
+        // 交互中(拖控制点/拖整框/手绘)锚点每帧变化 → 所属槽每帧重栅格化,
+        // 交互分辨率摊薄单帧成本(Sky 1024→256), 松手后 res 恢复触发
+        // 一次全精度重建 (res 参与 sync 缓存键, 自动失效重建)
+        const bool curveInteract =
+            g_overlay.isDraggingPoint || g_overlay.isDraggingCurve || g_overlay.isDrawing;
+        const MaskJob jobs[] = {
+            // #10112三轮: 水面槽 1024² (同 Sky) — 256² 在 2000px 图上
+            // 1 texel≈7.8px, 岸检测/折射门控的 mask tap 与边缘光栅化在该
+            // 粒度量化跳变 = 交界带横向红黑交替条纹; 1024² (≈2px) 亚像素级
+            {fxcurvemask::Slot::Ripple, anyWater, curveInteract ? 256 : 1024},
+            {fxcurvemask::Slot::Ground, anyGround, 256},
+            {fxcurvemask::Slot::Sky, anySky, curveInteract ? 256 : 1024},
+            {fxcurvemask::Slot::Obstacle, anyObstacle, 256},
+            {fxcurvemask::Slot::Forest, anyForest,
+             curveInteract ? 256 : swayrecog::kMaskRes},
+            {fxcurvemask::Slot::Grass, anyGrass, curveInteract ? 256 : swayrecog::kMaskRes},
+        };
+        if (!allowHeavy) {
+            // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake
+            // 的保留
+            for (const auto& j : jobs) {
+                if (!j.en) fxcurvemask::sync(j.slot, false);
+            }
+        } else {
+            int heavyLeft = 1;
+            for (const auto& j : jobs) {
+                if (!j.en) {
+                    fxcurvemask::sync(j.slot, false);
+                    continue;
+                }
+                const bool heavy = fxcurvemask::wouldRasterize(j.slot, true, j.res);
+                if (heavy && heavyLeft <= 0) continue;
+                if (heavy) heavyLeft--;
+                fxcurvemask::sync(j.slot, true, j.res);
+            }
+        }
+        // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
+        if (anyWater) {
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->setWaterMaskExpected(
+                    true);                      // 冻结鱼出生至mask激活
+            if (particles::g_particleSystemFS)  // FS(mode5鱼)同源冻结
+                particles::g_particleSystemFS->setWaterMaskExpected(true);
+            if (particles::g_particleUI && particlesReadyFlag())
+                particles::g_particleUI->ensureWaterRippleParticle();  // 自动路由
+            else {
+                s_partWantWater.store(true);
+                if (!particles::g_particleUI) vacc::requestParticleInit(false);
+            }
+        }
+        // 同步地面/水面 mask → GL 雨帘
+        // 假水花: 非水面区域保留; 水面区域避开 (DX 真水波), 两套可同屏共存
+        const bool uvLocal =
+            particles::g_particleUI && particles::g_particleUI->isImageAreaScope();
+        if (particles::g_particleSystem && particlesReadyFlag()) {
+            if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
+                particles::g_particleSystem->setGroundMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Ground),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Ground), map.centerX,
+                    map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
+            } else {
+                particles::g_particleSystem->clearGroundMask();
+            }
+            const bool rippleMaskReady =
+                fxcurvemask::active(fxcurvemask::Slot::Ripple);
+            // (#3082) Z6c init线程水面mask同步窗口内跳过apply: 并发
+            // setWaterMask = waterMaskCpu_ 无锁双写UB + 主线程 ~98ms
+            // 重复 rebuildWaterField (SLOW 102ms帧根因); 窗口关后本块
+            // memcmp 同数据零成本早退。窗口内也不走 clear 分支 (防清掉
+            // Z6c 正在写入的 mask)。
+            if (rippleMaskReady &&
+                !s_z6cWaterMaskInFlight.load(std::memory_order_acquire)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
+                particles::g_particleSystem->setWaterMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
+                    map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
+                // FS全屏系统同源mask
+                // (uvLocal=false=世界系) — mode5鱼出生rejection+物理水域约束
+                // 全链生效(FS不设mask则出生水外且不回归)
+                if (particles::g_particleSystemFS)
+                    particles::g_particleSystemFS->setWaterMask(
+                        fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                        fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
+                        map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, false);
+            } else if (!rippleMaskReady) {
+                particles::g_particleSystem->clearWaterMask();
+                // 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
+                // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
+                // anyWater块已置true, 此处清false会让鱼在栅格化窗口乱生。
+                if (!anyWater) {
+                    particles::g_particleSystem->setWaterMaskExpected(false);
+                    if (particles::g_particleSystemFS) {
+                        particles::g_particleSystemFS->clearWaterMask();
+                        particles::g_particleSystemFS->setWaterMaskExpected(false);
+                    }
+                }
+            }
+            // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
+            if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Sky);
+                particles::g_particleSystem->setAtmosMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Sky),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Sky),
+                    1,  // sky mode
+                    map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
+                    uvLocal);
+            } else if (fxcurvemask::active(fxcurvemask::Slot::Obstacle)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Obstacle);
+                particles::g_particleSystem->setAtmosMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Obstacle),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Obstacle),
+                    2,  // obstacle mode
+                    map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
+                    uvLocal);
+            } else {
+                particles::g_particleSystem->clearAtmosMask();
+            }
+        }
+    }
+
+    // ── 天气系统帧推进 (时间/昼夜循环 + 日月向量派生) ──
+    // 切图检测: 载入该图天气参数 (.fcc.json "weather"节) + 复位动画钟
+    {
+        static std::string s_weatherImg;
+        if (g_overlay.currentImage != s_weatherImg) {
+            s_weatherImg = g_overlay.currentImage;
+            weather::loadForImage(s_weatherImg);
+            weather::resetAnimClock();
+        }
+        static double s_weatherLastT = 0.0;
+        double wNow = platformGetTime();
+        float wDt = (s_weatherLastT > 0.0) ? (float)(wNow - s_weatherLastT) : 0.016f;
+        s_weatherLastT = wNow;
+        if (wDt < 0.0f) wDt = 0.0f;
+        if (wDt > 0.25f) wDt = 0.25f;
+        // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
+        // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
+        // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
+        // 松手后特效从拖动前相位无缝继续 = 零跳变。
+        if (uplwDragFreeze) wDt = 0.0f;
+        weather::frameUpdate(wDt);
+        weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
+        weather::autoSaveIfChanged(wNow);
+        // #10077 昼夜/天气光照快照 → 粒子受光通道 (GL owner线程消费)
+        {
+            const float* pl = weather::state().partLight;
+            s_weatherLight[0] = pl[0];
+            s_weatherLight[1] = pl[1];
+            s_weatherLight[2] = pl[2];
+        }
+    }
+}
+
+// (#3313 C6b) 天空段 — 原mainImpl 4211..4261 纯搬运提取:
+// skyGate门控 + dx11sky::frame + 前缀缓存捕获(主RT全量拷贝+视图/鼠标/图片
+// 快照)。s_pfx* 文件级statics直写; 无引用传出。
+static void frameSkyStep(bool doRender, bool contentReady, bool uplwDragFreeze,
+                         unsigned dbgSkip, bool pfxReplayThisFrame) {
+    // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
+    // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
+    // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
+    // (#2795) 前缀缓存回放帧且缓存含天空输出时跳过整链 (march 由
+    // #2589 时间驱动块调度在下个渲染帧自动累计补偿); 捕获时天空被
+    // 门控关闭 (缓存=纯图像) 而当前门控开启 → 本帧照常渲染覆盖
+    const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
+                         !vacc::imageHidden() && !(dbgSkip & 1) &&
+                         !uplwDragFreeze && dx11sky::shouldRun();
+    if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
+        g_curStageStr = "sky";
+        dx11sky::frame();
+    }
+    if (s_pfxCapturePending) {
+        // (#2795) 前缀捕获: 本帧重渲染了 img3d(+天空链) — 拷贝主 RT
+        // 全量入缓存 + 视图/鼠标/图片快照 (下轮失效判定基准)
+        s_pfxCapturePending = false;
+        if (g_dx11.device && g_dx11.context && g_dx11.sceneTex) {
+            if (!s_pfxTex || s_pfxW != g_dx11.width ||
+                s_pfxH != g_dx11.height) {
+                if (s_pfxTex) s_pfxTex->Release();
+                s_pfxTex = nullptr;
+                D3D11_TEXTURE2D_DESC td = {};
+                g_dx11.sceneTex->GetDesc(&td);
+                td.BindFlags = 0;
+                td.MiscFlags = 0;
+                td.CPUAccessFlags = 0;
+                if (SUCCEEDED(g_dx11.device->CreateTexture2D(
+                        &td, nullptr, &s_pfxTex))) {
+                    s_pfxW = g_dx11.width;
+                    s_pfxH = g_dx11.height;
+                }
+            }
+            if (s_pfxTex) {
+                g_dx11.context->CopyResource(s_pfxTex, g_dx11.sceneTex);
+                s_pfxValid = true;
+                s_pfxAge = 0;
+                s_pfxV[0] = vacc::offsetX();
+                s_pfxV[1] = vacc::offsetY();
+                s_pfxV[2] = vacc::scale();
+                s_pfxV[3] = (float)vacc::rotation();
+                s_pfxV[4] = vacc::baseW();
+                s_pfxV[5] = vacc::baseH();
+                s_pfxM[0] = vacc::lastMouseX();
+                s_pfxM[1] = vacc::lastMouseY();
+                s_pfxImg = g_overlay.currentImage;
+                s_pfxSkyOn = skyGate;   // 捕获帧非回放帧, 天空是否入缓存即skyGate
+            }
+        }
+    }
+    if (doRender) gpuprof::mark("sky");
+}
+
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 // (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
@@ -4025,240 +4274,14 @@ static int mainImpl(int argc, char** argv) {
             frameImg3dStep(doRender, contentReady, mediaReady, uplwDragFreeze,
                            frameContentDrawn, pfxReplayThisFrame);
 
-            // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
-            // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
-            if (contentReady) {
-                const bool anyWater = hasWaterSurfaceCurves();
-                const bool anyGround = hasGroundSurfaceCurves();
-                const bool anySky = hasSkySurfaceCurves();
-                // 障碍 mask 天空存在时同样栅格化 (#9634: 天空/海洋 pass 采样做前景遮挡);
-                // atmos 云雾消费保持 Sky 优先分支不变, ripples 落点避障在天空场景同样合理
-                const bool anyObstacle = hasObstacleCurves();
-                const bool anyForest = hasForestSwayCurves();
-                const bool anyGrass = hasGrassSwayCurves();
-                // 出图后前几帧禁止重栅格化 (prebake 已完成); 只更新启用/停用
-                static int s_maskQuietFrames = 3;
-                static std::string s_maskQuietImg;
-                if (g_overlay.currentImage != s_maskQuietImg) {
-                    s_maskQuietImg = g_overlay.currentImage;
-                    s_maskQuietFrames = 3;
-                }
-                const bool allowHeavy = (s_maskQuietFrames <= 0);
-                if (s_maskQuietFrames > 0) s_maskQuietFrames--;
+            // (#3313 C6b) mask同步+天气段已纯搬运至本文件上方 frameWaterSyncStep
+            // (mask槽栅格化quiet门控+重活限额+水面/地面/大气mask→粒子+天气钟)
+            frameWaterSyncStep(contentReady, uplwDragFreeze);
 
-                struct MaskJob {
-                    fxcurvemask::Slot slot;
-                    bool en;
-                    int res;
-                };
-                // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
-                //   其余特效槽 256² 默认)
-                // Sky 1024²: 锐角AA基底1.28px (#9656); 扫描线栅格化后单次~几ms
-                // 交互中(拖控制点/拖整框/手绘)锚点每帧变化 → 所属槽每帧重栅格化,
-                // 交互分辨率摊薄单帧成本(Sky 1024→256), 松手后 res 恢复触发
-                // 一次全精度重建 (res 参与 sync 缓存键, 自动失效重建)
-                const bool curveInteract =
-                    g_overlay.isDraggingPoint || g_overlay.isDraggingCurve || g_overlay.isDrawing;
-                const MaskJob jobs[] = {
-                    // #10112三轮: 水面槽 1024² (同 Sky) — 256² 在 2000px 图上
-                    // 1 texel≈7.8px, 岸检测/折射门控的 mask tap 与边缘光栅化在该
-                    // 粒度量化跳变 = 交界带横向红黑交替条纹; 1024² (≈2px) 亚像素级
-                    {fxcurvemask::Slot::Ripple, anyWater, curveInteract ? 256 : 1024},
-                    {fxcurvemask::Slot::Ground, anyGround, 256},
-                    {fxcurvemask::Slot::Sky, anySky, curveInteract ? 256 : 1024},
-                    {fxcurvemask::Slot::Obstacle, anyObstacle, 256},
-                    {fxcurvemask::Slot::Forest, anyForest,
-                     curveInteract ? 256 : swayrecog::kMaskRes},
-                    {fxcurvemask::Slot::Grass, anyGrass, curveInteract ? 256 : swayrecog::kMaskRes},
-                };
-                if (!allowHeavy) {
-                    // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake
-                    // 的保留
-                    for (const auto& j : jobs) {
-                        if (!j.en) fxcurvemask::sync(j.slot, false);
-                    }
-                } else {
-                    int heavyLeft = 1;
-                    for (const auto& j : jobs) {
-                        if (!j.en) {
-                            fxcurvemask::sync(j.slot, false);
-                            continue;
-                        }
-                        const bool heavy = fxcurvemask::wouldRasterize(j.slot, true, j.res);
-                        if (heavy && heavyLeft <= 0) continue;
-                        if (heavy) heavyLeft--;
-                        fxcurvemask::sync(j.slot, true, j.res);
-                    }
-                }
-                // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
-                if (anyWater) {
-                    if (particles::g_particleSystem)
-                        particles::g_particleSystem->setWaterMaskExpected(
-                            true);                      // 冻结鱼出生至mask激活
-                    if (particles::g_particleSystemFS)  // FS(mode5鱼)同源冻结
-                        particles::g_particleSystemFS->setWaterMaskExpected(true);
-                    if (particles::g_particleUI && particlesReadyFlag())
-                        particles::g_particleUI->ensureWaterRippleParticle();  // 自动路由
-                    else {
-                        s_partWantWater.store(true);
-                        if (!particles::g_particleUI) vacc::requestParticleInit(false);
-                    }
-                }
-                // 同步地面/水面 mask → GL 雨帘
-                // 假水花: 非水面区域保留; 水面区域避开 (DX 真水波), 两套可同屏共存
-                const bool uvLocal =
-                    particles::g_particleUI && particles::g_particleUI->isImageAreaScope();
-                if (particles::g_particleSystem && particlesReadyFlag()) {
-                    if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
-                        particles::g_particleSystem->setGroundMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Ground),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Ground), map.centerX,
-                            map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
-                    } else {
-                        particles::g_particleSystem->clearGroundMask();
-                    }
-                    const bool rippleMaskReady =
-                        fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                    // (#3082) Z6c init线程水面mask同步窗口内跳过apply: 并发
-                    // setWaterMask = waterMaskCpu_ 无锁双写UB + 主线程 ~98ms
-                    // 重复 rebuildWaterField (SLOW 102ms帧根因); 窗口关后本块
-                    // memcmp 同数据零成本早退。窗口内也不走 clear 分支 (防清掉
-                    // Z6c 正在写入的 mask)。
-                    if (rippleMaskReady &&
-                        !s_z6cWaterMaskInFlight.load(std::memory_order_acquire)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
-                        particles::g_particleSystem->setWaterMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
-                            map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
-                        // FS全屏系统同源mask
-                        // (uvLocal=false=世界系) — mode5鱼出生rejection+物理水域约束
-                        // 全链生效(FS不设mask则出生水外且不回归)
-                        if (particles::g_particleSystemFS)
-                            particles::g_particleSystemFS->setWaterMask(
-                                fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
-                                fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
-                                map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, false);
-                    } else if (!rippleMaskReady) {
-                        particles::g_particleSystem->clearWaterMask();
-                        // 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
-                        // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
-                        // anyWater块已置true, 此处清false会让鱼在栅格化窗口乱生。
-                        if (!anyWater) {
-                            particles::g_particleSystem->setWaterMaskExpected(false);
-                            if (particles::g_particleSystemFS) {
-                                particles::g_particleSystemFS->clearWaterMask();
-                                particles::g_particleSystemFS->setWaterMaskExpected(false);
-                            }
-                        }
-                    }
-                    // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
-                    if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Sky);
-                        particles::g_particleSystem->setAtmosMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Sky),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Sky),
-                            1,  // sky mode
-                            map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
-                            uvLocal);
-                    } else if (fxcurvemask::active(fxcurvemask::Slot::Obstacle)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Obstacle);
-                        particles::g_particleSystem->setAtmosMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Obstacle),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Obstacle),
-                            2,  // obstacle mode
-                            map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
-                            uvLocal);
-                    } else {
-                        particles::g_particleSystem->clearAtmosMask();
-                    }
-                }
-            }
-
-            // ── 天气系统帧推进 (时间/昼夜循环 + 日月向量派生) ──
-            // 切图检测: 载入该图天气参数 (.fcc.json "weather"节) + 复位动画钟
-            {
-                static std::string s_weatherImg;
-                if (g_overlay.currentImage != s_weatherImg) {
-                    s_weatherImg = g_overlay.currentImage;
-                    weather::loadForImage(s_weatherImg);
-                    weather::resetAnimClock();
-                }
-                static double s_weatherLastT = 0.0;
-                double wNow = platformGetTime();
-                float wDt = (s_weatherLastT > 0.0) ? (float)(wNow - s_weatherLastT) : 0.016f;
-                s_weatherLastT = wNow;
-                if (wDt < 0.0f) wDt = 0.0f;
-                if (wDt > 0.25f) wDt = 0.25f;
-                // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
-                // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
-                // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
-                // 松手后特效从拖动前相位无缝继续 = 零跳变。
-                if (uplwDragFreeze) wDt = 0.0f;
-                weather::frameUpdate(wDt);
-                weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
-                weather::autoSaveIfChanged(wNow);
-                // #10077 昼夜/天气光照快照 → 粒子受光通道 (GL owner线程消费)
-                {
-                    const float* pl = weather::state().partLight;
-                    s_weatherLight[0] = pl[0];
-                    s_weatherLight[1] = pl[1];
-                    s_weatherLight[2] = pl[2];
-                }
-            }
-
-            // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
-            // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
-            // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
-            // (#2795) 前缀缓存回放帧且缓存含天空输出时跳过整链 (march 由
-            // #2589 时间驱动块调度在下个渲染帧自动累计补偿); 捕获时天空被
-            // 门控关闭 (缓存=纯图像) 而当前门控开启 → 本帧照常渲染覆盖
-            const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
-                                 !vacc::imageHidden() && !(dbgSkip & 1) &&
-                                 !uplwDragFreeze && dx11sky::shouldRun();
-            if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
-                g_curStageStr = "sky";
-                dx11sky::frame();
-            }
-            if (s_pfxCapturePending) {
-                // (#2795) 前缀捕获: 本帧重渲染了 img3d(+天空链) — 拷贝主 RT
-                // 全量入缓存 + 视图/鼠标/图片快照 (下轮失效判定基准)
-                s_pfxCapturePending = false;
-                if (g_dx11.device && g_dx11.context && g_dx11.sceneTex) {
-                    if (!s_pfxTex || s_pfxW != g_dx11.width ||
-                        s_pfxH != g_dx11.height) {
-                        if (s_pfxTex) s_pfxTex->Release();
-                        s_pfxTex = nullptr;
-                        D3D11_TEXTURE2D_DESC td = {};
-                        g_dx11.sceneTex->GetDesc(&td);
-                        td.BindFlags = 0;
-                        td.MiscFlags = 0;
-                        td.CPUAccessFlags = 0;
-                        if (SUCCEEDED(g_dx11.device->CreateTexture2D(
-                                &td, nullptr, &s_pfxTex))) {
-                            s_pfxW = g_dx11.width;
-                            s_pfxH = g_dx11.height;
-                        }
-                    }
-                    if (s_pfxTex) {
-                        g_dx11.context->CopyResource(s_pfxTex, g_dx11.sceneTex);
-                        s_pfxValid = true;
-                        s_pfxAge = 0;
-                        s_pfxV[0] = vacc::offsetX();
-                        s_pfxV[1] = vacc::offsetY();
-                        s_pfxV[2] = vacc::scale();
-                        s_pfxV[3] = (float)vacc::rotation();
-                        s_pfxV[4] = vacc::baseW();
-                        s_pfxV[5] = vacc::baseH();
-                        s_pfxM[0] = vacc::lastMouseX();
-                        s_pfxM[1] = vacc::lastMouseY();
-                        s_pfxImg = g_overlay.currentImage;
-                        s_pfxSkyOn = skyGate;   // 捕获帧非回放帧, 天空是否入缓存即skyGate
-                    }
-                }
-            }
-            if (doRender) gpuprof::mark("sky");
+            // (#3313 C6b) 天空段已纯搬运至本文件上方 frameSkyStep
+            // (skyGate门控+dx11sky::frame+前缀缓存捕获; s_pfx* 文件级共享)
+            frameSkyStep(doRender, contentReady, uplwDragFreeze, dbgSkip,
+                         pfxReplayThisFrame);
             // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
             // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
             //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
