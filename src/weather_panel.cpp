@@ -169,7 +169,7 @@ static void customPresetUI(bool sky) {
                 s_editIdx[dom] = -1;
             }
         } else {
-            if (ImGui::Button(presets[i].name.c_str(),
+            if (ImGui::Button(_(presets[i].name.c_str()),
                               ImVec2(contentW * 0.5f, 0))) {
                 if (sky) applySkyPreset(i);
                 else     applyOceanPreset(i);
