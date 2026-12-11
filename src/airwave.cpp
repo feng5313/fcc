@@ -5,6 +5,7 @@
 // 直接调用主体物理接口施力。
 // ============================================================================
 #include "airwave.h"
+#include "rand_util.h"
 #include "log.h"
 #include "config.h"
 #include "curve.h"
@@ -449,14 +450,14 @@ void AirWaveSystem::applyForces(float dt) {
     // 3D空间风向(与天空云风向同语义#11550): 0~360°(0=北+Z深处,90=右,顺时针); -1=随机
     m_dirTimer -= dt;
     if (m_dirTimer <= 0) {
-        m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
+        m_dirTimer = 0.2f + (float)(frand::u32() % 100) / 100.0f * 0.3f;
         if (m_direction < 0.0f) {
-            float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
+            float angle = (float)(frand::u32() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_dirX = sinf(angle);
             m_dirZ = cosf(angle);
         } else {
             float angle = m_direction * 3.14159265f / 180.0f;
-            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
+            angle += ((float)(frand::u32() % 100) / 100.0f - 0.5f) * 0.52f;
             m_dirX = sinf(angle);
             m_dirZ = cosf(angle);
         }
@@ -465,14 +466,14 @@ void AirWaveSystem::applyForces(float dt) {
     // ---- 气动方向 (全图布料通道) ----
     m_aeroDirTimer -= dt;
     if (m_aeroDirTimer <= 0) {
-        m_aeroDirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
+        m_aeroDirTimer = 0.2f + (float)(frand::u32() % 100) / 100.0f * 0.3f;
         if (m_aeroDirection < 0.0f) {
-            float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
+            float angle = (float)(frand::u32() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_aeroDirX = sinf(angle);
             m_aeroDirZ = cosf(angle);
         } else {
             float angle = m_aeroDirection * 3.14159265f / 180.0f;
-            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
+            angle += ((float)(frand::u32() % 100) / 100.0f - 0.5f) * 0.52f;
             m_aeroDirX = sinf(angle);
             m_aeroDirZ = cosf(angle);
         }

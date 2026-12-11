@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cstdio>
 #include <ctime>
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -853,13 +854,17 @@ static void tickImports() {
 
 
 // ── 密度活接持久化防抖: pending静默>1.2s → 重写CFG density行 + 装载 ──
+static double monoSec() {   // steady_clock 单调秒(#3319 refine3 项22e)
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 static void flushDensityPending() {
     std::string path;
     float rho = 0;
     {
         std::lock_guard<std::mutex> lk(s_densMtx);
         if (s_densPending.empty()) return;
-        double now = (double)clock() / CLOCKS_PER_SEC;  // 进程单调近似(clock()跨平台)
+        double now = monoSec();
         for (auto it = s_densPending.begin(); it != s_densPending.end();) {
             if (now - it->second.second >= 1.2) {
                 path = it->first;
@@ -968,7 +973,7 @@ void importDensityChanged(const std::string &typeName, float density) {
     }
     if (!key.empty()) {
         std::lock_guard<std::mutex> lk(s_densMtx);
-        s_densPending[key] = {density, (double)clock() / CLOCKS_PER_SEC};
+        s_densPending[key] = {density, monoSec()};
     }
 }
 

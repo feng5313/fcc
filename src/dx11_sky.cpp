@@ -2777,7 +2777,7 @@ static float trailH2F(unsigned short h) {
     if (e == 0) f = m << 13;                    // 次正规/0
     else if (e == 31) f = 0x7F800000 | (m << 13);   // inf/nan
     else f = ((e + 112) << 23) | (m << 13);     // 规格数
-    *(unsigned*)&f |= s;
+    f |= s;
     float out;
     memcpy(&out, &f, 4);
     return out;

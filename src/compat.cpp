@@ -5,6 +5,7 @@
 // fcc.exe、fcc_lua_plugin.dll 与单测 harness。调用方负责日志与 UI。
 // ============================================================================
 #include "compat.h"
+#include <charconv>
 #include "fcp_str.h"      // P5(#2859): FCP纯字符串编解码(本TU实现, 单测直测)
 #include "image_meta.h"   // P7 读收口: 内嵌元数据迁移版读接口(本TU实现)
 
@@ -217,7 +218,8 @@ bool parseFccOffAttrs(const std::string& layerTag, float& outX, float& outY) {
         auto e = layerTag.find('"', p + pat.size());
         if (e == std::string::npos) return;
         std::string val = layerTag.substr(p + pat.size(), e - p - pat.size());
-        outVal = (float)std::atof(val.c_str());   // 损坏值容错: atof 前缀解析(0=无效)
+        outVal = 0.f;   // 损坏值容错: from_chars 前缀解析(失败保持0)
+        std::from_chars(val.data(), val.data() + val.size(), outVal);
         any = true;
     };
     getAttr("fcc_offX", outX);

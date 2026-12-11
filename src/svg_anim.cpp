@@ -3,6 +3,8 @@
 // 详见 svg_anim.h 头注释。纯 std 实现, 无编辑器/渲染依赖。
 // ============================================================================
 #include "svg_anim.h"
+#include <charconv>
+#include <string_view>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -56,22 +58,25 @@ bool parseTimeVal(const std::string& s, float& outSec) {
     if (s.empty()) return false;
     size_t e = 0;
     while (e < s.size() && (isdigit((unsigned char)s[e]) || s[e] == '.' || s[e] == '-')) e++;
-    std::string num = s.substr(0, e), unit = s.substr(e);
-    if (!num.empty() && num.find(':') != std::string::npos) {   // 时钟 MM:SS.mmm
+    std::string_view num{s.data(), e}, unit{s.data() + e};
+    if (!num.empty() && num.find(':') != std::string_view::npos) {   // 时钟 MM:SS.mmm
         float acc = 0.f, scale = 60.f;
         size_t p = 0;
         while (p <= num.size()) {
             auto c = num.find(':', p);
-            std::string tok = (c == std::string::npos) ? num.substr(p) : num.substr(p, c - p);
-            acc += (float)atof(tok.c_str()) * scale;
+            std::string_view tok = (c == std::string_view::npos) ? num.substr(p) : num.substr(p, c - p);
+            float t = 0.f;
+            std::from_chars(tok.data(), tok.data() + tok.size(), t);
+            acc += t * scale;
             scale /= 60.f;
-            if (c == std::string::npos) break;
+            if (c == std::string_view::npos) break;
             p = c + 1;
         }
         outSec = acc; return true;
     }
     if (num.empty()) return false;
-    float v = (float)atof(num.c_str());
+    float v = 0.f;
+    std::from_chars(num.data(), num.data() + num.size(), v);
     if (unit == "ms") v /= 1000.f;
     else if (!unit.empty() && unit != "s") return false;
     outSec = v;

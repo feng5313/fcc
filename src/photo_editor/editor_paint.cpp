@@ -3,6 +3,7 @@
 // editor_paint.cpp: 画笔/橡皮擦/填充/渐变/文字/取色 + 选区操作
 // ============================================================================
 #include "editor_paint.h"
+#include "../rand_util.h"
 #include "editor_history.h"
 #include "editor_ui.h"     // bakeAdjustForEdit (需求#2734-6)
 #include "../viewer.h"     // g_viewer.needsUpdate (需求#2734: cut/paste/delete viewer缓存刷新)
@@ -1862,7 +1863,7 @@ void filmEffect(Layer* l, float amt, const Selection* sel) {
 void vintageEffect(Layer* l, float amt, const Selection* sel) {
     if (amt <= 0.f) return;
     (void)sel;
-    float seed = (float)(rand() % 100000 + 1);   // 划痕种子(与GPU vintage一致)
+    float seed = (float)(frand::u32() % 100000 + 1);   // 划痕种子(与GPU vintage一致)
     gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) {
         p.vintageAmount = amt; p.scratchSeed = seed;
     });

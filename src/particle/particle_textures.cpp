@@ -2,6 +2,7 @@
 // particle_textures.cpp — 粒子系统纹理管理器实现
 // ============================================================================
 #include "crt_safe.h"
+#include "../rand_util.h"
 #include "particle_textures.h"
 #include "particle_registry.h"   // #2572R2: 启动期持久分配器(dyn_slots v2 name键)
 #include "noise_engine.h"
@@ -780,7 +781,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     // (#2595 harness: FCC_PARTICLE_SEED钉定 → f(种子,槽位)确定, 跨进程可比; 未设置零影响)
     uint32_t baseSeed = [slot] {
         long long pin = particleRngSeedPin();
-        if (pin < 0) return 12345u + (uint32_t)(rand() % 100000);
+        if (pin < 0) return 12345u + (uint32_t)(frand::u32() % 100000);
         uint64_t x = (uint64_t)pin + (uint64_t)slot * 0x9E3779B97F4A7C15ull + 0x123456789ABCDEFull;
         x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
         x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;

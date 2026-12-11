@@ -16,7 +16,7 @@
 #include <vector>
 #include <memory>
 #include <functional>
-#include <cstdlib>   // rand (ensureVintageScratchSeed)
+#include "../rand_util.h"   // frand (ensureVintageScratchSeed)
 #include <set>
 #include <map>       // (#14960) insertedAnchors: 插入页 id→锚点
 #include <atomic>    // (#2944) 惰性页背景: 线程产出标志
@@ -1385,7 +1385,7 @@ uint64_t adjustDiskGeneration();
 // 编辑器editorPreRenderAdjust与图片参数面板共用, 避免各处重复实现)
 inline void ensureVintageScratchSeed(EditorAdjustData& a) {
     if (a.vintage_amount > 0.001f && a.scratch_seed <= 0.0f)
-        a.scratch_seed = (float)(rand() % 100000 + 1);
+        a.scratch_seed = (float)(frand::u32() % 100000 + 1);
 }
 
 // 看图模式实时滤镜槽 (图片参数面板↔renderer, 互斥锁保护):

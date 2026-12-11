@@ -243,6 +243,7 @@ bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX, int r
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include "rand_util.h"
 #include <cstring>
 #include <eh.h>
 #include <fcntl.h>
@@ -3751,8 +3752,8 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 const bool slotOn = fxcurvemask::active(weatherSlot);
                 int got = 0;
                 for (int t = 0; t < want * 32 && got < want; t++) {
-                    float u = (float)(rand() % 10000) / 9999.0f;
-                    float v = (float)(rand() % 10000) / 9999.0f;
+                    float u = (float)(frand::u32() % 10000) / 9999.0f;
+                    float v = (float)(frand::u32() % 10000) / 9999.0f;
                     if (slotOn) {
                         if (!fxcurvemask::containsUV(weatherSlot, u, v)) continue;
                     } else {
@@ -3777,9 +3778,9 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                     // 图片UV → 居中世界系(粒子池同域); z小负值=微远层次
                     const float wx = icr[0] + cu[k] * icr[2];
                     const float wy = icr[1] + (1.0f - cv[k]) * icr[3];
-                    const float wz = -(float)(rand() % 41);
-                    const float r1 = (float)(rand() % 1000) / 999.0f;
-                    const float r2 = (float)(rand() % 1000) / 999.0f;
+                    const float wz = -(float)(frand::u32() % 41);
+                    const float r1 = (float)(frand::u32() % 1000) / 999.0f;
+                    const float r2 = (float)(frand::u32() % 1000) / 999.0f;
                     // {pos.xyz,size, vel.xyz,life, type,variant,emitter,tag,
                     //  pin,hue,light,alpha, fx4}
                     float it[20] = {wx,    wy,   wz,    crownBase * (0.8f + 0.4f * r1),
@@ -4336,11 +4337,11 @@ static void frameSwayOrnStep(bool doRender, bool contentReady, unsigned dbgSkip,
                         float lo = (std::min)(g_config.windForceMin, g_config.windForceMax);
                         float hi = (std::max)(g_config.windForceMin, g_config.windForceMax);
                         // 间歇风: 阵风幅度 = 力度min/max随机域 × forceFactor × 间歇风档位
-                        float gAmp = (lo + (hi - lo) * ((float)rand() / (float)RAND_MAX)) *
+                        float gAmp = (lo + (hi - lo) * frand::unit()) *
                                      g_config.forceFactor * g_config.windStrength;
                         float gDx = s_bzDx, gDy = s_bzDy;
                         if (g_config.windDirection < 0.0f) {
-                            float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
+                            float ang = frand::unit() * 6.2831853f;
                             gDx = sinf(ang);
                             gDy = cosf(ang);
                         } else {
@@ -4355,7 +4356,7 @@ static void frameSwayOrnStep(bool doRender, bool contentReady, unsigned dbgSkip,
                         float cDx = 0.0f, cDy = 0.0f;
                         if (cAmp > 1e-9f) {
                             if (g_config.windDirection < 0.0f) {
-                                float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
+                                float ang = frand::unit() * 6.2831853f;
                                 cDx = sinf(ang);
                                 cDy = cosf(ang);
                             } else {
