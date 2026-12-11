@@ -88,9 +88,9 @@
 | 1 | 激活集断链修复+同生共死校验 | P0 | 0.5d | — | ✅ #3292(288dfdf57) |
 | 2~6 | s_thumbRetry/worker装甲/ocean_grid同步/mutex处置/debug_server回环 | P0 | ~2d | — | ✅ #3293(640570224)/#3294(dcb1719ad)/#3295(dbcd032a8)；**证伪**：三域kickBgCompile风暴不成立(s_bgTriedGen去重已存在) |
 | 7~9 | 静默损坏组/着色器规范化/竞争泄漏组 | P0 | 2~3d | — | ✅ #3296(0d61c8b35/c4295f84a/26bd5a828)/#3303(4b86b7f7d+a6af37984)/#3311(4f79cac91+adc2d39ff)；**证伪**：ANI rate /60.0正确(jiffie)仅修注释 |
-| 10~12 | b64/风状态机/重复家族去重 | P1 | 2~3d | — | ✅ #3301(7b37bb462)/#3300(00e15cf53)/#3307(7eac07109)；第二批 #3321 完成 LayerSnap 单源化+EQ弹窗公共化(d92ecf8,§10)；六格式动画/播放器骨架/rebuild三胞胎评估跳过维持(§7/API互异/重锚不到)；剩余：octUV ×4(sky域,第三批Z4) |
+| 10~12 | b64/风状态机/重复家族去重 | P1 | 2~3d | — | ✅ #3301(7b37bb462)/#3300(00e15cf53)/#3307(7eac07109)；第二批 #3321 完成 LayerSnap 单源化+EQ弹窗公共化(d92ecf8,§10)；第三批 #3341 完成 octUV×4→octDirToDomeUV 单源化(72ef8db23,§11)；六格式动画/播放器骨架/rebuild三胞胎评估跳过维持(§7/API互异/重锚不到) |
 | 13~18 | ornament/softbody/field/shader ALU/i18n/IO | P2 | 渐进 | perf基线✅ | ✅ #3300(29.7×)/#3298(05e7511)/#3304(aa886cf3f)/#3305(8commits)/#3323(f56b9e34a项18ab编辑器继承脏门+上传脏区传播、项18c粒子UAV清零合并、WebM端到端AV1硬编+44.1k→48k重采样FFT验证440/880Hz保真)；遗留：项16b/e/f经#3323复核跳过仍成立(f0_wp_lib事件门控/warp_ps已scissor bbox/flood_fill一次性操作) |
-| 19~20 | 巨型函数续拆+editor_ui合并 | P3 | 各1~2d | 项20需#3207提交后rebase | ✅ #3306(219f4d6a1)/#3308(e0650356e+0a957c0d9)/#3309(697b2aa37+0ec6803c6)/#3310(dd023c1ef+844c4f4a6)/#3312(6e6372e55)/#3313(10commits)/#3314(beaa76824)；遗留：update@particle_system_dx11.cpp/mainImplStartup 1820/renderLeftPanel/RightPanel/frame(sky) |
+| 19~20 | 巨型函数续拆+editor_ui合并 | P3 | 各1~2d | 项20需#3207提交后rebase | ✅ #3306(219f4d6a1)/#3308(e0650356e+0a957c0d9)/#3309(697b2aa37+0ec6803c6)/#3310(dd023c1ef+844c4f4a6)/#3312(6e6372e55)/#3313(10commits)/#3314(beaa76824)；第三批 #3339/#3340 完成剩余（update/mainImplStartup/renderLeftPanel/RightPanel/handleCanvasInteraction/ensureEditorInitialized/renderMusicControlPanel/renderVideoControlPanel/renderThreadFunc/renderFrame/frame(sky)，见§11）；遗留：renderUI已由#3306拆、rpcParticle已由#3311拆 |
 | 21~22 | 内存组(需批准)/现代化组 | P4 | 渐进 | — | ✅ #3319(2f0033762 项22: strict-aliasing修复/rand→mt19937(新src/rand_util.h,8文件)/exp→LUT(fx_cpu beautySmooth)/steady_clock/from_chars/SOURCE_DATE_EPOCH可复现构建; sRGB SRV与错误码评估跳过—16F无sRGB视图既定结论/bool+string错误面广收益有限)；#3322(8d681fcf1 项21: 帧组GPU合成editorGpuCompositeFrameGroup+undo 512MB预算物化(m_baseOff绝对号+滞回逐出+hist.bytes观测)+sky trail 2048²→1024²写-only场降分辨率-100MB+ripples RG32F→R16G16F -134MB(4K 1:1档268→134MB)+g_pixelBuffer 66MB懒分配(ensurePixelBuffer)；/perf idle无回归(单核0.82%)+截图对照+undo/redo冒烟) |
 
 状态图例：⌛ 待办 / 🔄 进行中 / ✅ 完成（完成后本表更新并记录提交链）。
@@ -112,13 +112,17 @@ worktree fcc-wtU~Y（分支 refine3/p4a~p4e，基于 4f91d0186），全部 --no-
 
 后续补录：merge 59e340f18 含 anyFishBio 重复定义（编译失败修复未及时 commit），由风主 192868deb(18:43) 落库；V#3320 纯搬运丢色板 csActual（矩形高度 0→预设色板变线条+#2951 热区失效），由 #3327(69be20301) 修复——纯搬运拆分仍须 diff 逐块核对教训。
 
-## 11. 第三批（剩余遗留，5子事务 #3341~#3345）
+## 11. 第三批（剩余遗留，5子事务 #3338~#3343）完成记录
 
-基于 main f64fee999（含 #3318 矢量帧动画系列+#3332/#3334/#3335 修复），worktree fcc-wtZ1~Z5：
-- Z1 项18 剩余杂项7件：net_http 会话复用/lzwEncode 数组化/evictPixelCache O(1)记账/hot_reload 事件驱动/screenshot 静态帧跳过/mesh_cut compact/设置页注册表快照
-- Z2 媒体/player 域拆分：renderMusicControlPanel 1591+renderVideoControlPanel 1065+renderThreadFunc 1028(重锚)+renderUI 2328(重锚)
-- Z3 editor 域续拆：renderLeftPanel/RightPanel 主体+handleCanvasInteraction(重锚@editor_ui.cpp:11404)+ensureEditorInitialized 1369+rpcParticle_model_to_particle 720
-- Z4 sky 域包办：sky trail 写-only 场整体移除(-134MB+2pass/帧,风主指示实施遗留视为批准)+octUV ×4 单源化+frame(sky) 1545 拆分
-- Z5 shader/renderFrame 杂项：f2_waypoint_school.hlsl 1466 拆分+adjust_ps.hlsl uniform 哈希+renderFrame 1546@renderer.cpp+animMode RPC 验证口
+基于 main d07cbba34，worktree fcc-wtZ1~Z5，全部 --no-ff 合并入 main（零冲突）：
+- Z1#3338 p5a-misc18 → **核验结案**：项18剩余7件已由第一批K#3305落地于基线祖先链（§9:92有载但:62条目行未打勾致误派单），Z1转逐条代码核验+复测收益数据（watch 0.0%CPU/screenshot 8201×/evictPixelCache 100×等），520fde0ec文档更正。教训：派单须查§9表+git log防重复劳动。
+- Z2#3339 p5b-media-split → 项19媒体/player域拆分（b3d6f506f music 1394→8域+6b4384fda video 873→6域+a8075b0ae video_player renderThreadFunc 1028→12域，multiset/strip核验+冒烟三场景；renderUI跳过——#3306已拆<1000行）
+- Z3#3340 p5c-editor-split → 项19/20 editor域续拆（668f877f7 renderLeftPanel 1385→173+1f75fe09a renderRightPanel 1541→480+35021c8a0/a044b95/6a49ef18d/f4004ca6c handleCanvasInteraction 1999→477拆11函数+d4c1e1a56/b9114b78b/d5f6ca7dc/c0f9e2e08 ensureEditorInitialized 1400→360拆6函数(子事务#3354实施)；rpcParticle跳过——#3311已拆主函数仅33行；verify_move lost=0~5全为控制流等价转换）
+- Z4#3341 p5d-sky-final → sky域收尾（706284011 trail写-only场整体移除实测-31.8MiB/-2pass/帧(保留trailTanD+足迹环两活链)+72ef8db23 octUV×4→octDirToDomeUV单源化13调用点委托+256a4afa7 frame 1545→151行薄分发表5域函数，verify_split 483行比对全同）
+- Z5#3343 p5e-shader-misc → shader/renderFrame杂项（f534ae2c6 f2_waypoint_school 1466→壳+10子域include拼接零差异+b64c3ed37 adjust_ps uniform哈希~670ALU/像素+11355b389 renderFrame 1546拆分cherry-pick#3308已验证成果；animMode RPC验证口——#3318已解决触发口，端到端GIF冒烟PASS）
+
+合并后验收（#3291 主工作区）：install.bat exit0 **零新警告**+CTest 10/10+安装器0.50.453生成签名安装；冒烟纯色图--exit-sec 5 exit0+编辑器进出RPC(active:true/layers:1)+粒子面板+发射器添加。
+
+遗留（供后续参考）：ensureEditorInitialized commit3可选未做（svg矢量+blit尾~150行/ora doc setup~112行仍内联，主函数已≤500达成）；worktree fcc-wtZ1~Z5及分支refine3/p5a~p5e已合并可清理（连同第一批fcc-wtA~T/第二批fcc-wtU~Y）。
 
 工时口径注记（#3283 二轮）：分组预估值与行内细项加总存在 0.3~0.5d 级舍入偏差（「2~6 ~2d」细项定量 ~1.6d；「7~9 2~3d」细项定量 1.5~2.5d+项 9 渐进），冲突时以细项为准；#3284 补收条目并入对应细项，本表预估值不变。
