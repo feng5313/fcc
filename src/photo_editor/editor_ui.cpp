@@ -11375,6 +11375,10 @@ static bool isEditTool(Tool t){
 // 右键拖动选区状态
 static bool s_rmbDrag=false; static float s_rmbSx=0,s_rmbSy=0;
 static bool s_rmbMoved=false;
+// 右键功能映射状态: 主交互/画笔case/文本优先消费共用 → 文件级
+static Tool s_rmbActiveTool=Tool::None; // 右键激活的工具(Tool::None=未激活)
+// (#14072-9) 右键画笔=背景色笔迹(含alpha通道: 右键笔迹透明度=背景色alpha)
+static bool s_rmbPaint=false;
 
 // 左键拖动持续追踪: 一旦鼠标按下在图片上开始拖动, 即使鼠标移出图片区域也继续追踪
 // 移到文件作用域, 以便在inPanel检查前也能重置释放状态
@@ -11458,112 +11462,75 @@ static void drawPixelZoomCursor(EditorContext& ctx, ImDrawList* dl,
     dl->AddRect({cX,cY},{cX+zoom,cY+zoom},invCol,0,1.f,0);
 }
 
-// 画布交互: 在图片显示区域处理鼠标
-// ============================================================================
-static void handleCanvasInteraction(){
-    // 每帧默认隐藏光标, 仅在鼠标位于图片区域内且工具为画笔/橡皮时才激活
-    // 放在最前面确保所有提前return路径都隐藏光标
-    g_cursorState.active=false;
-    g_cursorState.arrowWanted=false;   // (#14072-5) 同理: 提前return路径不强制箭头
-    g_cursorState.canvasHover=false;   // (#2972) 画布悬停标记: 环未上屏处必须有系统箭头
-    auto&ctx=editorCtx();auto&v=g_viewer;
-    s_txToolAfterFrame=-1;   // (#2952 R7) 帧初清除覆盖请求(tick 在本帧内登记)
-    if(!v.dimsLoaded||ctx.canvasW<=0)return;
-
-    // ── 预览模式: 看图模式语义, 禁用一切画布编辑交互 ──
-    // 点击图片区域(v键等效)退出预览
-    if(ctx.previewMode){
-        float mx0=ImGui::GetIO().MousePos.x,my0=ImGui::GetIO().MousePos.y;
-        bool onImg0=isMouseOnImage(mx0,my0);
-        g_cursorState.canvasHover=onImg0;   // (#2972) 预览模式无环 → 画布区须有系统箭头
-        if(onImg0&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
-            editorPreviewHandleClick();
-            return;
-        }
-        // 滚轮仍允许缩放(看图模式体验), 平移交给看图模式行为: 此处直接返回跳过编辑工具
-        return;
+// 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,
+// 将右键映射为左键操作, 使工具(画笔/橡皮/填充等)通过右键执行编辑功能
+// 不改变ctx.currentTool(面板始终显示当前工具属性), 工具操作用s_rmbActiveTool决定
+// 返回vecRmb(Curve右键+矢量图模式+画笔, 供Ctrl+右键矩形选区分支判定)
+static bool canvasRmbToolMap(EditorContext& ctx, bool& lDown, bool& lClick, bool& lRel,
+                             bool rDown, bool rClick, bool rRel, bool ctrl,
+                             bool onImage, float mx, float my){
+    auto&v=g_viewer;
+    static bool s_rmbPendingRestore=false;
+    // 上一帧的延迟恢复
+    if(s_rmbPendingRestore){
+        s_rmbPendingRestore=false;
+        s_rmbActiveTool=Tool::None;
+        s_rmbPaint=false;
     }
-
-    float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
-    bool onImage=isMouseOnImage(mx,my);
-    g_cursorState.canvasHover=onImage;   // (#2972) 环未真正上屏的帧(提前return/门控/族缺席)据此强制箭头
-    // (#3038) 只读模式(#15380): 画布修改性输入(笔迹/橡皮/填充/渐变/选区/线框/图层
-    // 移动与缩放)全部拦截并提示; 平移(Hand)、取色(Eyedropper)、滚轮看图缩放不受限。
-    const bool roEdit = ctx.readOnlyMode && ctx.currentTool != Tool::Hand &&
-                        ctx.currentTool != Tool::Eyedropper;
-    // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
-    // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
-    // 进入即时即可画（不受后台补齐影响）。
-    if (ctx.baseFullPending && onImage && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
-        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
-        waitForEditorFullBase();
+    // 右键按下: 记录要执行的工具, 映射为左键按下/点击
+    // (#2878统一链) 矢量图模式+画笔工具: 右键=背景色矢量笔画(与左键**同一
+    // 条渲染链**, 仅色/透明度=背景色) — 旧径走input_handler overlay贝塞尔
+    // 线框链(锚点拟合丢失喷枪停留浓度)=右键笔迹与左键完全不同根因(风主令
+    // #14489清理); 像素/非画笔工具的Curve右键功能保持原overlay线框语义
+    // (#2895/#14683风主令) Curve右键功能的矢量笔画收尾按线框口径终化=闭合
+    // 线框(Alt起笔=非闭合曲线/Ctrl起笔=矩形#14685), 见s_vecStroke.closeMode
+    // (#2895/#14684风主令) 右键按下命中线框控制点=input_handler旋转/控制点菜单
+    // 接管(与上方左键onBezierAnchor同findNearestAnchor口径): latch到释放 —
+    // 旋转时只旋转, 不再同时画出新线框
+    static bool s_rmbAnchorPress=false;
+    bool onAnchorRmb=false;
+    if(g_overlay.visible&&(rDown||rClick)){
+        float dispW2=v.baseW*v.scale,dispH2=v.baseH*v.scale;
+        float ccx2=v.screenW*0.5f+v.offsetX,ccy2=v.screenH*0.5f+v.offsetY;
+        int ci2,ai2;
+        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,
+                             editor::editorOverlayRotDeg(),
+                             g_config.bezierHandleRadius,ci2,ai2,
+                             editor::editorOverlayFlipH()))
+            onAnchorRmb=true;
     }
-    // (#2678) CPU像素类工具(填充/魔术棒/取色/渐变/选区/线框)读l->pixels —
-    // 在飞笔画异步回读先落地(通常已完成零等待; 画笔/橡皮GPU路径不冲刷保持零阻塞)
-    if (!s_pendingStrokes.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
-        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
-        editorFlushPendingStrokeReadbacks();
-    }
-    auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
-
-    // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
-    bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-
-    // ★ 关键修复: 当ImGui正在拖动窗口(面板)时, 完全跳过画布交互
-    // 防止面板拖动(MouseDelta改offset)和Hand拖动(绝对delta改offset)同时执行导致位置混乱
-    // 注意: MovingWindow检测比inBlockedPanel更可靠, 因为面板位置是上一帧的, 
-    // 而MovingWindow反映当前帧的真实拖动状态
-    if(GImGui->MovingWindow!=nullptr){
-        if(mouseLRel0){
-            s_dragActive=false;
-            s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
-            s_sel.sel=false;
-            s_grad.drag=false;
-            s_lmbAnchorPress=false;   // (#2972) 锁存须随释放解除: 否则环被长期抑制(光标不显示)
-            editorVectorGradientCancel();   // (#2820/#14009-3) 面板拖动中断渐变填充
-        }
-        if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)){ s_rmbDrag=false; s_rmbMoved=false; }
-        return;
-    }
-
-    // 检测鼠标是否在任何有焦点的ImGui窗口内(编辑器面板/选择器/对话框等)
-    // 非画布交互窗口都应阻止鼠标消息透传给画布
-    bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
-    // 遍历所有活跃的ImGui窗口, 检测鼠标是否在其中
-    {
-        ImGuiContext*g=ImGui::GetCurrentContext();
-        for(ImGuiWindow*win:g->Windows){
-            if(!win->WasActive)continue;
-            // 跳过无尺寸的宿主窗口(如保存对话框的宿主)
-            if(win->Size.x<2||win->Size.y<2)continue;
-            // 跳过隐藏窗口
-            if(win->Hidden)continue;
-            // 跳过全屏宿主窗口(##fcc覆盖整个屏幕, 不应阻挡画布交互)
-            if(win->Flags & ImGuiWindowFlags_NoBackground)continue;
-            if(strcmp(win->Name,"##fcc")==0)continue;
-            if(strcmp(win->Name,"##EdSaveDlgHost")==0)continue;
-            ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
-            if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
+    if(rClick) s_rmbAnchorPress=onAnchorRmb;
+    if(rRel) s_rmbAnchorPress=false;
+    bool vecRmb=(s_rightClickTool==Tool::Curve)&&ctx.brush.vectorMode&&
+                (ctx.currentTool==Tool::Brush);
+    if(rClick&&onImage&&!ImGui::GetIO().KeyShift&&!s_rmbAnchorPress&&
+       (!ctrl||vecRmb)&&s_rmbActiveTool==Tool::None){
+        if(s_rightClickTool!=Tool::Curve||vecRmb){
+            s_rmbActiveTool=vecRmb?Tool::Brush:s_rightClickTool;
+            s_rmbPaint=(s_rmbActiveTool==Tool::Brush);   // (#14072-9) 背景色笔迹
+            // 右键按下映射为左键按下/点击
+            lDown=true;
+            lClick=true;
+            s_dragActive=true;
+            s_dragTool=s_rmbActiveTool;
         }
     }
-    // 面板内释放: 清除所有拖拽状态, 不提交历史快照
-    if(mouseLRel0&&inBlockedPanel){
+    // 右键按住期间: 持续映射为左键按住
+    if(s_rmbActiveTool!=Tool::None&&rDown){
+        lDown=true;
+    }
+    // 右键释放: 映射为左键释放, 下一帧清除
+    if(rRel&&s_rmbActiveTool!=Tool::None){
+        lRel=true;
         s_dragActive=false;
-        s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
-        s_sel.sel=false;
-        s_grad.drag=false;
-        s_lmbAnchorPress=false;   // (#2972) 面板内释放同样解锁存: 残留会长期抑制画笔环
-        editorVectorGradientCancel();   // (#2820/#14009-3) 面板内释放取消渐变填充
+        s_rmbPendingRestore=true;
     }
-    if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)&&inBlockedPanel){ s_rmbDrag=false; s_rmbMoved=false; }
+    return vecRmb;
+}
 
-    if(inBlockedPanel)return;
-
-    // 画布上释放: 清除拖拽追踪 (后续的tool释放逻辑会处理状态/历史)
-    if(mouseLRel0) s_dragActive=false;
-
+// 滚轮缩放域: Move工具滚轮缩放选中图层(朝鼠标), 其他工具滚轮缩放画布视图
+static void canvasWheelZoom(EditorContext& ctx, bool onImage, bool roEdit, float mx, float my){
+    auto&v=g_viewer;
     // 滚轮缩放: 编辑器激活时 (拖拽曲线时滚轮用于缩放曲线, 不缩放画布/图层)
     // (#2620) 悬停控制点时滚轮缩放线框(input_handler统一处理), 画布/图层不缩放
     float wheel=ImGui::GetIO().MouseWheel;
@@ -11693,6 +11660,122 @@ static void handleCanvasInteraction(){
             v.needsUpdate=true;
         }
     }
+}
+
+// 面板交互门控: ImGui窗口拖动中或鼠标位于有焦点面板/窗口内 → 阻断画布交互
+// (返回true=阻断; 拖动期/面板内释放清除拖拽追踪状态, 不提交历史快照)
+static bool canvasPanelBlocked(float mx, float my, bool mouseLRel0){
+    auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
+
+    // ★ 关键修复: 当ImGui正在拖动窗口(面板)时, 完全跳过画布交互
+    // 防止面板拖动(MouseDelta改offset)和Hand拖动(绝对delta改offset)同时执行导致位置混乱
+    // 注意: MovingWindow检测比inBlockedPanel更可靠, 因为面板位置是上一帧的, 
+    // 而MovingWindow反映当前帧的真实拖动状态
+    if(GImGui->MovingWindow!=nullptr){
+        if(mouseLRel0){
+            s_dragActive=false;
+            s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            s_sel.sel=false;
+            s_grad.drag=false;
+            s_lmbAnchorPress=false;   // (#2972) 锁存须随释放解除: 否则环被长期抑制(光标不显示)
+            editorVectorGradientCancel();   // (#2820/#14009-3) 面板拖动中断渐变填充
+        }
+        if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)){ s_rmbDrag=false; s_rmbMoved=false; }
+        return true;
+    }
+
+    // 检测鼠标是否在任何有焦点的ImGui窗口内(编辑器面板/选择器/对话框等)
+    // 非画布交互窗口都应阻止鼠标消息透传给画布
+    bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
+    // 遍历所有活跃的ImGui窗口, 检测鼠标是否在其中
+    {
+        ImGuiContext*g=ImGui::GetCurrentContext();
+        for(ImGuiWindow*win:g->Windows){
+            if(!win->WasActive)continue;
+            // 跳过无尺寸的宿主窗口(如保存对话框的宿主)
+            if(win->Size.x<2||win->Size.y<2)continue;
+            // 跳过隐藏窗口
+            if(win->Hidden)continue;
+            // 跳过全屏宿主窗口(##fcc覆盖整个屏幕, 不应阻挡画布交互)
+            if(win->Flags & ImGuiWindowFlags_NoBackground)continue;
+            if(strcmp(win->Name,"##fcc")==0)continue;
+            if(strcmp(win->Name,"##EdSaveDlgHost")==0)continue;
+            ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
+            if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
+        }
+    }
+    // 面板内释放: 清除所有拖拽状态, 不提交历史快照
+    if(mouseLRel0&&inBlockedPanel){
+        s_dragActive=false;
+        s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+        s_sel.sel=false;
+        s_grad.drag=false;
+        s_lmbAnchorPress=false;   // (#2972) 面板内释放同样解锁存: 残留会长期抑制画笔环
+        editorVectorGradientCancel();   // (#2820/#14009-3) 面板内释放取消渐变填充
+    }
+    if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)&&inBlockedPanel){ s_rmbDrag=false; s_rmbMoved=false; }
+
+    return inBlockedPanel;
+}
+
+// 画布交互: 在图片显示区域处理鼠标
+// ============================================================================
+static void handleCanvasInteraction(){
+    // 每帧默认隐藏光标, 仅在鼠标位于图片区域内且工具为画笔/橡皮时才激活
+    // 放在最前面确保所有提前return路径都隐藏光标
+    g_cursorState.active=false;
+    g_cursorState.arrowWanted=false;   // (#14072-5) 同理: 提前return路径不强制箭头
+    g_cursorState.canvasHover=false;   // (#2972) 画布悬停标记: 环未上屏处必须有系统箭头
+    auto&ctx=editorCtx();auto&v=g_viewer;
+    s_txToolAfterFrame=-1;   // (#2952 R7) 帧初清除覆盖请求(tick 在本帧内登记)
+    if(!v.dimsLoaded||ctx.canvasW<=0)return;
+
+    // ── 预览模式: 看图模式语义, 禁用一切画布编辑交互 ──
+    // 点击图片区域(v键等效)退出预览
+    if(ctx.previewMode){
+        float mx0=ImGui::GetIO().MousePos.x,my0=ImGui::GetIO().MousePos.y;
+        bool onImg0=isMouseOnImage(mx0,my0);
+        g_cursorState.canvasHover=onImg0;   // (#2972) 预览模式无环 → 画布区须有系统箭头
+        if(onImg0&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
+            editorPreviewHandleClick();
+            return;
+        }
+        // 滚轮仍允许缩放(看图模式体验), 平移交给看图模式行为: 此处直接返回跳过编辑工具
+        return;
+    }
+
+    float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
+    bool onImage=isMouseOnImage(mx,my);
+    g_cursorState.canvasHover=onImage;   // (#2972) 环未真正上屏的帧(提前return/门控/族缺席)据此强制箭头
+    // (#3038) 只读模式(#15380): 画布修改性输入(笔迹/橡皮/填充/渐变/选区/线框/图层
+    // 移动与缩放)全部拦截并提示; 平移(Hand)、取色(Eyedropper)、滚轮看图缩放不受限。
+    const bool roEdit = ctx.readOnlyMode && ctx.currentTool != Tool::Hand &&
+                        ctx.currentTool != Tool::Eyedropper;
+    // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
+    // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
+    // 进入即时即可画（不受后台补齐影响）。
+    if (ctx.baseFullPending && onImage && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
+        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
+        waitForEditorFullBase();
+    }
+    // (#2678) CPU像素类工具(填充/魔术棒/取色/渐变/选区/线框)读l->pixels —
+    // 在飞笔画异步回读先落地(通常已完成零等待; 画笔/橡皮GPU路径不冲刷保持零阻塞)
+    if (!s_pendingStrokes.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
+        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
+        editorFlushPendingStrokeReadbacks();
+    }
+    // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
+    bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+
+    bool inBlockedPanel=canvasPanelBlocked(mx,my,mouseLRel0);
+    if(inBlockedPanel)return;
+
+    // 画布上释放: 清除拖拽追踪 (后续的tool释放逻辑会处理状态/历史)
+    if(mouseLRel0) s_dragActive=false;
+
+    canvasWheelZoom(ctx,onImage,roEdit,mx,my);
 
     float cx,cy;screenToCanvas(mx,my,cx,cy);
     bool inCanvas=(cx>=0&&cx<ctx.canvasW&&cy>=0&&cy<ctx.canvasH);
@@ -11731,67 +11814,7 @@ static void handleCanvasInteraction(){
     if (roEdit) { lDown=false; lClick=false; rDown=false; rClick=false; }
     bool ctrl=ImGui::GetIO().KeyCtrl;
 
-    // 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,
-    // 将右键映射为左键操作, 使工具(画笔/橡皮/填充等)通过右键执行编辑功能
-    // 不改变ctx.currentTool(面板始终显示当前工具属性), 工具操作用s_rmbActiveTool决定
-    static Tool s_rmbActiveTool=Tool::None; // 右键激活的工具(Tool::None=未激活)
-    static bool s_rmbPendingRestore=false;
-    // (#14072-9) 右键画笔=背景色笔迹(含alpha通道: 右键笔迹透明度=背景色alpha)
-    static bool s_rmbPaint=false;
-    // 上一帧的延迟恢复
-    if(s_rmbPendingRestore){
-        s_rmbPendingRestore=false;
-        s_rmbActiveTool=Tool::None;
-        s_rmbPaint=false;
-    }
-    // 右键按下: 记录要执行的工具, 映射为左键按下/点击
-    // (#2878统一链) 矢量图模式+画笔工具: 右键=背景色矢量笔画(与左键**同一
-    // 条渲染链**, 仅色/透明度=背景色) — 旧径走input_handler overlay贝塞尔
-    // 线框链(锚点拟合丢失喷枪停留浓度)=右键笔迹与左键完全不同根因(风主令
-    // #14489清理); 像素/非画笔工具的Curve右键功能保持原overlay线框语义
-    // (#2895/#14683风主令) Curve右键功能的矢量笔画收尾按线框口径终化=闭合
-    // 线框(Alt起笔=非闭合曲线/Ctrl起笔=矩形#14685), 见s_vecStroke.closeMode
-    // (#2895/#14684风主令) 右键按下命中线框控制点=input_handler旋转/控制点菜单
-    // 接管(与上方左键onBezierAnchor同findNearestAnchor口径): latch到释放 —
-    // 旋转时只旋转, 不再同时画出新线框
-    static bool s_rmbAnchorPress=false;
-    bool onAnchorRmb=false;
-    if(g_overlay.visible&&(rDown||rClick)){
-        float dispW2=v.baseW*v.scale,dispH2=v.baseH*v.scale;
-        float ccx2=v.screenW*0.5f+v.offsetX,ccy2=v.screenH*0.5f+v.offsetY;
-        int ci2,ai2;
-        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,
-                             editor::editorOverlayRotDeg(),
-                             g_config.bezierHandleRadius,ci2,ai2,
-                             editor::editorOverlayFlipH()))
-            onAnchorRmb=true;
-    }
-    if(rClick) s_rmbAnchorPress=onAnchorRmb;
-    if(rRel) s_rmbAnchorPress=false;
-    bool vecRmb=(s_rightClickTool==Tool::Curve)&&ctx.brush.vectorMode&&
-                (ctx.currentTool==Tool::Brush);
-    if(rClick&&onImage&&!ImGui::GetIO().KeyShift&&!s_rmbAnchorPress&&
-       (!ctrl||vecRmb)&&s_rmbActiveTool==Tool::None){
-        if(s_rightClickTool!=Tool::Curve||vecRmb){
-            s_rmbActiveTool=vecRmb?Tool::Brush:s_rightClickTool;
-            s_rmbPaint=(s_rmbActiveTool==Tool::Brush);   // (#14072-9) 背景色笔迹
-            // 右键按下映射为左键按下/点击
-            lDown=true;
-            lClick=true;
-            s_dragActive=true;
-            s_dragTool=s_rmbActiveTool;
-        }
-    }
-    // 右键按住期间: 持续映射为左键按住
-    if(s_rmbActiveTool!=Tool::None&&rDown){
-        lDown=true;
-    }
-    // 右键释放: 映射为左键释放, 下一帧清除
-    if(rRel&&s_rmbActiveTool!=Tool::None){
-        lRel=true;
-        s_dragActive=false;
-        s_rmbPendingRestore=true;
-    }
+    bool vecRmb=canvasRmbToolMap(ctx,lDown,lClick,lRel,rDown,rClick,rRel,ctrl,onImage,mx,my);
 
     // 当右键激活时, 临时覆盖currentTool用于switch分发 (不改变实际currentTool)
     Tool actualTool=ctx.currentTool;
