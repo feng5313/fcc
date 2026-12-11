@@ -520,6 +520,28 @@ struct Layer {
     void assignNewHistId();
 };
 
+// Layer↔Snapshot::LayerSnap 镜像字段清单(单源; 新增随快照字段须挂此)
+#define EDITOR_LAYER_MIRROR_FIELDS(F) \
+    F(name) F(w) F(h) F(histId) F(inheritId) \
+    F(visible) F(opacity) F(blendMode) \
+    F(offsetX) F(offsetY) F(fccOffX) F(fccOffY) \
+    F(rotation) F(scaleX) F(scaleY) \
+    F(isMaskLayer) F(isCurveLayer) F(isTextMask) \
+    F(locked) F(isImported) F(page) \
+    F(isTextLayer) F(textItems) F(adjust) \
+    F(isAnimationFrame) F(frameDelay) F(frameInterp) \
+    F(frameRepeat) F(frameAdditive) F(frame) \
+    F(frameMetadata) \
+    F(curveIsRect) F(curveInverted) F(isVectorLayer) \
+    F(curveStyles) F(curveOpen) \
+    F(pdfImage) F(pdfImgEdited) \
+    F(pdfImgBaseOffX) F(pdfImgBaseOffY) \
+    F(pdfImgBaseScaleX) F(pdfImgBaseScaleY) \
+    F(pdfImgBaseRot) \
+    F(pdfObjLayer) F(pdfCurveBaseSig) \
+    F(pdfObjIdx) F(pdfObjSegs) \
+    F(pageBgStratum) F(lazySrc)
+
 // ============================================================================
 // 公共alpha混合 — 所有工具共用
 // channelMask: 通道过滤位掩码 (bit0=R bit1=G bit2=B bit3=A)
