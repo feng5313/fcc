@@ -2495,6 +2495,516 @@ void pumpParticleAsync() {
     }
 }
 
+// (#3313 C6a) 原mainImpl 3655..3684 帧级statics提升文件级 — img3d 与 sky/present
+// 域跨函数共享(纯搬运, 语义不变: 常量初始化静态从函数首过延迟构造变程序加载期构造)。
+// (#2560) display-gate 三分支本帧画面有效性 → UPLW 上屏门:
+// 图片渲染/隐藏模式清屏/hold铺底=有效; 未就绪且无hold的透明底
+// =无效(禁止上屏, 否则覆盖先行图=WARP→DX切换闪烁)。
+// uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
+// 不写 → 保持上帧值。
+static bool s_gateContentValid = false;
+// (#2795) 静态前缀缓存 — 相机静止时 dx11Clear+图像渲染(img3d) 与
+// 天空链(dx11sky::frame: march+场景光照+天空合成)的输出仅随慢变
+// 参数演化 (云 crossfade/昼夜漂移/视差), 4K 全链 ~1.3ms/帧。
+// 每 kPfxRefresh 帧重渲染一次, 其余帧 CopySubresourceRegion 回放
+// 缓存 (~0.2ms 含快照 dirty)。march 块调度为 #2589 时间驱动制,
+// 跳帧自动累计补偿 (blocksPerFrame cap 8 内) — 云快照周期不变。
+// 失效: 视图(拖/缩/旋/翻)/图片/窗口尺寸/鼠标(视差+星座悬停) 变化
+// → 本帧重渲染; 周期刷新覆盖慢漂移 (闪电 ≤23ms 迟滞不可辨, 视频
+// 30fps < 刷新 44Hz)。sky 段自身的 editor/dbgSkip/dragFreeze 门控
+// 翻转时行为与逐帧渲染一致 (主 RT 保留上帧内容语义)。
+static ID3D11Texture2D* s_pfxTex = nullptr;
+static int s_pfxW = 0, s_pfxH = 0;
+static bool s_pfxValid = false;
+static bool s_pfxCapturePending = false;
+static unsigned s_pfxAge = 9999;
+static float s_pfxV[6] = {0, 0, 0, 0, 0, 0};   // ox oy scale rot bw bh
+static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastMouse同型)
+static std::string s_pfxImg;
+static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
+
+// (#3313 C6a) 渲染门段 — 原mainImpl 3500..3659 纯搬运提取:
+// DX11渲染头/媒体(视频)帧更新/contentReady/doRender渲染门/缩放拖动冻结/
+// 拖动看门狗/gateDiag2诊断。
+// doRender/contentReady/mediaReady/uplwDragFreeze/t3DStart/tVideo/tDxBegin
+// 引用传出(img3d/mask/sky/特效/present 段消费); zoomFreeze/dragFreeze 段内局部。
+static void frameRenderGateStep(double curTime, bool frameContentChanged,
+                                bool dirtyWasSet, bool sceneSigStatic,
+                                double& s_widCompNextDueT, bool& doRender,
+                                bool& contentReady, bool& mediaReady,
+                                bool& uplwDragFreeze, double& t3DStart,
+                                double& tVideo, double& tDxBegin) {
+    // ---- DX11 渲染 ----
+    // 规则: 从首图起任意时刻必须有画面。布料/媒体未就绪时 hold 上一帧, 禁止透明漏桌面。
+    {
+        double _tDxBegin = platformGetTime();
+        dx11BeginFrame();
+        tDxBegin = platformGetTime() - _tDxBegin;
+    }
+
+    // 处理延迟进入编辑器（从右键菜单触发）— 现在在renderFrame()内处理
+    // 编辑器激活时仍走正常渲染管线 (图片+物理+ImGui)，编辑器面板在renderFrame内渲染
+
+    bool displayOverridden = plugins().isDisplayOverridden();
+
+    // (#2354) 拖动延迟测量链②本帧渲染开始
+    if (vacc::isDragging()) g_dragRenderT = platformGetTime();
+
+    // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
+    // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
+    bool skipVideoRender = displayOverridden || vacc::isMusic();
+    if (!skipVideoRender && vacc::mediaInitialized() &&
+        (vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic())) {
+        double _tVideoStart = platformGetTime();
+        renderVideoFrame();
+        tVideo = platformGetTime() - _tVideoStart;
+    }
+    syncDisplayOverrideToViewer();
+
+    const bool mediaNeedsFrame =
+        vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
+    // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
+    // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
+    // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
+    // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
+    mediaReady =
+        !mediaNeedsFrame ||
+        (vacc::dimsLoaded() &&
+         (vacc::textureId() != 0 ||
+          (vacc::isVideo() && media::widEmbed())));
+    // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
+    // (#2847) 退出编辑交接期同样直通: 上屏内容=编辑器场景FB(drawExitHandoverFB),
+    // 不依赖看图纹理/布料就绪 — 否则交接覆盖被门禁跳过=透明帧上屏露桌面
+    contentReady =
+        mediaReady && (editor::isEditorActive() || editor::exitHandoverActive() ||
+                       isFullClothDisplayReady());
+
+    t3DStart = platformGetTime();
+    // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
+    // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
+#ifdef _WIN32
+    // (#2665) wid合成期按需渲染: 签名变化(鼠标/UI/几何/信息栏)→逐帧全速(交互即时),
+    // 静态期仅到期(250ms)醒一帧刷面板进度 — vid窗自播满帧, 宿主静态期零GPU。
+    doRender = dx11WidCompositionActive()
+                   ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
+                   : (dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered());
+#else
+    doRender = dx11WidCompositionActive()
+                   ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
+                   : dx11RenderDue(frameContentChanged);
+#endif
+    if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
+    // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
+    // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
+    // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
+    //   被拖死) — 松手后特效时基突进有跳变, 属软光栅极限(降档可缓)。
+    // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
+    //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
+    //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
+    // (#2560) 冻结源有效性联动 — 源无效(先行图期间按住拖动, 主链
+    // 首帧含图回读之前)时若跳过渲染: dx11Present 冻结分支不激活
+    // (源无效)落入正常回读, 读回的却是未渲染的旧/空 sceneTex =
+    // 垃圾帧上屏。放开一帧渲染保证回读源真实, 含图上屏后恢复冻结。
+    // (#2642风主令#12468) 缩放动画并入交互冻结(复用全部跳过点):
+    // 平移帧可模拟拖动, 缩放不能 → 冻结=整段跳过渲染+Present不上屏
+    // (层窗口位图保持=缩放开始前最后一帧FB静止, 特效画面保留而非
+    // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
+    // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
+    // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
+    // (#2642) 缩放冻结帧同源判定 — dx11UplwZoomFreezeEval 每帧先算,
+    // 渲染门与 dx11Present 消费同一结果(两侧独立判定会错位: 门跳渲染
+    // 而 present 走回读=读未渲染旧 sceneTex=图片跳回旧缩放位=闪烁)。
+    // 手势窗=zoomAnimating+结束后短窗: 连续滚轮期间 GPU 整段跳过且
+    // 不与渲染帧交替(交替=特效静止↔活动+两种采样器=闪烁沸腾), 停顿
+    // 后 eval 置 needsUpdate 补一帧锐化渲染。eval 同时负责手势/拖动
+    // 期信息栏关闭(冻结快照无栏像素)。
+    dx11UplwZoomFreezeEval();
+    const bool zoomFreeze = dx11UplwZoomFreezeFrame();
+    // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
+    // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
+    // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
+    const bool dragFreeze =
+        vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
+        dx11UplwDragFreezeReady();
+    // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
+    // 真实UPLW回读路径(dx11UplwPresentActive)。
+    uplwDragFreeze =
+        dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
+    // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
+    if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
+    if (doRender) gpuprof::frameBegin(g_dx11.context);
+    // (#2550诊断V2) 帧门全量采样(无条件区) — 旧gateDiag在粒子块内,
+    // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
+    // 全true但块实测不执行(Pass0b/gateDiag双零), 需无条件观测点定位
+    // 真实断链条件。空指针三目保护, 每360帧一次, 零成本。
+    // (#2678) isDragging 物理键看门狗: WM_LBUTTONUP 丢失(消息泵过载/
+    // 丢弃, xin 实锤)时 isDragging 卡 true → UPLW 每帧走 pan 平移分支
+    // 全量 memset+memcpy+UPLW(~40ms/帧白耗)且绕过脏检测 → 静态场景门
+    // 永不闭合 = 静止期持续高负载+交互迟钝。GetAsyncKeyState=物理权威
+    // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
+    // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
+    if (vacc::isDragging() &&
+        !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
+        platformGetTime() - vacc::mouseDownTime() > 0.5) {
+        LOGW("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
+        vacc::setDragging(false);
+    }
+    {
+        static int s_gateDiag2 = 0;
+        if (++s_gateDiag2 >= 360) {
+            s_gateDiag2 = 0;
+            LOGD(
+                "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
+                "content=%d fxDis=%d drag=%d sigStatic=%d scrSt=%d "
+                "fbxLoad=%d fbxPend=%d doR=%d "
+                "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
+                "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
+                (int)mediaNeedsFrame, (int)mediaReady,
+                (int)isFullClothDisplayReady(),
+                (int)editor::isEditorActive(), (int)contentReady,
+                (int)aq::effectsDisabled(),
+                (int)vacc::isDragging(), (int)sceneSigStatic,
+                (int)dx11ScreenStatic(),
+                (int)vacc::fbxDriver().isLoaded(),
+                (int)vacc::pendingFbx().load, (int)doRender,
+                (int)uplwDragFreeze, (int)vacc::imageHidden(),
+                (int)s_particleInitDone, (int)s_partFinishStage,
+                particles::g_particleUI ? 1 : 0,
+                particles::g_particleUI
+                    ? (int)particles::g_particleUI->hasMainEmitters()
+                    : -1,
+                particles::g_particleUI
+                    ? (int)particles::g_particleUI->hasFsEmitters()
+                    : -1,
+                particles::g_particleSystem
+                    ? (int)particles::g_particleSystem
+                          ->hasActiveEmitters()
+                    : -1,
+                particles::g_particleSystem
+                    ? particles::g_particleSystem->getEmitterCount()
+                    : -1,
+                particles::g_particleSystem
+                    ? (int)particles::g_particleSystem->getStats()
+                          .activeParticles
+                    : -1);
+        }
+    }
+}
+
+
+// (#3313 C6a) img3d 段 — 原mainImpl 3685..3987 纯搬运提取:
+// 静态前缀缓存判定/回放(pfxHit), img3d 真渲染, 隐藏/hold/透明底
+// 三分支与 UPLW 内容有效同步。frameContentDrawn/pfxReplayThisFrame
+// 引用传出(渲染门/present/sky 段消费); s_prevImgBox 等帧级statics 内化。
+static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
+                           bool uplwDragFreeze, bool& frameContentDrawn,
+                           bool& pfxReplayThisFrame) {
+    // (#3024二轮) 上一帧图片 AABB — 快照声明并集用: 缩放/平移/旋转
+    // 变化帧, 旧图片范围像素已被本帧清屏改写(旧图→letterbox), 只声明
+    // 当前 imgBox 会把它们留在 SYNCED 快照里=陈旧带; ps_render/ps_sky
+    // 全屏不透明写回消费 → 滚轮缩放图片外围嵌套残留(风主 msg#15346
+    // 截图实证)。并集覆盖旧+新范围; 静止帧两框重合=#2795 增量语义不变
+    static int s_prevImgBox[4] = {0, 0, 0, 0};
+    static bool s_prevImgBoxValid = false;
+    constexpr unsigned kPfxRefresh = 4;
+    if (doRender && contentReady && !vacc::imageHidden() &&
+        !uplwDragFreeze) {
+        // 视图6元组按值快照 (rotation为int, 统一转float比较)
+        const float pfxVNow[6] = {vacc::offsetX(), vacc::offsetY(),
+                                  vacc::scale(), (float)vacc::rotation(),
+                                  vacc::baseW(), vacc::baseH()};
+        // (#2795) 帧内容动态源守卫: 视频/GIF/音乐 (纹理帧持续更新) 与
+        // 全图布料 deform (主图 VS 每帧读位移缓冲) 的画面变化不在视图
+        // 6元组/鼠标快照内 — 回放旧帧=画面跳回; 编辑器 dirty 矩形合成
+        // 同理。布料会话冷却: 布料休眠/唤醒抖动期 (s_gpuActive 帧间
+        // 翻转) deformOn 抖 → 扭曲图帧与缓存帧交替 = 画面疯狂跳变;
+        // 布料激活过则本图会话缓存永久禁用 (切图重置), 回退逐帧渲染。
+        int pfxDv = 0;
+        static bool s_pfxClothEver = false;
+        static std::string s_pfxClothImg;
+        if (g_overlay.currentImage != s_pfxClothImg) {
+            s_pfxClothImg = g_overlay.currentImage;
+            s_pfxClothEver = false;   // 切图重置布料冷却
+        }
+        const bool pfxClothNow =
+            getDeformFieldForPostFX(pfxDv) != nullptr;
+        if (pfxClothNow) s_pfxClothEver = true;
+        // (#2795风主实测黄昏图闪烁根修) 黄昏/夜间 ps_light 的 meanLum
+        // 亮度自适应 (权重=nightF*0.85) 逐帧演化 + 加载期参数收敛 —
+        // 回放帧冻结的是捕获帧光照, 与渲染帧新光照交替 = 颜色混乱疯狂
+        // 闪烁。缓存仅对 dayF≈1 的纯白天 (自适应权重精确=0) 且越过
+        // 5s 启动宽限 (加载期天气/纹理参数收敛中) 的静态图启用。
+        static const double s_pfxBootT = platformGetTime();
+        // (#2795二分诊断) FCC_PFX_OFF=1: 运行时禁用前缀缓存整块
+        // (回退原 dx11Clear+img3d 逐帧直渲染) — 闪烁根源二分开关
+        static const bool s_pfxOff =
+            [] {
+                const char* e = fcc::envGet("FCC_PFX_OFF");
+                return e && *e && *e != '0';
+            }();
+        // (#3072② 风主#15520) 直渲(#2316 特效=无)帧禁用前缀缓存: 捕获源与回放目标
+        // 都是 sceneTex, 而直渲帧内容在 backbuffer — 回放只写 sceneTex(不上屏),
+        // backbuffer 仅剩清屏/DISCARD 未定义内容 → Present 即露出桌面; age 到期
+        // (1真渲染+数次回放)交替 = 启动5秒后开始疯狂闪烁。直渲本就只剩清屏+图片
+        // quad, 回放的全幅拷贝不比直画省, 停用零代价。
+        // FCC_PFX_ALLOW_DIRECT=1: A/B 回退开关(直渲也启用回放, 复现闪烁)
+        static const bool s_pfxAllowDirect = [] {
+            const char* e = fcc::envGet("FCC_PFX_ALLOW_DIRECT");
+            return e && *e && *e != '0';
+        }();
+        const bool pfxStaticScene =
+            !s_pfxOff &&
+            weather::state().dayF >= 0.999f &&
+            (!dx11FrameDirectBackbuf() || s_pfxAllowDirect) &&
+            platformGetTime() - s_pfxBootT >= 5.0;
+        // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
+        // 即时重算(#2703)只在真实渲染帧执行 — 回放帧不重算=图片冻结
+        // 在缓存位置, 下一渲染帧跳到实时位置; 快速来回拖拽时光标位置
+        // 反复重访(90Hz采样vs渲染125fps+人手抖动) → 视图元组周期性
+        // 命中缓存(age<4) → 渲染帧(实时位置)与回放帧(缓存旧位置)
+        // 交替上屏(实测机主真实拖拽 presSrcDiag alt/s=55-64, pfx=28-38)
+        // = "疯狂闪烁原页面图片内容"(所有无布料活动图片均现, 与格式
+        // 无关)。手势期逐帧渲染 = 拖拽位置更新率恒等于渲染提交率
+        // (#2703设计原义); 松手静止后缓存自动重建, 静态省电语义不变。
+        const bool pfxGesture = vacc::isDragging() ||
+                                vacc::zoomAnimating() ||
+                                vacc::rotAnimating() ||
+                                vacc::offsetAnimating();
+        // (#2959风主令#15084) 动态特效在场守卫: 回放帧只跳 img3d(+天空链),
+        // 海洋/水波/摆动/挂饰/粒子等 pass 照常执行 — 其底图与场景快照取自
+        // 缓存冻结帧, 与相邻真实渲染帧不同源 → 特效输出逐帧交替上屏 = 频闪
+        // (实测黄昏图海洋水面 mask 内亮度 ±40 跳变, FCC_PFX_OFF=1 归零)。
+        // 特效在场=画面本就逐帧变化, 回放省下的 img3d 换来错帧合成,
+        // 语义不成立 → 缓存整体失效, 逐帧真实渲染。
+        // 不含 dx11sky: 天空链本就在前缀缓存内(#2795 设计目标, 回放帧
+        // 与之同步跳过, 冻结与新鲜同域), 实测闪烁期天空区 range=0.21
+        // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
+        const bool pfxFxDynamic =
+            dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
+            dx11sway::shouldRun() || dx11orn::shouldRun() ||
+            weather::params().lightning > 0.001f ||
+            (particles::g_particleSystem &&
+             particles::g_particleSystem->lastRenderHadContent()) ||
+            (particles::g_particleSystemFS &&
+             particles::g_particleSystemFS->lastRenderHadContent());
+        const bool pfxDynamicContent =
+            editor::isEditorActive() ||
+            vacc::isVideo() || vacc::isAnimatedGif() ||
+            vacc::isMusic() || s_pfxClothEver || !pfxStaticScene ||
+            pfxGesture || pfxFxDynamic;
+        bool pfxViewSame = !pfxDynamicContent && vacc::dimsLoaded() &&
+                           s_pfxValid &&
+                           s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
+                           s_pfxImg == g_overlay.currentImage &&
+                           s_pfxM[0] == vacc::lastMouseX() &&
+                           s_pfxM[1] == vacc::lastMouseY() &&
+                           s_pfxAge < kPfxRefresh;
+        for (int i = 0; i < 6 && pfxViewSame; i++)
+            pfxViewSame = s_pfxV[i] == pfxVNow[i];
+        const bool pfxHit = pfxViewSame && s_pfxTex && g_dx11.sceneTex &&
+                            g_dx11.context;
+        // 图片屏幕 AABB (+32px 旋转包围): pfx 回放拷贝与重渲染帧
+        // scenesnap dirty 共用域 (特效 pass scissor/写域均在其内)
+        float psx = (float)g_dx11.width /
+                    (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
+        float psy = (float)g_dx11.height /
+                    (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+        float pcx = (vacc::screenW() * 0.5f + vacc::offsetX()) * psx;
+        float pcy = (vacc::screenH() * 0.5f + vacc::offsetY()) * psy;
+        float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f + 32.0f;
+        float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f + 32.0f;
+        float prad = vacc::rotation() * 3.14159265f / 180.0f;
+        float pcR = cosf(prad), psR = sinf(prad);
+        float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
+                        -pcR * phw - psR * phh, -pcR * phw + psR * phh};
+        float pey[4] = {psR * phw + pcR * phh, psR * phw - pcR * phh,
+                        -psR * phw + pcR * phh, -psR * phw - pcR * phh};
+        float px0 = 1e30f, px1 = -1e30f, py0 = 1e30f, py1 = -1e30f;
+        for (int i = 0; i < 4; i++) {
+            px0 = (std::min)(px0, pcx + pex[i]);
+            px1 = (std::max)(px1, pcx + pex[i]);
+            py0 = (std::min)(py0, pcy + pey[i]);
+            py1 = (std::max)(py1, pcy + pey[i]);
+        }
+        D3D11_BOX imgBox = {};
+        imgBox.left = (UINT)(std::max)(0.0f, std::floor(px0));
+        imgBox.top = (UINT)(std::max)(0.0f, std::floor(py0));
+        imgBox.right = (UINT)(std::min)((float)g_dx11.width, std::ceil(px1));
+        imgBox.bottom = (UINT)(std::min)((float)g_dx11.height, std::ceil(py1));
+        imgBox.front = 0;
+        imgBox.back = 1;
+        const bool imgBoxValid =
+            imgBox.right > imgBox.left && imgBox.bottom > imgBox.top;
+        if (pfxHit) {
+            // 回放缓存: 图片 AABB (+32px) 拷回主 RT; letterbox 无动态
+            // 写入者 (特效 pass 全部 scissor 于图片域) 保持上帧=清屏色
+            if (imgBoxValid) {
+                g_dx11.context->CopySubresourceRegion(
+                    g_dx11.sceneTex, 0, imgBox.left, imgBox.top, 0,
+                    s_pfxTex, 0, &imgBox);
+                // (#2804) 快照恢复域=上帧特效写域(pollution tracking)
+                // — 快照仅在海面bbox/天空bbox/sway域等特效写域偏离
+                // 底图, 按域重拷恢复; 其余域快照≡主RT(底图)零拷贝
+                // (原整 imgBox 全量重拷 4K ≈33MB → 域内 ~40%)
+                int pd[16][4];
+                int pdN = scenesnap::takeRecentDirty(pd, 16);
+                if (pdN <= 0) {
+                    // 无污染记录(首帧/无特效): 保守全量(维持旧协议)
+                    int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                                   (int)imgBox.right, (int)imgBox.bottom};
+                    scenesnap::dirty(rect);
+                } else {
+                    for (int pi = 0; pi < pdN; pi++) {
+                        if (pd[pi][2] < 0) {   // dirtyAll 哨兵
+                            int rect[4] = {(int)imgBox.left,
+                                           (int)imgBox.top,
+                                           (int)imgBox.right,
+                                           (int)imgBox.bottom};
+                            scenesnap::dirty(rect);
+                            break;
+                        }
+                        scenesnap::dirty(pd[pi]);
+                    }
+                }
+            }
+            s_gateContentValid = true;
+            s_pfxAge++;
+            pfxReplayThisFrame = true;
+            // (#3024二轮) 回放帧=视图静止(前置条件), 回放域=imgBox:
+            // 本帧屏幕内容=回放域内缓存帧+域外上帧内容 — 与上帧同视图
+            // 同底图 → 快照按域声明已覆盖变化; 记录回放域为"上帧 AABB"
+            if (imgBoxValid) {
+                s_prevImgBox[0] = (int)imgBox.left;
+                s_prevImgBox[1] = (int)imgBox.top;
+                s_prevImgBox[2] = (int)imgBox.right;
+                s_prevImgBox[3] = (int)imgBox.bottom;
+                s_prevImgBoxValid = true;
+            } else {
+                s_prevImgBoxValid = false;
+            }
+        } else {
+#ifdef _WIN32
+            if (desktopWallpaperIsActive())
+                dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+            else
+#endif
+                dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+            frameContentDrawn =
+                renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+            // (#2847) 有效性=真绘制了内容(旧版恒true: 早退空帧也上屏=露桌面)
+            s_gateContentValid = frameContentDrawn;
+            // (#2795修色乱根源) 重渲染帧写主 RT (清屏+图片 quad) 后
+            // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
+            // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
+            // 帧[光照后]内容 → sceneLight 在已光照图像上迭代叠加
+            // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。
+            // (#3024二轮) "letterbox 恒=清屏色陈旧不可观测"假设只在
+            // 视图静止帧成立 — 缩放/平移/旋转帧旧图片范围(上帧 AABB)
+            // 被清屏改写为 letterbox, 只声明当前 imgBox=漏标陈旧带;
+            // 全屏消费 pass (ps_render/ps_sky 不透明写回) 把陈旧带整
+            // 屏写回 = 图片外围嵌套残留。声明 上一帧∪当前帧 imgBox
+            // 并集(全屏写已发生, 并集内全部可能改变; 静止帧=同框,
+            // #2795 增量优化保持)。
+            if (imgBoxValid) {
+                int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                               (int)imgBox.right, (int)imgBox.bottom};
+                if (s_prevImgBoxValid) {
+                    int uni[4] = {
+                        (std::min)(rect[0], s_prevImgBox[0]),
+                        (std::min)(rect[1], s_prevImgBox[1]),
+                        (std::max)(rect[2], s_prevImgBox[2]),
+                        (std::max)(rect[3], s_prevImgBox[3])};
+                    scenesnap::dirty(uni);
+                } else {
+                    scenesnap::dirty(rect);
+                }
+                s_prevImgBox[0] = rect[0];
+                s_prevImgBox[1] = rect[1];
+                s_prevImgBox[2] = rect[2];
+                s_prevImgBox[3] = rect[3];
+                s_prevImgBoxValid = true;
+            } else {
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
+            }
+            // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
+            // (#2847) 空帧(未绘制图片)不得入前缀缓存 — 否则空白被反复
+            // 回放=连续露桌面
+            s_pfxCapturePending = !pfxDynamicContent && frameContentDrawn;
+            s_pfxValid &= !pfxDynamicContent;
+        }
+    } else if (vacc::imageHidden() && !uplwDragFreeze) {
+        // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
+        // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
+        // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
+        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+        // (#3024二轮) 整屏清空=全屏写, 必须声明快照全量失效 — 原漏标:
+        // SYNCED 快照留旧图 → 档位恢复后 ps_render/ps_sky 全屏写回
+        // = 隐藏后仍残留旧图
+        scenesnap::dirtyAll();
+        s_prevImgBoxValid = false;
+        s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
+        frameContentDrawn = true;    // (#2847) 语义透明帧可Present
+    } else if (!uplwDragFreeze) {
+        // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
+        // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
+        if (dx11HoldFrameValid()) {
+            dx11HoldFrameBlit();
+            s_gateContentValid = true;   // hold=上一有效画面
+            frameContentDrawn = true;    // (#2847) hold铺底=有效画面
+            // (#3024二轮) hold=整幅旧帧铺底(全屏写, 内部已 dirtyAll) —
+            // 上一帧 AABB 语义失效, 下帧重渲染按无历史并集声明
+            s_prevImgBoxValid = false;
+        } else {
+#ifdef _WIN32
+            if (desktopWallpaperIsActive()) {
+                dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+                s_gateContentValid = true;   // 壁纸黑底=有效满屏
+                frameContentDrawn = true;    // (#2847)
+                // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
+            } else
+#endif
+            {
+                dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+                // (#3036加密弹框卡死根修) 密码框显示中=本帧有必须上屏
+                // 的UI内容(透明底承载): 旧逻辑 frameContentDrawn=false
+                // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗
+                // 挂起+吞鼠标键盘("打开加密fcc卡死无法操作电脑")。
+                // (#15427) 取消密码框=直接退出程序(renderer 收割 WM_CLOSE),
+                // 锁定态无弹框的驻留帧已不存在, 仅判 pwdDialogActive。
+                // s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
+                if (fcpui::pwdDialogActive()) {
+                    s_gateContentValid = true;
+                    frameContentDrawn = true;
+                } else {
+                    s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
+                    frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
+                }
+                // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
+            }
+        }
+        static int s_holdGateLog = 0;
+        if (s_holdGateLog < 6) {
+            SoftBodyDebugState sb = getSoftBodyDebugState();
+            LOGD("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
+                     "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
+                     (int)mediaReady, (int)isFullClothDisplayReady(), (int)sb.active,
+                     (int)sb.gpuActive, sb.deformCountdown, (int)sb.awaitingRebuild,
+                     (int)(vacc::textureId() != 0));
+            s_holdGateLog++;
+        }
+    }
+    // (#2560) 每帧(非freeze)同步给 UPLW 上屏门 — textureId 只证明图已
+    // 加载, 本标志证明"本帧画了有效画面"(闪烁根修权威信号)
+    if (!uplwDragFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
+    if (doRender) gpuprof::mark("img3d");
+}
+
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 // (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
@@ -3497,494 +4007,23 @@ static int mainImpl(int argc, char** argv) {
             // (原 goto skipPhysicsFirstFrame 早退路径 = 函数内 return)
             framePhysicsStep(curTime, dbgSkip, physicsFixedDt, s_prevFrameTotal, tPhysics);
 
-            // ---- DX11 渲染 ----
-            // 规则: 从首图起任意时刻必须有画面。布料/媒体未就绪时 hold 上一帧, 禁止透明漏桌面。
-            {
-                double _tDxBegin = platformGetTime();
-                dx11BeginFrame();
-                tDxBegin = platformGetTime() - _tDxBegin;
-            }
-
-            // 处理延迟进入编辑器（从右键菜单触发）— 现在在renderFrame()内处理
-            // 编辑器激活时仍走正常渲染管线 (图片+物理+ImGui)，编辑器面板在renderFrame内渲染
-
-            bool displayOverridden = plugins().isDisplayOverridden();
-
-            // (#2354) 拖动延迟测量链②本帧渲染开始
-            if (vacc::isDragging()) g_dragRenderT = platformGetTime();
-
-            // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
-            // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
-            bool skipVideoRender = displayOverridden || vacc::isMusic();
-            if (!skipVideoRender && vacc::mediaInitialized() &&
-                (vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic())) {
-                double _tVideoStart = platformGetTime();
-                renderVideoFrame();
-                tVideo = platformGetTime() - _tVideoStart;
-            }
-            syncDisplayOverrideToViewer();
-
-            const bool mediaNeedsFrame =
-                vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
-            // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
-            // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
-            // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
-            // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
-            const bool mediaReady =
-                !mediaNeedsFrame ||
-                (vacc::dimsLoaded() &&
-                 (vacc::textureId() != 0 ||
-                  (vacc::isVideo() && media::widEmbed())));
-            // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
-            // (#2847) 退出编辑交接期同样直通: 上屏内容=编辑器场景FB(drawExitHandoverFB),
-            // 不依赖看图纹理/布料就绪 — 否则交接覆盖被门禁跳过=透明帧上屏露桌面
-            const bool contentReady =
-                mediaReady && (editor::isEditorActive() || editor::exitHandoverActive() ||
-                               isFullClothDisplayReady());
-
-            double t3DStart = platformGetTime();
-            // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
-            // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
-#ifdef _WIN32
-            // (#2665) wid合成期按需渲染: 签名变化(鼠标/UI/几何/信息栏)→逐帧全速(交互即时),
-            // 静态期仅到期(250ms)醒一帧刷面板进度 — vid窗自播满帧, 宿主静态期零GPU。
-            const bool doRender = dx11WidCompositionActive()
-                                      ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
-                                      : (dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered());
-#else
-            const bool doRender = dx11WidCompositionActive()
-                                      ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
-                                      : dx11RenderDue(frameContentChanged);
-#endif
-            if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
-            // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
-            // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
-            // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
-            //   被拖死) — 松手后特效时基突进有跳变, 属软光栅极限(降档可缓)。
-            // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
-            //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
-            //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
-            // (#2560) 冻结源有效性联动 — 源无效(先行图期间按住拖动, 主链
-            // 首帧含图回读之前)时若跳过渲染: dx11Present 冻结分支不激活
-            // (源无效)落入正常回读, 读回的却是未渲染的旧/空 sceneTex =
-            // 垃圾帧上屏。放开一帧渲染保证回读源真实, 含图上屏后恢复冻结。
-            // (#2642风主令#12468) 缩放动画并入交互冻结(复用全部跳过点):
-            // 平移帧可模拟拖动, 缩放不能 → 冻结=整段跳过渲染+Present不上屏
-            // (层窗口位图保持=缩放开始前最后一帧FB静止, 特效画面保留而非
-            // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
-            // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
-            // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
-            // (#2642) 缩放冻结帧同源判定 — dx11UplwZoomFreezeEval 每帧先算,
-            // 渲染门与 dx11Present 消费同一结果(两侧独立判定会错位: 门跳渲染
-            // 而 present 走回读=读未渲染旧 sceneTex=图片跳回旧缩放位=闪烁)。
-            // 手势窗=zoomAnimating+结束后短窗: 连续滚轮期间 GPU 整段跳过且
-            // 不与渲染帧交替(交替=特效静止↔活动+两种采样器=闪烁沸腾), 停顿
-            // 后 eval 置 needsUpdate 补一帧锐化渲染。eval 同时负责手势/拖动
-            // 期信息栏关闭(冻结快照无栏像素)。
-            dx11UplwZoomFreezeEval();
-            const bool zoomFreeze = dx11UplwZoomFreezeFrame();
-            // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
-            // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
-            // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
-            const bool dragFreeze =
-                vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
-                dx11UplwDragFreezeReady();
-            // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
-            // 真实UPLW回读路径(dx11UplwPresentActive)。
-            const bool uplwDragFreeze =
-                dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
-            // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
-            if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
-            if (doRender) gpuprof::frameBegin(g_dx11.context);
-            // (#2550诊断V2) 帧门全量采样(无条件区) — 旧gateDiag在粒子块内,
-            // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
-            // 全true但块实测不执行(Pass0b/gateDiag双零), 需无条件观测点定位
-            // 真实断链条件。空指针三目保护, 每360帧一次, 零成本。
-            // (#2678) isDragging 物理键看门狗: WM_LBUTTONUP 丢失(消息泵过载/
-            // 丢弃, xin 实锤)时 isDragging 卡 true → UPLW 每帧走 pan 平移分支
-            // 全量 memset+memcpy+UPLW(~40ms/帧白耗)且绕过脏检测 → 静态场景门
-            // 永不闭合 = 静止期持续高负载+交互迟钝。GetAsyncKeyState=物理权威
-            // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
-            // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
-            if (vacc::isDragging() &&
-                !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
-                platformGetTime() - vacc::mouseDownTime() > 0.5) {
-                LOGW("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
-                vacc::setDragging(false);
-            }
-            {
-                static int s_gateDiag2 = 0;
-                if (++s_gateDiag2 >= 360) {
-                    s_gateDiag2 = 0;
-                    LOGD(
-                        "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
-                        "content=%d fxDis=%d drag=%d sigStatic=%d scrSt=%d "
-                        "fbxLoad=%d fbxPend=%d doR=%d "
-                        "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
-                        "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
-                        (int)mediaNeedsFrame, (int)mediaReady,
-                        (int)isFullClothDisplayReady(),
-                        (int)editor::isEditorActive(), (int)contentReady,
-                        (int)aq::effectsDisabled(),
-                        (int)vacc::isDragging(), (int)sceneSigStatic,
-                        (int)dx11ScreenStatic(),
-                        (int)vacc::fbxDriver().isLoaded(),
-                        (int)vacc::pendingFbx().load, (int)doRender,
-                        (int)uplwDragFreeze, (int)vacc::imageHidden(),
-                        (int)s_particleInitDone, (int)s_partFinishStage,
-                        particles::g_particleUI ? 1 : 0,
-                        particles::g_particleUI
-                            ? (int)particles::g_particleUI->hasMainEmitters()
-                            : -1,
-                        particles::g_particleUI
-                            ? (int)particles::g_particleUI->hasFsEmitters()
-                            : -1,
-                        particles::g_particleSystem
-                            ? (int)particles::g_particleSystem
-                                  ->hasActiveEmitters()
-                            : -1,
-                        particles::g_particleSystem
-                            ? particles::g_particleSystem->getEmitterCount()
-                            : -1,
-                        particles::g_particleSystem
-                            ? (int)particles::g_particleSystem->getStats()
-                                  .activeParticles
-                            : -1);
-                }
-            }
-            // (#2560) display-gate 三分支本帧画面有效性 → UPLW 上屏门:
-            // 图片渲染/隐藏模式清屏/hold铺底=有效; 未就绪且无hold的透明底
-            // =无效(禁止上屏, 否则覆盖先行图=WARP→DX切换闪烁)。
-            // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
-            // 不写 → 保持上帧值。
-            static bool s_gateContentValid = false;
+            // (#3313 C6a) 渲染门段已纯搬运至本文件上方 frameRenderGateStep
+            // (doRender/contentReady/mediaReady/uplwDragFreeze/t3DStart/tVideo/tDxBegin
+            //  引用传出; zoomFreeze/dragFreeze 为段内局部)
+            bool doRender, contentReady, mediaReady, uplwDragFreeze;
+            double t3DStart;
+            frameRenderGateStep(curTime, frameContentChanged, dirtyWasSet, sceneSigStatic,
+                                s_widCompNextDueT, doRender, contentReady, mediaReady,
+                                uplwDragFreeze, t3DStart, tVideo, tDxBegin);
             // (#2847风主令) 本帧是否真正绘制了可见内容(图片/编辑场景/退出交接):
             // 未绘制帧的后备缓冲=全透明, Present即"露出桌面"闪烁(实测看图缩放
-            // 与退出编辑回看图偶发)。此类帧不上屏=保持上一已上屏画面。
+            // 与退出编辑偶发)。此类帧不上屏=保持上一已上屏画面。
             bool frameContentDrawn = true;
             bool pfxReplayThisFrame = false;   // (#2795) 本帧前缀缓存回放
-            // (#2795) 静态前缀缓存 — 相机静止时 dx11Clear+图像渲染(img3d) 与
-            // 天空链(dx11sky::frame: march+场景光照+天空合成)的输出仅随慢变
-            // 参数演化 (云 crossfade/昼夜漂移/视差), 4K 全链 ~1.3ms/帧。
-            // 每 kPfxRefresh 帧重渲染一次, 其余帧 CopySubresourceRegion 回放
-            // 缓存 (~0.2ms 含快照 dirty)。march 块调度为 #2589 时间驱动制,
-            // 跳帧自动累计补偿 (blocksPerFrame cap 8 内) — 云快照周期不变。
-            // 失效: 视图(拖/缩/旋/翻)/图片/窗口尺寸/鼠标(视差+星座悬停) 变化
-            // → 本帧重渲染; 周期刷新覆盖慢漂移 (闪电 ≤23ms 迟滞不可辨, 视频
-            // 30fps < 刷新 44Hz)。sky 段自身的 editor/dbgSkip/dragFreeze 门控
-            // 翻转时行为与逐帧渲染一致 (主 RT 保留上帧内容语义)。
-            static ID3D11Texture2D* s_pfxTex = nullptr;
-            static int s_pfxW = 0, s_pfxH = 0;
-            static bool s_pfxValid = false;
-            static bool s_pfxCapturePending = false;
-            static unsigned s_pfxAge = 9999;
-            static float s_pfxV[6] = {0, 0, 0, 0, 0, 0};   // ox oy scale rot bw bh
-            static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastMouse同型)
-            static std::string s_pfxImg;
-            static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
-            // (#3024二轮) 上一帧图片 AABB — 快照声明并集用: 缩放/平移/旋转
-            // 变化帧, 旧图片范围像素已被本帧清屏改写(旧图→letterbox), 只声明
-            // 当前 imgBox 会把它们留在 SYNCED 快照里=陈旧带; ps_render/ps_sky
-            // 全屏不透明写回消费 → 滚轮缩放图片外围嵌套残留(风主 msg#15346
-            // 截图实证)。并集覆盖旧+新范围; 静止帧两框重合=#2795 增量语义不变
-            static int s_prevImgBox[4] = {0, 0, 0, 0};
-            static bool s_prevImgBoxValid = false;
-            constexpr unsigned kPfxRefresh = 4;
-            if (doRender && contentReady && !vacc::imageHidden() &&
-                !uplwDragFreeze) {
-                // 视图6元组按值快照 (rotation为int, 统一转float比较)
-                const float pfxVNow[6] = {vacc::offsetX(), vacc::offsetY(),
-                                          vacc::scale(), (float)vacc::rotation(),
-                                          vacc::baseW(), vacc::baseH()};
-                // (#2795) 帧内容动态源守卫: 视频/GIF/音乐 (纹理帧持续更新) 与
-                // 全图布料 deform (主图 VS 每帧读位移缓冲) 的画面变化不在视图
-                // 6元组/鼠标快照内 — 回放旧帧=画面跳回; 编辑器 dirty 矩形合成
-                // 同理。布料会话冷却: 布料休眠/唤醒抖动期 (s_gpuActive 帧间
-                // 翻转) deformOn 抖 → 扭曲图帧与缓存帧交替 = 画面疯狂跳变;
-                // 布料激活过则本图会话缓存永久禁用 (切图重置), 回退逐帧渲染。
-                int pfxDv = 0;
-                static bool s_pfxClothEver = false;
-                static std::string s_pfxClothImg;
-                if (g_overlay.currentImage != s_pfxClothImg) {
-                    s_pfxClothImg = g_overlay.currentImage;
-                    s_pfxClothEver = false;   // 切图重置布料冷却
-                }
-                const bool pfxClothNow =
-                    getDeformFieldForPostFX(pfxDv) != nullptr;
-                if (pfxClothNow) s_pfxClothEver = true;
-                // (#2795风主实测黄昏图闪烁根修) 黄昏/夜间 ps_light 的 meanLum
-                // 亮度自适应 (权重=nightF*0.85) 逐帧演化 + 加载期参数收敛 —
-                // 回放帧冻结的是捕获帧光照, 与渲染帧新光照交替 = 颜色混乱疯狂
-                // 闪烁。缓存仅对 dayF≈1 的纯白天 (自适应权重精确=0) 且越过
-                // 5s 启动宽限 (加载期天气/纹理参数收敛中) 的静态图启用。
-                static const double s_pfxBootT = platformGetTime();
-                // (#2795二分诊断) FCC_PFX_OFF=1: 运行时禁用前缀缓存整块
-                // (回退原 dx11Clear+img3d 逐帧直渲染) — 闪烁根源二分开关
-                static const bool s_pfxOff =
-                    [] {
-                        const char* e = fcc::envGet("FCC_PFX_OFF");
-                        return e && *e && *e != '0';
-                    }();
-                // (#3072② 风主#15520) 直渲(#2316 特效=无)帧禁用前缀缓存: 捕获源与回放目标
-                // 都是 sceneTex, 而直渲帧内容在 backbuffer — 回放只写 sceneTex(不上屏),
-                // backbuffer 仅剩清屏/DISCARD 未定义内容 → Present 即露出桌面; age 到期
-                // (1真渲染+数次回放)交替 = 启动5秒后开始疯狂闪烁。直渲本就只剩清屏+图片
-                // quad, 回放的全幅拷贝不比直画省, 停用零代价。
-                // FCC_PFX_ALLOW_DIRECT=1: A/B 回退开关(直渲也启用回放, 复现闪烁)
-                static const bool s_pfxAllowDirect = [] {
-                    const char* e = fcc::envGet("FCC_PFX_ALLOW_DIRECT");
-                    return e && *e && *e != '0';
-                }();
-                const bool pfxStaticScene =
-                    !s_pfxOff &&
-                    weather::state().dayF >= 0.999f &&
-                    (!dx11FrameDirectBackbuf() || s_pfxAllowDirect) &&
-                    platformGetTime() - s_pfxBootT >= 5.0;
-                // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
-                // 即时重算(#2703)只在真实渲染帧执行 — 回放帧不重算=图片冻结
-                // 在缓存位置, 下一渲染帧跳到实时位置; 快速来回拖拽时光标位置
-                // 反复重访(90Hz采样vs渲染125fps+人手抖动) → 视图元组周期性
-                // 命中缓存(age<4) → 渲染帧(实时位置)与回放帧(缓存旧位置)
-                // 交替上屏(实测机主真实拖拽 presSrcDiag alt/s=55-64, pfx=28-38)
-                // = "疯狂闪烁原页面图片内容"(所有无布料活动图片均现, 与格式
-                // 无关)。手势期逐帧渲染 = 拖拽位置更新率恒等于渲染提交率
-                // (#2703设计原义); 松手静止后缓存自动重建, 静态省电语义不变。
-                const bool pfxGesture = vacc::isDragging() ||
-                                        vacc::zoomAnimating() ||
-                                        vacc::rotAnimating() ||
-                                        vacc::offsetAnimating();
-                // (#2959风主令#15084) 动态特效在场守卫: 回放帧只跳 img3d(+天空链),
-                // 海洋/水波/摆动/挂饰/粒子等 pass 照常执行 — 其底图与场景快照取自
-                // 缓存冻结帧, 与相邻真实渲染帧不同源 → 特效输出逐帧交替上屏 = 频闪
-                // (实测黄昏图海洋水面 mask 内亮度 ±40 跳变, FCC_PFX_OFF=1 归零)。
-                // 特效在场=画面本就逐帧变化, 回放省下的 img3d 换来错帧合成,
-                // 语义不成立 → 缓存整体失效, 逐帧真实渲染。
-                // 不含 dx11sky: 天空链本就在前缀缓存内(#2795 设计目标, 回放帧
-                // 与之同步跳过, 冻结与新鲜同域), 实测闪烁期天空区 range=0.21
-                // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
-                const bool pfxFxDynamic =
-                    dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
-                    dx11sway::shouldRun() || dx11orn::shouldRun() ||
-                    weather::params().lightning > 0.001f ||
-                    (particles::g_particleSystem &&
-                     particles::g_particleSystem->lastRenderHadContent()) ||
-                    (particles::g_particleSystemFS &&
-                     particles::g_particleSystemFS->lastRenderHadContent());
-                const bool pfxDynamicContent =
-                    editor::isEditorActive() ||
-                    vacc::isVideo() || vacc::isAnimatedGif() ||
-                    vacc::isMusic() || s_pfxClothEver || !pfxStaticScene ||
-                    pfxGesture || pfxFxDynamic;
-                bool pfxViewSame = !pfxDynamicContent && vacc::dimsLoaded() &&
-                                   s_pfxValid &&
-                                   s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
-                                   s_pfxImg == g_overlay.currentImage &&
-                                   s_pfxM[0] == vacc::lastMouseX() &&
-                                   s_pfxM[1] == vacc::lastMouseY() &&
-                                   s_pfxAge < kPfxRefresh;
-                for (int i = 0; i < 6 && pfxViewSame; i++)
-                    pfxViewSame = s_pfxV[i] == pfxVNow[i];
-                const bool pfxHit = pfxViewSame && s_pfxTex && g_dx11.sceneTex &&
-                                    g_dx11.context;
-                // 图片屏幕 AABB (+32px 旋转包围): pfx 回放拷贝与重渲染帧
-                // scenesnap dirty 共用域 (特效 pass scissor/写域均在其内)
-                float psx = (float)g_dx11.width /
-                            (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                float psy = (float)g_dx11.height /
-                            (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                float pcx = (vacc::screenW() * 0.5f + vacc::offsetX()) * psx;
-                float pcy = (vacc::screenH() * 0.5f + vacc::offsetY()) * psy;
-                float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f + 32.0f;
-                float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f + 32.0f;
-                float prad = vacc::rotation() * 3.14159265f / 180.0f;
-                float pcR = cosf(prad), psR = sinf(prad);
-                float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
-                                -pcR * phw - psR * phh, -pcR * phw + psR * phh};
-                float pey[4] = {psR * phw + pcR * phh, psR * phw - pcR * phh,
-                                -psR * phw + pcR * phh, -psR * phw - pcR * phh};
-                float px0 = 1e30f, px1 = -1e30f, py0 = 1e30f, py1 = -1e30f;
-                for (int i = 0; i < 4; i++) {
-                    px0 = (std::min)(px0, pcx + pex[i]);
-                    px1 = (std::max)(px1, pcx + pex[i]);
-                    py0 = (std::min)(py0, pcy + pey[i]);
-                    py1 = (std::max)(py1, pcy + pey[i]);
-                }
-                D3D11_BOX imgBox = {};
-                imgBox.left = (UINT)(std::max)(0.0f, std::floor(px0));
-                imgBox.top = (UINT)(std::max)(0.0f, std::floor(py0));
-                imgBox.right = (UINT)(std::min)((float)g_dx11.width, std::ceil(px1));
-                imgBox.bottom = (UINT)(std::min)((float)g_dx11.height, std::ceil(py1));
-                imgBox.front = 0;
-                imgBox.back = 1;
-                const bool imgBoxValid =
-                    imgBox.right > imgBox.left && imgBox.bottom > imgBox.top;
-                if (pfxHit) {
-                    // 回放缓存: 图片 AABB (+32px) 拷回主 RT; letterbox 无动态
-                    // 写入者 (特效 pass 全部 scissor 于图片域) 保持上帧=清屏色
-                    if (imgBoxValid) {
-                        g_dx11.context->CopySubresourceRegion(
-                            g_dx11.sceneTex, 0, imgBox.left, imgBox.top, 0,
-                            s_pfxTex, 0, &imgBox);
-                        // (#2804) 快照恢复域=上帧特效写域(pollution tracking)
-                        // — 快照仅在海面bbox/天空bbox/sway域等特效写域偏离
-                        // 底图, 按域重拷恢复; 其余域快照≡主RT(底图)零拷贝
-                        // (原整 imgBox 全量重拷 4K ≈33MB → 域内 ~40%)
-                        int pd[16][4];
-                        int pdN = scenesnap::takeRecentDirty(pd, 16);
-                        if (pdN <= 0) {
-                            // 无污染记录(首帧/无特效): 保守全量(维持旧协议)
-                            int rect[4] = {(int)imgBox.left, (int)imgBox.top,
-                                           (int)imgBox.right, (int)imgBox.bottom};
-                            scenesnap::dirty(rect);
-                        } else {
-                            for (int pi = 0; pi < pdN; pi++) {
-                                if (pd[pi][2] < 0) {   // dirtyAll 哨兵
-                                    int rect[4] = {(int)imgBox.left,
-                                                   (int)imgBox.top,
-                                                   (int)imgBox.right,
-                                                   (int)imgBox.bottom};
-                                    scenesnap::dirty(rect);
-                                    break;
-                                }
-                                scenesnap::dirty(pd[pi]);
-                            }
-                        }
-                    }
-                    s_gateContentValid = true;
-                    s_pfxAge++;
-                    pfxReplayThisFrame = true;
-                    // (#3024二轮) 回放帧=视图静止(前置条件), 回放域=imgBox:
-                    // 本帧屏幕内容=回放域内缓存帧+域外上帧内容 — 与上帧同视图
-                    // 同底图 → 快照按域声明已覆盖变化; 记录回放域为"上帧 AABB"
-                    if (imgBoxValid) {
-                        s_prevImgBox[0] = (int)imgBox.left;
-                        s_prevImgBox[1] = (int)imgBox.top;
-                        s_prevImgBox[2] = (int)imgBox.right;
-                        s_prevImgBox[3] = (int)imgBox.bottom;
-                        s_prevImgBoxValid = true;
-                    } else {
-                        s_prevImgBoxValid = false;
-                    }
-                } else {
-#ifdef _WIN32
-                    if (desktopWallpaperIsActive())
-                        dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
-                    else
-#endif
-                        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                    frameContentDrawn =
-                        renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
-                    // (#2847) 有效性=真绘制了内容(旧版恒true: 早退空帧也上屏=露桌面)
-                    s_gateContentValid = frameContentDrawn;
-                    // (#2795修色乱根源) 重渲染帧写主 RT (清屏+图片 quad) 后
-                    // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
-                    // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
-                    // 帧[光照后]内容 → sceneLight 在已光照图像上迭代叠加
-                    // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。
-                    // (#3024二轮) "letterbox 恒=清屏色陈旧不可观测"假设只在
-                    // 视图静止帧成立 — 缩放/平移/旋转帧旧图片范围(上帧 AABB)
-                    // 被清屏改写为 letterbox, 只声明当前 imgBox=漏标陈旧带;
-                    // 全屏消费 pass (ps_render/ps_sky 不透明写回) 把陈旧带整
-                    // 屏写回 = 图片外围嵌套残留。声明 上一帧∪当前帧 imgBox
-                    // 并集(全屏写已发生, 并集内全部可能改变; 静止帧=同框,
-                    // #2795 增量优化保持)。
-                    if (imgBoxValid) {
-                        int rect[4] = {(int)imgBox.left, (int)imgBox.top,
-                                       (int)imgBox.right, (int)imgBox.bottom};
-                        if (s_prevImgBoxValid) {
-                            int uni[4] = {
-                                (std::min)(rect[0], s_prevImgBox[0]),
-                                (std::min)(rect[1], s_prevImgBox[1]),
-                                (std::max)(rect[2], s_prevImgBox[2]),
-                                (std::max)(rect[3], s_prevImgBox[3])};
-                            scenesnap::dirty(uni);
-                        } else {
-                            scenesnap::dirty(rect);
-                        }
-                        s_prevImgBox[0] = rect[0];
-                        s_prevImgBox[1] = rect[1];
-                        s_prevImgBox[2] = rect[2];
-                        s_prevImgBox[3] = rect[3];
-                        s_prevImgBoxValid = true;
-                    } else {
-                        scenesnap::dirtyAll();
-                        s_prevImgBoxValid = false;
-                    }
-                    // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
-                    // (#2847) 空帧(未绘制图片)不得入前缀缓存 — 否则空白被反复
-                    // 回放=连续露桌面
-                    s_pfxCapturePending = !pfxDynamicContent && frameContentDrawn;
-                    s_pfxValid &= !pfxDynamicContent;
-                }
-            } else if (vacc::imageHidden() && !uplwDragFreeze) {
-                // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
-                // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
-                // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
-                dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                // (#3024二轮) 整屏清空=全屏写, 必须声明快照全量失效 — 原漏标:
-                // SYNCED 快照留旧图 → 档位恢复后 ps_render/ps_sky 全屏写回
-                // = 隐藏后仍残留旧图
-                scenesnap::dirtyAll();
-                s_prevImgBoxValid = false;
-                s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
-                frameContentDrawn = true;    // (#2847) 语义透明帧可Present
-            } else if (!uplwDragFreeze) {
-                // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
-                // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
-                if (dx11HoldFrameValid()) {
-                    dx11HoldFrameBlit();
-                    s_gateContentValid = true;   // hold=上一有效画面
-                    frameContentDrawn = true;    // (#2847) hold铺底=有效画面
-                    // (#3024二轮) hold=整幅旧帧铺底(全屏写, 内部已 dirtyAll) —
-                    // 上一帧 AABB 语义失效, 下帧重渲染按无历史并集声明
-                    s_prevImgBoxValid = false;
-                } else {
-#ifdef _WIN32
-                    if (desktopWallpaperIsActive()) {
-                        dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
-                        s_gateContentValid = true;   // 壁纸黑底=有效满屏
-                        frameContentDrawn = true;    // (#2847)
-                        // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
-                        scenesnap::dirtyAll();
-                        s_prevImgBoxValid = false;
-                    } else
-#endif
-                    {
-                        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                        // (#3036加密弹框卡死根修) 密码框显示中=本帧有必须上屏
-                        // 的UI内容(透明底承载): 旧逻辑 frameContentDrawn=false
-                        // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗
-                        // 挂起+吞鼠标键盘("打开加密fcc卡死无法操作电脑")。
-                        // (#15427) 取消密码框=直接退出程序(renderer 收割 WM_CLOSE),
-                        // 锁定态无弹框的驻留帧已不存在, 仅判 pwdDialogActive。
-                        // s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
-                        if (fcpui::pwdDialogActive()) {
-                            s_gateContentValid = true;
-                            frameContentDrawn = true;
-                        } else {
-                            s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
-                            frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
-                        }
-                        // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
-                        scenesnap::dirtyAll();
-                        s_prevImgBoxValid = false;
-                    }
-                }
-                static int s_holdGateLog = 0;
-                if (s_holdGateLog < 6) {
-                    SoftBodyDebugState sb = getSoftBodyDebugState();
-                    LOGD("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
-                             "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
-                             (int)mediaReady, (int)isFullClothDisplayReady(), (int)sb.active,
-                             (int)sb.gpuActive, sb.deformCountdown, (int)sb.awaitingRebuild,
-                             (int)(vacc::textureId() != 0));
-                    s_holdGateLog++;
-                }
-            }
-            // (#2560) 每帧(非freeze)同步给 UPLW 上屏门 — textureId 只证明图已
-            // 加载, 本标志证明"本帧画了有效画面"(闪烁根修权威信号)
-            if (!uplwDragFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
-            if (doRender) gpuprof::mark("img3d");
+            // (#3313 C6a) img3d 段已纯搬运至本文件上方 frameImg3dStep
+            // (s_gateContentValid/s_pfx* 帧级statics 已提升文件级, sky/present 段继续消费)
+            frameImg3dStep(doRender, contentReady, mediaReady, uplwDragFreeze,
+                           frameContentDrawn, pfxReplayThisFrame);
 
             // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
             // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
