@@ -69,7 +69,7 @@ void shutdownParticleSystem() {
 TypeParams getDefaultParams(ParticleType type) {
     // 动态类型(id≥Count) → registry注册快照(register_type克隆源)
     if ((int)type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta((int)type);
+        auto m = ParticleRegistry::instance().getTypeMeta((int)type);
         return m ? m->defaults.params : TypeParams{};
     }
     TypeParams p;  // gravity默认9.8, 无需设置
@@ -297,7 +297,7 @@ TypeParams getDefaultParams(ParticleType type) {
 float getDefaultMass(ParticleType type) {
     // 动态类型 → registry注册快照
     if ((int)type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta((int)type);
+        auto m = ParticleRegistry::instance().getTypeMeta((int)type);
         return m ? m->defaults.mass : 1.0f;
     }
     switch (type) {

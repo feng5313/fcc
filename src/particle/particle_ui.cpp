@@ -1237,7 +1237,7 @@ float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
     a = particles::kFieldBodyAlpha;   // (#14862)电场本体=全透明球(取消自定义色也回全透明)
   } else if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
     // 动态注册类型声明默认(register_type defaults={alpha=值}; 驼峰/蛇形同键)
-    const TypeMeta *tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+    auto tm = ParticleRegistry::instance().getTypeMeta(typeIdx);   // 快照
     if (tm) {
       for (const auto &kv : tm->defDefaults) {
         if (kv.first == "alpha" || kv.first == "colorAlpha") {
@@ -1254,7 +1254,7 @@ float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
 static std::map<std::string, float> fsExitDefaultsOf(int type) {
   if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
     return {};
-  const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(type);
+  auto tm = ParticleRegistry::instance().getTypeMeta(type);   // 快照
   return tm ? tm->fsExitDefaults : std::map<std::string, float>();
 }
 
@@ -1262,7 +1262,7 @@ static std::map<std::string, float> fsExitDefaultsOf(int type) {
 static std::map<std::string, float> fsEnterDefaultsOf(int type) {
   if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
     return {};
-  const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(type);
+  auto tm = ParticleRegistry::instance().getTypeMeta(type);   // 快照
   return tm ? tm->fsEnterDefaults : std::map<std::string, float>();
 }
 
@@ -1388,7 +1388,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     default:
       // 动态注册类型 — 槽段ensureSlots(registry数据驱动)
       if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
-        const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+        auto tm = ParticleRegistry::instance().getTypeMeta(typeIdx);   // 快照
         if (tm && tm->texBase >= 0)
           g_particleTextures->ensureSlots(tm->texBase, tm->varCapacity);
       }
@@ -1399,7 +1399,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   // 动态注册类型默认参数=registry注册快照(defaultsFrom克隆) —
   // 与rpcMakeEmitter同源(保证面板/RPC/发射器默认一致)
   if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
-    const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+    auto tm = ParticleRegistry::instance().getTypeMeta(typeIdx);   // 快照
     if (tm) tp = tm->defaults.params;
   }
 
@@ -1439,7 +1439,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   // 快照(defaultsFrom克隆); 面板声明的default在下方公共默认值之后应用
   // (声明值获胜; 与rpcMakeEmitter/面板滑条三源一致)。
   if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
-    const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+    auto tm = ParticleRegistry::instance().getTypeMeta(typeIdx);   // 快照
     if (tm) {
       vfxA_ = tm->defaults.vfx[0]; vfxB_ = tm->defaults.vfx[1];
       vfxC_ = tm->defaults.vfx[2]; vfxD_ = tm->defaults.vfx[3];
@@ -1481,7 +1481,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     // 类别默认粒数/光照角(register_type count/
     // light_roll/light_pitch) — 覆盖公共默认(100/90/0); 未声明走公共默认
     {
-      const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+      auto tm = ParticleRegistry::instance().getTypeMeta(typeIdx);   // 快照
       if (tm) {
         if (tm->emitModeDefault >= 0)
           emitPositionMode_ = tm->emitModeDefault;
@@ -3267,7 +3267,7 @@ void ParticleUI::renderUI() {
         int vi = vec[idx].paramTexIdx - 1; // 1-based(0=随机模型), 与内置同语义
         if (vi >= 0 && vi < n && !names[vi].empty())
           return names[vi];
-        const auto *tm = reg.getTypeMeta(st);
+        auto tm = reg.getTypeMeta(st);   // 快照(锁外使用零悬垂)
         if (tm && !tm->name.empty())
           return tm->name;
       }
@@ -3507,7 +3507,7 @@ void ParticleUI::renderUI() {
             ? typeNames2[selectedType_]
             : _(u8"自定义");
     if (selectedType_ >= (int)ParticleType::Count && selectedType_ < kMaxParticleTypes) {
-        const auto* tm = ParticleRegistry::instance().getTypeMeta(selectedType_);
+        auto tm = ParticleRegistry::instance().getTypeMeta(selectedType_);   // 快照
         if (tm) { dynName = tm->name; tName = dynName.c_str(); }
     }
     int sameTypeCount = 0;
@@ -3603,7 +3603,7 @@ void ParticleUI::renderUI() {
   s_dynTypeBtns.clear();
   s_dynAnchor.clear();
   for (int tid : ParticleRegistry::instance().dynamicTypes()) {
-      const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
+      auto tm = ParticleRegistry::instance().getTypeMeta(tid);   // 快照
       // #2108: hidden类型(扩展内部使用, register_type {hidden=true})
       // 不显示面板按钮 — 已配置发射器照常工作(仅UI过滤)
       if (tm && tm->hidden) continue;
@@ -4748,8 +4748,7 @@ void ParticleUI::renderUI() {
                   selectedType_ >= (int)ParticleType::Count &&
                   !particles::isArtifactType(selectedType_) &&
                   isImportDensityLabel(pp.label)) {
-                const auto *tm =
-                    ParticleRegistry::instance().getTypeMeta(selectedType_);
+                auto tm = ParticleRegistry::instance().getTypeMeta(selectedType_);   // 快照
                 if (tm)
                   importDensityChanged(tm->name, *val);
               }
@@ -5555,7 +5554,7 @@ ParticleSettings ParticleUI::getSettings() const {
   // 休眠槽(扩展缺席meta=null)回填setMembersFromSettings存下的备忘,
   // 保证面板任何回写/resave不丢名)
   if (selectedType_ >= (int)ParticleType::Count) {
-    const auto* tm = ParticleRegistry::instance().getTypeMeta(selectedType_);
+    auto tm = ParticleRegistry::instance().getTypeMeta(selectedType_);   // 快照
     if (tm)
       s.selectedTypeName = tm->name;
     else

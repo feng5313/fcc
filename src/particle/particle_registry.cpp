@@ -87,7 +87,7 @@ static int typeTexBase(int type) {
 // 动态类型(≥Count)查 registry 槽段(数据驱动); 内置走 switch
 int particleTypeTexBase(int type) {
     if (type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(type);
+        auto m = ParticleRegistry::instance().getTypeMeta(type);
         return m ? m->texBase : -1;
     }
     return typeTexBase(type);
@@ -96,10 +96,13 @@ int particleTypeTexBase(int type) {
 // ============================================================================
 // 动态类型注册(数据驱动, 零硬编码 — 风主#8699/#8700)
 // ============================================================================
-const TypeMeta* ParticleRegistry::getTypeMeta(int type) const {
+// #3311(refine3项9): 旧版返回容器元素裸指针, 调用方锁外继续使用=并发
+// 注销(map erase)/COW替换时悬垂。现返回shared_ptr<const TypeMeta>快照,
+// 元素对象经引用计数保活, 锁外读取零悬垂零竞态。
+std::shared_ptr<const TypeMeta> ParticleRegistry::getTypeMeta(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? nullptr : &it->second;
+    return it == types_.end() ? nullptr : it->second;
 }
 
 // #1873R8(风主#8774): 名字→动态类型id — 槽位持久化按名解析(注册序无关)
@@ -107,7 +110,7 @@ int ParticleRegistry::typeByName(const std::string& name) const {
     if (name.empty()) return -1;
     std::lock_guard<std::mutex> lk(mtx_);
     for (const auto& [t, m] : types_)
-        if (m.name == name) return t;
+        if (m->name == name) return t;
     return -1;
 }
 
@@ -115,19 +118,19 @@ int ParticleRegistry::typeByName(const std::string& name) const {
 std::string ParticleRegistry::typeName(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? std::string() : it->second.name;
+    return it == types_.end() ? std::string() : it->second->name;
 }
 
 int ParticleRegistry::behaviorOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return (it == types_.end()) ? type : it->second.behavior;
+    return (it == types_.end()) ? type : it->second->behavior;
 }
 
 int ParticleRegistry::variantCapacityOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return (it != types_.end()) ? it->second.varCapacity : 16;
+    return (it != types_.end()) ? it->second->varCapacity : 16;
 }
 
 std::vector<int> ParticleRegistry::dynamicTypes() const {
@@ -138,10 +141,14 @@ std::vector<int> ParticleRegistry::dynamicTypes() const {
     return out;
 }
 
+// #3311: COW写时复制 — 已发布元素不可原地写(shared_ptr快照读侧无锁)
 void ParticleRegistry::setTypeSrc(int type, const std::string& src) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    if (it != types_.end()) it->second.src = src;
+    if (it == types_.end()) return;
+    auto nm = std::make_shared<TypeMeta>(*it->second);
+    nm->src = src;
+    it->second = std::move(nm);
 }
 
 std::vector<int> ParticleRegistry::typesBySrcPrefix(
@@ -150,26 +157,31 @@ std::vector<int> ParticleRegistry::typesBySrcPrefix(
     if (prefix.empty()) return out;
     std::lock_guard<std::mutex> lk(mtx_);
     for (const auto& [t, m] : types_)
-        if (!m.src.empty() &&
-            _strnicmp(m.src.c_str(), prefix.c_str(), prefix.size()) == 0)
+        if (!m->src.empty() &&
+            _strnicmp(m->src.c_str(), prefix.c_str(), prefix.size()) == 0)
             out.push_back(t);
     return out;
 }
 
 // 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
+// #3311: COW写时复制 — 快照读侧无锁, 禁原地写(旧版锁内vector赋值与
+// panelParamsOf旧引用返回构成跨线程读写竞态)
 void ParticleRegistry::setPanelParams(int type,
                                       const std::vector<TypePanelParam>& pp) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return;
-    it->second.panel = pp;
+    auto nm = std::make_shared<TypeMeta>(*it->second);
+    nm->panel = pp;
+    it->second = std::move(nm);
 }
 
-const std::vector<TypePanelParam>& ParticleRegistry::panelParamsOf(int type) const {
-    static const std::vector<TypePanelParam> kEmpty;
+// #3311: 按值返回快照(锁内拷贝) — 调用方持有自持数据, 锁外读取零竞态
+std::vector<TypePanelParam> ParticleRegistry::panelParamsOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? kEmpty : it->second.panel;
+    return it == types_.end() ? std::vector<TypePanelParam>()
+                              : it->second->panel;
 }
 
 int ParticleRegistry::allocSlotSegment(int count) {
@@ -245,20 +257,26 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     // 变体表/已上传pixels原样保留, 仅显式传入的behavior/defaults刷新);
     // 容量不同=沿用id释放旧段重分配(纹理需重传, 粒子应重启会话)。
     for (auto& [et, em] : types_) {
-        if (em.name != name) continue;
-        if (em.varCapacity == variants) {
-            if (behavior >= 0 && behavior != em.behavior) {
-                em.behavior = behavior;
-                version_.fetch_add(1, std::memory_order_relaxed);
-            }
-            if (defaultsFrom >= 0) {
-                em.defaults = def;
-                em.defaults.params.textureIndex = em.texBase;
+        if (em->name != name) continue;
+        if (em->varCapacity == variants) {
+            // #3311: COW写时复制刷新(behavior/defaults) — 快照读侧无锁
+            if ((behavior >= 0 && behavior != em->behavior) ||
+                defaultsFrom >= 0) {
+                auto nm = std::make_shared<TypeMeta>(*em);
+                if (behavior >= 0 && behavior != nm->behavior) {
+                    nm->behavior = behavior;
+                    version_.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (defaultsFrom >= 0) {
+                    nm->defaults = def;
+                    nm->defaults.params.textureIndex = nm->texBase;
+                }
+                em = std::move(nm);
             }
             tryApplyPendingMesh(name, et);   // #2572R2 按键取回cache条目
             return et;
         }
-        releaseSlotSegment(em.texBase, em.varCapacity);
+        releaseSlotSegment(em->texBase, em->varCapacity);
         int nb = persistedBaseLocked(name, variants);   // #2572R2 持久分配器优先
         if (nb < 0) nb = allocSlotSegment(variants);
         else for (int i = 0; i < variants; i++) slotUsed_[nb + i] = true;
@@ -266,10 +284,12 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
             err = "atlas dynamic slot segment exhausted (re-register)";
             return -1;
         }
-        em.texBase = nb;
-        em.varCapacity = variants;
-        em.defaults = def;
-        em.defaults.params.textureIndex = nb;
+        auto nm = std::make_shared<TypeMeta>(*em);
+        nm->texBase = nb;
+        nm->varCapacity = variants;
+        nm->defaults = def;
+        nm->defaults.params.textureIndex = nb;
+        em = std::move(nm);
         variants_[et].assign(variants, VariantMeta{});
         params_[et].assign(variants, VariantParams{});
         version_.fetch_add(1, std::memory_order_relaxed);
@@ -287,7 +307,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     if (base < 0) base = allocSlotSegment(variants);
     else for (int i = 0; i < variants; i++) slotUsed_[base + i] = true;
     if (base < 0) { err = "atlas dynamic slot segment exhausted"; return -1; }
-    TypeMeta& m = types_[type];
+    TypeMeta m;   // 本地构建后以shared_ptr发布(#3311: 发布后不可原地写)
     m.name = name;
     m.texBase = base;
     m.varCapacity = variants;
@@ -297,6 +317,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     version_.fetch_add(1, std::memory_order_relaxed);   // uniform缓存失效
     // 贴图基址指向自己的槽段(克隆源的base是内置槽, 直接沿用会采错贴图)
     m.defaults.params.textureIndex = base;
+    types_.emplace(type, std::make_shared<TypeMeta>(std::move(m)));
     variants_[type].assign(variants, VariantMeta{});
     params_[type].assign(variants, VariantParams{});
     try {
@@ -325,7 +346,7 @@ void ParticleRegistry::replayPendingMeshes() {
     // 命中即applyPendingMesh取数+owner路由重传(路由未激活时当前线程直跑)。
     std::lock_guard<std::mutex> lk(mtx_);
     for (auto& [t, m] : types_)
-        tryApplyPendingMesh(m.name, t);
+        tryApplyPendingMesh(m->name, t);
 }
 
 // #2572R2: 纹理管理器就绪后重放窗口期暂存的tex_slot_dims —
@@ -337,9 +358,12 @@ void ParticleRegistry::replayPendingSlotDims() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
         for (auto& [t, m] : types_) {
-            if (m.pendingSlotDims.empty()) continue;
-            todo.emplace_back(m.name, m.pendingSlotDims);
-            m.pendingSlotDims.clear();
+            if (m->pendingSlotDims.empty()) continue;
+            todo.emplace_back(m->name, m->pendingSlotDims);
+            // #3311: COW清空(快照读侧无锁, 禁原地写)
+            auto nm = std::make_shared<TypeMeta>(*m);
+            nm->pendingSlotDims.clear();
+            m = std::move(nm);
         }
     }
     int declared = 0;
@@ -355,8 +379,10 @@ void ParticleRegistry::storePendingSlotDims(
     int type, std::vector<std::array<int, 3>> dims) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    if (it != types_.end())
-        it->second.pendingSlotDims = std::move(dims);
+    if (it == types_.end()) return;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->pendingSlotDims = std::move(dims);
+    it->second = std::move(nm);
 }
 
 // ============================================================================
@@ -445,8 +471,8 @@ void ParticleRegistry::savePersistedTxt() {
     std::set<std::string> sessionNames;
     if (g_particleTextures) {
         for (auto& [tid, m] : types_)
-            if (m.texBase >= TEX_DYN_BASE && m.varCapacity > 0)
-                sessionNames.insert(m.name);
+            if (m->texBase >= TEX_DYN_BASE && m->varCapacity > 0)
+                sessionNames.insert(m->name);
     }
     // slot→属主name (persisted恢复段打底, 本会话types_覆盖=最新声明)
     std::vector<std::string> owner(TEX_SLOT_CAPACITY);   // 空=无归属
@@ -457,9 +483,9 @@ void ParticleRegistry::savePersistedTxt() {
     }
     if (g_particleTextures) {
         for (auto& [tid, m] : types_) {
-            if (m.texBase < TEX_DYN_BASE || m.varCapacity <= 0) continue;
-            for (int k = 0; k < m.varCapacity && m.texBase + k < TEX_SLOT_CAPACITY; k++)
-                owner[m.texBase + k] = m.name;
+            if (m->texBase < TEX_DYN_BASE || m->varCapacity <= 0) continue;
+            for (int k = 0; k < m->varCapacity && m->texBase + k < TEX_SLOT_CAPACITY; k++)
+                owner[m->texBase + k] = m->name;
         }
     }
     struct Row { std::string name; int base, count, w, h; };
@@ -504,8 +530,10 @@ bool ParticleRegistry::unregisterType(int type) {
         std::lock_guard<std::mutex> lk(mtx_);
         auto it = types_.find(type);
         if (it == types_.end()) return false;
-        wasScene = it->second.sceneModel;   // #2772: GPU资产释放须owner线程
-        releaseSlotSegment(it->second.texBase, it->second.varCapacity);
+        wasScene = it->second->sceneModel;   // #2772: GPU资产释放须owner线程
+        releaseSlotSegment(it->second->texBase, it->second->varCapacity);
+        // #3311: erase仅摘除map节点 — 外发shared_ptr<const TypeMeta>快照
+        // 经引用计数保活, 锁外读侧零悬垂
         types_.erase(type);
         variants_.erase(type);
         params_.erase(type);
@@ -532,8 +560,8 @@ int ParticleRegistry::defineVariant(
     if (isDyn) {
         auto it = types_.find(type);
         if (it == types_.end()) return -1;
-        base = it->second.texBase;
-        varCap = it->second.varCapacity;
+        base = it->second->texBase;
+        varCap = it->second->varCapacity;
     } else {
         base = typeTexBase(type);
         varCap = 16;
@@ -648,7 +676,9 @@ bool ParticleRegistry::setDefaultSizeBase(int type, float sizeBase) {
     auto it = types_.find(type);
     if (it == types_.end() || sizeBase <= 0.0f)
         return false;
-    it->second.defaults.params.sizeBase = sizeBase;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->defaults.params.sizeBase = sizeBase;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -688,7 +718,9 @@ bool ParticleRegistry::setEmitModeDefault(int type, int emitMode) {
     auto it = types_.find(type);
     if (it == types_.end() || emitMode < 0 || emitMode > 5)
         return false;
-    it->second.emitModeDefault = emitMode;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->emitModeDefault = emitMode;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -698,7 +730,9 @@ bool ParticleRegistry::setCountDefault(int type, int count) {
     auto it = types_.find(type);
     if (it == types_.end() || count < 1 || count > 100000)
         return false;
-    it->second.countDefault = count;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->countDefault = count;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -709,8 +743,10 @@ bool ParticleRegistry::setLightDefaults(int type, float rollDeg, float pitchDeg)
     if (it == types_.end() || rollDeg < 0.0f || rollDeg > 360.0f ||
         pitchDeg < 0.0f || pitchDeg > 360.0f)
         return false;
-    it->second.lightRollDefault = rollDeg;
-    it->second.lightPitchDefault = pitchDeg;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->lightRollDefault = rollDeg;
+    nm->lightPitchDefault = pitchDeg;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -721,7 +757,9 @@ bool ParticleRegistry::setDefDefaults(
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    for (const auto& e : kv) it->second.defDefaults[e.first] = e.second;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    for (const auto& e : kv) nm->defDefaults[e.first] = e.second;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -732,7 +770,9 @@ bool ParticleRegistry::setFsExitDefaults(
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.fsExitDefaults = kv;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->fsExitDefaults = kv;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -743,7 +783,9 @@ bool ParticleRegistry::setFsEnterDefaults(
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.fsEnterDefaults = kv;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->fsEnterDefaults = kv;
+    it->second = std::move(nm);
     return true;
 }
 // mesh渲染深度模式(#2077: 排序键相等的静态布局粒子间bitonic乱序遮挡
@@ -752,8 +794,10 @@ bool ParticleRegistry::setMeshDepthMode(int type, int mode) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    if (it->second.meshDepthMode == mode) return true;
-    it->second.meshDepthMode = mode;
+    if (it->second->meshDepthMode == mode) return true;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->meshDepthMode = mode;
+    it->second = std::move(nm);
     version_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -761,7 +805,7 @@ bool ParticleRegistry::setMeshDepthMode(int type, int mode) {
 int ParticleRegistry::meshDepthModeOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? 0 : it->second.meshDepthMode;
+    return it == types_.end() ? 0 : it->second->meshDepthMode;
 }
 
 // #2412 水中密度(g/cm³相对水; 0=禁用浮力) — 3D物体与海洋水面交互
@@ -770,8 +814,10 @@ bool ParticleRegistry::setDensity(int type, float rho) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    if (it->second.defaults.density == rho) return true;
-    it->second.defaults.density = rho;
+    if (it->second->defaults.density == rho) return true;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->defaults.density = rho;
+    it->second = std::move(nm);
     version_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -779,7 +825,7 @@ bool ParticleRegistry::setDensity(int type, float rho) {
 float ParticleRegistry::densityOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? 0.0f : it->second.defaults.density;
+    return it == types_.end() ? 0.0f : it->second->defaults.density;
 }
 
 // #12296 渲染尺寸缩放(动态mesh域出生/摆放pin posSize.w乘数)
@@ -788,8 +834,10 @@ bool ParticleRegistry::setSizeScale(int type, float scale) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    if (it->second.defaults.sizeScale == scale) return true;
-    it->second.defaults.sizeScale = scale;
+    if (it->second->defaults.sizeScale == scale) return true;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->defaults.sizeScale = scale;
+    it->second = std::move(nm);
     version_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -797,7 +845,7 @@ bool ParticleRegistry::setSizeScale(int type, float scale) {
 float ParticleRegistry::sizeScaleOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? 1.0f : it->second.defaults.sizeScale;
+    return it == types_.end() ? 1.0f : it->second->defaults.sizeScale;
 }
 
 // 面板可见性(#2108): 扩展内部类型不出现在特效编辑面板按钮区
@@ -805,14 +853,16 @@ bool ParticleRegistry::setTypeHidden(int type, bool hidden) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.hidden = hidden;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->hidden = hidden;
+    it->second = std::move(nm);
     return true;
 }
 
 bool ParticleRegistry::isTypeHidden(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? false : it->second.hidden;
+    return it == types_.end() ? false : it->second->hidden;
 }
 
 // 面板按钮插入锚(#2605): 动态类型按钮插到指定内置类型按钮之后
@@ -822,14 +872,16 @@ bool ParticleRegistry::setUIAfter(int type, int afterTypeId) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.uiAfter = afterTypeId;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->uiAfter = afterTypeId;
+    it->second = std::move(nm);
     return true;
 }
 
 int ParticleRegistry::uiAfterOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? -1 : it->second.uiAfter;
+    return it == types_.end() ? -1 : it->second->uiAfter;
 }
 
 // #2772 场景模型类型标记(model_to_particle设置; 渲染pass分流gpu_scene管线)
@@ -837,14 +889,16 @@ bool ParticleRegistry::setSceneModel(int type, bool on) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.sceneModel = on;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->sceneModel = on;
+    it->second = std::move(nm);
     return true;
 }
 
 bool ParticleRegistry::sceneModelOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? false : it->second.sceneModel;
+    return it == types_.end() ? false : it->second->sceneModel;
 }
 
 
@@ -1163,7 +1217,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // getDefaultMass/sizeBase/lifeBase/speedBase/max/emitRate 全部冲掉
     // 动态类型默认参数=registry注册快照(defaultsFrom克隆)
     if (cfg.type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        auto m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m) {
             tp = m->defaults.params;
             cfg.vfxA = m->defaults.vfx[0]; cfg.vfxB = m->defaults.vfx[1];
@@ -1241,7 +1295,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
     // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)
     if (cfg.type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        auto m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m) {
             for (const auto& kv : m->defDefaults)
                 applyDefDefaultCfg(cfg, kv.first, kv.second);
@@ -1279,7 +1333,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // json覆盖之后应用(此前放TypeMeta块被L618冲掉=实测max恒800);
     // json显式maxParticles仍获胜
     if (cfg.type >= (int)ParticleType::Count && !args.contains("maxParticles")) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        auto m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m && m->countDefault > 0)
             cfg.maxParticles = m->countDefault;
     }
@@ -1462,7 +1516,7 @@ static bool rpcParticle_register_type(const char* op, const json& args, json& ou
             if (reg.setUIAfter(type, ua))
                 out["ui_after"] = ua;
         }
-        const TypeMeta* m = reg.getTypeMeta(type);
+        auto m = reg.getTypeMeta(type);   // register_type 结果回显(快照)
         out["ok"] = true;
         out["type"] = type;
         out["base"] = m ? m->texBase : -1;
@@ -1761,7 +1815,7 @@ static bool rpcParticle_declare_slot_dims(const char* op, const json& args, json
     using namespace particles;
     auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
-        const TypeMeta* m = reg.getTypeMeta(type);
+        auto m = reg.getTypeMeta(type);   // 快照(锁外使用零悬垂)
         if (!m) {
             out["ok"] = false;
             out["error"] = "declare_slot_dims: type not registered";
@@ -1874,7 +1928,7 @@ static bool rpcParticle_info(const char* op, const json& args, json& out) {
         }
         // 动态注册类型(id≥Count) — registry元信息驱动, 零硬编码
         for (int t : reg.dynamicTypes()) {
-            const TypeMeta* m = reg.getTypeMeta(t);
+            auto m = reg.getTypeMeta(t);   // 快照(锁外使用零悬垂)
             if (!m) continue;
             json entry;
             entry["type"] = t;
@@ -2625,725 +2679,725 @@ static bool rpcParticle_set_mesh_depth_mode(const char* op, const json& args, js
     // 逐贴图指纹 = fbx身份+贴图名+tex_dirs文件身份+keys/dilate → 命中免解析
     // 直传处理管线。全命中时本op零fbx解析(启动提速~2s)。fsScale非空(逐变体
     // morph)禁用缓存。贴图幂等: 同指纹同槽已上传即跳过(等价旧lua侧slot_info门)。
-static bool rpcParticle_model_to_particle(const char* op, const json& args, json& out) {
-    using namespace particles;
-    auto& reg = ParticleRegistry::instance();
-        std::string path = args.value("path", "");
-        int type = args.value("type", -1);
-        if (type < 0 || type >= kMaxParticleTypes) {
-            out["error"] = "model_to_particle: invalid type";
-            return true;
-        }
-        if (!g_particleMeshes || !g_particleSystem) {
-            out["error"] = "model_to_particle: mesh library not ready";
-            return true;
-        }
-        if (!g_particleTextures) {
-            out["error"] = "model_to_particle: texture manager not ready";
-            return true;
-        }
-        // owner路由未激活时commitFbxVariants的GL调用离开owner上下文=SEH
-        // (set_mesh同源防御), lua侧0.6s重试自愈
-        if (!particles::particleRouteActive()) {
-            out["error"] = "model_to_particle: owner route not active yet (retry)";
-            return true;
-        }
-        std::vector<std::string> texDirs;
-        if (args.contains("tex_dirs") && args["tex_dirs"].is_array())
-            for (const auto& d : args["tex_dirs"])
-                if (d.is_string()) texDirs.push_back(d.get<std::string>());
 
-        // #3068: 鱼族管线分流 — behaviorOf(type)==6(鱼渲染pass守卫,
-        // register_type{behavior=6}动态鱼类型)走mesh变体+atlas槽管线。
-        // 鱼族渲染pass(vs_fish_a/b/c+fs_fish)与@LUA_INJECT注入体系
-        // (fs_fish_skin/vs_type_deform/cs_*)消费meshInfo[ti]变体域+
-        // atlas fvidx槽域采样, 出生门就绪信号=slot_info uploaded;
-        // scene实例pass(vs/fs_scene_mesh无注入宿主)不承载该体系 —
-        // #2772把m2p统一改走SceneGpu原生链后atlas槽永不上传(#2654
-        // 按需门无人请求)→鱼族扩展出生门死锁(变体域永0→面板按钮永远
-        // "安装中"不可用, 安装版实测)。鱼域恢复#2772前的mesh+atlas路径
-        // (导入向导beh18等其余行为域维持scene统一管线)。
-        if (reg.behaviorOf(type) == (int)ParticleType::Fish) {
-            // merge(多模型合并单变体)仅导入向导(beh18)使用 — 鱼域拒绝
-            if (args.value("merge", false)) {
-                out["error"] =
-                    "model_to_particle: merge unsupported for fish domain";
-                return true;
+// ============================================================================
+// #3311(refine3项19): rpcParticle_model_to_particle 按域拆分 — m2p域前缀
+// ============================================================================
+using namespace particles;   // FbxMeshVarResult/FbxMeshBuildParams等类型域
+// m2p域局部类型(拆分后跨函数传递)
+struct M2pFishItem { int model; int variant; };
+struct M2pFishServed {
+    int variant = 0;
+    int model = -1;
+    int matIdx = -1;   // >=0 = 无贴图材质组(纯色, 贴图步骤生成1x1)
+    std::string texOverride;
+    std::string texName;
+    bool meshHit = false;
+    FbxMeshVarResult res;
+};
+struct M2pFishGrp { std::string key; int meshIdx; int matIdx; };
+struct M2pSceneItem { int model; int variant; std::string tex; };
+struct M2pSceneGrp { std::string key; int matIdx; };
+
+// 构建参数填充(字段映射域; 鱼域/scene统一管线同源)
+static FbxMeshBuildParams m2pBuildParams(const json& args) {
+    FbxMeshBuildParams bp;
+    bp.yawQuarters = args.value("yawQuarters", 0);
+    bp.fitLength = args.contains("fitLength")
+                       ? args["fitLength"].get<float>() : 0.432f;
+    bp.uvBodyU = args.value("uvBodyU", 0.0f);
+    bp.uvWrap = args.value("uvWrap", false);
+    bp.uvRaw = true;
+    bp.flipY = args.value("flipY", false);
+    bp.maxTris = args.value("max_tris", 0);
+    bp.wantAnim = args.contains("anim") ? args["anim"].get<bool>() : true;
+    bp.skeletal = args.value("skeletal", false);
+    if (args.contains("fsScale") && args["fsScale"].is_array()) {
+        for (const auto& fs : args["fsScale"]) {
+            if (!fs.is_array() || fs.size() < 3) continue;
+            bp.fsScale.push_back({fs[0].get<float>(),
+                                  fs[1].get<float>(),
+                                  fs[2].get<float>()});
+        }
+    }
+    return bp;
+}
+
+// 鱼域贴图处理上传段(缓存/scene取原始mip0→keys/dilate→统一上传)
+static void m2pFishTextures(
+    const std::string& path, std::vector<M2pFishServed>& served,
+    const fbx::FbxChromaKey* keys, int nk,
+    const std::string& keysSig, float dilate, bool cacheOn, uint64_t fSize,
+    int64_t fMtime, const std::vector<std::string>& texDirs, int base, int type,
+    ParticleRegistry& reg, json& out, std::string& hardErr, bool& texOk,
+    bool& relayoutPending, int& texLoaded) {
+    using namespace particles;
+    std::map<std::string, M2pTexData> texCacheByName;
+    static std::set<std::string> s_m2pUploaded;  // 进程级: fp|slot已传
+    json texOuts = json::array();
+    // #1939: 每项硬错误首例(顶层error) — 只进textures[]数组时顶层
+    // error为空, 扩展侧判'wait'无限重试(陈旧缓存鱼不显示的死等
+    // 现象); relayout挂起不算硬错误(合法等待路径)。
+    std::shared_ptr<fbx::FbxSceneData> scene;
+    auto ensureScene = [&]() -> bool {
+        if (scene) return true;
+        scene = fccrpc::fbxSceneCacheGet(path);
+        if (!scene) {
+            std::string err;
+            scene = fccrpc::fbxSceneCacheLoad(
+                path, err, texDirs.empty() ? nullptr : &texDirs);
+            if (!scene) {
+                out["error"] = "model_to_particle: " +
+                               (err.empty() ? "scene load failed" : err);
+                return false;
             }
-            // 1) 解析items(单模型形态归一为1项)
-            struct FItem { int model; int variant; };
-            std::vector<FItem> items;
-            if (args.contains("items") && args["items"].is_array()) {
-                for (const auto& it : args["items"])
-                    items.push_back({it.value("model", -1),
-                                     it.value("variant", 0)});
-            } else {
-                items.push_back({args.value("model", -1),
-                                 args.value("variant", 0)});
-            }
-            if (items.empty()) {
-                out["error"] = "model_to_particle: no items";
-                return true;
-            }
-            if ((int)items.size() > reg.variantCapacityOf(type)) {
-                out["error"] = "model_to_particle: too many items (capacity " +
-                               std::to_string(reg.variantCapacityOf(type)) +
-                               ")";
-                return true;
-            }
-            // 2) 构建参数(字段与set_mesh_fbx同源; m2p钦定覆写: uvRaw恒true/
-            //    uvTile忽略/fitLength默认0.432/anim默认true)
-            FbxMeshBuildParams bp;
-            bp.yawQuarters = args.value("yawQuarters", 0);
-            bp.fitLength = args.contains("fitLength")
-                               ? args["fitLength"].get<float>() : 0.432f;
-            bp.uvBodyU = args.value("uvBodyU", 0.0f);
-            bp.uvWrap = args.value("uvWrap", false);
-            bp.uvRaw = true;
-            bp.flipY = args.value("flipY", false);
-            bp.maxTris = args.value("max_tris", 0);
-            bp.wantAnim =
-                args.contains("anim") ? args["anim"].get<bool>() : true;
-            bp.skeletal = args.value("skeletal", false);
-            FbxSkinBuild skin;
-            if (args.contains("fsScale") && args["fsScale"].is_array()) {
-                for (const auto& fs : args["fsScale"]) {
-                    if (!fs.is_array() || fs.size() < 3) continue;
-                    bp.fsScale.push_back({fs[0].get<float>(),
-                                          fs[1].get<float>(),
-                                          fs[2].get<float>()});
-                }
-            }
-            // 3) 贴图处理参数(与set_texture_fbx同源): keys/dilate+规范签名
-            fbx::FbxChromaKey keys[8];
-            int nk = 0;
-            if (args.contains("keys") && args["keys"].is_array()) {
-                for (const auto& k : args["keys"]) {
-                    if (nk >= 8) break;
-                    if (!k.contains("rgb") || !k["rgb"].is_array() ||
-                        k["rgb"].size() < 3)
+        }
+        return true;
+    };
+    for (size_t i = 0; i < served.size(); ++i) {
+        M2pFishServed& s = served[i];
+        // 缓存命中项未经groups解析 → 从合成键还原纯色材质索引
+        if (s.matIdx < 0) {
+            const std::string pre(kSolidKeyPrefix);
+            if (s.texName.size() > pre.size() &&
+                s.texName.compare(0, pre.size(), pre) == 0)
+                s.matIdx = atoi(s.texName.c_str() + pre.size());
+        }
+        json o3 = json::object();
+        o3["variant"] = s.variant;
+        if (s.texName.empty()) {
+            o3["error"] = "model_to_particle: texture unresolved";
+            if (hardErr.empty())
+                hardErr = "model_to_particle: texture unresolved";
+            texOk = false;
+            texOuts.push_back(std::move(o3));
+            continue;
+        }
+        auto it = texCacheByName.find(s.texName);
+        if (it == texCacheByName.end()) {
+            M2pTexData td;
+            bool hit = false;
+            if (cacheOn)
+                hit = m2pLoadTex(
+                    m2pTexFp(path, fSize, fMtime, s.texName, texDirs,
+                             keysSig, dilate),
+                    td);
+            if (!hit) {
+                if (!ensureScene()) return;
+                const fbx::FbxMaterial* fm =
+                    (s.matIdx >= 0 &&
+                     s.matIdx < (int)scene->materials.size())
+                        ? &scene->materials[s.matIdx]
+                        : nullptr;
+                if (fm) {
+                    // 纯色材质组 → 1x1 baseColor(fbx_player同源量化)
+                    auto q8 = [](float v) {
+                        float c = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+                        return (uint32_t)(c * 255.f + 0.5f);
+                    };
+                    td.name = s.texName;
+                    td.w = td.h = 1;
+                    td.rgba.push_back(
+                        q8(fm->baseColor[0]) |
+                        (q8(fm->baseColor[1]) << 8) |
+                        (q8(fm->baseColor[2]) << 16) |
+                        (q8(fm->baseColor[3]) << 24));
+                } else {
+                    // 主干回退解析(#1939): m2p缓存bake的贴图名扩展
+                    // 名可能与现目录实际文件不同(png→jpg改名),
+                    // 主干一致即同一贴图
+                    const fbx::FbxTexture* tex =
+                        resolveSceneTexture(*scene, s.texName);
+                    if (!tex || tex->w <= 0 || tex->h <= 0 ||
+                        tex->rgba.empty()) {
+                        o3["error"] =
+                            "model_to_particle: texture not found: " +
+                            s.texName;
+                        if (hardErr.empty())
+                            hardErr =
+                                "model_to_particle: texture not "
+                                "found: " +
+                                s.texName;
+                        texOk = false;
+                        texCacheByName[s.texName] = M2pTexData{};
+                        texOuts.push_back(std::move(o3));
                         continue;
-                    for (int c = 0; c < 3; ++c)
-                        keys[nk].rgb[c] = k["rgb"][c].get<float>();
-                    keys[nk].tol = k.value("tol", 0.22f);
-                    keys[nk].soft = k.value("soft", 0.10f);
-                    ++nk;
-                }
-            }
-            std::string keysSig;
-            for (int i = 0; i < nk; ++i) {
-                char kb[128];
-                snprintf(kb, sizeof kb, "k%.4f,%.4f,%.4f,%.4f,%.4f;",
-                         keys[i].rgb[0], keys[i].rgb[1], keys[i].rgb[2],
-                         keys[i].tol, keys[i].soft);
-                keysSig += kb;
-            }
-            float dilate = args.value("dilate", 2.0f);
-            // #1939: tex_dirs贴图清单digest — mesh缓存条目bake解析贴图名,
-            // 贴图改名/换格式(png→jpg)时指纹随之变化正确失效
-            const uint64_t texDirDigest = m2pTexDirsDigest(texDirs);
-            // 4) 磁盘缓存指纹(fbx文件身份; fsScale非空=逐变体morph, 禁用)
-            uint64_t fSize = 0;
-            int64_t fMtime = 0;
-            bool cacheOn = bp.fsScale.empty() && !bp.skeletal &&
-                           m2pFileIdentity(path, fSize, fMtime);
-            int base = particleTypeTexBase(type);
-            // 5) 逐模型mesh缓存探测(同参模型共享一次读盘; 条目=单模型单变体)
-            struct Served {
-                int variant = 0;
-                int model = -1;
-                int matIdx = -1;   // >=0 = 无贴图材质组(纯色, 贴图步骤生成1x1)
-                std::string texOverride;
-                std::string texName;
-                bool meshHit = false;
-                FbxMeshVarResult res;
-            };
-            std::vector<Served> served(items.size());
-            struct MeshCacheEntry {
-                bool loaded = false, hit = false;
-                std::string texName;
-                std::vector<FbxMeshVarResult> vars;
-            };
-            std::map<std::string, MeshCacheEntry> meshCache;
-            for (size_t i = 0; i < served.size(); ++i) {
-                Served& s = served[i];
-                const FItem& it = items[i];
-                s.variant = it.variant;
-                s.model = it.model;
-                s.texOverride = args.value("texture", "");
-                if (s.variant < 0 ||
-                    s.variant >= reg.variantCapacityOf(type)) {
-                    out["error"] = "model_to_particle: variant out of range";
-                    return true;
-                }
-                if (!cacheOn) continue;
-                std::string fp = m2pMeshFp(path, fSize, fMtime,
-                                           s.model, s.texOverride, bp, -1,
-                                           false, texDirDigest);
-                MeshCacheEntry& e = meshCache[fp];
-                if (!e.loaded) {
-                    e.loaded = true;
-                    e.hit = m2pLoadMesh(fp, e.vars, e.texName);
-                }
-                if (e.hit && !e.vars.empty()) {
-                    s.meshHit = true;
-                    s.res = e.vars.front();
-                    s.res.variant = s.variant;
-                    s.texName =
-                        s.texOverride.empty() ? e.texName : s.texOverride;
-                }
-            }
-            // 6) scene按需加载(全命中零解析; miss=mesh缓存未命中)
-            std::shared_ptr<fbx::FbxSceneData> scene;
-            auto ensureScene = [&]() -> bool {
-                if (scene) return true;
-                scene = fccrpc::fbxSceneCacheGet(path);
-                if (!scene) {
-                    std::string err;
-                    scene = fccrpc::fbxSceneCacheLoad(
-                        path, err, texDirs.empty() ? nullptr : &texDirs);
-                    if (!scene) {
-                        out["error"] =
-                            "model_to_particle: " +
-                            (err.empty() ? "scene load failed" : err);
-                        return false;
                     }
+                    td.name = tex->name;
+                    td.w = tex->w;
+                    td.h = tex->h;
+                    td.rgba.assign(tex->rgba.begin(),
+                                   tex->rgba.begin() +
+                                       (size_t)tex->w *
+                                           (size_t)tex->h);
                 }
-                return true;
-            };
-            for (const auto& s : served)
-                if (!s.meshHit) {
-                    if (!ensureScene()) return true;
-                    break;
-                }
-            // 7) miss项: groups解析texName + buildFbxVariants + 写mesh缓存
-            struct Grp { std::string key; int meshIdx; int matIdx; };
-            std::vector<Grp> groups;
-            bool groupsBuilt = false;
-            auto collectGroups = [&]() -> const std::vector<Grp>& {
-                if (groupsBuilt) return groups;
-                groupsBuilt = true;
-                if (!ensureScene()) return groups;
-                // 模型枚举: 按材质贴图名分组(与fbx.model_list同构) —
-                // 贴图组在前(序号语义向后兼容, 鱼群lua的model序号不变);
-                // 无贴图材质(纯baseColorFactor纯色)按材质聚合追加在后
-                // (合成键kSolidKeyPrefix)
-                for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
-                    const auto& m = scene->meshes[mi];
-                    if (m.material < 0 ||
-                        m.material >= (int)scene->materials.size())
-                        continue;
-                    int ti = scene->materials[m.material].texture;
-                    if (ti < 0 || ti >= (int)scene->textures.size() ||
-                        scene->textures[ti].name.empty())
-                        continue;
-                    const std::string& tn = scene->textures[ti].name;
-                    if (groups.empty() || groups.back().key != tn)
-                        groups.push_back({tn, (int)mi, -2});
-                }
-                std::map<int, size_t> solidMap;
-                for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
-                    const auto& m = scene->meshes[mi];
-                    if (m.material < 0 ||
-                        m.material >= (int)scene->materials.size())
-                        continue;
-                    int ti = scene->materials[m.material].texture;
-                    if (ti >= 0 && ti < (int)scene->textures.size() &&
-                        !scene->textures[ti].name.empty())
-                        continue;
-                    if (m.vertexCount < 3) continue;
-                    if (solidMap.count(m.material)) continue;
-                    char kb[32];
-                    snprintf(kb, sizeof kb, "%s%d", kSolidKeyPrefix,
-                             m.material);
-                    groups.push_back({kb, (int)mi, m.material});
-                    solidMap.emplace(m.material, groups.size() - 1);
-                }
-                return groups;
-            };
-            if (scene) {
-                std::vector<FbxMeshVarSpec> specs;
-                std::vector<size_t> specItem;
-                collectGroups();
-                for (size_t i = 0; i < served.size(); ++i) {
-                    Served& s = served[i];
-                    if (s.meshHit) continue;
-                    if (s.texOverride.empty()) {
-                        if (s.model < 0 || s.model >= (int)groups.size()) {
-                            out["error"] =
-                                "model_to_particle: bad model idx " +
-                                std::to_string(s.model) + " (0.." +
-                                std::to_string((int)groups.size() - 1) + ")";
-                            return true;
-                        }
-                        s.texName = groups[s.model].key;
-                        s.matIdx = groups[s.model].matIdx;  // -2=贴图组; >=0纯色
-                    } else {
-                        s.texName = s.texOverride;
-                    }
-                    FbxMeshVarSpec sp;
-                    sp.variant = s.variant;
-                    sp.meshIdx = -1;
-                    sp.texture = (s.matIdx >= 0) ? "" : s.texName;
-                    sp.matIdx = s.matIdx;  // >=0按材质聚合; kAnyMat按贴图名
-                    specs.push_back(std::move(sp));
-                    specItem.push_back(i);
-                }
-                if (!specs.empty()) {
-                    std::vector<FbxMeshVarResult> builds;
-                    if (!buildFbxVariants(*scene, bp, specs, builds,
-                                          bp.skeletal ? &skin : nullptr)) {
-                        out["error"] =
-                            "model_to_particle: mesh build failed (bad "
-                            "variant/parts/size)";
-                        return true;
-                    }
-                    for (size_t k = 0;
-                         k < builds.size() && k < specItem.size(); ++k) {
-                        Served& s = served[specItem[k]];
-                        s.res = builds[k];
-                        s.res.variant = s.variant;
-                        s.meshHit = true;
-                        if (cacheOn) {
-                            std::vector<FbxMeshVarResult> one{s.res};
-                            m2pSaveMesh(
-                                m2pMeshFp(path, fSize, fMtime,
-                                          s.texOverride.empty() ? s.model
-                                                                : -1,
-                                          s.texOverride, bp, -1, false,
-                                          texDirDigest),
-                                one, s.texName);
-                        }
-                    }
-                }
+                if (cacheOn)
+                    m2pSaveTex(
+                        m2pTexFp(path, fSize, fMtime, s.texName,
+                                 texDirs, keysSig, dilate),
+                        td);
             }
-            // 8) 贴图: 缓存/scene取原始mip0 → keys/dilate处理 → 统一上传
-            //    (与set_texture_fbx逐像素同源; 已传同指纹同槽=幂等跳过)
-            std::map<std::string, M2pTexData> texCacheByName;
-            static std::set<std::string> s_m2pUploaded;  // 进程级: fp|slot已传
-            json texOuts = json::array();
-            bool texOk = true;
-            bool relayoutPending = false;
-            // #1939: 每项硬错误首例(顶层error) — 只进textures[]数组时顶层
-            // error为空, 扩展侧判'wait'无限重试(陈旧缓存鱼不显示的死等
-            // 现象); relayout挂起不算硬错误(合法等待路径)。
-            std::string hardErr;
-            for (size_t i = 0; i < served.size(); ++i) {
-                Served& s = served[i];
-                // 缓存命中项未经groups解析 → 从合成键还原纯色材质索引
-                if (s.matIdx < 0) {
-                    const std::string pre(kSolidKeyPrefix);
-                    if (s.texName.size() > pre.size() &&
-                        s.texName.compare(0, pre.size(), pre) == 0)
-                        s.matIdx = atoi(s.texName.c_str() + pre.size());
-                }
-                json o3 = json::object();
-                o3["variant"] = s.variant;
-                if (s.texName.empty()) {
-                    o3["error"] = "model_to_particle: texture unresolved";
-                    if (hardErr.empty())
-                        hardErr = "model_to_particle: texture unresolved";
+            it = texCacheByName.emplace(s.texName, std::move(td))
+                     .first;
+        }
+        const M2pTexData& td = it->second;
+        int slot = variantAtlasSlot(base, s.variant);
+        std::string texFp = m2pTexFp(path, fSize, fMtime, s.texName,
+                                     texDirs, keysSig, dilate);
+        std::string upKey = texFp + "|" + std::to_string(slot);
+        if (td.w <= 0 || td.rgba.empty()) {
+            o3["error"] = "model_to_particle: empty texture: " +
+                          s.texName;
+            if (hardErr.empty())
+                hardErr =
+                    "model_to_particle: empty texture: " + s.texName;
+            texOk = false;
+        } else if (s_m2pUploaded.count(upKey) &&
+                   g_particleTextures->slotUploaded(slot)) {
+            // 幂等跳过 = 双条件: 本进程已传该指纹 且 槽当前确实已
+            // 上传 — 仅前者会被atlas relayout清uploaded后永久跳过
+            // (实测死锁: skipped=true而uploaded=false, 重试永不重传)
+            o3["ok"] = true;
+            o3["skipped"] = true;
+        } else {
+            // 槽尺寸重声明(#8719素材原生分辨率, set_texture_fbx同源)
+            int sw = 0, sh = 0;
+            g_particleTextures->getSlotDim(slot, sw, sh);
+            if (sw > 0 && sh > 0 && (td.w != sw || td.h != sh)) {
+                // #2572R2: name键声明(动态类型) — segOffset=段内变体号
+                g_particleTextures->declareDynSlotDims(
+                    reg.typeName(type), s.variant, 1, td.w, td.h);
+                if (g_particleTextures->isRelayoutPending()) {
+                    relayoutPending = true;
+                    o3["ok"] = false;
+                    o3["relayout"] = true;
+                    o3["srcW"] = td.w;
+                    o3["srcH"] = td.h;
                     texOk = false;
                     texOuts.push_back(std::move(o3));
                     continue;
                 }
-                auto it = texCacheByName.find(s.texName);
-                if (it == texCacheByName.end()) {
-                    M2pTexData td;
-                    bool hit = false;
-                    if (cacheOn)
-                        hit = m2pLoadTex(
-                            m2pTexFp(path, fSize, fMtime, s.texName, texDirs,
-                                     keysSig, dilate),
-                            td);
-                    if (!hit) {
-                        if (!ensureScene()) return true;
-                        const fbx::FbxMaterial* fm =
-                            (s.matIdx >= 0 &&
-                             s.matIdx < (int)scene->materials.size())
-                                ? &scene->materials[s.matIdx]
-                                : nullptr;
-                        if (fm) {
-                            // 纯色材质组 → 1x1 baseColor(fbx_player同源量化)
-                            auto q8 = [](float v) {
-                                float c = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-                                return (uint32_t)(c * 255.f + 0.5f);
-                            };
-                            td.name = s.texName;
-                            td.w = td.h = 1;
-                            td.rgba.push_back(
-                                q8(fm->baseColor[0]) |
-                                (q8(fm->baseColor[1]) << 8) |
-                                (q8(fm->baseColor[2]) << 16) |
-                                (q8(fm->baseColor[3]) << 24));
-                        } else {
-                            // 主干回退解析(#1939): m2p缓存bake的贴图名扩展
-                            // 名可能与现目录实际文件不同(png→jpg改名),
-                            // 主干一致即同一贴图
-                            const fbx::FbxTexture* tex =
-                                resolveSceneTexture(*scene, s.texName);
-                            if (!tex || tex->w <= 0 || tex->h <= 0 ||
-                                tex->rgba.empty()) {
-                                o3["error"] =
-                                    "model_to_particle: texture not found: " +
-                                    s.texName;
-                                if (hardErr.empty())
-                                    hardErr =
-                                        "model_to_particle: texture not "
-                                        "found: " +
-                                        s.texName;
-                                texOk = false;
-                                texCacheByName[s.texName] = M2pTexData{};
-                                texOuts.push_back(std::move(o3));
-                                continue;
-                            }
-                            td.name = tex->name;
-                            td.w = tex->w;
-                            td.h = tex->h;
-                            td.rgba.assign(tex->rgba.begin(),
-                                           tex->rgba.begin() +
-                                               (size_t)tex->w *
-                                                   (size_t)tex->h);
-                        }
-                        if (cacheOn)
-                            m2pSaveTex(
-                                m2pTexFp(path, fSize, fMtime, s.texName,
-                                         texDirs, keysSig, dilate),
-                                td);
-                    }
-                    it = texCacheByName.emplace(s.texName, std::move(td))
-                             .first;
-                }
-                const M2pTexData& td = it->second;
-                int slot = variantAtlasSlot(base, s.variant);
-                std::string texFp = m2pTexFp(path, fSize, fMtime, s.texName,
-                                             texDirs, keysSig, dilate);
-                std::string upKey = texFp + "|" + std::to_string(slot);
-                if (td.w <= 0 || td.rgba.empty()) {
-                    o3["error"] = "model_to_particle: empty texture: " +
-                                  s.texName;
-                    if (hardErr.empty())
-                        hardErr =
-                            "model_to_particle: empty texture: " + s.texName;
-                    texOk = false;
-                } else if (s_m2pUploaded.count(upKey) &&
-                           g_particleTextures->slotUploaded(slot)) {
-                    // 幂等跳过 = 双条件: 本进程已传该指纹 且 槽当前确实已
-                    // 上传 — 仅前者会被atlas relayout清uploaded后永久跳过
-                    // (实测死锁: skipped=true而uploaded=false, 重试永不重传)
-                    o3["ok"] = true;
-                    o3["skipped"] = true;
-                } else {
-                    // 槽尺寸重声明(#8719素材原生分辨率, set_texture_fbx同源)
-                    int sw = 0, sh = 0;
-                    g_particleTextures->getSlotDim(slot, sw, sh);
-                    if (sw > 0 && sh > 0 && (td.w != sw || td.h != sh)) {
-                        // #2572R2: name键声明(动态类型) — segOffset=段内变体号
-                        g_particleTextures->declareDynSlotDims(
-                            reg.typeName(type), s.variant, 1, td.w, td.h);
-                        if (g_particleTextures->isRelayoutPending()) {
-                            relayoutPending = true;
-                            o3["ok"] = false;
-                            o3["relayout"] = true;
-                            o3["srcW"] = td.w;
-                            o3["srcH"] = td.h;
-                            texOk = false;
-                            texOuts.push_back(std::move(o3));
-                            continue;
-                        }
-                    }
-                    // 处理: keys(显式声明才执行)+dilate(仅keys产生alpha后有效)
-                    std::vector<uint32_t> px = td.rgba;
-                    if (nk > 0)
-                        fbx::chromaKeyPixels(px, td.w, td.h, keys, nk);
-                    if (dilate > 0.5f)
-                        fbx::dilateTransparentPixels(
-                            px, td.w, td.h, (int)std::ceil(dilate));
-                    bool ok = g_particleTextures->setSlotFromRGBA(
-                        slot, (const uint8_t*)px.data(), td.w, td.h);
-                    o3["ok"] = ok;
-                    o3["slot"] = slot;
-                    o3["srcW"] = td.w;
-                    o3["srcH"] = td.h;
-                    if (!ok) {
-                        o3["error"] =
-                            "model_to_particle: setSlotFromRGBA failed";
-                        if (hardErr.empty())
-                            hardErr =
-                                "model_to_particle: setSlotFromRGBA failed";
-                        texOk = false;
-                    } else {
-                        s_m2pUploaded.insert(upKey);
-                        pushAtlasUVsToSystems();
-                    }
-                }
-                texOuts.push_back(std::move(o3));
             }
-            // 9) mesh提交(owner路由: 写库+重传主/FS系统) — 与set_mesh_fbx
-            //    路径同构(贴图relayout挂起时mesh仍已提交, lua补传贴图即收敛)
-            {
-                std::vector<FbxMeshVarResult> results;
-                results.reserve(served.size());
-                for (auto& s : served) results.push_back(s.res);
-                // (#2654) 媒体前台期延后: 库写入(顶点拷贝)+骨骼GPU上传是重活
-                particleRunOnOwnerWhenIdle([type, results, skin] {
-                    commitFbxVariants(type, results);
-                    if (skin.valid)
-                        publishGpuSkin(type, &skin.asset, skin.root, true);
-                    else
-                        publishGpuSkin(type, nullptr, nullptr, false);
-                });
+            // 处理: keys(显式声明才执行)+dilate(仅keys产生alpha后有效)
+            std::vector<uint32_t> px = td.rgba;
+            if (nk > 0)
+                fbx::chromaKeyPixels(px, td.w, td.h, keys, nk);
+            if (dilate > 0.5f)
+                fbx::dilateTransparentPixels(
+                    px, td.w, td.h, (int)std::ceil(dilate));
+            bool ok = g_particleTextures->setSlotFromRGBA(
+                slot, (const uint8_t*)px.data(), td.w, td.h);
+            o3["ok"] = ok;
+            o3["slot"] = slot;
+            o3["srcW"] = td.w;
+            o3["srcH"] = td.h;
+            if (!ok) {
+                o3["error"] =
+                    "model_to_particle: setSlotFromRGBA failed";
+                if (hardErr.empty())
+                    hardErr =
+                        "model_to_particle: setSlotFromRGBA failed";
+                texOk = false;
+            } else {
+                s_m2pUploaded.insert(upKey);
+                pushAtlasUVsToSystems();
             }
-            out["mesh"] = {{"ok", true}};
-            json vj = json::array();
-            for (const auto& s : served) {
-                json e;
-                e["variant"] = s.res.variant;
-                e["nverts"] = s.res.verts.size();
-                e["uvRaw"] = s.res.uvRaw;
-                if (bp.wantAnim)
-                    e["anim"] = {{"tailZ", s.res.tailZ},
-                                 {"pectZ0", s.res.pectZ0},
-                                 {"pectZ1", s.res.pectZ1},
-                                 {"pectX", s.res.pectX},
-                                 {"bodyHalfW", s.res.bodyHalfW}};
-                json pj = json::array();
-                for (const auto& ps : s.res.parts)
-                    pj.push_back({{"name", ps.name},
-                                  {"start", ps.start},
-                                  {"count", ps.count},
-                                  {"bb", {ps.bmin[0], ps.bmin[1], ps.bmin[2],
-                                          ps.bmax[0], ps.bmax[1], ps.bmax[2]}},
-                                  {"uv", {ps.uvmin[0], ps.uvmin[1],
-                                          ps.uvmax[0], ps.uvmax[1]}}});
-                e["parts"] = std::move(pj);
-                vj.push_back(std::move(e));
-            }
-            out["mesh"]["variants"] = std::move(vj);
-            out["textures"] = std::move(texOuts);
-            if (relayoutPending) out["relayout"] = true;
-            {
-                int mh = 0, tm = 0;
-                for (const auto& s : served)
-                    if (s.meshHit) ++mh;
-                for (const auto& t : texCacheByName)
-                    if (!t.second.rgba.empty()) ++tm;
-                out["cache"] = {{"enabled", cacheOn},
-                                {"meshServed", mh},
-                                {"texLoaded", tm}};
-            }
-            if (!hardErr.empty()) out["error"] = hardErr;  // #1939硬错误顶层化
-            out["ok"] = texOk;
+        }
+        texOuts.push_back(std::move(o3));
+    }
+    for (const auto& t : texCacheByName)
+        if (!t.second.rgba.empty()) ++texLoaded;
+    out["textures"] = std::move(texOuts);
+}
+
+// 鱼域主体(mesh变体+atlas槽管线; behaviorOf==Fish分流)
+static bool m2pFishPipeline(const std::string& path, int type, const json& args,
+                            ParticleRegistry& reg,
+                            const std::vector<std::string>& texDirs, json& out) {
+    using namespace particles;
+    // merge(多模型合并单变体)仅导入向导(beh18)使用 — 鱼域拒绝
+    if (args.value("merge", false)) {
+        out["error"] = "model_to_particle: merge unsupported for fish domain";
+        return true;
+    }
+    // 1) 解析items(单模型形态归一为1项)
+    std::vector<M2pFishItem> items;
+    if (args.contains("items") && args["items"].is_array()) {
+        for (const auto& it : args["items"])
+            items.push_back({it.value("model", -1), it.value("variant", 0)});
+    } else {
+        items.push_back({args.value("model", -1), args.value("variant", 0)});
+    }
+    if (items.empty()) {
+        out["error"] = "model_to_particle: no items";
+        return true;
+    }
+    if ((int)items.size() > reg.variantCapacityOf(type)) {
+        out["error"] = "model_to_particle: too many items (capacity " +
+                       std::to_string(reg.variantCapacityOf(type)) + ")";
+        return true;
+    }
+    // 2) 构建参数(字段映射域)
+    FbxMeshBuildParams bp = m2pBuildParams(args);
+    FbxSkinBuild skin;
+    // 3) 贴图处理参数(与set_texture_fbx同源): keys/dilate+规范签名
+    fbx::FbxChromaKey keys[8];
+    int nk = 0;
+    if (args.contains("keys") && args["keys"].is_array()) {
+        for (const auto& k : args["keys"]) {
+            if (nk >= 8) break;
+            if (!k.contains("rgb") || !k["rgb"].is_array() ||
+                k["rgb"].size() < 3)
+                continue;
+            for (int c = 0; c < 3; ++c)
+                keys[nk].rgb[c] = k["rgb"][c].get<float>();
+            keys[nk].tol = k.value("tol", 0.22f);
+            keys[nk].soft = k.value("soft", 0.10f);
+            ++nk;
+        }
+    }
+    std::string keysSig;
+    for (int i = 0; i < nk; ++i) {
+        char kb[128];
+        snprintf(kb, sizeof kb, "k%.4f,%.4f,%.4f,%.4f,%.4f;",
+                 keys[i].rgb[0], keys[i].rgb[1], keys[i].rgb[2],
+                 keys[i].tol, keys[i].soft);
+        keysSig += kb;
+    }
+    float dilate = args.value("dilate", 2.0f);
+    // #1939: tex_dirs贴图清单digest — mesh缓存条目bake解析贴图名,
+    // 贴图改名/换格式(png→jpg)时指纹随之变化正确失效
+    const uint64_t texDirDigest = m2pTexDirsDigest(texDirs);
+    // 4) 磁盘缓存指纹(fbx文件身份; fsScale非空=逐变体morph, 禁用)
+    uint64_t fSize = 0;
+    int64_t fMtime = 0;
+    bool cacheOn = bp.fsScale.empty() && !bp.skeletal &&
+                   m2pFileIdentity(path, fSize, fMtime);
+    int base = particleTypeTexBase(type);
+    // 5) 逐模型mesh缓存探测(同参模型共享一次读盘; 条目=单模型单变体)
+    std::vector<M2pFishServed> served(items.size());
+    struct MeshCacheEntry {
+        bool loaded = false, hit = false;
+        std::string texName;
+        std::vector<FbxMeshVarResult> vars;
+    };
+    std::map<std::string, MeshCacheEntry> meshCache;
+    for (size_t i = 0; i < served.size(); ++i) {
+        M2pFishServed& s = served[i];
+        const M2pFishItem& it = items[i];
+        s.variant = it.variant;
+        s.model = it.model;
+        s.texOverride = args.value("texture", "");
+        if (s.variant < 0 || s.variant >= reg.variantCapacityOf(type)) {
+            out["error"] = "model_to_particle: variant out of range";
             return true;
         }
-
-        // 1) 解析items(单模型形态归一为1项)
-        // A4(#2859): tex=模型组键(贴图名/@solidN) — 序号漂移(分组算法/
-        // FBX内容变化)时的稳定回退; meshesOfGroup按key扫全部mesh, 键匹配
-        // 与索引语义等价, 故 tex 命中优先、序号兜底、旧档(无tex)纯序号。
-        struct Item { int model; int variant; std::string tex; };
-        std::vector<Item> items;
-        if (args.contains("items") && args["items"].is_array()) {
-            for (const auto& it : args["items"])
-                items.push_back({it.value("model", -1),
-                                 it.value("variant", 0),
-                                 it.value("tex", "")});
-        } else {
-            items.push_back({args.value("model", -1),
-                             args.value("variant", 0),
-                             args.value("tex", "")});
+        if (!cacheOn) continue;
+        std::string fp = m2pMeshFp(path, fSize, fMtime, s.model, s.texOverride,
+                                   bp, -1, false, texDirDigest);
+        MeshCacheEntry& e = meshCache[fp];
+        if (!e.loaded) {
+            e.loaded = true;
+            e.hit = m2pLoadMesh(fp, e.vars, e.texName);
         }
-        if (items.empty()) {
-            out["error"] = "model_to_particle: no items";
-            return true;
+        if (e.hit && !e.vars.empty()) {
+            s.meshHit = true;
+            s.res = e.vars.front();
+            s.res.variant = s.variant;
+            s.texName = s.texOverride.empty() ? e.texName : s.texOverride;
         }
-        // #2766: merge=true时items=多模型清单(聚合为单变体单mesh), 容量
-        // 守卫按变体数(=1)而非items数 — 按items数判会拒绝一切多模型合并
-        // 导入(此前register_variant链先失败, 此守卫从未被触发=潜伏缺陷)。
-        // skeletal=true(merge被禁用)时下方逐served变体域守卫仍兜底。
-        const bool wantMerge = args.value("merge", false);
-        if (!wantMerge &&
-            (int)items.size() > reg.variantCapacityOf(type)) {
-            out["error"] = "model_to_particle: too many items (capacity " +
-                           std::to_string(reg.variantCapacityOf(type)) + ")";
-            return true;
-        }
-
-        // 2) 构建参数(字段与set_mesh_fbx同源; m2p钦定覆写: uvRaw恒true/
-        //    uvTile忽略/fitLength默认0.432/anim默认true — 旧args2转发语义)
-        FbxMeshBuildParams bp;
-        bp.yawQuarters = args.value("yawQuarters", 0);
-        bp.fitLength = args.contains("fitLength")
-                           ? args["fitLength"].get<float>() : 0.432f;
-        bp.uvBodyU = args.value("uvBodyU", 0.0f);
-        bp.uvWrap = args.value("uvWrap", false);
-        bp.uvRaw = true;
-        bp.flipY = args.value("flipY", false);
-        bp.maxTris = args.value("max_tris", 0);
-        bp.wantAnim = args.contains("anim") ? args["anim"].get<bool>() : true;
-        bp.skeletal = args.value("skeletal", false);
-        if (args.contains("fsScale") && args["fsScale"].is_array()) {
-            for (const auto& fs : args["fsScale"]) {
-                if (!fs.is_array() || fs.size() < 3) continue;
-                bp.fsScale.push_back({fs[0].get<float>(),
-                                      fs[1].get<float>(),
-                                      fs[2].get<float>()});
-            }
-        }
-
-        // #2432(风主令): 合并导入 — items多模型聚合为单变体
-        // (skeletal禁用=骨骼矩阵跨骨架无法合并, 向导UI已联动禁动画)。
-        const bool merge = args.value("merge", false) && items.size() > 1 &&
-                           !bp.skeletal;
-
-        // 4) #2772 统一管线: scene全量 → SceneGpu资产(gpu_scene查看器渲染
-        //    管线数据同构: 原生顶点流+材质表+贴图mip链)。完全脱离mesh变体
-        //    SSBO/atlas槽/m2p磁盘缓存链(scene由fbxSceneCache按path复用=
-        //    同path重复导入零解析)。skeletal资产+根矩阵与旧buildFbxVariants
-        //    同源(buildGpuSkinAsset+skinRootFromBounds)。
-        std::shared_ptr<fbx::FbxSceneData> scene;
-        auto ensureScene = [&]() -> bool {
-            if (scene) return true;
-            scene = fccrpc::fbxSceneCacheGet(path);
+    }
+    // 6) scene按需加载(全命中零解析; miss=mesh缓存未命中)
+    std::shared_ptr<fbx::FbxSceneData> scene;
+    auto ensureScene = [&]() -> bool {
+        if (scene) return true;
+        scene = fccrpc::fbxSceneCacheGet(path);
+        if (!scene) {
+            std::string err;
+            scene = fccrpc::fbxSceneCacheLoad(
+                path, err, texDirs.empty() ? nullptr : &texDirs);
             if (!scene) {
-                std::string err;
-                scene = fccrpc::fbxSceneCacheLoad(
-                    path, err, texDirs.empty() ? nullptr : &texDirs);
-                if (!scene) {
-                    out["error"] = "model_to_particle: " +
-                                   (err.empty() ? "scene load failed" : err);
-                    return false;
-                }
+                out["error"] = "model_to_particle: " +
+                               (err.empty() ? "scene load failed" : err);
+                return false;
             }
-            return true;
-        };
-        if (!ensureScene()) return true;
-
-        // 5) 变体mesh清单: 组键(贴图名/纯色材质)聚合各mesh — 与查看器
-        //    fbx.model_list同构语义(每模型=一材质组; 组内全部mesh并集)
-        struct Grp { std::string key; int matIdx; };
-        auto collectGroupsScene = [&]() -> std::vector<Grp> {
-            std::vector<Grp> g;
-            for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
-                const auto& m = scene->meshes[mi];
-                if (m.material < 0 ||
-                    m.material >= (int)scene->materials.size()) continue;
-                int ti = scene->materials[m.material].texture;
-                if (ti < 0 || ti >= (int)scene->textures.size() ||
-                    scene->textures[ti].name.empty()) continue;
-                const std::string& tn = scene->textures[ti].name;
-                if (g.empty() || g.back().key != tn) g.push_back({tn, -2});
-            }
-            std::map<int, size_t> solidMap;
-            for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
-                const auto& m = scene->meshes[mi];
-                if (m.material < 0 ||
-                    m.material >= (int)scene->materials.size()) continue;
-                int ti = scene->materials[m.material].texture;
-                if (ti >= 0 && ti < (int)scene->textures.size() &&
-                    !scene->textures[ti].name.empty()) continue;
-                if (m.vertexCount < 3) continue;
-                if (solidMap.count(m.material)) continue;
-                char kb[32];
-                snprintf(kb, sizeof kb, "%s%d", kSolidKeyPrefix, m.material);
-                g.push_back({kb, m.material});
-                solidMap.emplace(m.material, g.size() - 1);
-            }
-            return g;
-        };
-        auto meshesOfGroup = [&](const Grp& g, std::vector<int>& outM) {
-            for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
-                const auto& m = scene->meshes[mi];
-                if ((int)m.vertexCount < 3) continue;
-                if (m.material < 0 ||
-                    m.material >= (int)scene->materials.size()) continue;
-                if (g.matIdx >= 0) {   // 纯色材质组
-                    if (m.material == g.matIdx) outM.push_back((int)mi);
-                } else {               // 贴图组(材质贴图名匹配)
-                    int ti = scene->materials[m.material].texture;
-                    if (ti >= 0 && ti < (int)scene->textures.size() &&
-                        scene->textures[ti].name == g.key)
-                        outM.push_back((int)mi);
-                }
-            }
-        };
-        // 普通模式: 变体号=items声明(每model一变体); merge: 单变体并集
-        int nVar = 0;
-        for (const auto& it : items)
-            nVar = std::max(nVar, it.variant + 1);
-        if (merge) nVar = 1;
-        std::vector<std::vector<int>> variantMeshes((size_t)std::max(nVar, 1));
-        {
-            const std::vector<Grp> grps = collectGroupsScene();
-            // A4(#2859): tex键优先(命中=与索引同语义但抗漂移), 序号兜底
-            auto appendGroup = [&](const Item& it) {
-                int gi = -1;
-                if (!it.tex.empty()) {
-                    for (size_t k = 0; k < grps.size(); ++k)
-                        if (grps[k].key == it.tex) { gi = (int)k; break; }
-                }
-                if (gi < 0 && it.model >= 0 && it.model < (int)grps.size())
-                    gi = it.model;   // 旧档(无tex)或键失配: 序号兜底
-                if (gi < 0) return;
-                const int v = merge ? 0 : it.variant;   // merge: 防御钳制单变体
-                meshesOfGroup(grps[(size_t)gi], variantMeshes[(size_t)v]);
-            };
-            for (const auto& it : items) appendGroup(it);
         }
-        bool anyMesh = false;
-        for (const auto& vm : variantMeshes)
-            if (!vm.empty()) { anyMesh = true; break; }
-        if (!anyMesh) {
-            out["error"] = "model_to_particle: no meshes (bad model idx?)";
-            return true;
+        return true;
+    };
+    for (const auto& s : served)
+        if (!s.meshHit) {
+            if (!ensureScene()) return true;
+            break;
         }
-
-        // 6) skeletal资产(蒙皮): 与旧buildFbxVariants同源构建
-        FbxSkinBuild skin;
-        if (bp.skeletal) {
-            if (!buildGpuSkinAsset(*scene, skin.asset)) {
-                out["error"] = "model_to_particle: skin build failed";
+    // 7) miss项: groups解析texName + buildFbxVariants + 写mesh缓存
+    std::vector<M2pFishGrp> groups;
+    bool groupsBuilt = false;
+    auto collectGroups = [&]() -> const std::vector<M2pFishGrp>& {
+        if (groupsBuilt) return groups;
+        groupsBuilt = true;
+        if (!ensureScene()) return groups;
+        // 模型枚举: 按材质贴图名分组(与fbx.model_list同构) —
+        // 贴图组在前(序号语义向后兼容, 鱼群lua的model序号不变);
+        // 无贴图材质(纯baseColorFactor纯色)按材质聚合追加在后
+        // (合成键kSolidKeyPrefix)
+        for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+            const auto& m = scene->meshes[mi];
+            if (m.material < 0 || m.material >= (int)scene->materials.size())
+                continue;
+            int ti = scene->materials[m.material].texture;
+            if (ti < 0 || ti >= (int)scene->textures.size() ||
+                scene->textures[ti].name.empty())
+                continue;
+            const std::string& tn = scene->textures[ti].name;
+            if (groups.empty() || groups.back().key != tn)
+                groups.push_back({tn, (int)mi, -2});
+        }
+        std::map<int, size_t> solidMap;
+        for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+            const auto& m = scene->meshes[mi];
+            if (m.material < 0 || m.material >= (int)scene->materials.size())
+                continue;
+            int ti = scene->materials[m.material].texture;
+            if (ti >= 0 && ti < (int)scene->textures.size() &&
+                !scene->textures[ti].name.empty())
+                continue;
+            if (m.vertexCount < 3) continue;
+            if (solidMap.count(m.material)) continue;
+            char kb[32];
+            snprintf(kb, sizeof kb, "%s%d", kSolidKeyPrefix, m.material);
+            groups.push_back({kb, (int)mi, m.material});
+            solidMap.emplace(m.material, groups.size() - 1);
+        }
+        return groups;
+    };
+    if (scene) {
+        std::vector<FbxMeshVarSpec> specs;
+        std::vector<size_t> specItem;
+        collectGroups();
+        for (size_t i = 0; i < served.size(); ++i) {
+            M2pFishServed& s = served[i];
+            if (s.meshHit) continue;
+            if (s.texOverride.empty()) {
+                if (s.model < 0 || s.model >= (int)groups.size()) {
+                    out["error"] = "model_to_particle: bad model idx " +
+                                   std::to_string(s.model) + " (0.." +
+                                   std::to_string((int)groups.size() - 1) + ")";
+                    return true;
+                }
+                s.texName = groups[s.model].key;
+                s.matIdx = groups[s.model].matIdx;  // -2=贴图组; >=0纯色
+            } else {
+                s.texName = s.texOverride;
+            }
+            FbxMeshVarSpec sp;
+            sp.variant = s.variant;
+            sp.meshIdx = -1;
+            sp.texture = (s.matIdx >= 0) ? "" : s.texName;
+            sp.matIdx = s.matIdx;  // >=0按材质聚合; kAnyMat按贴图名
+            specs.push_back(std::move(sp));
+            specItem.push_back(i);
+        }
+        if (!specs.empty()) {
+            std::vector<FbxMeshVarResult> builds;
+            if (!buildFbxVariants(*scene, bp, specs, builds,
+                                  bp.skeletal ? &skin : nullptr)) {
+                out["error"] = "model_to_particle: mesh build failed (bad "
+                               "variant/parts/size)";
                 return true;
             }
-            float bxn = scene->boundsMin.x, byn = scene->boundsMin.y,
-                  bzn = scene->boundsMin.z;
-            float bxx = scene->boundsMax.x, byx = scene->boundsMax.y,
-                  bzx = scene->boundsMax.z;
-            bool bok = (bxx > bxn + 1e-5f) || (byx > byn + 1e-5f) ||
-                       (bzx > bzn + 1e-5f);
-            float span = bok ? std::max(bxx - bxn, 1e-6f) : 1.f;
-            float sc = bp.fitLength > 0 ? bp.fitLength / span : 1.f;
-            skinRootFromBounds(bok ? 0.5f * (bxn + bxx) : 0.f,
-                               bok ? 0.5f * (byn + byx) : 0.f,
-                               bok ? 0.5f * (bzn + bzx) : 0.f, sc,
-                               bp.yawQuarters, bp.flipY, skin.root);
-            skin.valid = true;
+            for (size_t k = 0; k < builds.size() && k < specItem.size(); ++k) {
+                M2pFishServed& s = served[specItem[k]];
+                s.res = builds[k];
+                s.res.variant = s.variant;
+                s.meshHit = true;
+                if (cacheOn) {
+                    std::vector<FbxMeshVarResult> one{s.res};
+                    m2pSaveMesh(
+                        m2pMeshFp(path, fSize, fMtime,
+                                  s.texOverride.empty() ? s.model : -1,
+                                  s.texOverride, bp, -1, false, texDirDigest),
+                        one, s.texName);
+                }
+            }
         }
-
-        // 7) 统一管线资产构建(纯CPU; RPC线程) + owner提交(GL/GPU操作)
-        auto data = sceneModelBuildData(*scene, variantMeshes, bp.fitLength,
-                                        bp.skeletal, bp.yawQuarters, false);
-        if (!data) {
-            out["error"] = "model_to_particle: scene model build failed";
-            return true;
-        }
-        particleRunOnOwnerWhenIdle([type, data, skin] {
-            if (sceneModelCommit(type, data))
-                ParticleRegistry::instance().setSceneModel(type, true);
+    }
+    // 8) 贴图处理上传段(域拆分)
+    bool texOk = true;
+    bool relayoutPending = false;
+    std::string hardErr;
+    int texLoaded = 0;
+    m2pFishTextures(path, served, keys, nk, keysSig, dilate, cacheOn, fSize,
+                    fMtime, texDirs, base, type, reg, out, hardErr, texOk,
+                    relayoutPending, texLoaded);
+    // 9) mesh提交(owner路由: 写库+重传主/FS系统) — 与set_mesh_fbx
+    //    路径同构(贴图relayout挂起时mesh仍已提交, lua补传贴图即收敛)
+    {
+        std::vector<FbxMeshVarResult> results;
+        results.reserve(served.size());
+        for (auto& s : served) results.push_back(s.res);
+        // (#2654) 媒体前台期延后: 库写入(顶点拷贝)+骨骼GPU上传是重活
+        particleRunOnOwnerWhenIdle([type, results, skin] {
+            commitFbxVariants(type, results);
             if (skin.valid)
                 publishGpuSkin(type, &skin.asset, skin.root, true);
             else
                 publishGpuSkin(type, nullptr, nullptr, false);
         });
-        out["mesh"] = {{"ok", true}, {"pipeline", "scene"}};
-        json vj = json::array();
-        for (size_t vi = 0; vi < variantMeshes.size(); ++vi)
-            vj.push_back({{"variant", (int)vi},
-                          {"meshes", (int)variantMeshes[vi].size()}});
-        out["mesh"]["variants"] = std::move(vj);
-        out["textures"] = json::array();   // 统一管线: 贴图入SceneGpu原生链
-        out["ok"] = true;
+    }
+    out["mesh"] = {{"ok", true}};
+    json vj = json::array();
+    for (const auto& s : served) {
+        json e;
+        e["variant"] = s.res.variant;
+        e["nverts"] = s.res.verts.size();
+        e["uvRaw"] = s.res.uvRaw;
+        if (bp.wantAnim)
+            e["anim"] = {{"tailZ", s.res.tailZ}, {"pectZ0", s.res.pectZ0},
+                         {"pectZ1", s.res.pectZ1}, {"pectX", s.res.pectX},
+                         {"bodyHalfW", s.res.bodyHalfW}};
+        json pj = json::array();
+        for (const auto& ps : s.res.parts)
+            pj.push_back({{"name", ps.name}, {"start", ps.start},
+                          {"count", ps.count},
+                          {"bb", {ps.bmin[0], ps.bmin[1], ps.bmin[2],
+                                  ps.bmax[0], ps.bmax[1], ps.bmax[2]}},
+                          {"uv", {ps.uvmin[0], ps.uvmin[1],
+                                  ps.uvmax[0], ps.uvmax[1]}}});
+        e["parts"] = std::move(pj);
+        vj.push_back(std::move(e));
+    }
+    out["mesh"]["variants"] = std::move(vj);
+    if (relayoutPending) out["relayout"] = true;
+    {
+        int mh = 0, tm = texLoaded;
+        for (const auto& s : served)
+            if (s.meshHit) ++mh;
+        out["cache"] = {{"enabled", cacheOn}, {"meshServed", mh},
+                        {"texLoaded", tm}};
+    }
+    if (!hardErr.empty()) out["error"] = hardErr;  // #1939硬错误顶层化
+    out["ok"] = texOk;
+    return true;
+}
+
+// scene统一管线主体(SceneGpu原生链; 导入向导beh18等其余行为域)
+static bool m2pScenePipeline(const std::string& path, int type, const json& args,
+                             ParticleRegistry& reg,
+                             const std::vector<std::string>& texDirs, json& out) {
+    using namespace particles;
+    // 1) 解析items(单模型形态归一为1项)
+    // A4(#2859): tex=模型组键(贴图名/@solidN) — 序号漂移(分组算法/
+    // FBX内容变化)时的稳定回退; meshesOfGroup按key扫全部mesh, 键匹配
+    // 与索引语义等价, 故 tex 命中优先、序号兜底、旧档(无tex)纯序号。
+    std::vector<M2pSceneItem> items;
+    if (args.contains("items") && args["items"].is_array()) {
+        for (const auto& it : args["items"])
+            items.push_back({it.value("model", -1), it.value("variant", 0),
+                             it.value("tex", "")});
+    } else {
+        items.push_back({args.value("model", -1), args.value("variant", 0),
+                         args.value("tex", "")});
+    }
+    if (items.empty()) {
+        out["error"] = "model_to_particle: no items";
         return true;
+    }
+    // #2766: merge=true时items=多模型清单(聚合为单变体单mesh), 容量
+    // 守卫按变体数(=1)而非items数 — 按items数判会拒绝一切多模型合并
+    // 导入(此前register_variant链先失败, 此守卫从未被触发=潜伏缺陷)。
+    // skeletal=true(merge被禁用)时下方逐served变体域守卫仍兜底。
+    const bool wantMerge = args.value("merge", false);
+    if (!wantMerge && (int)items.size() > reg.variantCapacityOf(type)) {
+        out["error"] = "model_to_particle: too many items (capacity " +
+                       std::to_string(reg.variantCapacityOf(type)) + ")";
+        return true;
+    }
+    // 2) 构建参数(字段映射域)
+    FbxMeshBuildParams bp = m2pBuildParams(args);
+    // #2432(风主令): 合并导入 — items多模型聚合为单变体
+    // (skeletal禁用=骨骼矩阵跨骨架无法合并, 向导UI已联动禁动画)。
+    const bool merge = args.value("merge", false) && items.size() > 1 &&
+                       !bp.skeletal;
+    // 4) #2772 统一管线: scene全量 → SceneGpu资产(gpu_scene查看器渲染
+    //    管线数据同构: 原生顶点流+材质表+贴图mip链)。完全脱离mesh变体
+    //    SSBO/atlas槽/m2p磁盘缓存链(scene由fbxSceneCache按path复用=
+    //    同path重复导入零解析)。skeletal资产+根矩阵与旧buildFbxVariants
+    //    同源(buildGpuSkinAsset+skinRootFromBounds)。
+    std::shared_ptr<fbx::FbxSceneData> scene;
+    auto ensureScene = [&]() -> bool {
+        if (scene) return true;
+        scene = fccrpc::fbxSceneCacheGet(path);
+        if (!scene) {
+            std::string err;
+            scene = fccrpc::fbxSceneCacheLoad(
+                path, err, texDirs.empty() ? nullptr : &texDirs);
+            if (!scene) {
+                out["error"] = "model_to_particle: " +
+                               (err.empty() ? "scene load failed" : err);
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!ensureScene()) return true;
+    // 5) 变体mesh清单: 组键(贴图名/纯色材质)聚合各mesh — 与查看器
+    //    fbx.model_list同构语义(每模型=一材质组; 组内全部mesh并集)
+    auto collectGroupsScene = [&]() -> std::vector<M2pSceneGrp> {
+        std::vector<M2pSceneGrp> g;
+        for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+            const auto& m = scene->meshes[mi];
+            if (m.material < 0 || m.material >= (int)scene->materials.size())
+                continue;
+            int ti = scene->materials[m.material].texture;
+            if (ti < 0 || ti >= (int)scene->textures.size() ||
+                scene->textures[ti].name.empty())
+                continue;
+            const std::string& tn = scene->textures[ti].name;
+            if (g.empty() || g.back().key != tn) g.push_back({tn, -2});
+        }
+        std::map<int, size_t> solidMap;
+        for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+            const auto& m = scene->meshes[mi];
+            if (m.material < 0 || m.material >= (int)scene->materials.size())
+                continue;
+            int ti = scene->materials[m.material].texture;
+            if (ti >= 0 && ti < (int)scene->textures.size() &&
+                !scene->textures[ti].name.empty())
+                continue;
+            if (m.vertexCount < 3) continue;
+            if (solidMap.count(m.material)) continue;
+            char kb[32];
+            snprintf(kb, sizeof kb, "%s%d", kSolidKeyPrefix, m.material);
+            g.push_back({kb, m.material});
+            solidMap.emplace(m.material, g.size() - 1);
+        }
+        return g;
+    };
+    auto meshesOfGroup = [&](const M2pSceneGrp& g, std::vector<int>& outM) {
+        for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+            const auto& m = scene->meshes[mi];
+            if ((int)m.vertexCount < 3) continue;
+            if (m.material < 0 || m.material >= (int)scene->materials.size())
+                continue;
+            if (g.matIdx >= 0) {   // 纯色材质组
+                if (m.material == g.matIdx) outM.push_back((int)mi);
+            } else {               // 贴图组(材质贴图名匹配)
+                int ti = scene->materials[m.material].texture;
+                if (ti >= 0 && ti < (int)scene->textures.size() &&
+                    scene->textures[ti].name == g.key)
+                    outM.push_back((int)mi);
+            }
+        }
+    };
+    // 普通模式: 变体号=items声明(每model一变体); merge: 单变体并集
+    int nVar = 0;
+    for (const auto& it : items)
+        nVar = std::max(nVar, it.variant + 1);
+    if (merge) nVar = 1;
+    std::vector<std::vector<int>> variantMeshes((size_t)std::max(nVar, 1));
+    {
+        const std::vector<M2pSceneGrp> grps = collectGroupsScene();
+        // A4(#2859): tex键优先(命中=与索引同语义但抗漂移), 序号兜底
+        auto appendGroup = [&](const M2pSceneItem& it) {
+            int gi = -1;
+            if (!it.tex.empty()) {
+                for (size_t k = 0; k < grps.size(); ++k)
+                    if (grps[k].key == it.tex) { gi = (int)k; break; }
+            }
+            if (gi < 0 && it.model >= 0 && it.model < (int)grps.size())
+                gi = it.model;   // 旧档(无tex)或键失配: 序号兜底
+            if (gi < 0) return;
+            const int v = merge ? 0 : it.variant;   // merge: 防御钳制单变体
+            meshesOfGroup(grps[(size_t)gi], variantMeshes[(size_t)v]);
+        };
+        for (const auto& it : items) appendGroup(it);
+    }
+    bool anyMesh = false;
+    for (const auto& vm : variantMeshes)
+        if (!vm.empty()) { anyMesh = true; break; }
+    if (!anyMesh) {
+        out["error"] = "model_to_particle: no meshes (bad model idx?)";
+        return true;
+    }
+    // 6) skeletal资产(蒙皮): 与旧buildFbxVariants同源构建
+    FbxSkinBuild skin;
+    if (bp.skeletal) {
+        if (!buildGpuSkinAsset(*scene, skin.asset)) {
+            out["error"] = "model_to_particle: skin build failed";
+            return true;
+        }
+        float bxn = scene->boundsMin.x, byn = scene->boundsMin.y,
+              bzn = scene->boundsMin.z;
+        float bxx = scene->boundsMax.x, byx = scene->boundsMax.y,
+              bzx = scene->boundsMax.z;
+        bool bok = (bxx > bxn + 1e-5f) || (byx > byn + 1e-5f) ||
+                   (bzx > bzn + 1e-5f);
+        float span = bok ? std::max(bxx - bxn, 1e-6f) : 1.f;
+        float sc = bp.fitLength > 0 ? bp.fitLength / span : 1.f;
+        skinRootFromBounds(bok ? 0.5f * (bxn + bxx) : 0.f,
+                           bok ? 0.5f * (byn + byx) : 0.f,
+                           bok ? 0.5f * (bzn + bzx) : 0.f, sc,
+                           bp.yawQuarters, bp.flipY, skin.root);
+        skin.valid = true;
+    }
+    // 7) 统一管线资产构建(纯CPU; RPC线程) + owner提交(GL/GPU操作)
+    auto data = sceneModelBuildData(*scene, variantMeshes, bp.fitLength,
+                                    bp.skeletal, bp.yawQuarters, false);
+    if (!data) {
+        out["error"] = "model_to_particle: scene model build failed";
+        return true;
+    }
+    particleRunOnOwnerWhenIdle([type, data, skin] {
+        if (sceneModelCommit(type, data))
+            ParticleRegistry::instance().setSceneModel(type, true);
+        if (skin.valid)
+            publishGpuSkin(type, &skin.asset, skin.root, true);
+        else
+            publishGpuSkin(type, nullptr, nullptr, false);
+    });
+    out["mesh"] = {{"ok", true}, {"pipeline", "scene"}};
+    json vj = json::array();
+    for (size_t vi = 0; vi < variantMeshes.size(); ++vi)
+        vj.push_back({{"variant", (int)vi},
+                      {"meshes", (int)variantMeshes[vi].size()}});
+    out["mesh"]["variants"] = std::move(vj);
+    out["textures"] = json::array();   // 统一管线: 贴图入SceneGpu原生链
+    out["ok"] = true;
+    return true;
+}
+// #3311(refine3项19): 按域拆分后精简主函数 — 入口校验+参数解析+分流
+static bool rpcParticle_model_to_particle(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
+    std::string path = args.value("path", "");
+    int type = args.value("type", -1);
+    if (type < 0 || type >= kMaxParticleTypes) {
+        out["error"] = "model_to_particle: invalid type";
+        return true;
+    }
+    if (!g_particleMeshes || !g_particleSystem) {
+        out["error"] = "model_to_particle: mesh library not ready";
+        return true;
+    }
+    if (!g_particleTextures) {
+        out["error"] = "model_to_particle: texture manager not ready";
+        return true;
+    }
+    // owner路由未激活时commitFbxVariants的GL调用离开owner上下文=SEH
+    // (set_mesh同源防御), lua侧0.6s重试自愈
+    if (!particles::particleRouteActive()) {
+        out["error"] = "model_to_particle: owner route not active yet (retry)";
+        return true;
+    }
+    std::vector<std::string> texDirs;
+    if (args.contains("tex_dirs") && args["tex_dirs"].is_array())
+        for (const auto& d : args["tex_dirs"])
+            if (d.is_string()) texDirs.push_back(d.get<std::string>());
+    // #3068: 鱼族管线分流 — behaviorOf(type)==6走mesh变体+atlas槽管线;
+    // 其余行为域维持scene统一管线(#2772)
+    if (reg.behaviorOf(type) == (int)ParticleType::Fish)
+        return m2pFishPipeline(path, type, args, reg, texDirs, out);
+    return m2pScenePipeline(path, type, args, reg, texDirs, out);
 }
 
     // === #1873(风主): fbx 几何直写 mesh 库 — 薄封装(json↔库层API) ===
