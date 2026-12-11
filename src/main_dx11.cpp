@@ -4556,6 +4556,663 @@ static void frameSwayOrnStep(bool doRender, bool contentReady, unsigned dbgSkip,
 }
 
 
+// (#3313 C8) 粒子fxOff清场段 — 原mainImpl 5626..5683 纯搬运提取:
+// 特效档=无时killAll+三纹理清理(主/水下鱼层/FS)+adopt基线复位+overlay
+// 清空隐藏; 进视频/MPV-GIF模式清场排队(requestKillAll+隐藏, 离开后GPU时机
+// 执行)。无入参; s_videoPartClearQueued static内化。
+static void frameParticleFxOffStep() {
+    // F#2173 DX域: 帧核心=主线程g_dx11直跑, RT产出SRV直通合成(附录A#0,
+    // 零回读零interop)
+    // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
+    // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
+    // (#2550) fbx查看器豁免 — 查看器粒子是显示主体(非特效装饰),
+    // fx=0清场块每帧 killAll+销毁RT 会把刚出生的查看器粒子杀掉
+    // (出生-清场乒乓, 模型永黑), 与粒子块门(#2550修复C)同款豁免
+    if (aq::effectsDisabled() &&
+        !(vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load) &&
+        s_particleInitDone && particles::g_particleSystem &&
+        s_particleTex && !vacc::isVideo() && !vacc::isAnimatedGif()) {
+        // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
+        particles::g_particleSystem->killAllParticles();
+        if (particles::g_particleSystemFS)  // FS粒子一并清场
+            particles::g_particleSystemFS->killAllParticles();
+        dx11DestroyTexture(s_particleTex);
+        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+        s_mainSrvAdopted =
+            nullptr;      // #2281 清adopt基线,否则RT未重建时回档永不重adopt=粒子永久隐形
+        if (s_fishTex) {  // 水下层一并清理 (#9888)
+            dx11DestroyTexture(s_fishTex);
+            s_fishTex = 0;
+            s_fishTexW = s_fishTexH = 0;
+            s_fishSrvAdopted = nullptr;  // #2281 同上
+        }
+        if (s_fsParticleTex) {  // FS纹理一并清理
+            dx11DestroyTexture(s_fsParticleTex);
+            s_fsParticleTex = 0;
+            s_fsParticleTexW = s_fsParticleTexH = 0;
+            s_fsSrvAdopted = nullptr;  // #2281 同上
+        }
+        dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
+        platformFsOverlayHide();      // overlay隐藏
+    }
+    // (#2559) 进入视频/MPV-GIF模式 — 粒子更新被粒子块门控冻结
+    // (!isVideo&&!isAnimatedGif), 合成门控已同步禁显(残影不可见)。
+    // 清场只排队标志(零开销): 离开视频后首个粒子帧由renderToBoundFBO
+    // 在正确GPU时机执行killAll — 不在视频首帧主线程直跑170MB级GPU
+    // 清零/FS overlay Present(与mpv视频init叠加=驱动阻塞/TDR卡死,
+    // 风主实测birds.glb→mt.mp4卡死根因)。RT销毁由无发射器清理块
+    // (hasMainEmitters=false后)自然接管(#2281 adopt基线同步清)。
+    {
+        static bool s_videoPartClearQueued = false;
+        const bool videoMode =
+            vacc::isVideo() || vacc::isAnimatedGif();
+        if (videoMode && !s_videoPartClearQueued) {
+            if (s_particleInitDone && particles::g_particleUI)
+                particles::g_particleUI->requestKillAll();
+            if (s_fsParticleTex)  // FS overlay窗口隐藏(仅ShowWindow,无Present)
+                platformFsOverlayHide();
+            s_videoPartClearQueued = true;
+        } else if (!videoMode) {
+            s_videoPartClearQueued = false;
+        }
+    }
+}
+
+// (#3313 C8) 粒子诊断钩子段 — 原mainImpl 5685..5867 纯搬运提取:
+// FCC_MESH_CUT_TEST自测 + FCC_FISHSCENE场景注入(1~5) + FCC_FISHDRIFT
+// 漂移诊断(300帧质心/均速/散布)。s_mcDone/s_fs*/s_fd* statics内化。
+static void frameParticleDiagHooksStep(bool contentReady) {
+    // ===== FCC_MESH_CUT_TEST GPU mesh任意切割模块自测(#2605#12343) =====
+    // 用法: set FCC_MESH_CUT_TEST=1 & fcc.exe --log --no-exit --exit-sec 10
+    // (无需图片; 设备就绪即跑: 正确性A/B + 5000面单刀0.03ms基准)
+    {
+        static bool s_mcDone = false;
+        if (!s_mcDone && g_dx11.device && g_dx11.context) {
+            const char* e = fcc::envGet("FCC_MESH_CUT_TEST");
+            if (e && *e) {
+                s_mcDone = true;
+                particles::meshcut::selfTest();
+            }
+        }
+    }
+
+    // ===== FCC_FISHSCENE 真实场景注入钩子 =====
+    // 离线基准(GL侧仅~2.3ms@4K)无法复现"鱼/鱼群致3000+fps暴降"类问题
+    // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe测端到端帧率。
+    //   1=鱼群fsv8鲑鱼群×60+水波emitter+全屏水mask (用户完整水景)
+    //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
+    //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
+    //   4=fsv7锦鲤群×26+fsv8×60 双群+水波+mask (用户多slot叠加场景)
+    // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
+    {
+        static int s_fsMode = -2;  // -2=env未读, -1=未设置, >0=场景号
+        static bool s_fsDone = false;
+        static int s_fsFrame = 0;  // 漂移诊断帧计数(60fps)
+        if (s_fsMode == -2) {
+            s_fsMode = -1;
+            if (const char* e = fcc::envGet("FCC_FISHSCENE"))
+                if (*e) s_fsMode = atoi(e);
+        }
+        if (s_fsMode > 0 && !s_fsDone && contentReady && s_particleInitDone &&
+            s_partFinishStage >= 4 && particles::g_particleSystem &&
+            particles::g_particleUI) {
+            s_fsDone = true;
+            if (s_fsMode >= 1 && s_fsMode <= 5) {
+                // 全屏水域mask: 鱼出生rejection+活动域限制+折射/俯视/变暗全链路
+                // (须传真实全屏桌面矩形center/disp — (0,0,1,1)规范化参数
+                //  在图片矩形域采样下退化为1×1矩形, waterFish判定全灭)
+                static uint8_t s_fsWater[64 * 64];
+                memset(s_fsWater, 255, sizeof(s_fsWater));
+                float fsW = (float)(g_dx11.width > 0 ? g_dx11.width : 3840);
+                float fsH = (float)(g_dx11.height > 0 ? g_dx11.height : 2160);
+                particles::g_particleSystem->setWaterMask(
+                    s_fsWater, 64, fsW * 0.5f, fsH * 0.5f, fsW, fsH, 1.0f, 0.0f, true);
+            }
+            if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4 || s_fsMode == 5) {
+                // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
+                particles::EmitterConfig rc{};
+                rc.type = (int)particles::ParticleType::Ripple;
+                rc.shape = particles::EmitterShape::Box;
+                rc.emitRate = 12.0f;
+                rc.maxParticles = 64;
+                rc.vfxA = 0.30f;
+                rc.vfxB = 0.50f;
+                rc.vfxC = 0.30f;  // getDefaultVfx(Ripple)同值
+                rc.vfxD = particles::getDefaultVfxD(particles::ParticleType::Ripple);
+                rc.vfxE = particles::getDefaultVfxE(particles::ParticleType::Ripple);
+                rc.vfxF = particles::getDefaultVfxF(particles::ParticleType::Ripple);
+                particles::g_particleSystem->addEmitter(rc);
+            }
+            // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
+            auto addFishSchool = [&](int fsv, int count) {
+                particles::EmitterConfig ec{};
+                ec.type = (int)particles::ParticleType::Fish;
+                ec.shape = particles::EmitterShape::Box;
+                ec.textureIndex = fsv;  // 相对变体索引 (upload加TEX_FISH基)
+                ec.maxParticles = count;
+                ec.emitRate = particles::getFishEmitRate(fsv);
+                ec.sizeOverride = 10.0f;  // getFishSizeBase统一=10
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                float dA, dB, dC;
+                particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
+                ec.vfxA = particles::getFishSwimHz(fsv);  // 尾摆频率(物种表)
+                ec.vfxB = dB;
+                ec.vfxC = dC;
+                ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
+                ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
+                ec.emitPositionMode = 0;
+                ec.posX = 0.0f;
+                ec.posY = 0.0f;
+                ec.posZ = 0.0f;
+                float sw = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
+                float sh = (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
+                ec.sizeX = sw * 0.30f;
+                ec.sizeY = sh * 0.30f;
+                ec.sizeZ = 40.0f;
+                particles::g_particleSystem->addEmitter(ec);
+            };
+            // 诊断: mode4固定位置/任意模式鱼注入 (透视跳变复现: 上部圆盘锦鲤群+洄游群)
+            auto addFishAt = [&](int fsv, int count, int mode, float px, float py, float sx,
+                                 float sy) {
+                particles::EmitterConfig ec{};
+                ec.type = (int)particles::ParticleType::Fish;
+                ec.shape = particles::EmitterShape::Box;
+                ec.textureIndex = fsv;
+                ec.maxParticles = count;
+                ec.emitRate = particles::getFishEmitRate(fsv);
+                ec.sizeOverride = 10.0f;
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                float dA, dB, dC;
+                particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
+                ec.vfxA = particles::getFishSwimHz(fsv);
+                ec.vfxB = dB;
+                ec.vfxC = dC;
+                ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
+                ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
+                ec.emitPositionMode = mode;
+                ec.posX = px;
+                ec.posY = py;
+                ec.posZ = 0.0f;
+                ec.sizeX = sx;
+                ec.sizeY = sy;
+                ec.sizeZ = 40.0f;
+                particles::g_particleSystem->addEmitter(ec);
+            };
+            if (s_fsMode == 1 || s_fsMode == 3) addFishSchool(8, 60);
+            if (s_fsMode == 4) {
+                addFishSchool(7, 26);
+                addFishSchool(8, 60);
+            }
+            // 5=mode4上部圆盘锦鲤群+洄游群(UI mode4/物理mode3)+水波+全屏mask
+            // (透视上小下大复现: 群锚Lissajous纵向游走→尺寸连续缩放, 观测跳变)
+            if (s_fsMode == 5) {
+                float sw5 = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
+                float sh5 =
+                    (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
+                addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
+                addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
+            }
+            LOGD(
+                "[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n",
+                s_fsMode);
+        }
+        // 漂移诊断: 每300帧输出鱼群质心/平均
+        // 速度/散布 — 质心持续单向移动=整体漂移; FCC_FISHDRIFT=1独立门控
+        // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置)
+        static int s_fdMode = -2;  // -2=env未读, 0=off, 1=on
+        if (s_fdMode == -2) {
+            s_fdMode = 0;
+            if (const char* e = fcc::envGet("FCC_FISHDRIFT"))
+                if (*e) s_fdMode = (atoi(e) > 0) ? 1 : 0;
+        }
+        static double s_fdT0 = -1.0;
+        if (s_fdMode > 0 && contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
+            particles::g_particleSystem && (s_fsFrame % 300) == 0) {
+            std::vector<float> fs;
+            int nF = particles::g_particleSystem->readFishStates(fs, 512);
+            if (nF > 0) {
+                if (s_fdT0 < 0) s_fdT0 = platformGetTime();
+                double cx = 0, cy = 0, cz = 0, mvx = 0, mvy = 0, mvz = 0;
+                for (int i = 0; i < nF; i++) {
+                    cx += fs[i * 8 + 0];
+                    cy += fs[i * 8 + 1];
+                    cz += fs[i * 8 + 2];
+                    mvx += fs[i * 8 + 3];
+                    mvy += fs[i * 8 + 4];
+                    mvz += fs[i * 8 + 5];
+                }
+                cx /= nF;
+                cy /= nF;
+                cz /= nF;
+                mvx /= nF;
+                mvy /= nF;
+                mvz /= nF;
+                double rad = 0;
+                for (int i = 0; i < nF; i++) {
+                    double dx = fs[i * 8 + 0] - cx, dy = fs[i * 8 + 1] - cy;
+                    rad += sqrt(dx * dx + dy * dy);
+                }
+                rad /= nF;
+                LOGD(
+                    "[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
+                    platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
+                    sqrt(mvx * mvx + mvy * mvy + mvz * mvz), rad);
+            }
+        }
+        s_fsFrame++;
+    }
+}
+
+
+// (#3313 C8) 粒子运行段 — 原mainImpl 5868..6260 纯搬运提取:
+// 粒子帧门控(发射器在场)+贴图/让路/程序集换装泵+ImageArea s_overlay*
+// 写入+RT像素cap/块量化/云雾降采样+光照域/内容域/世界尺度推送+60Hz
+// 预算节流+编辑器暂停+帧核心runParticleFrameDX+延迟consume挂起+
+// 无发射器纹理清理。s_rtAlloc*/s_lowFreq*/s_particleBudget/s_particleStamp/
+// s_z6FirstPost/s_snapOv* statics内化; particleGate/fbxViewerActive段内局部。
+static void frameParticleRunStep(bool contentReady, bool doRender, double curTime) {
+    // gate: 收尾完成(stage>=4)后粒子帧驱动开跑 — 主线程直跑直消费,
+    // 首帧即正确scope尺寸+场景路径, 鱼与出图同屏
+    // 粒子帧门控 = 发射器在场(数据在场即激活, #10227) — hasFsEmitters()/
+    // hasMainEmitters()覆盖脚本/RPC直加发射器与面板slot组两种来源；
+    // 无发射器无粒子时门控关(update不跑)语义不变。
+    const bool particleGate =
+        particles::g_particleUI && (particles::g_particleUI->hasFsEmitters() ||
+                                    particles::g_particleUI->hasMainEmitters());
+    // #2229: 贴图上传泵无条件每帧执行(0发射器/视频/编辑器暂停也泵) —
+    // set_pixels/setSlotPixelsAsync 的 pending 队列只由渲染线程 flush
+    // 消费, 下方 particleGate 在0发射器时整块跳过 → 热重载后扩展 m2p
+    // 重传贴图永不上传 → 槽收敛 uploaded 永 false → 扩展资源管线死锁
+    // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
+    // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
+    if (s_particleInitDone)
+        particles::flushAtlasUploadsForFrame();  // #2654 媒体期2槽/256KB行带流式
+    // (#2654) 媒体前台期延后的粒子重活在媒体空闲帧统一付账:
+    // 先执行让路队列(mesh库写入/骨骼上传), 再合并重传VB与morph缓冲。
+    particles::pumpParticleIdleJobs();
+    particles::flushDeferredMeshUpload();
+    if (particles::g_particleSystem) particles::g_particleSystem->flushDeferredMorph();
+    if (particles::g_particleSystemFS) particles::g_particleSystemFS->flushDeferredMorph();
+    // (#2550) 程序集换装推进无条件每帧执行 — 旧位置仅在下方粒子渲染块
+    // 首部(runParticleFrameDX), 块被任一门控跳过(特效档=无/contentReady
+    // 布料门/视频让路)时换装永不推进(ensureAdoptInitProgs 唯一消费点)
+    // → CS恒null死锁: init线程"程序集blob待主线程换装"永悬, fbx查看器
+    // 粒子批次永不出场(spawnDiag csReady=0洪流), 3D模型黑屏(yun UHD630
+    // fx=0直启glb实测20377帧恒0)。换装=程序集装载(每帧限额Create分帧),
+    // 与本帧是否渲染粒子无关; 空查询零成本(原子读)。#2229贴图泵同款
+    // "无条件推进"模式。
+    // (#2654) 媒体前台期让路: 视频/动图播放时粒子渲染已被门控暂停,
+    // shader换装(Create*Shader×N+驱动编译)是纯后台准备 → 不占前台帧。
+    if (!mediaForegroundBusy()) {
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->ensureAdoptReloadProgs();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->ensureAdoptReloadProgs();
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->ensureAdoptInitProgs();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->ensureAdoptInitProgs();
+    }
+    // (#2550) fbx查看器豁免特效档门 — 3D模型查看器的粒子化渲染是查看
+    // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
+    // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
+    const bool fbxViewerActive =
+        vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load;
+    if (contentReady && s_particleInitDone && particlesReadyFlag() &&
+        particles::g_particleUI && particleGate &&
+        (!aq::effectsDisabled() || fbxViewerActive) &&
+        !vacc::isVideo() && !vacc::isAnimatedGif()) {
+        int particleW = g_dx11.width;
+        int particleH = g_dx11.height;
+        if (particleW < 1) particleW = 1;
+        if (particleH < 1) particleH = 1;
+
+        // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
+        s_overlayX = 0;
+        s_overlayY = 0;
+        s_overlayW = particleW;
+        s_overlayH = particleH;
+        bool imgAreaRT = false;  // ImageArea: 帧末按最终FBO推imgContentRect
+        if (particles::g_particleUI->isImageAreaScope() && vacc::dimsLoaded()) {
+            float l, t, r, b;
+            particles::g_particleUI->getScopeRect(l, t, r, b);
+            float vsx =
+                (float)g_dx11.width / (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
+            float vsy =
+                (float)g_dx11.height / (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+            // 用同一套取整: overlay 与 RT 像素一一对应
+            int ix = (int)floorf(l * vsx + 1e-4f);
+            int iy = (int)floorf(t * vsy + 1e-4f);
+            int ir = (int)ceilf(r * vsx - 1e-4f);
+            int ib = (int)ceilf(b * vsy - 1e-4f);
+            int iw = (std::max)(1, ir - ix);
+            int ih = (std::max)(1, ib - iy);
+            s_overlayX = ix;
+            s_overlayY = iy;
+            s_overlayW = iw;
+            s_overlayH = ih;
+            particleW = iw;
+            particleH = ih;
+
+            // RT尺寸上限+块量化 — 防放大280%+帧率断崖(4000→7fps)
+            // 问题1: RT=图片AABB, 放大后AABB线性增长(4K图2.8x→11520x6480=7500万像素);
+            //        每帧clear+render+lock/flush+CopyResource≈3亿B带宽, part=13~205ms
+            // 问题2: 浮点scale微抖使RT每帧±几px → interop共享纹理每帧销毁重建+重注册
+            //        (300MB级纹理, 单次放大过程207+次重建)
+            // 方案A: 像素数封顶=屏幕像素×2 (2x基线179fps); 超出按sqrt等比缩小,
+            //        overlay线性拉伸回AABB — 粒子屏幕大小=size×AABB_H/1080, 与RT尺寸
+            //        数学无关(推导: RT像素size×RT_H/1080 × AABB/RT拉伸 = size×AABB_H/1080),
+            //        软粒子1.5~2.5x上采样视觉近无损
+            {
+                const double kMaxRTPixels =
+                    (double)g_dx11.width * (double)g_dx11.height * 2.0;
+                double px = (double)particleW * (double)particleH;
+                if (px > kMaxRTPixels) {
+                    double s = sqrt(kMaxRTPixels / px);
+                    particleW = (std::max)(1, (int)((double)particleW * s));
+                    particleH = (std::max)(1, (int)((double)particleH * s));
+                }
+            }
+            // 方案B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
+            // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收);
+            // 保持AABB宽高比(失真<1%)
+            {
+                const int kBlockW = 256, kBlockH = 64;
+                int qw = ((particleW + kBlockW - 1) / kBlockW) * kBlockW;
+                int qh = ((particleH + kBlockH - 1) / kBlockH) * kBlockH;
+                static int s_rtAllocW = 0, s_rtAllocH = 0;
+                if (s_rtAllocW > 0 && s_rtAllocH > 0) {
+                    bool grow = (qw > s_rtAllocW || qh > s_rtAllocH);
+                    bool shrinkOk = (qw * 2 <= s_rtAllocW && qh * 2 <= s_rtAllocH);
+                    if (!grow && !shrinkOk) {
+                        qw = s_rtAllocW;
+                        qh = s_rtAllocH;
+                    }
+                }
+                s_rtAllocW = qw;
+                s_rtAllocH = qh;
+                particleW = qw;
+                particleH = qh;
+            }
+            // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
+            imgAreaRT = true;
+        }
+        // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
+        // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
+        // 云雾 fragment 开销 ∝ RT像素数, 800→400 省 4×, 视觉近无损(云絮是低频柔和的)
+        // t15水波粒子与云雾同为低频体积内容(低频环纹+软折射, 无高频细节),
+        // 烟雾+水波slot共存时不降采样会: 全分辨率RT(3584x2176)×5-6层堆叠
+        // ×10步raymarch → pres 8-12ms。放行t15 → RT 1/4 → fragment 16×↓,
+        // 视觉与云雾降采样同论据(低频无损)。
+        if (particles::g_particleSystem) {
+            bool onlyCloudFog = false;
+            int emitterCount = particles::g_particleSystem->getEmitterCount();
+            int activeVolEmitters = 0;
+            for (int i = 0; i < emitterCount; i++) {
+                const auto& em = particles::g_particleSystem->getEmitter(i);
+                int et = (int)em.type;
+                // (#2669)烟雾(12)移出: 已改全屏3D体积云管线, volRT自带
+                // 档位分辨率(aq 25/58%), 旧1/4 RT降采样=二次模糊不可取;
+                // 仅云雾(11)/水波(15)维持低频降采样
+                bool isCloudFog = (et == 11 || et == 15);
+                // 有活跃发射的低频体积(云雾/烟雾/水波)算一个; 其它类型出现则不降采样
+                if (em.maxParticles > 0 && em.emitRate > 0.0f) {
+                    if (isCloudFog)
+                        activeVolEmitters++;
+                    else {
+                        activeVolEmitters = -1;
+                        break;
+                    }
+                }
+            }
+            onlyCloudFog = (activeVolEmitters > 0);
+            // 迟滞防抖: slot开关/发射率调整会让低频类型瞬时消失/重现,
+            // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
+            // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
+            // 滞回仅适用于"低频缺席且无任何高频内容"的空窗 —
+            // 高频类型(烟花/雨/流光等)在场时必须立即恢复全分辨率RT, 否则从
+            // 云雾/水波切到烟花后前2秒烟花以1/4分辨率渲染再4x拉伸(前几秒烟花
+            // 分辨率非常低)。高频在场→立即关, RT重建一次性成本可接受。
+            static bool s_lowFreqDownsample = false;
+            static double s_lastLowFreqSeen = 0.0;
+            if (onlyCloudFog) {
+                s_lowFreqDownsample = true;
+                s_lastLowFreqSeen = curTime;
+            } else if (s_lowFreqDownsample &&
+                       (activeVolEmitters < 0 || curTime - s_lastLowFreqSeen > 2.0)) {
+                // activeVolEmitters==-1: 有活跃高频发射器(需像素清晰度) → 立即恢复
+                // ==0: 无任何活跃发射(空窗) → 保留2秒滞回防slot开关抖动重建
+                s_lowFreqDownsample = false;
+            }
+            onlyCloudFog = s_lowFreqDownsample;
+            bool cloudRtQuartered = false;
+            if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
+                // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
+                // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
+                // 仅云/雾场景启用; 雨雪/火花等需像素清晰度, 不降采样
+                particleW = (particleW + 3) / 4;
+                particleH = (particleH + 3) / 4;
+                cloudRtQuartered = true;
+            }
+        }
+        // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC 全屏重映射 —
+        // 图片域(粒子RT=图片AABB)→屏幕域完整仿射: 平移(图片中心-屏幕中心)
+        // +缩放(AABB_px/RT_px — RT量化/cap/云雾降采样后拉伸还原), 光照圈
+        // 贴图片内容: 拖动/缩放图片光照圈精确跟随(与overlay本体同域)。
+        // ⚠ #2422符号勘误: 屏幕px=(pos·k)+图片中心px → offX=图片中心-屏幕
+        // 中心(旧=屏幕中心-图片中心, 图片右移光照圈左移=x轴反向根因;
+        // y因NDC-y向上翻转offY取屏中-图中恰好正确 — 上下原本就跟随)。
+        // 必须在 RT 最终尺寸确定后(cap/量化/云雾降采样全部生效)推送。
+        // 全屏scope: s_overlay=窗口整幅且粒子RT=同尺寸 → off=(0,0) k=(1,1)。
+        if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
+            particles::g_particleSystem->setLightDomain(
+                g_dx11.width, g_dx11.height,
+                (s_overlayX + s_overlayW * 0.5f) - g_dx11.width * 0.5f,
+                g_dx11.height * 0.5f - (s_overlayY + s_overlayH * 0.5f),
+                s_overlayW / (float)(std::max)(1, particleW),
+                s_overlayH / (float)(std::max)(1, particleH));
+        // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
+        // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
+        // 零重建#9501)。
+        // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的
+        // 最终尺寸)。锚点分数≡RT分数, overlay整幅RT→AABB拉伸精确逆映射 →
+        // ≡屏幕分数; 尺寸锚size=锚×imgRect.h×1080/rtH≡锚×1080出生定死,
+        // 屏上大小∝AABB_H — cap/量化滞回/窗口resize全免疫。
+        // 反例(#9513根因): imgRect若用量化前cap尺寸, 量化滞回期RT分配滞留
+        // 大于图片(实测1344 vs 668) → 锚点压至RT中央半高+屏上半尺寸, 且每次
+        // RT量化步进锚点屏上±5%跳动=缩放方块闪烁。
+        if (imgAreaRT && particles::g_particleSystem) {
+            particles::g_particleSystem->setImgContentRect(
+                -(float)particleW * 0.5f, -(float)particleH * 0.5f, (float)particleW,
+                (float)particleH);
+            // #2327 v18d: FS第二系统**不**推图片rect — 全屏模式活动域=整屏
+            // (env回退=FS世界盒); 推rect会把FS鸟格/出图销毁钳到图片框=活动范围
+            // 只比图片大一点点的根因(风主钦定: 全屏=满屏)
+        }
+        // #2720 世界尺度: 图片渲染高(实时, 不受RT量化滞回影响)推双系统 —
+        // 重力/坠速按"图片高=100m"缩放(坠速∝渲染高, 下落穿越图片时间与
+        // 缩放/图片大小无关)。主系统世界=屏幕px直传; FS系统世界=窗口px×vsy。
+        if (particles::g_particleSystem || particles::g_particleSystemFS) {
+            const float vsyW = (float)g_dx11.height /
+                               (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+            // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
+            const float rRadW = vacc::rotation() * 3.14159265f / 180.0f;
+            const float imgHScr = vacc::dimsLoaded()
+                ? vacc::scale() * (vacc::baseW() * fabsf(sinf(rRadW)) +
+                                   vacc::baseH() * fabsf(cosf(rRadW)))
+                : 0.0f;
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->setWorldImgH(imgHScr);
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->setWorldImgH(imgHScr * vsyW);
+        }
+
+        // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
+        static double s_particleBudget = 0;
+        static double s_particleStamp = 0;
+        if (s_particleStamp <= 0) s_particleStamp = curTime;
+        s_particleBudget += curTime - s_particleStamp;
+        s_particleStamp = curTime;
+        // (#3074) 慢帧EMA恒更新: dx11SlowGpuAdapt() 原唯一每帧调用点
+        // 是本处粒子频率判定(已改 severe 分级) — 海洋未激活期/
+        // GPU冻结期(presentedFps<0.5 不采样) EMA 停更 → 锁存永不评估。
+        // 主循环每帧调用保 EMA 收敛与锁存/解除判定恒活。
+        dx11SlowGpuAdapt();
+        // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅严重慢
+        // GPU(dx11SlowGpuAdaptSevere, EMA<30)时 30Hz(慢核显60Hz粒子链
+        // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
+        // 动效减半(风主否决)。(#3074) 95级慢帧锁存(渲染降分)不牵连粒子
+        // 频率 — 90fps 级真 GPU 场景 150fps 达标后粒子仍全速动效。
+        const double kParticleInterval = dx11SlowGpuAdaptSevere() ? (1.0 / 30.0) : (1.0 / 60.0);
+        // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
+        // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
+        // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
+        // 同样回落60Hz节流。
+        bool runParticleFrame =
+            (s_particleBudget >= kParticleInterval) || (!s_particleTex && !s_fsParticleTex);
+
+        // 编辑器激活时: 暂停粒子效果
+        if (editor::isEditorActive()) {
+            runParticleFrame = false;
+            s_particleBudget = 0;
+            s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 帧末消费会重现overlay
+            // FS粒子overlay是DComp顶层叠加窗(悬浮于编辑器之上), 粒子帧
+            // 冻结后残留最后呈现帧=全屏粒子不隐藏(#2584)。复用else分支
+            // (consumeParticleFrameDX尾部)的隐藏序列: 清纹理+全透明帧
+            // +隐藏窗口; 退出编辑后FS pass恢复渲染自动重显。
+            if (s_fsParticleTex) {
+                dx11DestroyTexture(s_fsParticleTex);
+                s_fsParticleTex = 0;
+                s_fsSrvAdopted = nullptr;
+            }
+            s_fsParticleTexW = 0;
+            s_fsParticleTexH = 0;
+            dx11FsOverlayClearPresent();
+            platformFsOverlayHide();
+            // 主层纹理不清理时blit残留最后帧继续叠加=粒子特效没全部
+            // 隐藏(#2824)。一并销毁主纹理+水下层(含SRV adopt基线#2281,
+            // 同无发射器清理路径); blit门控因s_particleTex==0自然跳过;
+            // 退出编辑后两纹理皆空→bootstrap强制跑帧重建恢复。
+            if (s_particleTex) {
+                dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
+                s_particleTex = 0;
+                s_particleTexW = s_particleTexH = 0;
+                s_mainSrvAdopted = nullptr;
+                if (s_fishTex) {  // 水下层一并清理 (#9888)
+                    dx11DestroyTexture(s_fishTex);
+                    s_fishTex = 0;
+                    s_fishTexW = s_fishTexH = 0;
+                    s_fishSrvAdopted = nullptr;
+                }
+            }
+        }
+
+        if (runParticleFrame) {
+            float particleDt = (float)s_particleBudget;
+            if (particleDt <= 0.0f || particleDt > 0.25f)
+                particleDt = (float)kParticleInterval;
+            s_particleBudget = 0;
+
+            // ===== 主线程直跑DX帧核心+立即消费(规范§5; D3D11 dispatch间
+            // 隐式排序, 与本帧后续海洋/合成pass天然顺序一致) =====
+            // 场景同步快照 (music display override像素桥; 同线程读快照路径
+            // 与直读等价, 保留与GL链一致的覆盖切换语义)
+            {
+                particles::ParticleUI::SceneSnap snap;
+                snap.valid = true;
+                snap.source = vacc::currentSource();
+                snap.dimsLoaded = vacc::dimsLoaded();
+                if (plugins().isDisplayOverridden()) {
+                    snap.ovActive = true;
+                    snap.ovVer = plugins().displayOverrideVersion();
+                    int ow = 0, oh = 0;
+                    const uint8_t* op = plugins().displayOverridePixels(&ow, &oh);
+                    if (op && ow > 0 && oh > 0) {
+                        static uint64_t s_snapOvVer = 0;
+                        static std::shared_ptr<std::vector<uint8_t>> s_snapOvPx;
+                        if (snap.ovVer != s_snapOvVer || !s_snapOvPx) {
+                            s_snapOvPx = std::make_shared<std::vector<uint8_t>>(
+                                op, op + (size_t)ow * oh * 4);
+                            s_snapOvVer = snap.ovVer;
+                        }
+                        snap.ovPx = s_snapOvPx;
+                        snap.ovW = ow;
+                        snap.ovH = oh;
+                    }
+                }
+                particles::g_particleUI->setSceneSnap(snap);
+            }
+            if (doRender) {  // 粒子帧核心(跳帧迭代不跑帧核心)
+                static bool s_z6FirstPost = false;
+                if (!s_z6FirstPost) {
+                    s_z6FirstPost = true;
+                    LOGI("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
+                             (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
+                             particleH);
+                }
+                PwResult r = runParticleFrameDX(particleW, particleH, particleDt);
+                // (#2899) consume延迟到主链Present后: consume内的FS overlay
+                // Present(0)触发DXGI隐式flush, 帧中部flush切断CPU-GPU流水线
+                // (CPU等GPU完成已提交命令→GPU等CPU提交后续→双向空转)。
+                // 后移到主链Present后=两次Present的flush点合并到帧末,
+                // CPU全帧连续提交,GPU连续执行。纹理叠加(#9657涟漪后/海洋前)
+                // 本就用上帧adopt的纹理, 零时序影响; FS overlay与主链均为
+                // DComp排队, 同帧提交先后与合成无关。
+                s_pendConsume = r;
+                s_pendConsumeValid = true;
+                // (#3119) mark(part)与pupd/prnd严格同频(仅粒子帧核心
+                // 运行时发出): 原L9467处if(doRender)在非粒子doRender帧
+                // 也发 → 频率失配使part段吸收非粒子帧整帧前缀(实测
+                // 虚高~2.5ms)。置于帧核心返回点(其后清理代码无GPU
+                // 命令, 段GPU时间戳语义与原位等价) → part=粒子帧
+                // render段真实GPU(每帧摊销口径, 与prnd同)。
+                gpuprof::mark("part");
+            } else {
+                // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
+                // 时间不随渲染门控丢帧而变慢)
+                s_particleBudget = particleDt;
+            }
+        }  // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
+    }  // particles active
+
+    // 粒子未激活时清理残留纹理
+    // FS纹理清理+overlay隐藏
+    // 无发射器(数据在场即激活, #10227)时才清理/隐藏 — 有FS发射器禁止
+    if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
+        !particles::g_particleUI->hasFsEmitters()) {
+        s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 与overlay清理同步
+        if (s_fsParticleTex) {
+            dx11DestroyTexture(s_fsParticleTex);
+            s_fsParticleTex = 0;
+            s_fsParticleTexW = s_fsParticleTexH = 0;
+            s_fsSrvAdopted = nullptr;  // #2281 清adopt基线
+        }
+        dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
+        platformFsOverlayHide();
+    }
+    if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
+        !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
+        dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
+        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+        s_mainSrvAdopted = nullptr;  // #2281 清adopt基线
+        if (s_fishTex) {             // 水下层一并清理 (#9888)
+            dx11DestroyTexture(s_fishTex);
+            s_fishTex = 0;
+            s_fishTexW = s_fishTexH = 0;
+            s_fishSrvAdopted = nullptr;  // #2281 清adopt基线
+        }
+    }
+}
+
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 // (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
@@ -5623,641 +6280,11 @@ static int mainImpl(int argc, char** argv) {
             // 粒子系统渲染 (异步收尾完成前不碰粒子D3D, 避免出图后卡顿)
             g_curStageStr = "particle";
             double _tPartStart = platformGetTime();
-            // (s_overlayX/Y/W/H 已提升至涟漪后合成点之前 — #9657 粒子合成前移海洋下)
-            // F#2173 DX域: 帧核心=主线程g_dx11直跑, RT产出SRV直通合成(附录A#0,
-            // 零回读零interop)
-            // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
-            // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
-            // (#2550) fbx查看器豁免 — 查看器粒子是显示主体(非特效装饰),
-            // fx=0清场块每帧 killAll+销毁RT 会把刚出生的查看器粒子杀掉
-            // (出生-清场乒乓, 模型永黑), 与粒子块门(#2550修复C)同款豁免
-            if (aq::effectsDisabled() &&
-                !(vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load) &&
-                s_particleInitDone && particles::g_particleSystem &&
-                s_particleTex && !vacc::isVideo() && !vacc::isAnimatedGif()) {
-                // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
-                particles::g_particleSystem->killAllParticles();
-                if (particles::g_particleSystemFS)  // FS粒子一并清场
-                    particles::g_particleSystemFS->killAllParticles();
-                dx11DestroyTexture(s_particleTex);
-                s_particleTex = 0;
-                s_particleTexW = 0;
-                s_particleTexH = 0;
-                s_mainSrvAdopted =
-                    nullptr;      // #2281 清adopt基线,否则RT未重建时回档永不重adopt=粒子永久隐形
-                if (s_fishTex) {  // 水下层一并清理 (#9888)
-                    dx11DestroyTexture(s_fishTex);
-                    s_fishTex = 0;
-                    s_fishTexW = s_fishTexH = 0;
-                    s_fishSrvAdopted = nullptr;  // #2281 同上
-                }
-                if (s_fsParticleTex) {  // FS纹理一并清理
-                    dx11DestroyTexture(s_fsParticleTex);
-                    s_fsParticleTex = 0;
-                    s_fsParticleTexW = s_fsParticleTexH = 0;
-                    s_fsSrvAdopted = nullptr;  // #2281 同上
-                }
-                dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
-                platformFsOverlayHide();      // overlay隐藏
-            }
-            // (#2559) 进入视频/MPV-GIF模式 — 粒子更新被粒子块门控冻结
-            // (!isVideo&&!isAnimatedGif), 合成门控已同步禁显(残影不可见)。
-            // 清场只排队标志(零开销): 离开视频后首个粒子帧由renderToBoundFBO
-            // 在正确GPU时机执行killAll — 不在视频首帧主线程直跑170MB级GPU
-            // 清零/FS overlay Present(与mpv视频init叠加=驱动阻塞/TDR卡死,
-            // 风主实测birds.glb→mt.mp4卡死根因)。RT销毁由无发射器清理块
-            // (hasMainEmitters=false后)自然接管(#2281 adopt基线同步清)。
-            {
-                static bool s_videoPartClearQueued = false;
-                const bool videoMode =
-                    vacc::isVideo() || vacc::isAnimatedGif();
-                if (videoMode && !s_videoPartClearQueued) {
-                    if (s_particleInitDone && particles::g_particleUI)
-                        particles::g_particleUI->requestKillAll();
-                    if (s_fsParticleTex)  // FS overlay窗口隐藏(仅ShowWindow,无Present)
-                        platformFsOverlayHide();
-                    s_videoPartClearQueued = true;
-                } else if (!videoMode) {
-                    s_videoPartClearQueued = false;
-                }
-            }
-
-            // ===== FCC_MESH_CUT_TEST GPU mesh任意切割模块自测(#2605#12343) =====
-            // 用法: set FCC_MESH_CUT_TEST=1 & fcc.exe --log --no-exit --exit-sec 10
-            // (无需图片; 设备就绪即跑: 正确性A/B + 5000面单刀0.03ms基准)
-            {
-                static bool s_mcDone = false;
-                if (!s_mcDone && g_dx11.device && g_dx11.context) {
-                    const char* e = fcc::envGet("FCC_MESH_CUT_TEST");
-                    if (e && *e) {
-                        s_mcDone = true;
-                        particles::meshcut::selfTest();
-                    }
-                }
-            }
-
-            // ===== FCC_FISHSCENE 真实场景注入钩子 =====
-            // 离线基准(GL侧仅~2.3ms@4K)无法复现"鱼/鱼群致3000+fps暴降"类问题
-            // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe测端到端帧率。
-            //   1=鱼群fsv8鲑鱼群×60+水波emitter+全屏水mask (用户完整水景)
-            //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
-            //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
-            //   4=fsv7锦鲤群×26+fsv8×60 双群+水波+mask (用户多slot叠加场景)
-            // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
-            {
-                static int s_fsMode = -2;  // -2=env未读, -1=未设置, >0=场景号
-                static bool s_fsDone = false;
-                static int s_fsFrame = 0;  // 漂移诊断帧计数(60fps)
-                if (s_fsMode == -2) {
-                    s_fsMode = -1;
-                    if (const char* e = fcc::envGet("FCC_FISHSCENE"))
-                        if (*e) s_fsMode = atoi(e);
-                }
-                if (s_fsMode > 0 && !s_fsDone && contentReady && s_particleInitDone &&
-                    s_partFinishStage >= 4 && particles::g_particleSystem &&
-                    particles::g_particleUI) {
-                    s_fsDone = true;
-                    if (s_fsMode >= 1 && s_fsMode <= 5) {
-                        // 全屏水域mask: 鱼出生rejection+活动域限制+折射/俯视/变暗全链路
-                        // (须传真实全屏桌面矩形center/disp — (0,0,1,1)规范化参数
-                        //  在图片矩形域采样下退化为1×1矩形, waterFish判定全灭)
-                        static uint8_t s_fsWater[64 * 64];
-                        memset(s_fsWater, 255, sizeof(s_fsWater));
-                        float fsW = (float)(g_dx11.width > 0 ? g_dx11.width : 3840);
-                        float fsH = (float)(g_dx11.height > 0 ? g_dx11.height : 2160);
-                        particles::g_particleSystem->setWaterMask(
-                            s_fsWater, 64, fsW * 0.5f, fsH * 0.5f, fsW, fsH, 1.0f, 0.0f, true);
-                    }
-                    if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4 || s_fsMode == 5) {
-                        // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
-                        particles::EmitterConfig rc{};
-                        rc.type = (int)particles::ParticleType::Ripple;
-                        rc.shape = particles::EmitterShape::Box;
-                        rc.emitRate = 12.0f;
-                        rc.maxParticles = 64;
-                        rc.vfxA = 0.30f;
-                        rc.vfxB = 0.50f;
-                        rc.vfxC = 0.30f;  // getDefaultVfx(Ripple)同值
-                        rc.vfxD = particles::getDefaultVfxD(particles::ParticleType::Ripple);
-                        rc.vfxE = particles::getDefaultVfxE(particles::ParticleType::Ripple);
-                        rc.vfxF = particles::getDefaultVfxF(particles::ParticleType::Ripple);
-                        particles::g_particleSystem->addEmitter(rc);
-                    }
-                    // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
-                    auto addFishSchool = [&](int fsv, int count) {
-                        particles::EmitterConfig ec{};
-                        ec.type = (int)particles::ParticleType::Fish;
-                        ec.shape = particles::EmitterShape::Box;
-                        ec.textureIndex = fsv;  // 相对变体索引 (upload加TEX_FISH基)
-                        ec.maxParticles = count;
-                        ec.emitRate = particles::getFishEmitRate(fsv);
-                        ec.sizeOverride = 10.0f;  // getFishSizeBase统一=10
-                        ec.speedOverride = -1.0f;
-                        ec.massOverride = 0.0f;
-                        float dA, dB, dC;
-                        particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
-                        ec.vfxA = particles::getFishSwimHz(fsv);  // 尾摆频率(物种表)
-                        ec.vfxB = dB;
-                        ec.vfxC = dC;
-                        ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
-                        ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
-                        ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
-                        ec.emitPositionMode = 0;
-                        ec.posX = 0.0f;
-                        ec.posY = 0.0f;
-                        ec.posZ = 0.0f;
-                        float sw = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
-                        float sh = (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
-                        ec.sizeX = sw * 0.30f;
-                        ec.sizeY = sh * 0.30f;
-                        ec.sizeZ = 40.0f;
-                        particles::g_particleSystem->addEmitter(ec);
-                    };
-                    // 诊断: mode4固定位置/任意模式鱼注入 (透视跳变复现: 上部圆盘锦鲤群+洄游群)
-                    auto addFishAt = [&](int fsv, int count, int mode, float px, float py, float sx,
-                                         float sy) {
-                        particles::EmitterConfig ec{};
-                        ec.type = (int)particles::ParticleType::Fish;
-                        ec.shape = particles::EmitterShape::Box;
-                        ec.textureIndex = fsv;
-                        ec.maxParticles = count;
-                        ec.emitRate = particles::getFishEmitRate(fsv);
-                        ec.sizeOverride = 10.0f;
-                        ec.speedOverride = -1.0f;
-                        ec.massOverride = 0.0f;
-                        float dA, dB, dC;
-                        particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
-                        ec.vfxA = particles::getFishSwimHz(fsv);
-                        ec.vfxB = dB;
-                        ec.vfxC = dC;
-                        ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
-                        ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
-                        ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
-                        ec.emitPositionMode = mode;
-                        ec.posX = px;
-                        ec.posY = py;
-                        ec.posZ = 0.0f;
-                        ec.sizeX = sx;
-                        ec.sizeY = sy;
-                        ec.sizeZ = 40.0f;
-                        particles::g_particleSystem->addEmitter(ec);
-                    };
-                    if (s_fsMode == 1 || s_fsMode == 3) addFishSchool(8, 60);
-                    if (s_fsMode == 4) {
-                        addFishSchool(7, 26);
-                        addFishSchool(8, 60);
-                    }
-                    // 5=mode4上部圆盘锦鲤群+洄游群(UI mode4/物理mode3)+水波+全屏mask
-                    // (透视上小下大复现: 群锚Lissajous纵向游走→尺寸连续缩放, 观测跳变)
-                    if (s_fsMode == 5) {
-                        float sw5 = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
-                        float sh5 =
-                            (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
-                        addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
-                        addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
-                    }
-                    LOGD(
-                        "[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n",
-                        s_fsMode);
-                }
-                // 漂移诊断: 每300帧输出鱼群质心/平均
-                // 速度/散布 — 质心持续单向移动=整体漂移; FCC_FISHDRIFT=1独立门控
-                // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置)
-                static int s_fdMode = -2;  // -2=env未读, 0=off, 1=on
-                if (s_fdMode == -2) {
-                    s_fdMode = 0;
-                    if (const char* e = fcc::envGet("FCC_FISHDRIFT"))
-                        if (*e) s_fdMode = (atoi(e) > 0) ? 1 : 0;
-                }
-                static double s_fdT0 = -1.0;
-                if (s_fdMode > 0 && contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
-                    particles::g_particleSystem && (s_fsFrame % 300) == 0) {
-                    std::vector<float> fs;
-                    int nF = particles::g_particleSystem->readFishStates(fs, 512);
-                    if (nF > 0) {
-                        if (s_fdT0 < 0) s_fdT0 = platformGetTime();
-                        double cx = 0, cy = 0, cz = 0, mvx = 0, mvy = 0, mvz = 0;
-                        for (int i = 0; i < nF; i++) {
-                            cx += fs[i * 8 + 0];
-                            cy += fs[i * 8 + 1];
-                            cz += fs[i * 8 + 2];
-                            mvx += fs[i * 8 + 3];
-                            mvy += fs[i * 8 + 4];
-                            mvz += fs[i * 8 + 5];
-                        }
-                        cx /= nF;
-                        cy /= nF;
-                        cz /= nF;
-                        mvx /= nF;
-                        mvy /= nF;
-                        mvz /= nF;
-                        double rad = 0;
-                        for (int i = 0; i < nF; i++) {
-                            double dx = fs[i * 8 + 0] - cx, dy = fs[i * 8 + 1] - cy;
-                            rad += sqrt(dx * dx + dy * dy);
-                        }
-                        rad /= nF;
-                        LOGD(
-                            "[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
-                            platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
-                            sqrt(mvx * mvx + mvy * mvy + mvz * mvz), rad);
-                    }
-                }
-                s_fsFrame++;
-            }
-            // gate: 收尾完成(stage>=4)后粒子帧驱动开跑 — 主线程直跑直消费,
-            // 首帧即正确scope尺寸+场景路径, 鱼与出图同屏
-            // 粒子帧门控 = 发射器在场(数据在场即激活, #10227) — hasFsEmitters()/
-            // hasMainEmitters()覆盖脚本/RPC直加发射器与面板slot组两种来源；
-            // 无发射器无粒子时门控关(update不跑)语义不变。
-            const bool particleGate =
-                particles::g_particleUI && (particles::g_particleUI->hasFsEmitters() ||
-                                            particles::g_particleUI->hasMainEmitters());
-            // #2229: 贴图上传泵无条件每帧执行(0发射器/视频/编辑器暂停也泵) —
-            // set_pixels/setSlotPixelsAsync 的 pending 队列只由渲染线程 flush
-            // 消费, 下方 particleGate 在0发射器时整块跳过 → 热重载后扩展 m2p
-            // 重传贴图永不上传 → 槽收敛 uploaded 永 false → 扩展资源管线死锁
-            // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
-            // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
-            if (s_particleInitDone)
-                particles::flushAtlasUploadsForFrame();  // #2654 媒体期2槽/256KB行带流式
-            // (#2654) 媒体前台期延后的粒子重活在媒体空闲帧统一付账:
-            // 先执行让路队列(mesh库写入/骨骼上传), 再合并重传VB与morph缓冲。
-            particles::pumpParticleIdleJobs();
-            particles::flushDeferredMeshUpload();
-            if (particles::g_particleSystem) particles::g_particleSystem->flushDeferredMorph();
-            if (particles::g_particleSystemFS) particles::g_particleSystemFS->flushDeferredMorph();
-            // (#2550) 程序集换装推进无条件每帧执行 — 旧位置仅在下方粒子渲染块
-            // 首部(runParticleFrameDX), 块被任一门控跳过(特效档=无/contentReady
-            // 布料门/视频让路)时换装永不推进(ensureAdoptInitProgs 唯一消费点)
-            // → CS恒null死锁: init线程"程序集blob待主线程换装"永悬, fbx查看器
-            // 粒子批次永不出场(spawnDiag csReady=0洪流), 3D模型黑屏(yun UHD630
-            // fx=0直启glb实测20377帧恒0)。换装=程序集装载(每帧限额Create分帧),
-            // 与本帧是否渲染粒子无关; 空查询零成本(原子读)。#2229贴图泵同款
-            // "无条件推进"模式。
-            // (#2654) 媒体前台期让路: 视频/动图播放时粒子渲染已被门控暂停,
-            // shader换装(Create*Shader×N+驱动编译)是纯后台准备 → 不占前台帧。
-            if (!mediaForegroundBusy()) {
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->ensureAdoptReloadProgs();
-                if (particles::g_particleSystemFS)
-                    particles::g_particleSystemFS->ensureAdoptReloadProgs();
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->ensureAdoptInitProgs();
-                if (particles::g_particleSystemFS)
-                    particles::g_particleSystemFS->ensureAdoptInitProgs();
-            }
-            // (#2550) fbx查看器豁免特效档门 — 3D模型查看器的粒子化渲染是查看
-            // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
-            // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
-            const bool fbxViewerActive =
-                vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load;
-            if (contentReady && s_particleInitDone && particlesReadyFlag() &&
-                particles::g_particleUI && particleGate &&
-                (!aq::effectsDisabled() || fbxViewerActive) &&
-                !vacc::isVideo() && !vacc::isAnimatedGif()) {
-                int particleW = g_dx11.width;
-                int particleH = g_dx11.height;
-                if (particleW < 1) particleW = 1;
-                if (particleH < 1) particleH = 1;
-
-                // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
-                s_overlayX = 0;
-                s_overlayY = 0;
-                s_overlayW = particleW;
-                s_overlayH = particleH;
-                bool imgAreaRT = false;  // ImageArea: 帧末按最终FBO推imgContentRect
-                if (particles::g_particleUI->isImageAreaScope() && vacc::dimsLoaded()) {
-                    float l, t, r, b;
-                    particles::g_particleUI->getScopeRect(l, t, r, b);
-                    float vsx =
-                        (float)g_dx11.width / (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                    float vsy =
-                        (float)g_dx11.height / (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                    // 用同一套取整: overlay 与 RT 像素一一对应
-                    int ix = (int)floorf(l * vsx + 1e-4f);
-                    int iy = (int)floorf(t * vsy + 1e-4f);
-                    int ir = (int)ceilf(r * vsx - 1e-4f);
-                    int ib = (int)ceilf(b * vsy - 1e-4f);
-                    int iw = (std::max)(1, ir - ix);
-                    int ih = (std::max)(1, ib - iy);
-                    s_overlayX = ix;
-                    s_overlayY = iy;
-                    s_overlayW = iw;
-                    s_overlayH = ih;
-                    particleW = iw;
-                    particleH = ih;
-
-                    // RT尺寸上限+块量化 — 防放大280%+帧率断崖(4000→7fps)
-                    // 问题1: RT=图片AABB, 放大后AABB线性增长(4K图2.8x→11520x6480=7500万像素);
-                    //        每帧clear+render+lock/flush+CopyResource≈3亿B带宽, part=13~205ms
-                    // 问题2: 浮点scale微抖使RT每帧±几px → interop共享纹理每帧销毁重建+重注册
-                    //        (300MB级纹理, 单次放大过程207+次重建)
-                    // 方案A: 像素数封顶=屏幕像素×2 (2x基线179fps); 超出按sqrt等比缩小,
-                    //        overlay线性拉伸回AABB — 粒子屏幕大小=size×AABB_H/1080, 与RT尺寸
-                    //        数学无关(推导: RT像素size×RT_H/1080 × AABB/RT拉伸 = size×AABB_H/1080),
-                    //        软粒子1.5~2.5x上采样视觉近无损
-                    {
-                        const double kMaxRTPixels =
-                            (double)g_dx11.width * (double)g_dx11.height * 2.0;
-                        double px = (double)particleW * (double)particleH;
-                        if (px > kMaxRTPixels) {
-                            double s = sqrt(kMaxRTPixels / px);
-                            particleW = (std::max)(1, (int)((double)particleW * s));
-                            particleH = (std::max)(1, (int)((double)particleH * s));
-                        }
-                    }
-                    // 方案B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
-                    // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收);
-                    // 保持AABB宽高比(失真<1%)
-                    {
-                        const int kBlockW = 256, kBlockH = 64;
-                        int qw = ((particleW + kBlockW - 1) / kBlockW) * kBlockW;
-                        int qh = ((particleH + kBlockH - 1) / kBlockH) * kBlockH;
-                        static int s_rtAllocW = 0, s_rtAllocH = 0;
-                        if (s_rtAllocW > 0 && s_rtAllocH > 0) {
-                            bool grow = (qw > s_rtAllocW || qh > s_rtAllocH);
-                            bool shrinkOk = (qw * 2 <= s_rtAllocW && qh * 2 <= s_rtAllocH);
-                            if (!grow && !shrinkOk) {
-                                qw = s_rtAllocW;
-                                qh = s_rtAllocH;
-                            }
-                        }
-                        s_rtAllocW = qw;
-                        s_rtAllocH = qh;
-                        particleW = qw;
-                        particleH = qh;
-                    }
-                    // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
-                    imgAreaRT = true;
-                }
-                // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
-                // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
-                // 云雾 fragment 开销 ∝ RT像素数, 800→400 省 4×, 视觉近无损(云絮是低频柔和的)
-                // t15水波粒子与云雾同为低频体积内容(低频环纹+软折射, 无高频细节),
-                // 烟雾+水波slot共存时不降采样会: 全分辨率RT(3584x2176)×5-6层堆叠
-                // ×10步raymarch → pres 8-12ms。放行t15 → RT 1/4 → fragment 16×↓,
-                // 视觉与云雾降采样同论据(低频无损)。
-                if (particles::g_particleSystem) {
-                    bool onlyCloudFog = false;
-                    int emitterCount = particles::g_particleSystem->getEmitterCount();
-                    int activeVolEmitters = 0;
-                    for (int i = 0; i < emitterCount; i++) {
-                        const auto& em = particles::g_particleSystem->getEmitter(i);
-                        int et = (int)em.type;
-                        // (#2669)烟雾(12)移出: 已改全屏3D体积云管线, volRT自带
-                        // 档位分辨率(aq 25/58%), 旧1/4 RT降采样=二次模糊不可取;
-                        // 仅云雾(11)/水波(15)维持低频降采样
-                        bool isCloudFog = (et == 11 || et == 15);
-                        // 有活跃发射的低频体积(云雾/烟雾/水波)算一个; 其它类型出现则不降采样
-                        if (em.maxParticles > 0 && em.emitRate > 0.0f) {
-                            if (isCloudFog)
-                                activeVolEmitters++;
-                            else {
-                                activeVolEmitters = -1;
-                                break;
-                            }
-                        }
-                    }
-                    onlyCloudFog = (activeVolEmitters > 0);
-                    // 迟滞防抖: slot开关/发射率调整会让低频类型瞬时消失/重现,
-                    // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
-                    // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
-                    // 滞回仅适用于"低频缺席且无任何高频内容"的空窗 —
-                    // 高频类型(烟花/雨/流光等)在场时必须立即恢复全分辨率RT, 否则从
-                    // 云雾/水波切到烟花后前2秒烟花以1/4分辨率渲染再4x拉伸(前几秒烟花
-                    // 分辨率非常低)。高频在场→立即关, RT重建一次性成本可接受。
-                    static bool s_lowFreqDownsample = false;
-                    static double s_lastLowFreqSeen = 0.0;
-                    if (onlyCloudFog) {
-                        s_lowFreqDownsample = true;
-                        s_lastLowFreqSeen = curTime;
-                    } else if (s_lowFreqDownsample &&
-                               (activeVolEmitters < 0 || curTime - s_lastLowFreqSeen > 2.0)) {
-                        // activeVolEmitters==-1: 有活跃高频发射器(需像素清晰度) → 立即恢复
-                        // ==0: 无任何活跃发射(空窗) → 保留2秒滞回防slot开关抖动重建
-                        s_lowFreqDownsample = false;
-                    }
-                    onlyCloudFog = s_lowFreqDownsample;
-                    bool cloudRtQuartered = false;
-                    if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
-                        // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
-                        // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
-                        // 仅云/雾场景启用; 雨雪/火花等需像素清晰度, 不降采样
-                        particleW = (particleW + 3) / 4;
-                        particleH = (particleH + 3) / 4;
-                        cloudRtQuartered = true;
-                    }
-                }
-                // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC 全屏重映射 —
-                // 图片域(粒子RT=图片AABB)→屏幕域完整仿射: 平移(图片中心-屏幕中心)
-                // +缩放(AABB_px/RT_px — RT量化/cap/云雾降采样后拉伸还原), 光照圈
-                // 贴图片内容: 拖动/缩放图片光照圈精确跟随(与overlay本体同域)。
-                // ⚠ #2422符号勘误: 屏幕px=(pos·k)+图片中心px → offX=图片中心-屏幕
-                // 中心(旧=屏幕中心-图片中心, 图片右移光照圈左移=x轴反向根因;
-                // y因NDC-y向上翻转offY取屏中-图中恰好正确 — 上下原本就跟随)。
-                // 必须在 RT 最终尺寸确定后(cap/量化/云雾降采样全部生效)推送。
-                // 全屏scope: s_overlay=窗口整幅且粒子RT=同尺寸 → off=(0,0) k=(1,1)。
-                if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
-                    particles::g_particleSystem->setLightDomain(
-                        g_dx11.width, g_dx11.height,
-                        (s_overlayX + s_overlayW * 0.5f) - g_dx11.width * 0.5f,
-                        g_dx11.height * 0.5f - (s_overlayY + s_overlayH * 0.5f),
-                        s_overlayW / (float)(std::max)(1, particleW),
-                        s_overlayH / (float)(std::max)(1, particleH));
-                // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
-                // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
-                // 零重建#9501)。
-                // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的
-                // 最终尺寸)。锚点分数≡RT分数, overlay整幅RT→AABB拉伸精确逆映射 →
-                // ≡屏幕分数; 尺寸锚size=锚×imgRect.h×1080/rtH≡锚×1080出生定死,
-                // 屏上大小∝AABB_H — cap/量化滞回/窗口resize全免疫。
-                // 反例(#9513根因): imgRect若用量化前cap尺寸, 量化滞回期RT分配滞留
-                // 大于图片(实测1344 vs 668) → 锚点压至RT中央半高+屏上半尺寸, 且每次
-                // RT量化步进锚点屏上±5%跳动=缩放方块闪烁。
-                if (imgAreaRT && particles::g_particleSystem) {
-                    particles::g_particleSystem->setImgContentRect(
-                        -(float)particleW * 0.5f, -(float)particleH * 0.5f, (float)particleW,
-                        (float)particleH);
-                    // #2327 v18d: FS第二系统**不**推图片rect — 全屏模式活动域=整屏
-                    // (env回退=FS世界盒); 推rect会把FS鸟格/出图销毁钳到图片框=活动范围
-                    // 只比图片大一点点的根因(风主钦定: 全屏=满屏)
-                }
-                // #2720 世界尺度: 图片渲染高(实时, 不受RT量化滞回影响)推双系统 —
-                // 重力/坠速按"图片高=100m"缩放(坠速∝渲染高, 下落穿越图片时间与
-                // 缩放/图片大小无关)。主系统世界=屏幕px直传; FS系统世界=窗口px×vsy。
-                if (particles::g_particleSystem || particles::g_particleSystemFS) {
-                    const float vsyW = (float)g_dx11.height /
-                                       (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                    // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
-                    const float rRadW = vacc::rotation() * 3.14159265f / 180.0f;
-                    const float imgHScr = vacc::dimsLoaded()
-                        ? vacc::scale() * (vacc::baseW() * fabsf(sinf(rRadW)) +
-                                           vacc::baseH() * fabsf(cosf(rRadW)))
-                        : 0.0f;
-                    if (particles::g_particleSystem)
-                        particles::g_particleSystem->setWorldImgH(imgHScr);
-                    if (particles::g_particleSystemFS)
-                        particles::g_particleSystemFS->setWorldImgH(imgHScr * vsyW);
-                }
-
-                // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
-                static double s_particleBudget = 0;
-                static double s_particleStamp = 0;
-                if (s_particleStamp <= 0) s_particleStamp = curTime;
-                s_particleBudget += curTime - s_particleStamp;
-                s_particleStamp = curTime;
-                // (#3074) 慢帧EMA恒更新: dx11SlowGpuAdapt() 原唯一每帧调用点
-                // 是本处粒子频率判定(已改 severe 分级) — 海洋未激活期/
-                // GPU冻结期(presentedFps<0.5 不采样) EMA 停更 → 锁存永不评估。
-                // 主循环每帧调用保 EMA 收敛与锁存/解除判定恒活。
-                dx11SlowGpuAdapt();
-                // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅严重慢
-                // GPU(dx11SlowGpuAdaptSevere, EMA<30)时 30Hz(慢核显60Hz粒子链
-                // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
-                // 动效减半(风主否决)。(#3074) 95级慢帧锁存(渲染降分)不牵连粒子
-                // 频率 — 90fps 级真 GPU 场景 150fps 达标后粒子仍全速动效。
-                const double kParticleInterval = dx11SlowGpuAdaptSevere() ? (1.0 / 30.0) : (1.0 / 60.0);
-                // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
-                // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
-                // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
-                // 同样回落60Hz节流。
-                bool runParticleFrame =
-                    (s_particleBudget >= kParticleInterval) || (!s_particleTex && !s_fsParticleTex);
-
-                // 编辑器激活时: 暂停粒子效果
-                if (editor::isEditorActive()) {
-                    runParticleFrame = false;
-                    s_particleBudget = 0;
-                    s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 帧末消费会重现overlay
-                    // FS粒子overlay是DComp顶层叠加窗(悬浮于编辑器之上), 粒子帧
-                    // 冻结后残留最后呈现帧=全屏粒子不隐藏(#2584)。复用else分支
-                    // (consumeParticleFrameDX尾部)的隐藏序列: 清纹理+全透明帧
-                    // +隐藏窗口; 退出编辑后FS pass恢复渲染自动重显。
-                    if (s_fsParticleTex) {
-                        dx11DestroyTexture(s_fsParticleTex);
-                        s_fsParticleTex = 0;
-                        s_fsSrvAdopted = nullptr;
-                    }
-                    s_fsParticleTexW = 0;
-                    s_fsParticleTexH = 0;
-                    dx11FsOverlayClearPresent();
-                    platformFsOverlayHide();
-                    // 主层纹理不清理时blit残留最后帧继续叠加=粒子特效没全部
-                    // 隐藏(#2824)。一并销毁主纹理+水下层(含SRV adopt基线#2281,
-                    // 同无发射器清理路径); blit门控因s_particleTex==0自然跳过;
-                    // 退出编辑后两纹理皆空→bootstrap强制跑帧重建恢复。
-                    if (s_particleTex) {
-                        dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
-                        s_particleTex = 0;
-                        s_particleTexW = s_particleTexH = 0;
-                        s_mainSrvAdopted = nullptr;
-                        if (s_fishTex) {  // 水下层一并清理 (#9888)
-                            dx11DestroyTexture(s_fishTex);
-                            s_fishTex = 0;
-                            s_fishTexW = s_fishTexH = 0;
-                            s_fishSrvAdopted = nullptr;
-                        }
-                    }
-                }
-
-                if (runParticleFrame) {
-                    float particleDt = (float)s_particleBudget;
-                    if (particleDt <= 0.0f || particleDt > 0.25f)
-                        particleDt = (float)kParticleInterval;
-                    s_particleBudget = 0;
-
-                    // ===== 主线程直跑DX帧核心+立即消费(规范§5; D3D11 dispatch间
-                    // 隐式排序, 与本帧后续海洋/合成pass天然顺序一致) =====
-                    // 场景同步快照 (music display override像素桥; 同线程读快照路径
-                    // 与直读等价, 保留与GL链一致的覆盖切换语义)
-                    {
-                        particles::ParticleUI::SceneSnap snap;
-                        snap.valid = true;
-                        snap.source = vacc::currentSource();
-                        snap.dimsLoaded = vacc::dimsLoaded();
-                        if (plugins().isDisplayOverridden()) {
-                            snap.ovActive = true;
-                            snap.ovVer = plugins().displayOverrideVersion();
-                            int ow = 0, oh = 0;
-                            const uint8_t* op = plugins().displayOverridePixels(&ow, &oh);
-                            if (op && ow > 0 && oh > 0) {
-                                static uint64_t s_snapOvVer = 0;
-                                static std::shared_ptr<std::vector<uint8_t>> s_snapOvPx;
-                                if (snap.ovVer != s_snapOvVer || !s_snapOvPx) {
-                                    s_snapOvPx = std::make_shared<std::vector<uint8_t>>(
-                                        op, op + (size_t)ow * oh * 4);
-                                    s_snapOvVer = snap.ovVer;
-                                }
-                                snap.ovPx = s_snapOvPx;
-                                snap.ovW = ow;
-                                snap.ovH = oh;
-                            }
-                        }
-                        particles::g_particleUI->setSceneSnap(snap);
-                    }
-                    if (doRender) {  // 粒子帧核心(跳帧迭代不跑帧核心)
-                        static bool s_z6FirstPost = false;
-                        if (!s_z6FirstPost) {
-                            s_z6FirstPost = true;
-                            LOGI("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
-                                     (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
-                                     particleH);
-                        }
-                        PwResult r = runParticleFrameDX(particleW, particleH, particleDt);
-                        // (#2899) consume延迟到主链Present后: consume内的FS overlay
-                        // Present(0)触发DXGI隐式flush, 帧中部flush切断CPU-GPU流水线
-                        // (CPU等GPU完成已提交命令→GPU等CPU提交后续→双向空转)。
-                        // 后移到主链Present后=两次Present的flush点合并到帧末,
-                        // CPU全帧连续提交,GPU连续执行。纹理叠加(#9657涟漪后/海洋前)
-                        // 本就用上帧adopt的纹理, 零时序影响; FS overlay与主链均为
-                        // DComp排队, 同帧提交先后与合成无关。
-                        s_pendConsume = r;
-                        s_pendConsumeValid = true;
-                        // (#3119) mark(part)与pupd/prnd严格同频(仅粒子帧核心
-                        // 运行时发出): 原L9467处if(doRender)在非粒子doRender帧
-                        // 也发 → 频率失配使part段吸收非粒子帧整帧前缀(实测
-                        // 虚高~2.5ms)。置于帧核心返回点(其后清理代码无GPU
-                        // 命令, 段GPU时间戳语义与原位等价) → part=粒子帧
-                        // render段真实GPU(每帧摊销口径, 与prnd同)。
-                        gpuprof::mark("part");
-                    } else {
-                        // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
-                        // 时间不随渲染门控丢帧而变慢)
-                        s_particleBudget = particleDt;
-                    }
-                }  // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
-            }  // particles active
-
-            // 粒子未激活时清理残留纹理
-            // FS纹理清理+overlay隐藏
-            // 无发射器(数据在场即激活, #10227)时才清理/隐藏 — 有FS发射器禁止
-            if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
-                !particles::g_particleUI->hasFsEmitters()) {
-                s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 与overlay清理同步
-                if (s_fsParticleTex) {
-                    dx11DestroyTexture(s_fsParticleTex);
-                    s_fsParticleTex = 0;
-                    s_fsParticleTexW = s_fsParticleTexH = 0;
-                    s_fsSrvAdopted = nullptr;  // #2281 清adopt基线
-                }
-                dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
-                platformFsOverlayHide();
-            }
-            if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
-                !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
-                dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
-                s_particleTex = 0;
-                s_particleTexW = 0;
-                s_particleTexH = 0;
-                s_mainSrvAdopted = nullptr;  // #2281 清adopt基线
-                if (s_fishTex) {             // 水下层一并清理 (#9888)
-                    dx11DestroyTexture(s_fishTex);
-                    s_fishTex = 0;
-                    s_fishTexW = s_fishTexH = 0;
-                    s_fishSrvAdopted = nullptr;  // #2281 清adopt基线
-                }
-            }
+            // (#3313 C8) 粒子段已纯搬运至本文件上方 3 函数
+            // (fxOff清场/诊断钩子/运行门+泵+帧核心+未激活清理)
+            frameParticleFxOffStep();
+            frameParticleDiagHooksStep(contentReady);
+            frameParticleRunStep(contentReady, doRender, curTime);
 
             // 粒子纹理叠加已前移至涟漪后/海洋前 (#9657 鱼群水下: 海洋折射底部
             // 含粒子overlay; 旧位置=海洋之上会让鱼群"飘在海面上")
