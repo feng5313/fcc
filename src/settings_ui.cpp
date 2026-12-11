@@ -2,6 +2,7 @@
 // fcc Settings UI Implementation
 // ============================================================================
 #include "settings_ui.h"
+#include "rand_util.h"
 #include "env.h"       // envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
 #include "fpk.h"       // setExtraPackDirs/scan(本地扩展目录res.fpk挂载; #9320)
 #include "hot_reload.h"  // requestForceScan/loadExtensionPackage/unloadExtensionPackage(本地扩展; #9320)
@@ -7230,10 +7231,10 @@ static void renderAboutTab() {
         s_introDeadline = now + 10.0;  // 首帧/tab 切回: 重新起算 10s
       s_introLastFrame = now;
       if (s_introIdx < 0) {
-        s_introIdx = rand() % n;  // 首次显示: 全池均匀随机
+        s_introIdx = (int)(frand::u32() % n);  // 首次显示: 全池均匀随机
       } else if (now >= s_introDeadline) {
         // 均匀避开当前句: 偏移+1 取模
-        s_introIdx = (s_introIdx + 1 + rand() % (n - 1)) % n;
+        s_introIdx = (s_introIdx + 1 + (int)(frand::u32() % (n - 1))) % n;
         s_introDeadline = now + 10.0;
       }
       ImGui::TextColored(getAccentColor(), _("软件简介"));
@@ -7438,7 +7439,7 @@ static void renderAboutTab() {
 
       // 构建信息
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
-                          __DATE__, __TIME__);
+                          FCC_BUILD_DATE, FCC_BUILD_TIME);
 
       // GitHub 版专属区块（FCC_GITHUB）: 「付费或捐赠」(docs/pay.md §4.2.1, 渲染
       // 语义全在密文模块)。「反馈与贡献」区块（token 管理 + 加星支持）已按

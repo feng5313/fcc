@@ -4,3 +4,5 @@
 
 const char g_fcc_version[]    = "@FCC_VERSION@";
 const char g_fcc_build_type[] = "@CMAKE_BUILD_TYPE@";
+const char g_fcc_build_date[] = "@FCC_BUILD_DATE_STR@";   // SOURCE_DATE_EPOCH 派生, 空=__DATE__
+const char g_fcc_build_time[] = "@FCC_BUILD_TIME_STR@";   // SOURCE_DATE_EPOCH 派生, 空=__TIME__

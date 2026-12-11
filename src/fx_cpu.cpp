@@ -337,8 +337,25 @@ void adjustPass(const uint8_t* src, uint8_t* dst, int w, int h, const fcp::FcpAd
 }
 
 // beauty_smooth_ps.hlsl: 双边磨皮(radius=4, 9x9核)
+// #3319 refine3 项22c: 空间权重 sw 预计算表; 颜色权重 cw=exp(-diff2/0.18)
+// 走 LUT(diff2∈[0,3], 线性插值) — 每像素 80×exp → 查表。
 void beautySmoothPass(const uint8_t* src, uint8_t* dst, int w, int h, float strength) {
     const int radius = 4;
+    static float s_sw[9][9];
+    static bool s_swInit = false;
+    if (!s_swInit) {
+        for (int dy = -radius; dy <= radius; dy++)
+            for (int dx = -radius; dx <= radius; dx++)
+                s_sw[dy + radius][dx + radius] = std::exp(-(float)(dx * dx + dy * dy) * 0.25f);
+        s_swInit = true;
+    }
+    static float s_cwLut[1024];   // exp(-d/0.18), d∈[0,3]
+    static bool s_cwInit = false;
+    if (!s_cwInit) {
+        for (int i = 0; i < 1024; i++)
+            s_cwLut[i] = std::exp(-(float)i * (3.0f / 1023.0f) / 0.18f);
+        s_cwInit = true;
+    }
     const float imgW = (float)w, imgH = (float)h;
     const size_t n = (size_t)w * h;
     for (size_t i = 0; i < n; i++) {
@@ -352,13 +369,14 @@ void beautySmoothPass(const uint8_t* src, uint8_t* dst, int w, int h, float stre
                 if (dx == 0 && dy == 0) continue;
                 float sc[3];
                 samplePoint(src, w, h, u + dx / imgW, v + dy / imgH, sc);
-                float d2 = (float)(dx * dx + dy * dy);
-                float sw = std::exp(-d2 * 0.25f);
                 float diff2 = (center[0] - sc[0]) * (center[0] - sc[0]) +
                               (center[1] - sc[1]) * (center[1] - sc[1]) +
                               (center[2] - sc[2]) * (center[2] - sc[2]);
-                float cw = std::exp(-diff2 / (2.f * 0.3f * 0.3f));
-                float ww = sw * cw;
+                float t = diff2 * (1023.0f / 3.0f);
+                if (t > 1022.0f) t = 1022.0f;
+                int li = (int)t;
+                float cw = s_cwLut[li] + (s_cwLut[li + 1] - s_cwLut[li]) * (t - li);
+                float ww = s_sw[dy + radius][dx + radius] * cw;
                 sum[0] += sc[0] * ww; sum[1] += sc[1] * ww; sum[2] += sc[2] * ww;
                 wsum += ww;
             }

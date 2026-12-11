@@ -257,7 +257,7 @@ void Env::initBuiltins() {
     registerString("app.buildType", [] { return std::string(FCC_BUILD_TYPE); },
                    nullptr, "构建类型");
     registerString("app.buildDate",
-                   [] { return std::string(FCC_BUILD_DATE " " FCC_BUILD_TIME); },
+                    [] { return std::string(FCC_BUILD_DATE) + " " + FCC_BUILD_TIME; },
                    nullptr, "编译时间");
     registerFloat("app.uptime",
                   [start = startQpc_]() mutable {

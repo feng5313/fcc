@@ -10,6 +10,7 @@
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "crt_safe.h"
+#include "rand_util.h"
 #include "softbody_render.h"
 #include "config.h"
 #include "curve.h"
@@ -1035,7 +1036,7 @@ void updateSoftBody(float dt) {
     s_windConfigLoaded = true;
     s_windNextTime = platformGetTime() + g_config.windIntervalMin +
                      (g_config.windIntervalMax - g_config.windIntervalMin) *
-                         ((float)rand() / (float)RAND_MAX);
+                         frand::unit();
   }
 
   // 微风 + 声浪可同时作用 (声浪开启时不掐死微风,
@@ -1087,7 +1088,7 @@ void updateSoftBody(float dt) {
       if (g_config.windDirection < 0.0f) {
         if (curTimeWind >= s_constDirNext) {
           s_constDirNext = curTimeWind + 2.0;
-          float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
+          float angle = frand::unit() * 2.0f * 3.14159265f;
           s_constDirX = sinf(angle);
           s_constDirZ = cosf(angle);
         }
@@ -1115,12 +1116,12 @@ void updateSoftBody(float dt) {
       // 间歇风: 阵风峰值 = 力度min/max随机域 × forceFactor × 间歇风档位(米/秒)
       float magnitude = (g_config.windForceMin +
                          (g_config.windForceMax - g_config.windForceMin) *
-                             ((float)rand() / (float)RAND_MAX)) *
+                             frand::unit()) *
                         g_config.forceFactor * g_config.windStrength;
       float dirX, dirZ;
       if (g_config.windDirection < 0.0f) {
         // -1=随机
-        float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
+        float angle = frand::unit() * 2.0f * 3.14159265f;
         dirX = sinf(angle);
         dirZ = cosf(angle);
       } else {
@@ -1136,7 +1137,7 @@ void updateSoftBody(float dt) {
       s_windEndTime = curTimeWind + g_config.windDuration;
       s_windNextTime = s_windEndTime + g_config.windIntervalMin +
                        (g_config.windIntervalMax - g_config.windIntervalMin) *
-                           ((float)rand() / (float)RAND_MAX);
+                           frand::unit();
     }
     if (curTimeWind < s_windEndTime && curTimeWind >= s_windStartTime) {
       float t =
@@ -1584,7 +1585,7 @@ bool toggleWind() {
     // 重新启用时重置定时器
     s_windNextTime = platformGetTime() + g_config.windIntervalMin +
                      (g_config.windIntervalMax - g_config.windIntervalMin) *
-                         ((float)rand() / (float)RAND_MAX);
+                         frand::unit();
     s_windActive = false;
   }
   return s_windRuntimeEnabled;

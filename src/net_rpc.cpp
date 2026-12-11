@@ -24,6 +24,7 @@
 //       wss:// 不支持(无TLS, 报错提示)。TCP为字节流: 每recv块=一事件。
 // ============================================================================
 #include "fcc_rpc.h"
+#include "rand_util.h"
 #include "worker_pool.h"   // #3115 命名线程生命周期（连接线程入注册表，退出屏障 wake+有界join）
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -287,7 +288,7 @@ struct WsFrame {
 
 std::string wsMakeKey() {
     uint8_t r[16];
-    for (auto& b : r) b = (uint8_t)(std::rand() & 0xFF);
+    for (auto& b : r) b = (uint8_t)(frand::u32() & 0xFF);
     return b64Enc(r, 16);
 }
 
@@ -296,10 +297,10 @@ bool wsSendFrame(SOCKET s, int opcode, const uint8_t* p, size_t n) {
     std::vector<uint8_t> f;
     f.reserve(n + 14);
     f.push_back((uint8_t)(0x80 | opcode));   // FIN=1
-    uint8_t mk[4] = {(uint8_t)(std::rand() & 0xFF),
-                     (uint8_t)(std::rand() & 0xFF),
-                     (uint8_t)(std::rand() & 0xFF),
-                     (uint8_t)(std::rand() & 0xFF)};
+    uint8_t mk[4] = {(uint8_t)(frand::u32() & 0xFF),
+                     (uint8_t)(frand::u32() & 0xFF),
+                     (uint8_t)(frand::u32() & 0xFF),
+                     (uint8_t)(frand::u32() & 0xFF)};
     if (n < 126) {
         f.push_back((uint8_t)(0x80 | n));
     } else if (n <= 0xFFFF) {
