@@ -8182,6 +8182,8 @@ static void renderLeftPanel(){
 
                 // 缩放滑动条 (统一实现 uisl): < > 微调按钮 + 滑条 + 右侧标签;
                 // 步进对齐10幂(域199→0.1), 落值归整为步进倍数
+                // (#3318补接线) dragDone/stepped=滑条落值事件, 矢量图层在落值时烘焙摆放变换
+                uisl::Result scaleRes;
                 float scalePct, prev;
                 if(isCurve){
                     scalePct = s_curveScalePct;
@@ -8197,7 +8199,7 @@ static void renderLeftPanel(){
                     o.useItemWidth = false;
                     o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
-                    uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o);
+                    uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o, &scaleRes);
                 }
                 if(std::abs(scalePct-prev)>0.01f){
                     float factor=scalePct/prev;
@@ -8249,6 +8251,8 @@ static void renderLeftPanel(){
                     ctx.markDirty();
                 }
                 // 旋转滑动条 (统一实现 uisl; 域360→步进0.1°, 落值归整为0.1°倍数)
+                // (#3318补接线) dragDone/stepped=滑条落值事件, 矢量图层在落值时烘焙摆放变换
+                uisl::Result rotRes;
                 float rotDeg, prevRot;
                 if(isCurve){
                     rotDeg = s_curveRotDeg;
@@ -8264,7 +8268,7 @@ static void renderLeftPanel(){
                     o.useItemWidth = false;
                     o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
-                    uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o);
+                    uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o, &rotRes);
                 }
                 if(std::abs(rotDeg-prevRot)>0.01f){
                     if(isCurve) s_curveRotDeg = rotDeg;
@@ -8316,6 +8320,31 @@ static void renderLeftPanel(){
                     }
                     if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();
+                }
+                // ── (#3318补接线) 缩放/旋转滑条落值(dragDone=拖动释放, stepped=微调
+                // 步进): 矢量图层把摆放变换(placement: offset/rotation/scale)烘焙为
+                // 矢量自身变换(锚点+渐变控制点+线宽), 使贝塞尔曲线overlay与已应用
+                // placement的渲染对齐(渲染quad MVP含placement而overlay几何不含, 不烘焙
+                // 则锚点停留原位)。烘焙链含继承下游对账, 层=权威重建overlay; 超界(bbox
+                // 超出画布)时保留摆放(#3318既有语义)。──
+                {
+                    bool bakeEvt = (rotRes.dragDone || scaleRes.dragDone);   // 落值(释放)
+                    bool bakeStep = (rotRes.stepped || scaleRes.stepped);    // 微调步进(连发仅烘焙不入undo)
+                    if(bakeEvt || bakeStep){
+                        bool anyVec=false;
+                        for(int idx:selIndices){
+                            if(idx<0||idx>=(int)ctx.layers.size())continue;
+                            Layer* sl=ctx.layers[idx].get();
+                            if(sl->isCurveLayer && sl->isVectorLayer){
+                                editorVectorBakePlacementChainSync(idx);   // 烘焙+overlay重建
+                                anyVec=true;
+                            }
+                        }
+                        if(anyVec){
+                            ctx.markDirty();g_viewer.needsUpdate=true;
+                            if(bakeEvt) pushHistorySnapshot();   // (#14080-6) 矢量操作纳入undo/redo
+                        }
+                    }
                 }
                 // ── (#3046) offset偏移 X/Y 数字输入: 图层在更大画布合成空间的附加平移 ──
                 // 选中图层(含组行=递归全选成员): 显示=组首层(sel[0])代表值(同帧时长模式),
