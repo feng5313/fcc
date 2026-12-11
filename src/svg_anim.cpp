@@ -956,9 +956,12 @@ void parseCssAnimations(const std::string& svgText, std::vector<Track>& out) {
         if (nm.empty()) continue;
         if (defsDepth > 0) continue;                      // defs 内容不参与(同预扫描口径)
         if (isShapeTag(nm)) {
-            std::string disp;
+            // (#3353) opacity=0 不入序 — 与 image_decoder svgPreScanShapes 过滤口径
+            // 对齐(预扫描跳过 opacity=0 形状, @shapeN 文档序索引须同步跳过防错位)
+            std::string disp, opv;
             xattr(body, "display", disp);
-            if (disp != "none") shapeCount++;
+            bool skipOp0 = xattr(body, "opacity", opv) && atof(opv.c_str()) <= 0.0f;
+            if (disp != "none" && !skipOp0) shapeCount++;
         }
         int myShapeIdx = isShapeTag(nm) ? shapeCount - 1 : -1;
         std::string idv, cls, stylev;

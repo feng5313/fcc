@@ -327,7 +327,15 @@ static void svgPreScanShapes(const std::string& text,
         }
 
         if (svgIsShapeTag(nm)) {
-            if (disp != "none") {
+            // (#3353根修) opacity=0 形状不收集 — 与提取侧 visShapes 过滤口径对齐
+            // (nanosvg 侧 opacity<=0 形状不入 visShapes/不产曲线)。srcElems 若保留
+            // 它, pass2 文档序兜底配对错位: 该槽位被后续无 id 形状逐个错配前移
+            // (r2.svg eyelid 占位→上喙/喙高光/喉囊fill/喉囊线错配, 喉囊fill丢pouch组
+            // 属性→pouch旋转轨漏它=下巴主体不动; handNear/footNear fill/速度线被错配
+            // 劫持他轨; r3.svg dust/汗珠/铃声波7处opacity=0同根因=部件乱飞)。
+            std::string opv;
+            bool skipOp0 = svgExtractAttr(body, "opacity", opv) && atof(opv.c_str()) <= 0.0f;
+            if (disp != "none" && !skipOp0) {
                 SvgSrcElem se;
                 se.id = idv;
                 se.raw = text.substr(lt, endPos - lt);
