@@ -327,15 +327,10 @@ static void svgPreScanShapes(const std::string& text,
         }
 
         if (svgIsShapeTag(nm)) {
-            // (#3353根修) opacity=0 形状不收集 — 与提取侧 visShapes 过滤口径对齐
-            // (nanosvg 侧 opacity<=0 形状不入 visShapes/不产曲线)。srcElems 若保留
-            // 它, pass2 文档序兜底配对错位: 该槽位被后续无 id 形状逐个错配前移
-            // (r2.svg eyelid 占位→上喙/喙高光/喉囊fill/喉囊线错配, 喉囊fill丢pouch组
-            // 属性→pouch旋转轨漏它=下巴主体不动; handNear/footNear fill/速度线被错配
-            // 劫持他轨; r3.svg dust/汗珠/铃声波7处opacity=0同根因=部件乱飞)。
-            std::string opv;
-            bool skipOp0 = svgExtractAttr(body, "opacity", opv) && atof(opv.c_str()) <= 0.0f;
-            if (disp != "none" && !skipOp0) {
+            // (#3353) opacity=0 形状照常收集(与提取侧 visShapes/提取循环口径对齐,
+            // 防 pass2 文档序兜底配对错位): 内嵌 opacity 动画者产曲线经动画显现,
+            // 无动画者烘焙 alpha=0 不产曲线(静态不可见语义不变)。
+            if (disp != "none") {
                 SvgSrcElem se;
                 se.id = idv;
                 se.raw = text.substr(lt, endPos - lt);
@@ -684,6 +679,46 @@ static void svgCollectIdElems(const std::string& text, std::map<std::string, Svg
     }
 }
 
+// 扫描开标签属性对(key="value"/key='value'), 非排除键追加到 out(前导空格)
+static void svgScanAttrPairs(const std::string& body, const char* const* excl, size_t nExcl, std::string& out) {
+    size_t p = 0;
+    while (p < body.size()) {
+        while (p < body.size() && isspace((unsigned char)body[p])) p++;
+        size_t k0 = p;
+        while (p < body.size() && body[p] != '=' && !isspace((unsigned char)body[p])) p++;
+        std::string key = body.substr(k0, p - k0);
+        while (p < body.size() && isspace((unsigned char)body[p])) p++;
+        if (p < body.size() && body[p] == '=') {
+            p++;
+            while (p < body.size() && isspace((unsigned char)body[p])) p++;
+            char qq = p < body.size() ? body[p] : 0;
+            size_t v0 = p + 1, v1 = v0;
+            if (qq == '"' || qq == '\'') { v1 = body.find(qq, v0); if (v1 == std::string::npos) v1 = body.size(); }
+            else { while (v1 < body.size() && !isspace((unsigned char)body[v1])) v1++; }
+            std::string val = body.substr(v0, v1 - v0);
+            bool skip = false;
+            for (size_t i = 0; i < nExcl; i++) if (key == excl[i]) { skip = true; break; }
+            if (!skip) out += " " + key + "=\"" + val + "\"";
+            p = (v1 < body.size() && body[v1] == qq) ? v1 + 1 : v1;
+        } else p++;
+    }
+}
+
+// (#3353) 形状原文是否含内嵌 SMIL opacity 动画(<animate attributeName="opacity">)
+static bool svgHasOpacityAnim(const std::string& raw) {
+    size_t p = 0;
+    while ((p = raw.find("<animate", p)) != std::string::npos) {
+        size_t gt = raw.find('>', p);
+        if (gt == std::string::npos) break;
+        std::string tag = raw.substr(p, gt - p + 1);
+        if (tag.find("attributeName=\"opacity\"") != std::string::npos ||
+            tag.find("attributeName='opacity'") != std::string::npos)
+            return true;
+        p = gt + 1;
+    }
+    return false;
+}
+
 // use 展开 + 非渲染容器剥离的递归重写(active=引用链环检测)
 static std::string svgRewriteRenderBody(const std::string& text, int depth,
                                         std::vector<std::string>& active,
@@ -788,29 +823,20 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
                 }
                 // use 的呈现属性继承到副本(排除 use 专有属性)
                 std::string gattr;
-                {   // 属性对扫描(key="value" / key='value')
-                    size_t p = nm.size();
-                    while (p < body.size()) {
-                        while (p < body.size() && isspace((unsigned char)body[p])) p++;
-                        size_t k0 = p;
-                        while (p < body.size() && body[p] != '=' && !isspace((unsigned char)body[p])) p++;
-                        std::string key = body.substr(k0, p - k0);
-                        while (p < body.size() && isspace((unsigned char)body[p])) p++;
-                        if (p < body.size() && body[p] == '=') {
-                            p++;
-                            while (p < body.size() && isspace((unsigned char)body[p])) p++;
-                            char qq = p < body.size() ? body[p] : 0;
-                            size_t v0 = p + 1, v1 = v0;
-                            if (qq == '"' || qq == '\'') { v1 = body.find(qq, v0); if (v1 == std::string::npos) v1 = body.size(); }
-                            else { while (v1 < body.size() && !isspace((unsigned char)body[v1])) v1++; }
-                            std::string val = body.substr(v0, v1 - v0);
-                            if (key != "x" && key != "y" && key != "width" && key != "height" &&
-                                key != "transform" && key != "xlink:href" && key != "href" &&
-                                key != "style")     // style 内 transform 亦不适用副本; 呈现属性照抄
-                                gattr += " " + key + "=\"" + val + "\"";
-                            p = (v1 < body.size() && body[v1] == qq) ? v1 + 1 : v1;
-                        } else p++;
-                    }
+                {   static const char* useExcl[] = { "x", "y", "width", "height", "transform",
+                        "xlink:href", "href", "style" };   // style 内 transform 亦不适用副本; 呈现属性照抄
+                    svgScanAttrPairs(body.substr(nm.size()), useExcl, 8, gattr);
+                }
+                // (#3353) use 目标为容器(非shape)时 content 仅取 tgt.inner, 目标自身呈现属性丢失
+                // (如 <g id="fgTuft" fill="#1B5E20"> 展开后 path 无 fill → nanosvg 默认黑色)。
+                // 复制目标元素呈现属性到包装 g(排除 id/transform/href/x/y/width/height/style)。
+                if (!svgIsShapeTag(tgt.tag)) {
+                    std::string tbody = tgt.full.substr(1 + tgt.tag.size());
+                    if (!tbody.empty() && tbody.back() == '>') tbody.pop_back();
+                    if (!tbody.empty() && tbody.back() == '/') tbody.pop_back();
+                    static const char* tgtExcl[] = { "id", "transform", "xlink:href", "href",
+                        "x", "y", "width", "height", "style" };
+                    svgScanAttrPairs(tbody, tgtExcl, 9, gattr);
                 }
                 std::string content;
                 active.push_back(hrefv);
@@ -2206,7 +2232,8 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
         if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
-        if (nsvg__clampf(s->opacity, 0.0f, 1.0f) <= 0.0f) continue;
+        // (#3353) opacity=0 形状亦入列(与 srcElems/提取循环口径对齐防配对错位);
+        // 可见性由提取侧烘焙(alpha)+动画 opMult 决定
         visShapes.push_back(s);
     }
     // (#3041) 配对携带扩展信息(use 组耦合/clip 引用/文档序); firstShapeIdx=最早配对序
@@ -2270,8 +2297,13 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     for (NSVGshape* sh = image->shapes; sh != NULL; sh = sh->next) {
         if (!(sh->flags & NSVG_FLAGS_VISIBLE)) continue;
         float op = nsvg__clampf(sh->opacity, 0.0f, 1.0f);
-        if (op <= 0.0f) continue;
         visIdx++;
+        // (#3353) opacity=0 且内嵌 opacity 动画的形状: 烘焙 paint 原 alpha(op=1),
+        // 由动画绝对驱动显现(opMult=ovr.op); 无 opacity 动画者维持 op=0 →
+        // alpha=0 → hasFill/hasStroke=false → 不产曲线(静态不可见语义不变)。
+        if (op <= 0.0f && visIdx >= 0 && visIdx < (int)pairForShape.size() &&
+            svgHasOpacityAnim(pairForShape[visIdx].raw))
+            op = 1.0f;
 
         // (#3037) shape级 SVG 原生属性旁路(nanosvg 已解析; 两条曲线共享同一份)
         SvgBypassInfo bp;

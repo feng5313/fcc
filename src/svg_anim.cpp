@@ -956,12 +956,11 @@ void parseCssAnimations(const std::string& svgText, std::vector<Track>& out) {
         if (nm.empty()) continue;
         if (defsDepth > 0) continue;                      // defs 内容不参与(同预扫描口径)
         if (isShapeTag(nm)) {
-            // (#3353) opacity=0 不入序 — 与 image_decoder svgPreScanShapes 过滤口径
-            // 对齐(预扫描跳过 opacity=0 形状, @shapeN 文档序索引须同步跳过防错位)
-            std::string disp, opv;
+            // (#3353) opacity=0 形状入序(与 image_decoder svgPreScanShapes/visShapes
+            // 口径对齐, 防 @shapeN 文档序索引错位)
+            std::string disp;
             xattr(body, "display", disp);
-            bool skipOp0 = xattr(body, "opacity", opv) && atof(opv.c_str()) <= 0.0f;
-            if (disp != "none" && !skipOp0) shapeCount++;
+            if (disp != "none") shapeCount++;
         }
         int myShapeIdx = isShapeTag(nm) ? shapeCount - 1 : -1;
         std::string idv, cls, stylev;
@@ -1588,7 +1587,14 @@ void baseFromXml(const std::string& srcXml, Base& b) {
 bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) {
     auto mulA = [](float a, float m) { return (uint8_t)std::clamp(a * m, 0.f, 255.f); };
     bool chg = false;
-    float opMult = (ovr.opSet && base.op > 1e-6f) ? std::clamp(ovr.op / base.op, 0.f, 8.f) : 1.f;
+    // (#3353) base.op=0(原文 opacity=0): 有 opacity 动画按 ovr.op 绝对驱动
+    // (paint alpha 已烘焙 op=1); 无 opacity 动画 opMult=0 保持不可见。
+    // base.op>1e-6 维持原相对乘子口径(ovr.op/base.op)。
+    float opMult;
+    if (ovr.opSet)
+        opMult = (base.op > 1e-6f) ? std::clamp(ovr.op / base.op, 0.f, 8.f) : ovr.op;
+    else
+        opMult = (base.op > 1e-6f) ? 1.f : 0.f;
     float foMult = (ovr.fillOpSet && base.fillOp > 1e-6f) ? std::clamp(ovr.fillOp / base.fillOp, 0.f, 8.f) : 1.f;
     if (ovr.fillSet) {
         // 动画 paint=纯色覆盖(渐变旁路失效); alpha=基础链×opacity系乘子,
