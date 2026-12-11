@@ -2231,19 +2231,25 @@ static bool cloudXZToUV(float x, float z, const weather::Params& p,
     return true;
 }
 
+// ── (#2100) dome 八面体半球投影 (CPU 单源, 原 octUV ×4 合一): 45°Y 预旋
+// (wrap 角点移至 yaw±45 视野外) + L1 归一 + uv 折叠 — 与 shader 侧
+// sky_common skOctEncode 同式; 输入为已归一方向, ε 防 0/0 NaN (#2848)。
+static void octDirToDomeUV(float dx, float dy, float dz, float& u, float& v) {
+    const float kR = 0.70710678f;
+    const float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
+    const float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz) + 1e-9f;
+    const float X = rx / s1, Z = rz / s1;
+    u = (X + Z + 1.0f) * 0.5f;
+    v = (Z + 1.0f - X) * 0.5f;
+}
+
 // ── (#2804/#13987) 脏区 live 直写辅助: 世界点→dome oct uv 投影 ──
 // skOctEncode 同式 (45°Y 预旋 + L1 归一); 纯方向球面量
 static void stampUvProject(float wx, float wz, float hAlt,
                            float& u, float& v) {
     float len = sqrtf(wx * wx + hAlt * hAlt + wz * wz);
     if (len < 1.0f) len = 1.0f;
-    float dx = wx / len, dy = hAlt / len, dz = wz / len;
-    const float kR = 0.70710678f;
-    float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
-    float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz);
-    float X = rx / s1, Z = rz / s1;
-    u = (X + Z + 1.0f) * 0.5f;
-    v = (Z + 1.0f - X) * 0.5f;
+    octDirToDomeUV(wx / len, hAlt / len, wz / len, u, v);
 }
 // stamp 足迹 (平板交点 wx,wz @hAlt, 带半径 rM) → 命中的 dome 块位图。
 // 角半径→uv 膨胀: oct 赤道 1uv=π/2 rad → 1 rad=2/π uv, ×2 曲率/风漂余量。
@@ -3567,14 +3573,7 @@ const char* cloudProbeJson() {
     const float windAz = atan2f(-d.showWind[0], -d.showWind[1]) * 57.2957795f;
     static const float kEl[3] = { 75.0f, 45.0f, 25.0f };
     static const float kAzOff[3] = { 0.0f, 90.0f, 180.0f };
-    auto octUV = [](float dx, float dy, float dz, float* uv) {
-        const float kR = 0.70710678f;
-        const float rx = dx * kR - dz * kR, ry = dy, rz = dx * kR + dz * kR;
-        const float s1 = fabsf(rx) + fabsf(ry) + fabsf(rz) + 1e-9f;
-        const float X = rx / s1, Z = rz / s1;
-        uv[0] = (X + Z + 1.0f) * 0.5f;
-        uv[1] = (Z + 1.0f - X) * 0.5f;
-    };
+    // (#3341) octUV lambda → octDirToDomeUV 公共函数 (原 ×4 重复实现之一)
     // (#15921) lightPack 实际 GPU 值回读 (ps_sky 消费的 gloom/sunTrans 真值):
     // 满云时层遮蔽随太阳仰角 (timeOfDay 序列) 的验证判据 — 释放根除后应恒≈esc
     // 与仰角无关。2×2 RGBA32F staging 拷贝; 布局见 ps_clouds lightPack 注释。
@@ -3627,7 +3626,7 @@ const char* cloudProbeJson() {
         const float rdy = (rd[1] > rdyFloor) ? rd[1] : rdyFloor;
         // 探针域中心 = oct(rd) texel
         float uvRd[2];
-        octUV(rd[0], rd[1], rd[2], uvRd);
+        octDirToDomeUV(rd[0], rd[1], rd[2], uvRd[0], uvRd[1]);
         const int tx = (int)(uvRd[0] * s_cloudW);
         const int ty = (int)(uvRd[1] * s_cloudH);
         // staging 读回 [tx-R, ty-R] 33×33 域
@@ -3673,7 +3672,7 @@ const char* cloudProbeJson() {
         float bz = rd[2] * (hEff / rdy) - agz;
         float bl = sqrtf(bx * bx + by * by + bz * bz) + 1e-9f;
         float cduv[2];
-        octUV(bx / bl, by / bl, bz / bl, cduv);
+        octDirToDomeUV(bx / bl, by / bl, bz / bl, cduv[0], cduv[1]);
         float cs[4] = {0, 0, 0, 0};
         bool inRange = bilinear(cduv, cs);
         g_dx11.context->Unmap(stage, 0);
@@ -3689,7 +3688,7 @@ const char* cloudProbeJson() {
             float pby = rd[1] * (hEff / rdy);
             float pbz = rd[2] * (hEff / rdy) - pgz;
             float pbl = sqrtf(pbx * pbx + pby * pby + pbz * pbz) + 1e-9f;
-            octUV(pbx / pbl, pby / pbl, pbz / pbl, cduvP);
+            octDirToDomeUV(pbx / pbl, pby / pbl, pbz / pbl, cduvP[0], cduvP[1]);
             g_dx11.context->CopySubresourceRegion(
                 stage, 0, 0, 0, 0, s_dome[s_domePrev].tex, 0, &box);
             D3D11_MAPPED_SUBRESOURCE mp2 = {};
@@ -3721,7 +3720,7 @@ const char* cloudProbeJson() {
     do {
         if (d.sunDirD[1] < 0.02f) break;   // 夜侧无日影
         float uvd[2];
-        octUV(d.sunDirD[0], d.sunDirD[1], d.sunDirD[2], uvd);
+        octDirToDomeUV(d.sunDirD[0], d.sunDirD[1], d.sunDirD[2], uvd[0], uvd[1]);
         const int stx = (int)(uvd[0] * s_cloudW);
         const int sty = (int)(uvd[1] * s_cloudH);
         if (stx - R < 0 || sty - R < 0 || stx - R + SW > s_cloudW ||
@@ -3739,7 +3738,7 @@ const char* cloudProbeJson() {
             float bx = d.sunDirD[0] * (anchor / sy) - w[0] * age;
             float bz = d.sunDirD[2] * (anchor / sy) - w[1] * age;
             float l = sqrtf(bx * bx + anchor * anchor + bz * bz) + 1e-9f;
-            octUV(bx / l, anchor / l, bz / l, uv);
+            octDirToDomeUV(bx / l, anchor / l, bz / l, uv[0], uv[1]);
         };
         float uvM[2], uvMP[2], uvH[2], uvHP[2];
         sunQ(altM, d.showWind, d.ageShow, uvM);
@@ -4315,12 +4314,8 @@ void frame() {
                     float dx = sy * cp, dy = sp, dz = cy * cp;
                     // #2100 45°Y预旋 (同 sky_common skOctEncode): wrap 角点
                     // 移至 yaw±45 (视野外), 旧映射正前方=wrap点=屏幕中心竖缝
-                    const float kR = 0.70710678f;
-                    float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
-                    float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz);
-                    float X = rx / s1, Z = rz / s1;
-                    cb.flashX = (X + Z + 1.0f) * 0.5f;
-                    cb.flashY = (Z + 1.0f - X) * 0.5f;
+                    // (#3341) 内联 oct 投影 → octDirToDomeUV 公共函数
+                    octDirToDomeUV(dx, dy, dz, cb.flashX, cb.flashY);
                 }
                 memcpy(cb.sunDir, snap.sunDir, sizeof(cb.sunDir));
                 cb.dayF = snap.dayF;
@@ -5178,28 +5173,18 @@ void frame() {
                 const float altM = cb.cloudAltM;
                 const float agx = cb.cloudWind2[0] * cb.ageShow;
                 const float agz = cb.cloudWind2[1] * cb.ageShow;
-                auto octUV = [](float dx, float dy, float dz,
-                                float& u, float& v) {
-                    const float kR = 0.70710678f;
-                    const float rx = dx * kR - dz * kR;
-                    const float ry = dy;
-                    const float rz = dx * kR + dz * kR;
-                    const float s1 = fabsf(rx) + fabsf(ry) + fabsf(rz) + 1e-9f;
-                    const float X = rx / s1, Z = rz / s1;
-                    u = (X + Z + 1.0f) * 0.5f;
-                    v = (Z + 1.0f - X) * 0.5f;
-                };
+                // (#3341) octUV lambda → octDirToDomeUV 公共函数 (原 ×4 重复实现之一)
                 // 太阳方向: pB = sunDir·altM/sunDir.y − wind·age (pB.y=altM)
                 const float sy = (std::max)(cb.sunDir[1], 0.02f);
                 const float bx = cb.sunDir[0] * (altM / sy) - agx;
                 const float bz = cb.sunDir[2] * (altM / sy) - agz;
                 float l = sqrtf(bx * bx + altM * altM + bz * bz) + 1e-9f;
-                octUV(bx / l, altM / l, bz / l,
-                      cbLight.ageShow, cbLight.agePrev);
+                octDirToDomeUV(bx / l, altM / l, bz / l,
+                               cbLight.ageShow, cbLight.agePrev);
                 // 天顶: pB = (−agx, altM, −agz)
                 l = sqrtf(agx * agx + altM * altM + agz * agz) + 1e-9f;
-                octUV(-agx / l, altM / l, -agz / l,
-                      cbLight.hoverCon, cbLight.lineCon);
+                octDirToDomeUV(-agx / l, altM / l, -agz / l,
+                               cbLight.hoverCon, cbLight.lineCon);
                 // (#3139十轮b) prev 域同式回查 (r21=trailBox 本 pass 不消费,
                 // 复用槽): prev 自己的冻结风·agePrev + 同中面锚 — ps_light
                 // cloudShadowMul 与主合成 crossfade 配对, 消除轮换帧云影跳变
@@ -5209,11 +5194,11 @@ void frame() {
                     float pbx = cb.sunDir[0] * (altM / sy) - pgx;
                     float pbz = cb.sunDir[2] * (altM / sy) - pgz;
                     l = sqrtf(pbx * pbx + altM * altM + pbz * pbz) + 1e-9f;
-                    octUV(pbx / l, altM / l, pbz / l,
-                          cbLight.trailBox[0], cbLight.trailBox[1]);
+                    octDirToDomeUV(pbx / l, altM / l, pbz / l,
+                                   cbLight.trailBox[0], cbLight.trailBox[1]);
                     l = sqrtf(pgx * pgx + altM * altM + pgz * pgz) + 1e-9f;
-                    octUV(-pgx / l, altM / l, -pgz / l,
-                          cbLight.trailBox[2], cbLight.trailBox[3]);
+                    octDirToDomeUV(-pgx / l, altM / l, -pgz / l,
+                                   cbLight.trailBox[2], cbLight.trailBox[3]);
                 }
             }
             {
