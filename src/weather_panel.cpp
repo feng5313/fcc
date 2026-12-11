@@ -175,19 +175,24 @@ static void customPresetUI(bool sky) {
                 else     applyOceanPreset(i);
             }
             ImGui::SameLine();
+            // #3325 内置预设禁改名/删除 (按钮禁用)
+            if (presets[i].builtin) ImGui::BeginDisabled();
             if (ImGui::Button(_("改名"), ImVec2(0, 0))) {
                 s_editIdx[dom] = i;
                 s_editFocus[dom] = true;
                 snprintf(s_editBuf[dom], sizeof(s_editBuf[dom]), "%s",
                          presets[i].name.c_str());
             }
+            if (presets[i].builtin) ImGui::EndDisabled();
             ImGui::SameLine();
+            if (presets[i].builtin) ImGui::BeginDisabled();
             if (ImGui::Button(_("删除"), ImVec2(0, 0))) {
                 if (sky) deleteSkyPreset(i);
                 else     deleteOceanPreset(i);
                 ImGui::PopID();
                 break;   // 列表已变, 后续索引失效
             }
+            if (presets[i].builtin) ImGui::EndDisabled();
         }
         ImGui::PopID();
     }

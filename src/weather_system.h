@@ -265,7 +265,8 @@ void resetAnimClock();
 void autoSaveIfChanged(double now);
 
 // ── 用户自定义预设 (天空/海洋分域保存, fcc.json weather.custom_presets) ──
-struct CustomPreset { std::string name; std::string paramsJson; };
+// builtin=true: 内置预设 (#3325 风主令: 代码固定, 禁止改名/删除)
+struct CustomPreset { std::string name; std::string paramsJson; bool builtin = false; };
 std::vector<CustomPreset>& skyPresets();   // 引用直出 (面板遍历/改名)
 std::vector<CustomPreset>& oceanPresets();
 void saveSkyPreset(const char* name);      // name空=自动"天空N"

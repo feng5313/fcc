@@ -604,6 +604,22 @@ namespace {
 std::vector<CustomPreset> g_skyPresets;
 std::vector<CustomPreset> g_oceanPresets;
 
+// #3325 风主令: 内置预设 (安装版 fcc.json 钦定 4天空+4海洋) — 代码固定,
+// 禁止改名/删除; 启动载入先播种, 用户档同名条目忽略 (代码版恒胜)
+struct BuiltinPreset { const char* name; const char* paramsJson; };
+const BuiltinPreset kBuiltinSky[] = {
+    {"旭日东升", R"({"autoCycle":false,"camFov":62.0,"camHeight":10.0,"clarity":0.8999999761581421,"cloudAltitude":600.0,"cloudCoverage":0.14259999990463257,"cloudCoverageRatio":0.35976001620292664,"cloudDensity":0.800000011920929,"cloudDetail":0.11999999731779099,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.30000001192092896,"cloudThickness":1600.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":0.0,"flowSpeed":0.0,"foamAmount":1.0,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":0.05000000074505806,"precipKind":0,"reflectionStr":0.33000001311302185,"refractionStr":1.0,"rippleStr":1.0,"shoreSlope":0.30000001192092896,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":233.4091796875,"sunDiskSize":2.166708469390869,"sunGlitter":0.33000001311302185,"sunMaxElev":36.0,"timeOfDay":6.55084228515625,"turbidity":0.0,"waterDeepB":0.1599999964237213,"waterDeepG":0.10000000149011612,"waterDeepR":0.012000000104308128,"waterShallowB":0.3799999952316284,"waterShallowG":0.41999998688697815,"waterShallowR":0.20000000298023224,"waveChoppy":1.0,"waveDetail":1.0,"waveHeight":0.1599999964237213,"waveLength":8.0,"waveSpeed":0.5})"},
+    {"星月璀璨", R"({"autoCycle":false,"camFov":62.0,"camHeight":10.0,"clarity":0.8999999761581421,"cloudAltitude":600.0,"cloudCoverage":0.14394736289978027,"cloudCoverageRatio":0.3700000047683716,"cloudDensity":0.800000011920929,"cloudDetail":0.11999999731779099,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.30000001192092896,"cloudThickness":1600.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":0.0,"flowSpeed":0.0,"foamAmount":1.0,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.3400000035762787,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":1.0,"precipKind":0,"reflectionStr":0.33000001311302185,"refractionStr":1.0,"rippleStr":1.0,"shoreSlope":0.30000001192092896,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.2999999523162842,"starPitch":4.069260120391846,"starYaw":-7.1865339279174805,"sunAzimuth":156.37998962402344,"sunDiskSize":1.350000023841858,"sunGlitter":0.33000001311302185,"sunMaxElev":25.439998626708984,"timeOfDay":2.079521417617798,"turbidity":0.0,"waterDeepB":0.1599999964237213,"waterDeepG":0.10000000149011612,"waterDeepR":0.012000000104308128,"waterShallowB":0.3799999952316284,"waterShallowG":0.41999998688697815,"waterShallowR":0.20000000298023224,"waveChoppy":1.0,"waveDetail":1.0,"waveHeight":0.1599999964237213,"waveLength":8.0,"waveSpeed":0.5})"},
+    {"晴空万里", R"({"autoCycle":false,"camFov":62.0,"camHeight":10.0,"clarity":0.8999999761581421,"cloudAltitude":106.0,"cloudCoverage":0.07750000059604645,"cloudCoverageRatio":0.010000000707805157,"cloudDensity":0.33000001311302185,"cloudDetail":0.0,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.30000001192092896,"cloudThickness":2330.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":0.0,"flowSpeed":0.0,"foamAmount":1.0,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":1.0,"precipKind":0,"reflectionStr":0.33000001311302185,"refractionStr":1.0,"rippleStr":1.0,"shoreSlope":0.30000001192092896,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":226.902099609375,"sunDiskSize":1.350000023841858,"sunGlitter":0.33000001311302185,"sunMaxElev":36.0,"timeOfDay":9.023033142089844,"turbidity":0.0,"waterDeepB":0.1599999964237213,"waterDeepG":0.10000000149011612,"waterDeepR":0.012000000104308128,"waterShallowB":0.3799999952316284,"waterShallowG":0.41999998688697815,"waterShallowR":0.20000000298023224,"waveChoppy":1.0,"waveDetail":1.0,"waveHeight":0.1599999964237213,"waveLength":8.0,"waveSpeed":0.5})"},
+    {"阴雨绵绵", R"({"autoCycle":false,"camFov":62.0,"camHeight":10.0,"clarity":0.8999999761581421,"cloudAltitude":106.0,"cloudCoverage":0.4020003080368042,"cloudCoverageRatio":0.968000054359436,"cloudDensity":0.6660000085830688,"cloudDetail":0.0,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.30000001192092896,"cloudThickness":1699.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":0.0,"flowSpeed":0.0,"foamAmount":1.0,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":0.5,"precipKind":1,"reflectionStr":0.33000001311302185,"refractionStr":1.0,"rippleStr":1.0,"shoreSlope":0.30000001192092896,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":233.4390869140625,"sunDiskSize":1.350000023841858,"sunGlitter":0.33000001311302185,"sunMaxElev":36.0,"timeOfDay":9.545434951782227,"turbidity":0.0,"waterDeepB":0.1599999964237213,"waterDeepG":0.10000000149011612,"waterDeepR":0.012000000104308128,"waterShallowB":0.3799999952316284,"waterShallowG":0.41999998688697815,"waterShallowR":0.20000000298023224,"waveChoppy":1.0,"waveDetail":1.0,"waveHeight":0.1599999964237213,"waveLength":8.0,"waveSpeed":0.5})"},
+};
+const BuiltinPreset kBuiltinOcean[] = {
+    {"冰川融雪", R"({"autoCycle":false,"camFov":90.0,"camHeight":15.600000381469727,"clarity":1.0,"cloudAltitude":600.0,"cloudCoverage":0.14259999990463257,"cloudCoverageRatio":0.36000001430511475,"cloudDensity":0.800000011920929,"cloudDetail":0.11999999731779099,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.0,"cloudThickness":1600.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":318.0,"flowSpeed":1.5,"foamAmount":0.7999999523162842,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":1.0,"precipKind":0,"reflectionStr":0.1599999964237213,"refractionStr":0.5,"rippleStr":1.0,"shoreSlope":0.30000001192092896,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":200.0,"sunDiskSize":1.350000023841858,"sunGlitter":0.11999999731779099,"sunMaxElev":36.0,"timeOfDay":8.0,"turbidity":0.0,"waterDeepB":0.1899999976158142,"waterDeepG":0.13599994778633118,"waterDeepR":0.010000012814998627,"waterShallowB":0.5270000100135803,"waterShallowG":0.5045602321624756,"waterShallowR":0.15299999713897705,"waveChoppy":1.7999999523162842,"waveDetail":1.7999999523162842,"waveHeight":1.559999942779541,"waveLength":13.0,"waveSpeed":0.5600000023841858})"},
+    {"池水微澜", R"({"autoCycle":false,"camFov":100.0,"camHeight":38.0,"clarity":1.0,"cloudAltitude":600.0,"cloudCoverage":0.14259999990463257,"cloudCoverageRatio":0.36000001430511475,"cloudDensity":0.800000011920929,"cloudDetail":0.11999999731779099,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.20999999344348907,"cloudThickness":1600.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":286.0,"flowSpeed":0.0,"foamAmount":0.0,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":1.0,"precipKind":0,"reflectionStr":0.33000001311302185,"refractionStr":0.8700000047683716,"rippleStr":0.5099999904632568,"shoreSlope":0.09999999403953552,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":200.0,"sunDiskSize":1.350000023841858,"sunGlitter":0.17999999225139618,"sunMaxElev":36.0,"timeOfDay":8.0,"turbidity":0.0,"waterDeepB":0.1899999976158142,"waterDeepG":0.08199993520975113,"waterDeepR":0.010000012814998627,"waterShallowB":0.5270000100135803,"waterShallowG":0.39235979318618774,"waterShallowR":0.15299999713897705,"waveChoppy":0.0,"waveDetail":0.0,"waveHeight":0.07999999821186066,"waveLength":8.0,"waveSpeed":1.0})"},
+    {"碧海惊涛", R"({"autoCycle":false,"camFov":90.0,"camHeight":15.600000381469727,"clarity":0.6599999666213989,"cloudAltitude":600.0,"cloudCoverage":0.14259999990463257,"cloudCoverageRatio":0.36000001430511475,"cloudDensity":0.800000011920929,"cloudDetail":0.11999999731779099,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.0,"cloudThickness":1600.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":318.0,"flowSpeed":0.10000000149011612,"foamAmount":1.0399999618530273,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":1.0,"precipKind":0,"reflectionStr":0.1599999964237213,"refractionStr":0.3199999928474426,"rippleStr":1.0,"shoreSlope":0.6800000071525574,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":200.0,"sunDiskSize":1.350000023841858,"sunGlitter":0.11999999731779099,"sunMaxElev":36.0,"timeOfDay":8.0,"turbidity":0.0,"waterDeepB":0.1899999976158142,"waterDeepG":0.17920008301734924,"waterDeepR":0.010000012814998627,"waterShallowB":0.45967990159988403,"waterShallowG":0.5270000100135803,"waterShallowR":0.15299999713897705,"waveChoppy":2.0,"waveDetail":2.0,"waveHeight":6.0,"waveLength":36.0,"waveSpeed":0.3799999952316284})"},
+    {"溪流潺潺", R"({"autoCycle":false,"camFov":90.0,"camHeight":15.600000381469727,"clarity":1.0,"cloudAltitude":600.0,"cloudCoverage":0.14259999990463257,"cloudCoverageRatio":0.36000001430511475,"cloudDensity":0.800000011920929,"cloudDetail":0.11999999731779099,"cloudEvolve":0.18000000715255737,"cloudMouseBrush":0.10000000149011612,"cloudShadow":0.0,"cloudThickness":1600.0,"cloudWind":80.0,"cloudWindDir":250.0,"cycleSpeed":50.0,"edgeFade":1.0,"edgeFadeSky":0.5,"edgeFadeWater":1.0,"exposure":1.0,"flowDir":318.0,"flowSpeed":6.5,"foamAmount":0.25999999046325684,"fogDensity":0.15000000596046448,"horizonV":0.3400000035762787,"lightInfluence":1.0,"lightning":0.0,"moonDiskSize":1.2400000095367432,"moonPhase":0.6000000238418579,"oceanEnabled":false,"oceanWireframe":false,"precipIntensity":1.0,"precipKind":0,"reflectionStr":0.1599999964237213,"refractionStr":0.11999999731779099,"rippleStr":1.0,"shoreSlope":0.30000001192092896,"skyEnabled":false,"snowAmount":1.0,"starIntensity":1.3600000143051147,"starPitch":0.0,"starYaw":0.0,"sunAzimuth":200.0,"sunDiskSize":1.350000023841858,"sunGlitter":0.11999999731779099,"sunMaxElev":36.0,"timeOfDay":8.0,"turbidity":0.0,"waterDeepB":0.1143999844789505,"waterDeepG":0.1899999976158142,"waterDeepR":0.010000012814998627,"waterShallowB":0.2801600694656372,"waterShallowG":0.5270000100135803,"waterShallowR":0.15299999713897705,"waveChoppy":0.8799999952316284,"waveDetail":0.25999999046325684,"waveHeight":0.2800000011920929,"waveLength":2.0,"waveSpeed":1.5})"},
+};
+
 // 天空域字段 (skySection 面板全部可调项)
 void copySkyFields(Params& dst, const Params& src) {
     dst.timeOfDay = src.timeOfDay;
@@ -700,11 +716,17 @@ std::string customPresetsToJson() {
 bool loadCustomPresets(const std::string& json) {
     g_skyPresets.clear();
     g_oceanPresets.clear();
+    // #3325 内置预设先播种 (代码固定, 用户档同名条目忽略)
+    for (const auto& b : kBuiltinSky)
+        g_skyPresets.push_back({b.name, b.paramsJson, true});
+    for (const auto& b : kBuiltinOcean)
+        g_oceanPresets.push_back({b.name, b.paramsJson, true});
     if (json.empty()) return true;
     try {
         nlohmann::json j = nlohmann::json::parse(json);
         if (!j.is_object()) return false;
-        auto loadArr = [](const nlohmann::json& a, std::vector<CustomPreset>& out) {
+        auto loadArr = [](const nlohmann::json& a, std::vector<CustomPreset>& out,
+                          const BuiltinPreset* bl, size_t bn) {
             if (!a.is_array()) return;
             for (const auto& e : a) {
                 if (!e.is_object()) continue;
@@ -713,12 +735,19 @@ bool loadCustomPresets(const std::string& json) {
                     cp.name = e["name"].get<std::string>();
                 if (e.contains("params") && e["params"].is_string())
                     cp.paramsJson = e["params"].get<std::string>();
-                if (!cp.name.empty() && !cp.paramsJson.empty())
-                    out.push_back(std::move(cp));
+                if (cp.name.empty() || cp.paramsJson.empty()) continue;
+                bool dupBuiltin = false;   // 同名内置 → 忽略 (代码版恒胜)
+                for (size_t k = 0; k < bn; k++)
+                    if (cp.name == bl[k].name) { dupBuiltin = true; break; }
+                if (!dupBuiltin) out.push_back(std::move(cp));
             }
         };
-        if (j.contains("sky")) loadArr(j["sky"], g_skyPresets);
-        if (j.contains("ocean")) loadArr(j["ocean"], g_oceanPresets);
+        if (j.contains("sky"))
+            loadArr(j["sky"], g_skyPresets, kBuiltinSky,
+                    sizeof(kBuiltinSky) / sizeof(kBuiltinSky[0]));
+        if (j.contains("ocean"))
+            loadArr(j["ocean"], g_oceanPresets, kBuiltinOcean,
+                    sizeof(kBuiltinOcean) / sizeof(kBuiltinOcean[0]));
         return true;
     } catch (...) {
         return false;
@@ -750,6 +779,7 @@ void applySkyPreset(int idx) {
 
 void deleteSkyPreset(int idx) {
     if (idx < 0 || idx >= (int)g_skyPresets.size()) return;
+    if (g_skyPresets[idx].builtin) return;   // #3325 内置禁删
     g_skyPresets.erase(g_skyPresets.begin() + idx);
     persistCustomPresets();
 }
@@ -780,6 +810,7 @@ void applyOceanPreset(int idx) {
 
 void deleteOceanPreset(int idx) {
     if (idx < 0 || idx >= (int)g_oceanPresets.size()) return;
+    if (g_oceanPresets[idx].builtin) return;   // #3325 内置禁删
     g_oceanPresets.erase(g_oceanPresets.begin() + idx);
     persistCustomPresets();
 }
