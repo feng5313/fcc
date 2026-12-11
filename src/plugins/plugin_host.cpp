@@ -432,11 +432,28 @@ extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void* dx11GetTextureSRV(uint32_t handle);
 
+// (refine3#5) dx11 纹理表(g_dx11Textures/g_nextTexId)仅主线程安全: Lua worker
+// 等插件线程直接 create/destroy = 与主线程渲染并发写/迭代/重分配竞争。
+// 非主线程调用经 mainThreadSync 编组到主线程(取消式超时安全, 见
+// main_dispatch.h; Lua worker 持 g_luaRenderMutex 时主线程 render 回调
+// try_lock 跳帧继续 pump, 双向无死锁)。主线程直通零开销; 超时(主循环未
+// 泵达)返回0=既有失败语义, 调用方可重试。
+static unsigned int texCreateOnMainThread(const uint8_t* rgba, int w, int h) {
+    if (fcc::onMainThread()) return dx11CreateTexture(rgba, w, h);
+    return fcc::mainThreadSync<unsigned int>(
+        [rgba, w, h] { return dx11CreateTexture(rgba, w, h); }, 0, 2000);
+}
+static void texDestroyOnMainThread(unsigned int handle) {
+    if (fcc::onMainThread()) { dx11DestroyTexture(handle); return; }
+    fcc::mainThreadSync<bool>([handle] { dx11DestroyTexture(handle); return true; },
+                              false, 2000);
+}
+
 static unsigned int cb_upload_texture(const uint8_t* rgba, int w, int h) {
-    return dx11CreateTexture(rgba, w, h);
+    return texCreateOnMainThread(rgba, w, h);
 }
 static void cb_free_texture(unsigned int id) {
-    dx11DestroyTexture(id);
+    texDestroyOnMainThread(id);
 }
 
 // Render hooks
@@ -2177,7 +2194,8 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
     }
     if (!found || entry.pixels.empty()) return 0;
     if (outDurationSec) *outDurationSec = entry.durationSec;
-    unsigned int tex = dx11CreateTexture(entry.pixels.data(), entry.w, entry.h);
+    // (refine3#5) Lua worker 线程可调 → GPU 上传编组到主线程(纹理表安全)
+    unsigned int tex = texCreateOnMainThread(entry.pixels.data(), entry.w, entry.h);
     if (outW) *outW = entry.w;
     if (outH) *outH = entry.h;
     if (outOrigW) *outOrigW = entry.origW;
@@ -2187,7 +2205,7 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
 
 static void cb_free_thumbnail(unsigned int texId) {
     if (!texId) return;
-    dx11DestroyTexture(texId);
+    texDestroyOnMainThread(texId);   // (refine3#5) 插件线程可调→编组主线程
 }
 
 // (#2797 v47) 缩略图代际查询: poll_thumbnail 是 one-shot(取走即删内存
@@ -2616,10 +2634,10 @@ static void cb_invalidate_video_texture() {
 }
 // DX11 texture creation — declarations already at top of file
 static unsigned int cb_create_dx11_texture(const uint8_t* rgba, int w, int h) {
-    return dx11CreateTexture(rgba, w, h);
+    return texCreateOnMainThread(rgba, w, h);   // (refine3#5) 编组主线程
 }
 static void cb_destroy_texture(unsigned int handle) {
-    dx11DestroyTexture(handle);
+    texDestroyOnMainThread(handle);   // (refine3#5) 编组主线程
 }
 static void cb_set_display_texture(unsigned int handle, int w, int h) {
     PluginHost::instance().setDisplayTextureHandle(handle, w, h);
@@ -3764,10 +3782,13 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 #ifdef _WIN32
     // Skip if already loaded (rescans — e.g. toggleMpv — would otherwise
     // double-register and corrupt bridged state like m_videoFuncs/m_videoHandle).
-    for (auto& existing : m_plugins) {
-        if (existing.dllPath == path) {
-            LOGD("[Plugin] Already loaded: %s (skipped)\n", path.c_str());
-            return existing.initialized;
+    {
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);   // (refine3#5) 与并发读共锁
+        for (auto& existing : m_plugins) {
+            if (existing.dllPath == path) {
+                LOGD("[Plugin] Already loaded: %s (skipped)\n", path.c_str());
+                return existing.initialized;
+            }
         }
     }
 
@@ -3828,7 +3849,14 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
              p.name.c_str(), p.description.c_str(), (int)p.category,
              ok ? "OK" : "INIT FAILED");
 
-    m_plugins.push_back(std::move(p));
+    // (refine3#5) push 与主线程 update 遍历/编辑线程索引并发 → 容器锁;
+    // newIdx 同锁捕获(锁外再取 size() 可能已被并发 push 推走)。
+    int newIdx = -1;
+    {
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        newIdx = (int)m_plugins.size();
+        m_plugins.push_back(std::move(p));
+    }
 
     // If it's a video plugin, capture its funcs and bridge to legacy table
     if (api->category == FCC_CAT_VIDEO && api->funcs) {
@@ -3992,8 +4020,11 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         for (auto ext : probeExts) {
             if (fffRaw->can_handle && fffRaw->can_handle(ext)) {
                 registerExtension(ext);
-                int idx = (int)m_plugins.size() - 1;
-                m_extToPluginIdx[ext] = idx;
+                {   // (refine3#5) 扩展名→插件索引登记(与容器写共锁; newIdx 为
+                    // 本插件 push 时同锁捕获的索引, 不受后续并发 push 影响)
+                    std::lock_guard<std::mutex> lk(m_pluginsMutex);
+                    m_extToPluginIdx[ext] = newIdx;
+                }
                 LOGD("[Plugin] File format plugin supports: %s\n", ext);
             }
         }
@@ -4044,19 +4075,26 @@ void PluginHost::update(double curTime) {
         }
     }
 
-    for (auto& p : m_plugins) {
-        if (p.initialized && p.api && p.api->update) {
-            // 逐插件 try/catch 定位每帧编码异常源（支持各种编码的系统）
-            try {
-                p.api->update(curTime);
-            } catch (const std::exception& e) {
-                LOGW("[PluginHost] 插件'%s' update异常: %s\n",
-                         p.name.c_str(), e.what());
-                throw;
-            } catch (...) {
-                LOGW("[PluginHost] 插件'%s' update未知异常\n", p.name.c_str());
-                throw;
-            }
+    // (refine3#5) 扫描线程并发 push_back 与本每帧遍历: 锁内快照, 锁外调插件
+    // (持锁调 p.api->update → 插件回调重入本类 = 同线程重锁死锁)。
+    std::vector<std::pair<const FccPluginApi*, std::string>> act;
+    {
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        act.reserve(m_plugins.size());
+        for (const auto& p : m_plugins)
+            if (p.initialized && p.api && p.api->update)
+                act.emplace_back(p.api, p.name);
+    }
+    for (auto& a : act) {
+        // 逐插件 try/catch 定位每帧编码异常源（支持各种编码的系统）
+        try {
+            a.first->update(curTime);
+        } catch (const std::exception& e) {
+            LOGW("[PluginHost] 插件'%s' update异常: %s\n", a.second.c_str(), e.what());
+            throw;
+        } catch (...) {
+            LOGW("[PluginHost] 插件'%s' update未知异常\n", a.second.c_str());
+            throw;
         }
     }
 }
@@ -4262,11 +4300,20 @@ void PluginHost::registerInput(bool(*callback)(int,int,int,int,int,void*), void*
 // Lookup helpers
 // ============================================================================
 
+// (refine3#5) 容器锁内查找; 返回指针在容器后续增长时悬垂(调用方立即取
+// funcs/字段, 逃逸生命周期归 refine3 项9)。插件线程经 host API 回调可达。
 const LoadedPlugin* PluginHost::findByCategory(FccPluginCategory cat) const {
+    std::lock_guard<std::mutex> lk(m_pluginsMutex);
     for (auto& p : m_plugins) {
         if (p.category == cat && p.initialized) return &p;
     }
     return nullptr;
+}
+
+// (refine3#5) 快照拷贝(锁内), 供 RPC/枚举等跨线程读。
+std::vector<LoadedPlugin> PluginHost::pluginsSnapshot() const {
+    std::lock_guard<std::mutex> lk(m_pluginsMutex);
+    return m_plugins;
 }
 
 const FccVideoPluginFuncs* PluginHost::videoFuncs() const {
@@ -4442,14 +4489,24 @@ void PluginHost::unload() {
         m_videoHandle = nullptr;
     }
 
-    // Shutdown standard plugins
-    for (auto& p : m_plugins) {
-        if (p.initialized && p.api && p.api->shutdown) {
-            p.api->shutdown();
+    // Shutdown standard plugins — (refine3#5) 锁内快照, 锁外调插件, 锁内清
+    {
+        std::vector<LoadedPlugin> snap;
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            snap = m_plugins;
         }
-        if (p.dllHandle) FreeLibrary((HMODULE)p.dllHandle);
+        for (auto& p : snap) {
+            if (p.initialized && p.api && p.api->shutdown) {
+                p.api->shutdown();
+            }
+            if (p.dllHandle) FreeLibrary((HMODULE)p.dllHandle);
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            m_plugins.clear();
+        }
     }
-    m_plugins.clear();
 
     m_mpvDll = nullptr; // 已在上面 FreeLibrary（与 video 插件同一句柄）
     m_mpvLoaded.store(false, std::memory_order_release);
@@ -4465,7 +4522,10 @@ void PluginHost::unload() {
         m_registeredExtensions.clear();
         m_registeredExtensionsVersion.fetch_add(1, std::memory_order_release);
     }
-    m_extToPluginIdx.clear();
+    {   // (refine3#5) 与 m_plugins 容器共锁清空
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        m_extToPluginIdx.clear();
+    }
     m_displayOverrideActive = false;
     m_displayOverridePixels.clear();
 }
@@ -4494,13 +4554,25 @@ void PluginHost::toggleMpv(bool enabled) {
             m_videoFuncs->destroy(m_videoHandle);
             m_videoHandle = nullptr;
         }
-        for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
-            if (it->category == FCC_CAT_VIDEO) {
-                if (it->initialized && it->api && it->api->shutdown)
-                    it->api->shutdown();
-                if (it->dllHandle) FreeLibrary((HMODULE)it->dllHandle);
-                it = m_plugins.erase(it);
-            } else { ++it; }
+        // (refine3#5) 两阶段: 锁内收集 video 插件(api/dllHandle), 锁外调插件
+        // (shutdown/FreeLibrary, 防重入死锁), 再锁内按类别擦除。
+        struct VidPlugin { bool initialized; const FccPluginApi* api; void* dll; };
+        std::vector<VidPlugin> vid;
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            for (const auto& it : m_plugins)
+                if (it.category == FCC_CAT_VIDEO)
+                    vid.push_back({it.initialized, it.api, it.dllHandle});
+        }
+        for (auto& v : vid) {
+            if (v.initialized && v.api && v.api->shutdown) v.api->shutdown();
+            if (v.dll) FreeLibrary((HMODULE)v.dll);
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            m_plugins.erase(std::remove_if(m_plugins.begin(), m_plugins.end(),
+                             [](const LoadedPlugin& p) { return p.category == FCC_CAT_VIDEO; }),
+                            m_plugins.end());
         }
         m_mpvDll = nullptr;
         m_videoFuncs.reset();
@@ -4532,16 +4604,23 @@ const FccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext
     if (e[0] != '.') e = "." + e;
     for (auto& c : e) c = (char)tolower(c);
 
-    auto it = m_extToPluginIdx.find(e);
-    if (it == m_extToPluginIdx.end()) return nullptr;
-    int idx = it->second;
-    if (idx < 0 || idx >= (int)m_plugins.size()) return m_fileFormatFuncs.get();
-    // Return the funcs from the specific plugin
-    const auto& p = m_plugins[idx];
-    if (p.api && p.api->funcs && p.category == FCC_CAT_FILE_FORMAT) {
-        return static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+    const FccFileFormatPluginFuncs* ff = nullptr;
+    bool found = false;
+    {   // (refine3#5) 容器锁内完成查找+索引取 funcs(指向 DLL 静态内存, 锁外安全)
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        auto it = m_extToPluginIdx.find(e);
+        if (it != m_extToPluginIdx.end()) {
+            found = true;
+            int idx = it->second;
+            if (idx >= 0 && idx < (int)m_plugins.size()) {
+                const auto& p = m_plugins[idx];
+                if (p.api && p.api->funcs && p.category == FCC_CAT_FILE_FORMAT)
+                    ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+            }
+        }
     }
-    return m_fileFormatFuncs.get();
+    if (!found) return nullptr;   // 未登记扩展名(原语义: nullptr 非兜底)
+    return ff ? ff : m_fileFormatFuncs.get();
 }
 
 char* PluginHost::makeEditProjectForPath(const char* path) {
@@ -4554,13 +4633,16 @@ char* PluginHost::makeEditProjectForPath(const char* path) {
     auto hash = e.find('#');
     if (hash != std::string::npos) e.resize(hash);
     const FccFileFormatPluginFuncs* ff = nullptr;
-    auto it = m_extToPluginIdx.find(e);
-    if (it != m_extToPluginIdx.end()) {
-        int idx = it->second;
-        if (idx >= 0 && idx < (int)m_plugins.size()) {
-            const auto& p = m_plugins[idx];
-            if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
-                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+    {   // (refine3#5) 容器锁内取 funcs(调用线程与扫描线程并发安全)
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        auto it = m_extToPluginIdx.find(e);
+        if (it != m_extToPluginIdx.end()) {
+            int idx = it->second;
+            if (idx >= 0 && idx < (int)m_plugins.size()) {
+                const auto& p = m_plugins[idx];
+                if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
+                    ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+            }
         }
     }
     // (#3026) 未登记扩展名(宿主原生 .fcc/.ora 等)不兜底调插件: 首个 v47 文件
@@ -4588,13 +4670,16 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
     auto hash = e.find('#');
     if (hash != std::string::npos) e.resize(hash);
     const FccFileFormatPluginFuncs* ff = nullptr;
-    auto it = m_extToPluginIdx.find(e);
-    if (it != m_extToPluginIdx.end()) {
-        int idx = it->second;
-        if (idx >= 0 && idx < (int)m_plugins.size()) {
-            const auto& p = m_plugins[idx];
-            if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
-                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+    {   // (refine3#5) 容器锁内取 funcs(调用线程与扫描线程并发安全)
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        auto it = m_extToPluginIdx.find(e);
+        if (it != m_extToPluginIdx.end()) {
+            int idx = it->second;
+            if (idx >= 0 && idx < (int)m_plugins.size()) {
+                const auto& p = m_plugins[idx];
+                if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
+                    ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+            }
         }
     }
     // (#3026) 同 makeEditProjectForPath: 未登记扩展名不兜底(找不到=不支持)
@@ -4609,6 +4694,8 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
 std::vector<PluginHost::EditProviderFormat> PluginHost::editProviderFormats() const {
     std::vector<EditProviderFormat> out;
     for (const auto& ext : registeredExtensions()) {   // 锁内快照(已规范小写带点)
+        // (refine3#5) 容器锁内完成 ext→plugin 查找(段内无插件函数调用)
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
         auto it = m_extToPluginIdx.find(ext);
         if (it == m_extToPluginIdx.end()) continue;
         int idx = it->second;
@@ -4650,13 +4737,16 @@ int PluginHost::getPageCountForPath(const char* path) {
     if (hash != std::string::npos) e.resize(hash);
     for (auto& c : e) c = (char)tolower(c);
     const FccFileFormatPluginFuncs* ff = nullptr;
-    auto it = m_extToPluginIdx.find(e);
-    if (it != m_extToPluginIdx.end()) {
-        int idx = it->second;
-        if (idx >= 0 && idx < (int)m_plugins.size()) {
-            const auto& p = m_plugins[idx];
-            if (p.api && p.category == FCC_CAT_FILE_FORMAT)
-                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+    {   // (refine3#5) 容器锁内取 funcs(插件函数调用在锁外)
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        auto it = m_extToPluginIdx.find(e);
+        if (it != m_extToPluginIdx.end()) {
+            int idx = it->second;
+            if (idx >= 0 && idx < (int)m_plugins.size()) {
+                const auto& p = m_plugins[idx];
+                if (p.api && p.category == FCC_CAT_FILE_FORMAT)
+                    ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+            }
         }
     }
     // (#3026) 未登记扩展名不兜底(找不到=不支持)
@@ -4682,13 +4772,16 @@ bool PluginHost::extractPageForPath(const char* path, int pageIndex,
     if (hash != std::string::npos) e.resize(hash);
     for (auto& c : e) c = (char)tolower(c);
     const FccFileFormatPluginFuncs* ff = nullptr;
-    auto it = m_extToPluginIdx.find(e);
-    if (it != m_extToPluginIdx.end()) {
-        int idx = it->second;
-        if (idx >= 0 && idx < (int)m_plugins.size()) {
-            const auto& p = m_plugins[idx];
-            if (p.api && p.category == FCC_CAT_FILE_FORMAT)
-                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+    {   // (refine3#5) 容器锁内取 funcs(插件函数调用在锁外)
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        auto it = m_extToPluginIdx.find(e);
+        if (it != m_extToPluginIdx.end()) {
+            int idx = it->second;
+            if (idx >= 0 && idx < (int)m_plugins.size()) {
+                const auto& p = m_plugins[idx];
+                if (p.api && p.category == FCC_CAT_FILE_FORMAT)
+                    ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+            }
         }
     }
     // (#3026) 未登记扩展名不兜底(找不到=不支持)
@@ -4969,28 +5062,55 @@ int PluginHost::tryCommand(int argc, char** argv) {
     // Try each plugin's handle_command
     int r = dispatchCommand(argc, argv);
     if (r >= 0) {
-        // Shutdown any initialized plugins
-        for (auto& p : m_plugins) {
+        // Shutdown any initialized plugins — (refine3#5) 锁内快照/锁外调/锁内清
+        std::vector<LoadedPlugin> snap;
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            snap = m_plugins;
+        }
+        for (auto& p : snap) {
             if (p.initialized && p.api && p.api->shutdown)
                 p.api->shutdown();
         }
-        m_plugins.clear();
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            m_plugins.clear();
+        }
         return r;  // 已处理: 透传插件命令退出码(#3110)
     }
 
     // Not handled — clean up and fall through to normal launch
-    for (auto& p : m_plugins) {
-        if (p.initialized && p.api && p.api->shutdown)
-            p.api->shutdown();
+    // (refine3#5) 锁内快照/锁外调/锁内清(与上分支同型)
+    {
+        std::vector<LoadedPlugin> snap;
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            snap = m_plugins;
+        }
+        for (auto& p : snap) {
+            if (p.initialized && p.api && p.api->shutdown)
+                p.api->shutdown();
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_pluginsMutex);
+            m_plugins.clear();
+        }
     }
-    m_plugins.clear();
     return -1;  // 未处理: 走正常启动流程
 }
 
 int PluginHost::dispatchCommand(int argc, char** argv) {
-    for (auto& p : m_plugins) {
-        if (!p.api || !p.api->handle_command) continue;
-        int r = p.api->handle_command(argc, argv);
+    // (refine3#5) 锁内快照 api 指针(DLL 静态内存), 锁外调 handle_command
+    std::vector<const FccPluginApi*> apis;
+    {
+        std::lock_guard<std::mutex> lk(m_pluginsMutex);
+        apis.reserve(m_plugins.size());
+        for (const auto& p : m_plugins)
+            if (p.api) apis.push_back(p.api);
+    }
+    for (const FccPluginApi* api : apis) {
+        if (!api->handle_command) continue;
+        int r = api->handle_command(argc, argv);
         if (r >= 0) return r;  // handled (0=success, >0=error but recognized)
     }
     return -1;  // no plugin handled it
@@ -5075,28 +5195,32 @@ void PluginHost::requestThumbnailRaw(const char* path, int maxDim) {
     cb_request_thumbnail_pri(path, maxDim, 9999);
 }
 
+// (refine3#5) 容器锁内定位 lua_bridge 模块句柄; GetProcAddress/导出调用在锁外。
+void* PluginHost::luaBridgeModule() const {
+    std::lock_guard<std::mutex> lk(m_pluginsMutex);
+    for (const auto& p : m_plugins)
+        if (p.dllHandle && p.name == "lua_bridge") return p.dllHandle;
+    return nullptr;
+}
+
 int64_t PluginHost::luaExec(const char* code) {
     if (!code || !code[0]) return -1;
-    for (auto& p : m_plugins) {
-        if (p.dllHandle && p.name == "lua_bridge") {
-            typedef int64_t(WINAPI* LUA_EXEC_FN)(const char*);
-            auto fn = (LUA_EXEC_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_exec");
-            if (fn) return fn(code);
-            break;
-        }
+    void* mod = luaBridgeModule();
+    if (mod) {
+        typedef int64_t(WINAPI* LUA_EXEC_FN)(const char*);
+        auto fn = (LUA_EXEC_FN)GetProcAddress((HMODULE)mod, "fcc_lua_exec");
+        if (fn) return fn(code);
     }
     return -1;
 }
 
 int64_t PluginHost::luaPoll(char* buf, int bufSize) {
     if (!buf || bufSize <= 0) return 0;
-    for (auto& p : m_plugins) {
-        if (p.dllHandle && p.name == "lua_bridge") {
-            typedef int64_t(WINAPI* LUA_POLL_FN)(char*, int);
-            auto fn = (LUA_POLL_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_poll");
-            if (fn) return fn(buf, bufSize);
-            break;
-        }
+    void* mod = luaBridgeModule();
+    if (mod) {
+        typedef int64_t(WINAPI* LUA_POLL_FN)(char*, int);
+        auto fn = (LUA_POLL_FN)GetProcAddress((HMODULE)mod, "fcc_lua_poll");
+        if (fn) return fn(buf, bufSize);
     }
     return 0;
 }
@@ -5105,25 +5229,21 @@ int64_t PluginHost::luaPoll(char* buf, int bufSize) {
 // 仅编译)。-1=插件缺席/老 dll 无导出(调用方按不可判定处理, 不报错误)。
 int PluginHost::luaCheckSyntax(const char* code, char* errBuf, int errSize) {
     if (!code || !errBuf || errSize <= 0) return -1;
-    for (auto& p : m_plugins) {
-        if (p.dllHandle && p.name == "lua_bridge") {
-            typedef int64_t(WINAPI* LUA_CHECK_FN)(const char*, char*, int);
-            auto fn = (LUA_CHECK_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_check_syntax");
-            if (fn) return (int)fn(code, errBuf, errSize);
-            break;
-        }
+    void* mod = luaBridgeModule();
+    if (mod) {
+        typedef int64_t(WINAPI* LUA_CHECK_FN)(const char*, char*, int);
+        auto fn = (LUA_CHECK_FN)GetProcAddress((HMODULE)mod, "fcc_lua_check_syntax");
+        if (fn) return (int)fn(code, errBuf, errSize);
     }
     return -1;
 }
 
 int PluginHost::luaBusy() const {
-    for (const auto& p : m_plugins) {
-        if (p.dllHandle && p.name == "lua_bridge") {
-            typedef int64_t(WINAPI* LUA_BUSY_FN)(void);
-            auto fn = (LUA_BUSY_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_busy");
-            if (fn) return fn() > 0 ? 1 : 0;
-            break;
-        }
+    void* mod = luaBridgeModule();
+    if (mod) {
+        typedef int64_t(WINAPI* LUA_BUSY_FN)(void);
+        auto fn = (LUA_BUSY_FN)GetProcAddress((HMODULE)mod, "fcc_lua_busy");
+        if (fn) return fn() > 0 ? 1 : 0;
     }
     return 0;
 }
@@ -5131,14 +5251,12 @@ int PluginHost::luaBusy() const {
 bool PluginHost::luaBootDone() const {
     // 无 lua 插件 / 老版 dll 无导出 → 视为完成(等不到信号, 由调用方
     // 超时+luaBusy 兜底, 不永久阻塞 gen 流程)。
-    for (const auto& p : m_plugins) {
-        if (p.dllHandle && p.name == "lua_bridge") {
-            typedef int64_t(WINAPI* LUA_BOOT_DONE_FN)(void);
-            auto fn =
-                (LUA_BOOT_DONE_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_boot_done");
-            if (fn) return fn() != 0;
-            break;
-        }
+    void* mod = luaBridgeModule();
+    if (mod) {
+        typedef int64_t(WINAPI* LUA_BOOT_DONE_FN)(void);
+        auto fn =
+            (LUA_BOOT_DONE_FN)GetProcAddress((HMODULE)mod, "fcc_lua_boot_done");
+        if (fn) return fn() != 0;
     }
     return true;
 }

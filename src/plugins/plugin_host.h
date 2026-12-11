@@ -45,7 +45,10 @@ public:
     void unload();
 
     // ---- Standard plugin access ----
-    const std::vector<LoadedPlugin>& plugins() const { return m_plugins; }
+    // (refine3#5) 已加载插件快照(m_pluginsMutex 锁内拷贝): 扫描线程(spawn
+    // "plugin/scan")异步 push 期间任意线程安全读。原直引用访问器已删 —
+    // 锁外裸读容器=与 push_back 重分配竞争(std::vector UB)。
+    std::vector<LoadedPlugin> pluginsSnapshot() const;
 
     // Find plugin by category
     const LoadedPlugin* findByCategory(FccPluginCategory cat) const;
@@ -446,6 +449,9 @@ public:
     // luaPoll pops one completed result (non-blocking), returns task_id or 0.
     int64_t luaExec(const char* code);
     int64_t luaPoll(char* buf, int bufSize);
+    // (refine3#5) lua_bridge 模块定位(m_pluginsMutex 锁内); 导出查询/调用
+    // 在调用方锁外。nullptr=插件未加载。
+    void* luaBridgeModule() const;
 
     // (#15387) lua 语法检查(编译不执行, 插件内 scratch state)。返回:
     // 0=语法OK, 1=有错(errBuf="行N: 消息"), -1=插件缺席/不可用。UI线程调用。
@@ -529,7 +535,13 @@ private:
     // #3115: 扫描线程纳入命名注册表（旧版 detach = 无主线程，unload 只等标志，
     // 超时后 FreeLibrary → 线程仍在 DLL 内执行 = use-after-free）
     fcc::threads::EntryPtr m_scanEntry;
-    std::mutex m_pluginsMutex;
+    // (refine3#5) 插件容器锁: m_plugins/m_extToPluginIdx 容器完整性保护 —
+    // 写方: 扫描线程(异步 push/扩展名登记)与 toggleMpv/unload(erase/clear);
+    // 读方: 主线程 update 每帧快照、编辑器 pageBg 线程与插件线程索引查。
+    // 铁律: 锁内禁止调用任何插件代码(init/update/handle_command/shutdown/
+    // GetProcAddress 全部锁外) — 插件回调可能重入本类方法, 同线程重锁死锁。
+    // 元素指针逃逸生命周期(返回后容器继续增长)归 refine3 项9 渐进组。
+    mutable std::mutex m_pluginsMutex;
 
     // Legacy MPV funcs
     MpvPluginFuncsLegacy m_mpvFuncs{};

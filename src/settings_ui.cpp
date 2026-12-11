@@ -6310,6 +6310,9 @@ static void renderPluginsListSection(const std::vector<market::UpdateInfo>& updP
 
         // 待删除插件(确认弹窗在列表后统一绘制; ""=无)
         static std::string s_delPlugin;
+        // (refine3#5) 已加载插件快照一次取(容器锁内拷贝, 原 plugins() 直引用
+        // 访问器已删 — 扫描线程并发 push 期间锁外读=重分配竞争)
+        const std::vector<LoadedPlugin> loaded = plugins().pluginsSnapshot();
         for (auto& dllName : sorted) {
           // 配置开关(默认启用; 兼容旧 mpv_enabled)
           bool enabled = true;
@@ -6321,7 +6324,7 @@ static void renderPluginsListSection(const std::vector<market::UpdateInfo>& updP
           // 显示名: 内置友好名 / 已加载插件的 name+desc / DLL文件名
           std::string label = dllName;
           bool isLoaded = false;
-          for (auto& p : plugins().plugins()) {
+          for (auto& p : loaded) {
             if (p.dllPath.find(dllName) != std::string::npos) {
               if (p.name[0])
                 label = std::string(p.name) +

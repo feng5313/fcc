@@ -450,13 +450,17 @@ static void thumbWorkerLoop(fcc::threads::LoopThread& self) {
         else
             thumbFallback(job.path);
         s_thumbJobBusy.store(false);
-        if (!s_thumbRetry.empty()) {   // 忙期间的新请求: 重新排队走主线程签发链
-            std::string retry;
-            retry.swap(s_thumbRetry);
-            {
-                std::lock_guard<std::mutex> lk(s_thumbMtx);
-                s_thumbPath = retry;
+        // (refine3#2) s_thumbRetry 与主线程 issueThumbnailCapture 的写入构成
+        // 跨线程 std::string 并发读写(UB) → 两侧并入 s_thumbMtx: 空判/取走/回填同锁
+        bool relaunch = false;
+        {
+            std::lock_guard<std::mutex> lk(s_thumbMtx);
+            if (!s_thumbRetry.empty()) {   // 忙期间的新请求: 重新排队走主线程签发链
+                s_thumbPath = std::move(s_thumbRetry);
+                relaunch = true;
             }
+        }
+        if (relaunch) {
             s_pendingThumb.store(true);   // main_dx11 醒着条件 → 下一帧消费
             wake::notify();               // worker线程置位 → 休眠门即时醒
         }
@@ -572,7 +576,10 @@ static void issueThumbnailCapture() {  // 主线程, Present 前完整帧时点
         return;
     }
     if (s_thumbJobBusy.load() || s_thumbRead.stg) {  // 单飞: 忙 → 记录重发
-        s_thumbRetry = path;
+        {   // (refine3#2) 与 worker 侧取走共锁(跨线程 string 写入)
+            std::lock_guard<std::mutex> lk(s_thumbMtx);
+            s_thumbRetry = path;
+        }
         return;
     }
     int ax = 0, ay = 0, aw = 0, ah = 0;

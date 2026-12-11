@@ -4317,10 +4317,18 @@ static void editorStartPageFragRequest(EditorContext& ctx) {
     ctx.pageFragResult.clear();
     ctx.pageFragDone.store(false);
     std::string req = ctx.pdfEditSource + "#pg" + std::to_string(page);
-    ctx.pageFragThread = std::thread([req, page, &ctx]() {
-        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+    ctx.pageFragThread = std::thread([req, &ctx]() {
+        // (refine3#3) 顶层异常装甲: 逃逸异常=terminate 全进程; 失败也必须完成
+        // pageFragDone 握手(单飞协议, 空结果=收割端失败备忘语义)
         std::string out;
-        if (res) { out = res; free(res); }
+        try {
+            char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+            if (res) { out = res; free(res); }
+        } catch (const std::exception& e) {
+            LOGW("[editor] pageFrag 线程异常(已拦截): %s\n", e.what());
+        } catch (...) {
+            LOGW("[editor] pageFrag 线程未知异常(已拦截): req=%s\n", req.c_str());
+        }
         ctx.pageFragResult = out;             // 先写结果
         ctx.pageFragDone.store(true);         // 后置标志(收割方据此读)
     });

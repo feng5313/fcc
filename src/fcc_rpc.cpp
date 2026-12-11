@@ -1476,7 +1476,8 @@ static bool rpcPlugin(const char* op, const nlohmann::json& args,
                       nlohmann::json& out) {
     // 枚举全部已加载插件(name/category/version/dll/初始化状态)
     if (!strcmp(op, "list")) {
-        const auto& plugins = PluginHost::instance().plugins();
+        // (refine3#5) 锁内快照: RPC 线程与插件扫描线程并发 push 安全
+        const auto plugins = PluginHost::instance().pluginsSnapshot();
         nlohmann::json arr = nlohmann::json::array();
         for (const auto& p : plugins) {
             nlohmann::json j;

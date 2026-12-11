@@ -308,6 +308,8 @@ typedef struct FccHostApi {
     // Caller must NOT free; valid until next frame.
     const uint8_t* (*get_texture_pixels)(int* w, int* h);
     // Upload pixels as texture, returns texture id
+    // (refine3#5) 任意线程可调: 非主线程调用内部编组到主线程执行(主循环未
+    // 泵达时阻塞至超时返回0=失败; GPU纹理表仅主线程写)。
     unsigned int   (*upload_texture)(const uint8_t* rgba, int w, int h);
     void           (*free_texture)(unsigned int id);
 
@@ -471,6 +473,8 @@ typedef struct FccHostApi {
     void (*invalidate_video_texture)();
     // Get DX11 texture handle for direct GPU texture manipulation
     // Returns a handle that can be used with the renderer's texture system
+    // (refine3#5) 任意线程可调: 非主线程调用内部编组到主线程执行(宿主纹理
+    // 表 g_dx11Textures 无锁, 仅主线程写; 超时/主循环未泵返回0=失败)。
     unsigned int (*create_dx11_texture)(const uint8_t* rgba, int w, int h);
     void (*destroy_texture)(unsigned int handle);
     // Set the active display texture (from create_dx11_texture)
@@ -698,7 +702,8 @@ typedef struct FccHostApi {
     // Returns texId (>0) and fills outW/outH if ready, 0 if not ready.
     // outOrigW/outOrigH receive the original image dimensions (before downsampling).
     // outDurationSec (nullable): media duration in seconds for music/video thumbs; <0 if unknown.
-    // Must be called on render thread.
+    // (refine3#5) 任意线程可调: GPU 上传(纹理表写)在非主线程调用时内部编组到
+    // 主线程执行(超时返回0=未就绪语义, 调用方可稍后重试)。
     unsigned int (*poll_thumbnail)(const char* path, int* outW, int* outH,
                                     int* outOrigW, int* outOrigH,
                                     double* outDurationSec);
