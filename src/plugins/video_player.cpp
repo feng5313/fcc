@@ -1082,6 +1082,850 @@ void VideoPlayer::createRenderContextInThread() {
     flushPendingLoadAfterRc();
 }
 
+// ── 渲染线程诊断计数器(refine3项19 Z2拆分): 原renderThreadFunc内thread_local
+// static, 心跳域/闸门域/发布域/主循环共用, 提升为文件级(thread_local语义不变) ──
+static thread_local int s_rtBeat = 0;
+static thread_local uint64_t s_rtFrameFlags = 0, s_rtUpdateCalls = 0;
+static thread_local uint64_t s_rtGateSkipLoaded = 0, s_rtGateSkipReconfig = 0;
+static thread_local uint64_t s_rtGateSkipPath = 0, s_rtGateSkipBasename = 0;
+
+// ── wid事件泵域(refine3项19 Z2纯搬运拆分): #2665 wid嵌入模式无rc无渲染,
+// 渲染线程退化为事件泵(装载看门狗+processMpvEvents消费); 全路径return true ──
+bool VideoPlayer::renderThreadWidPump() {
+    // (#2665根修) vid窗跟随移出泵线程 — 泵线程SetWindowPos(vid=主窗
+    // owner)会把WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的
+    // 主线程, 两线程互相序列化 → 拖动迭代掉3Hz。现由主线程每帧
+    // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
+    widApplyPending();
+    if (!m_widEmbed) { waitRtWake(1); return true; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
+    // (#2665) 装载看门狗: loadfile后10s无FILE_LOADED=vo初始化死锁
+    // (Intel进程内wid d3d11实测60s零装载), 回退GL管线免永久黑屏
+    if (m_fileLoaded) {
+        if (!m_widLoadDoneMs) m_widLoadDoneMs = GetTickCount();   // (#2665无缝) FILE_LOADED沿: widReady 2s兜底计时
+        if (m_widLoadT0) {
+            // (#2665风主实测) 装载完成沿踢DWM重合成vid层 — 新SHOW窗
+            // 无后续dirty时DWM惰性("默认不显示, 点击无效, 拖动=窗移动
+            // 才显示", 风主实锤0.36.14的InvalidateRect/WM_PAINT对
+            // swapchain窗无效); SWP_FRAMECHANGED=窗口重评估(拖动的
+            // 最小版, DWM必重合成该层) + 失效矩形缓存(下拍就位再动一次)
+            HWND vh = vpWidVideoHwnd();
+            if (vh && IsWindow(vh)) {
+                SetWindowPos(vh, nullptr, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                m_widRectLast[0] = -32767;
+                videoGpuLog("[视频] #2665 wid装载完成: 踢DWM重合成"
+                            "(SWP_FRAMECHANGED+rect失效)\n");
+            }
+        }
+        m_widLoadT0 = 0;
+    } else if (m_widLoadT0 && GetTickCount() - m_widLoadT0 > 10000) {
+        widFallbackToGl("装载看门狗10s");
+        return true;
+    }
+    processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured,
+        m_firstFrameReady, m_pendingPause, m_pendingSeek, m_duration,
+        m_position, m_speed, m_frameW, m_frameH, m_hasVideo, m_hasAudio,
+        m_paused, m_eofReached, m_loop);
+    widDiagTick();
+    waitRtWake(1);   // 序14: 等mpv事件沿（即时醒），1ms兜底保持泵节奏
+    return true;
+}
+
+// ── rc重建请求域(refine3项19 Z2纯搬运拆分): #2431 rc类型重建请求消费; true=本轮continue ──
+// (#2431) rc 类型重建请求消费 — rc 已存在时也必须处理: loadFile 裁定段
+// (want=2 且当前 SW rc)置位 m_rcCreateInRenderThread 后, 若本线程仅在
+// !m_mpvGl 时进 rc 段, 该请求永久滞留 → 挂起的 loadFile 无人补发(死锁,
+// 实测先行预热 SW rc + 补发裁定段置位触发)。类型一致时 createRender-
+// ContextInThread 入口短路清标志(零开销), 类型不一致则销毁重建(含 stop
+// 卸载当前文件 — 挂起补发机制随后重发 loadfile)。
+bool VideoPlayer::renderThreadRcRebuildReq(int wdSlot) {
+    if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
+        if (m_rcModeReq.load(std::memory_order_acquire) == 0) {
+            waitRtWake(5);   // 序14: 等裁定沿（即时醒）
+            return true;
+        }
+        fccWatchdogSetTimeout(wdSlot, 95000);
+        createRenderContextInThread();
+        fccWatchdogSetTimeout(wdSlot, 500);
+        waitRtWake(1);   // 序14: 等请求沿（即时醒）
+        return true;
+    }
+    return false;
+}
+
+// ── GPU升降级域(refine3项19 Z2纯搬运拆分): 请求消费+首帧让路(2s护栏) ──
+// ── GPU interop 升/降级请求 — 在本线程执行 ──
+void VideoPlayer::renderThreadGpuModeReq(int wdSlot) {
+    // GL 上下文与 mpv 都由渲染线程独占; 主线程只置原子请求零 GL 操作。
+    // （主线程同步执行 upgradeNv/downgrade 含 D3D 设备创建+OpenDevice,
+    // 实测 19-290ms, 会造成切换卡顿与 NV 设备抖动楔死。）
+    int gpuReq = m_gpuModeReq.exchange(0, std::memory_order_acq_rel);
+    // (#2573出图根修) 升级让路首帧: 首帧尚未发布且视频已装载时, GPU
+    // interop 升级(D3D11CreateDevice+WGL探测, epyc实测~720ms)会在本
+    // 线程内先于首次渲染/发布执行 → 4K出图被拖到「升级+seek0冲洗+硬解
+    // 重解」全部串行完成之后(实测1634ms)。让路: 请求放回, 先渲染发布
+    // 首帧(SW锁存直显), 下一轮再消费升级(锁存帧续显, GL/硬解后台接管
+    // = #2431「已发布则不打扰」原设计语义)。护栏(行为与旧版一致): 无
+    // 视频/未装载/停靠请求 → 立即消费; 2s超时 → 照常消费。
+    if ((gpuReq == 1 || gpuReq == 2) &&
+        m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+        m_fileLoaded && m_hasVideo &&
+        !m_parkReq.load(std::memory_order_acquire)) {
+        const double nowS = (double)GetTickCount() / 1000.0;
+        if (m_gpuReqDeferT0 <= 0.0)
+            m_gpuReqDeferT0 = nowS;           // 开始让路计时
+        else if (nowS - m_gpuReqDeferT0 <= 2.0) {
+            m_gpuModeReq.store(gpuReq, std::memory_order_release);
+            gpuReq = 0;                       // 让路本轮, 稍后消费
+        } else {
+            m_gpuReqDeferT0 = 0.0;            // 超时护栏: 照常消费
+        }
+    } else {
+        m_gpuReqDeferT0 = 0.0;
+    }
+    if (gpuReq == 1 || gpuReq == 2) {
+        // GPU升降级含D3D设备创建+GL probe(高负载可长) — 预算窗口(#9711)
+        fccWatchdogSetTimeout(wdSlot, 30000);
+        if (gpuReq == 1)
+            handleGpuUpgradeInThread();
+        else
+            handleGpuDemoteInThread();
+        fccWatchdogSetTimeout(wdSlot, 500);
+    }
+}
+
+
+// ── 预热硬解切换域(refine3项19 Z2纯搬运拆分): #2431/#2608/#2573 软解→硬解
+//    切回决策(AV1例外/起播意图/大帧冲洗武装) ──
+void VideoPlayer::renderThreadWarmupHwdec() {
+    // (#2431) 预热软解切回: 宿主D3D设备就绪后即把 hwdec 切回 auto-copy
+    // — mpv 内部 D3D 设备此时为进程内第二+设备(创建快), 解码器重init
+    // 全程在后台。两种触发: ①首帧已发布(画面已上屏, 锁存帧续显至硬解
+    // 帧接管) ②预热暂停态(frame 0 软解慢如4K HEVC时, 首帧恰被 hwdec=no
+    // 卡住 — 设备就绪立即切回, d3d11va 快解 frame 0, 免软解瓶颈传导到
+    // 出图, 实测 ek 轮 present 后白等 ~670ms 根因)。
+    if (m_warmupHwdecPending.load(std::memory_order_acquire) && m_mpv) {
+        void* probeDev = nullptr;
+        fccPluginGetDx11Device(&probeDev, nullptr);
+        // (#2608) 设备就绪后延迟 3s 再切, 窗口内等"起播意图"到达:
+        // 启动 showImage 的 promote 常在设备就绪后数 ms~数百 ms 内到达,
+        // 若抢先切换, 起播后 mpv 忙于解码器重建(实测 360-900ms 零新帧) →
+        // 风主看到的"第一帧卡顿"。意图到达即放弃切换, 保持软解播放;
+        // 窗口过后仍无起播意图(主界面闲置)则切硬解, 零播放零感知。
+        bool doSwitch = false;
+        if (probeDev) {
+            if (m_playIntent.load(std::memory_order_acquire)) {
+                // (#2608) 起播中切换 = mpv 重建解码器, 首帧显示后零新帧 →
+                // 风主实测的"第一帧卡顿"。小/中帧一律保持软解(1080p 软解
+                // 实测 150 帧无一次 dt>50ms); 大帧(≥8Mpx)例外: 4K 软解跟
+                // 不上帧率, 必须切硬解(代价一次重建, 远比幻灯片可接受)。
+                const long long px = (long long)m_frameW * m_frameH;
+                if (px >= 8000000LL) {
+                    videoGpuLog("[视频] #2608 起播中但大帧(%lldpx): 切硬解"
+                                "(4K 软解跟不上帧率) [inst=%p]\n",
+                                px, (void*)this);
+                    doSwitch = true;
+                } else {
+                    m_warmupHwdecPending.store(false, std::memory_order_release);
+                    m_hwdecSwitchArmMs.store(0, std::memory_order_release);
+                    videoGpuLog("[视频] #2608 起播意图已确立: 保持软解, 放弃硬解切换"
+                                "(免播放中重建冻结; 换文件时前置切回硬解) [inst=%p]\n",
+                                (void*)this);
+                }
+            } else {
+                const uint32_t armMs = m_hwdecSwitchArmMs.load(std::memory_order_acquire);
+                const uint32_t nowMs = GetTickCount();
+                if (!armMs) {
+                    m_hwdecSwitchArmMs.store(nowMs, std::memory_order_release);
+                    videoGpuLog("[视频] #2608 设备就绪: 武装延迟切换"
+                                "(3s内等起播意图) [inst=%p]\n", (void*)this);
+                } else if (nowMs - armMs >= 3000) {
+                    doSwitch = true;
+                }
+            }
+        }
+        if (doSwitch) {
+            m_warmupHwdecPending.store(false, std::memory_order_release);
+            m_hwdecSwitchArmMs.store(0, std::memory_order_release);
+            videoGpuLog("[视频] #2608 预热软解完成清除pending [inst=%p]\n", (void*)this);
+            // (#2573) AV1 × 无硬解能力 → 保持 hwdec=no 纯软解: 免
+            // auto-copy 的 nvdec AV1 帧失败风暴(实测渲染线程被 mpv
+            // 内部锁阻塞 ~800ms, 旧"hwdec-codec=no,av1"排除设置因
+            // 选项不存在从未生效)。软解锁存帧直出, 零拆建零风暴。
+            char* cs = m_mpv ?
+                mpv_get_property_string(m_mpv, "current-tracks/video/codec") : nullptr;
+            const bool av1NoHw = cs && strcmp(cs, "av1") == 0 &&
+                !vpAv1HwdecUsable((ID3D11Device*)probeDev);
+            if (av1NoHw) {
+                videoGpuLog("[视频] #2431 预热软解保持: AV1无硬解能力, "
+                            "hwdec=no 免解码器重init风暴(codec=%s)\n", cs);
+                if (cs) mpv_free(cs);
+            } else {
+                if (cs) mpv_free(cs);
+                // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
+                m_hwdecSwitchTickMs.store(GetTickCount(), std::memory_order_release);   // (#2608) 解码器重建窗口起点
+                vpApplyHwdec(m_mpv, vpHwdecCopyMode());
+                // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
+                // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
+                // 实测400-900ms)不冲洗则出图被在途软解拖住。中小帧相反:
+                // (#2573实测)在途软解(~300ms内)先于 d3d11va 重init(进程内第2
+                // 设备~400-600ms)完成 → 冲洗反拖~650ms, 等锁存直显更快。
+                // 已发布则不打扰(锁存帧续显, 解码器后台自然重init)。
+                // (#2573出图根修) 首帧已在渲染队列(UPDATE_FRAME待消费)时免
+                // 冲洗 — 此时seek0会丢弃已解好的frame0再硬解重解(+~500ms),
+                // 实测4K预热软解131ms完成、帧在队列等待, 冲洗纯属自残。
+                const long long px = (long long)m_frameW * m_frameH;
+                const bool frameWaiting =
+                    m_mpvGl && (mpv_render_context_update(m_mpvGl) &
+                                MPV_RENDER_UPDATE_FRAME);
+                videoGpuLog("[视频] #2573 切回诊断: %dx%d px=%lld "
+                            "loaded=%d pub=%u wait=%d\n",
+                            m_frameW, m_frameH, px, (int)m_fileLoaded,
+                            m_gpuPubCount.load(std::memory_order_relaxed),
+                            (int)frameWaiting);
+                // (#2573) 仅"尺寸已知且≥8Mpx"才武装冲洗: px==0(尺寸未知)时
+                // 一律走锁存续显 — 否则小文件(实测mt.mp4)在尺寸未上报时被
+                // 误冲洗, seek0同步命令阻塞渲染线程~1s+硬解重init = 首帧
+                // 短暂卡顿(风主实测)。软解瓶颈兜底只属大帧场景。
+                if (!vpIsSoftwareAdapter() && !frameWaiting &&
+                    m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+                    m_fileLoaded && px >= 8000000LL) {
+                    // (#2573出图根修) 改武装式: 不立即冲洗 — 起播unpause后
+                    // mpv推帧与render线程存在µs级竞态, 立即seek0会误杀即将
+                    // 到达的已解好frame0(实测4K预热软解131ms即完成)。50ms
+                    // 窗口仅防"帧已解码即将入队"的竞态; 超窗未发布(4K HEVC
+                    // 软解实测1.2-1.4s, 等软解必超预算)即由消费点冲洗走硬解
+                    // (冲洗后链路实测110-390ms)。
+                    m_warmupSeek0DeadlineMs.store(GetTickCount() + 50,
+                                                  std::memory_order_relaxed);
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy"
+                                "(50ms内首帧未发布则seek0冲洗走硬解)\n");
+                } else {
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
+                                "(解码器后台重init, 锁存帧续显%s)\n",
+                                frameWaiting ? ", 首帧在队免冲洗" : "");
+                }
+            }
+        }
+    }
+}
+
+// ── 心跳域(refine3项19 Z2纯搬运拆分): 渲染线程每~5s诊断日志(计数器thread_local已提升文件级) ──
+// 诊断: 渲染线程心跳(每~5s), 打印各闸门状态与UPDATE_FRAME命中统计,
+// 定位「发布率日志从未出现」时线程究竟停在哪个 continue 分支
+void VideoPlayer::renderThreadHeartbeat() {
+    s_rtUpdateCalls++;
+    if ((++s_rtBeat % 5000) == 0) {
+        int paused = 0;
+        char* hw = m_mpv ? mpv_get_property_string(m_mpv, "hwdec-current") : nullptr;
+        if (m_mpv) mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &paused);
+        LOGD("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu fileLoaded=%d reconfig=%d %dx%d pause=%d hwdec=%s standby=%d lite=%d\n",
+             (unsigned long long)s_rtUpdateCalls, (unsigned long long)s_rtFrameFlags,
+             (unsigned long long)s_rtGateSkipLoaded, (unsigned long long)s_rtGateSkipReconfig,
+             (unsigned long long)s_rtGateSkipPath, (unsigned long long)s_rtGateSkipBasename,
+             (unsigned long long)m_frameVersion.load(std::memory_order_relaxed),
+             (int)m_fileLoaded, (int)m_videoReconfigured, m_frameW, m_frameH,
+             paused, hw ? hw : "(none)", (int)m_standby,
+             (int)(m_gpu ? m_gpu->lite() : -1));
+        if (hw) mpv_free(hw);
+    }
+}
+
+// ── GL看门狗域(refine3项19 Z2纯搬运拆分): frame-step步进断言窗口 +
+//    GPU秒切看门狗(350ms踢帧/1000ms回退replace) + #9668首帧看门狗 ──
+void VideoPlayer::renderThreadGlWatchdogs() {
+    // promote 秒切看门狗 — tryEnableGpuInterop 热切换 GL 后若 mpv
+    // 迟迟不推 UPDATE_FRAME（旧观察：4K 黑屏），frame-step 强制一帧；
+    // 仍无则回退旧 loadfile replace 兜底（渲染线程独占 mpv，安全下发）。
+    // 已有 GPU 帧发布（计数前进）即解除监视。
+    // 门卫去掉 m_gpuInterop 要求 — SW 自恢复（recoverFromGpuWedge）
+    // 重建 render context 后 mpv 同样可能不再推 UPDATE_FRAME（已知
+    // 行为），恢复路径显式武装本看门狗；SW-from-init 槽从不武装不受影响。
+    // frame-step 步进断言窗口 — mpv playloop 处理完 step_frames 后会
+    // 强制 set_pause(true)（防止步进期间帧被跳过的 mpv 内建语义）。watchdog
+    // 紧随 frame-step 写的一次性 pause=no 若早于该强制暂停执行（软解重建+
+    // 慢速解码时几乎必然），会被它覆盖 → mpv 永久 Paused、画面冻结
+    // （实测 5K@64fps：ver=2 后 5000 循环 0 帧发布，心跳恒 pause=1）。
+    // 改为窗口期内每轮循环比对「目标播放状态 vs mpv 实际 pause」：期望播放
+    // （m_paused==false）而 mpv 实际 paused → 重写 pause=no。窗口 1.5s
+    // （足够软解一帧）后自动关闭；用户此后主动暂停经 setPaused 同步
+    // m_paused=true → 断言条件不成立，不会误解除用户暂停。
+    // 独立于 m_glSwitchT0Ms 武装状态：发布计数前进解除监视后窗口仍生效
+    // （step 帧的「发布前进」恰发生在强制暂停之前，二者顺序不可依赖）。
+#ifdef _WIN32
+    if (m_glAssertUntilMs.load(std::memory_order_relaxed) && m_mpv) {
+        uint32_t nowMs = (uint32_t)GetTickCount();
+        uint32_t until = m_glAssertUntilMs.load(std::memory_order_relaxed);
+        if ((int32_t)(nowMs - until) >= 0) {
+            m_glAssertUntilMs.store(0, std::memory_order_relaxed);
+        } else if (!m_paused) {
+            int mpvPaused = 0;
+            if (mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &mpvPaused) >= 0 &&
+                mpvPaused) {
+                mpv_set_property_string(m_mpv, "pause", "no");
+                static thread_local int s_assertLog = 0;
+                if (++s_assertLog <= 3)
+                    videoGpuLog("[视频] 看门狗断言: mpv被步进强制暂停, 重写pause=no (#%d)\n",
+                                s_assertLog);
+            }
+        }
+    }
+
+    if (m_videoEnabled && m_mpv &&
+        m_glSwitchT0Ms.load(std::memory_order_relaxed)) {
+        // 不再要求 m_hasVideo —— 事件丢失时它同样是 false（直开2K
+        // 无画面路径），看门狗会整体失效。武装时已确认过视频存在。
+        uint32_t glT0 = m_glSwitchT0Ms.load(std::memory_order_relaxed);
+        if (glT0) {
+            if (m_gpuPubCount.load(std::memory_order_relaxed) !=
+                m_glPubAtSwitch.load(std::memory_order_relaxed)) {
+                m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
+            } else {
+                uint32_t el = (uint32_t)GetTickCount() - glT0;
+                int stage = m_glKickStage.load(std::memory_order_relaxed);
+                if (stage == 0 && el >= 350) {
+                    m_glKickStage.store(1, std::memory_order_relaxed);
+                    const char* step[] = {"frame-step", nullptr};
+                    mpv_command(m_mpv, step);
+                    // frame-step 会顺带暂停播放（mpv 语义：pause+步进一帧）。
+                    // 立即解除暂停，恢复"边播边等"状态；若这一步踢活了渲染管线，
+                    // UPDATE_FRAME 恢复推送 → 发布计数前进 → 看门狗解除。
+                    mpv_set_property_string(m_mpv, "pause", "no");
+                    // mpv playloop 处理完 step_frames 后会再次强制暂停
+                    // （覆盖上面的一次性 pause=no → 永久冻结）。开 1.5s 断言
+                    // 窗口，窗口期内持续比对并恢复播放状态（见上方断言块）。
+                    m_glAssertUntilMs.store((uint32_t)GetTickCount() + 1500,
+                                            std::memory_order_relaxed);
+                    videoGpuLog("[视频] GPU秒切看门狗: 350ms无GPU帧, frame-step踢一帧(+断言窗口1.5s)\n");
+                } else if (stage == 1 && el >= 1000) {
+                    m_glKickStage.store(2, std::memory_order_relaxed);
+                    m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
+                    // 回退旧 replace 语义：完整重建硬解+GL vo（3e04ba437 行为）
+                    m_pendingPause = false;
+                    m_pendingPauseCmd.store(0, std::memory_order_release);
+                    m_paused = false;
+                    m_fileLoaded = false;
+                    m_videoReconfigured = false;
+                    m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
+                    m_hwdecLogged = false;
+                    std::string p = m_currentPath;
+                    const char* args[] = {"loadfile", p.c_str(), "replace", nullptr};
+                    int r = mpv_command_async(m_mpv, 0, args);
+                    videoGpuLog("[视频] GPU秒切看门狗: 1000ms无GPU帧, 回退loadfile replace ret=%d: %s\n",
+                                r, p.c_str());
+                }
+            }
+        }
+    }
+#endif
+
+    // #9668: 首帧看门狗 — 视频轨"硬解假死"运行期自适应（细节见
+    // firstFrameWatchTick 注释）；纯音频/待命槽不参与。
+#ifdef _WIN32
+    if (m_videoEnabled && m_hasVideo && !m_standby)
+        firstFrameWatchTick((uint32_t)GetTickCount());
+#endif
+}
+
+
+// ── 渲染闸门域(refine3项19 Z2纯搬运拆分): loaded/reconfig/path三道硬门
+//    (闸门拦下continue→false, 全过→true) ──
+bool VideoPlayer::renderThreadRenderGatesOk() {
+    if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
+        // UPDATE_FRAME 已置位但尚未可渲染：休眠，避免音乐关视频轨时空转抢 CPU
+        s_rtGateSkipLoaded++;
+        waitRtWake(1);   // 序14: 等 FILE_LOADED/reconfig 沿（即时醒）
+        return false;
+    }
+
+    // 关键硬门：必须等到「本 loadFile 之后」的首个 VIDEO_RECONFIG 才允许渲染。
+    // 否则 mpv渲染上下文仍可能持上一文件 B 的解码帧纹理，render_context_render
+    // 会把 B 像素写入我们的缓冲——表现为「跳过的视频帧后来插在另外两个
+    // 视频之间」。m_sawFirstReconfigAfterLoad 在 loadFile 中被清零，仅由本线程在
+    // 收到
+    // VIDEO_RECONFIG 时置位。由于 loadFile 在 loadfile 之前 stopRenderThread +
+    // 排空事件队列，B 的 teardown reconfig 不可能进入新渲染线程。
+    if (!m_sawFirstReconfigAfterLoad.load(std::memory_order_acquire)) {
+        s_rtGateSkipReconfig++;
+        waitRtWake(1);   // 序14: 等 VIDEO_RECONFIG 沿（即时醒）
+        return false;
+    }
+
+    // 最后一道防线：仅当 FILE_LOADED 已为本路径设置 m_loadedPath、且仍等于
+    // m_currentPath 时才渲染并 publish 像素。mpv 通知事件不带 tag（client.h
+    // L122-125），无法在事件层区分新旧文件；任何迟到的上一文件残留状态即便
+    // 满足上面的前置条件，也会在此被拦下，不会把另一文件帧 publish 到当前路径。
+    if (m_loadedPath.empty() || m_loadedPath != m_currentPath) {
+        waitRtWake(1);   // 序14: 等 loadFile 落定沿（即时醒）
+        return false;
+    }
+    return true;
+}
+
+// ── 尺寸裁定域(refine3项19 Z2纯搬运拆分): GPU显示矩形等待/预读自渲染封顶
+//    (等主线程尺寸continue→false, 成功→true) ──
+bool VideoPlayer::renderThreadResolveRenderSize(int& w, int& h) {
+    w = m_asyncRenderW.load();
+    h = m_asyncRenderH.load();
+#ifdef _WIN32
+    if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
+        // GPU 渲染尺寸 = 主线程显示矩形（acquireGpuFrame 已封顶写入
+        // m_asyncRenderW/H，与 SW 路径同源）— 4K 竖屏不再按源分辨率 2160x3928
+        // 渲染（mpv GL render / NV blit / 主线程 CopyResource / 展示纹理重建
+        // 成本均 ∝ 像素数，实测全分辨率发布率崩到 2-3fps）。显示矩形与片源
+        // 等比（baseW/H×scale 由 frameW/H 推出），mpv GL 全幅适配 FBO 无
+        // letterbox；旋转由 mpv 内部完成（video-rotate=0）。
+        // 刚 promote 尺寸未就绪时短等主线程提供（renderVideoFrame 每帧都
+        // 会调用 acquireGpuFrame），超时回退显示尺寸 — 仅影响切换后首帧。
+        // （lite 预读槽不走此分支：用下方预读尺寸锁存首帧）
+        w = m_asyncRenderW.load(std::memory_order_relaxed);
+        h = m_asyncRenderH.load(std::memory_order_relaxed);
+        if (w <= 0 || h <= 0) {
+            for (int spins = 0; spins < 40; ++spins) {
+                if (!m_renderThreadRunning.load(std::memory_order_relaxed))
+                    break;
+                waitRtWake(1);   // 序14: 等主线程尺寸沿（acquireGpuFrame 置位即醒）
+                w = m_asyncRenderW.load(std::memory_order_relaxed);
+                h = m_asyncRenderH.load(std::memory_order_relaxed);
+                if (w > 0 && h > 0)
+                    break;
+            }
+            if (w <= 0 || h <= 0) {
+                // 兜底: 显示尺寸（元数据 90/270 时对调宽高）
+                w = frameW();
+                h = frameH();
+            }
+        }
+        if (w <= 0 || h <= 0) {
+            waitRtWake(1);   // 序14: 等主线程尺寸沿（即时醒）
+            return false;
+        }
+    } else
+#endif
+    if (w <= 0 || h <= 0) {
+        // 播放槽：等主线程给出目标尺寸（音乐关轨时保持 0，勿 busy-spin）
+        // 预读槽：主线程不会调 renderToSW，用片源尺寸自渲染以锁存 firstFrameReady
+        // (#2431) 启动预热期播放槽同自渲染预锁存：主线程首轮 acquire 前
+        // (m_asyncRenderW==0, DX11/showImage 未到) 以片源尺寸(边长封顶1920)
+        // 自渲染 frame 0 入 SW 三缓冲 — promote 后首轮 acquireNewSWFrame
+        // 立即命中锁存帧上屏, 首帧出图≈max(设备就绪,装载) + 上传ε; 原逻辑
+        // 此处 Sleep 等主线程尺寸, 预热期 UPDATE_FRAME(frame 0) 白白过期,
+        // 首帧视觉延到 promote 后才首渲+发布(实测尾部 440~900ms)。主线程
+        // 一旦提供过尺寸(m_asyncRenderW>0)即回归原精确尺寸等待语义。
+        const bool mainProvided =
+            m_asyncRenderW.load(std::memory_order_relaxed) > 0;
+        if ((!m_standby && mainProvided) || !m_videoEnabled) {
+            waitRtWake(1);   // 序14: 等主线程尺寸沿（即时醒，勿 busy-spin）
+            return false;
+        }
+        w = m_frameW;
+        h = m_frameH;
+        // 自渲染(预读槽/预热期播放槽)限制边长，避免双实例各持一份 5K 纹理
+        const int maxEdge = 1920;
+        if (w > maxEdge || h > maxEdge) {
+            const float s = (float)maxEdge / (float)((w > h) ? w : h);
+            w = (std::max)(1, (int)(w * s));
+            h = (std::max)(1, (int)(h * s));
+        }
+#ifdef _WIN32
+    } else if (!m_gpuInterop) {
+#else
+    } else {
+#endif
+        // (#2654风主令#12504) 播放期不再降 SW 渲染分辨率：目标尺寸就是主线程
+        // 传入的显示矩形(m_asyncRenderW/H)，capSwDims 的 1920x1080 硬顶会把
+        // 4K竖屏 972x1728 压到 606x1080（画面被 GPU 放大=清晰度损失）。
+        if (m_swScale < 0.999f) {
+            int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
+            int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
+            w = sw; h = sh;
+        }
+    }
+    return true;
+}
+
+
+// ── 帧渲染域(refine3项19 Z2纯搬运拆分): GPU interop/lite锁存/SW三路分派
+//    (分支内退避continue→return false, 成功落到函数尾return true) ──
+bool VideoPlayer::renderThreadRenderFrame(int w, int h, FrameBuf& fb, int writeIdx) {
+#ifdef _WIN32
+    if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
+        m_gpu->tickRetire();
+        if (m_gpu->width() != w || m_gpu->height() != h) {
+            for (int spins = 0; m_mainReading.load(std::memory_order_acquire) >= 0 && spins < 50; ++spins)
+                waitRtWake(1);   // 序14: 等主线程释放读槽沿（即时醒）
+            if (!m_gpu->ensureSize(w, h)) {
+                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
+                return false;
+            }
+        }
+        if (!m_gpu->begin(writeIdx)) {
+            waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
+            return false;
+        }
+        unsigned targetFbo = m_gpu->drawFbo();
+        if (!targetFbo)
+            targetFbo = m_gpu->fbo(writeIdx);
+        mpv_opengl_fbo mpvFbo;
+        mpvFbo.fbo = (int)targetFbo;
+        mpvFbo.w = w;
+        mpvFbo.h = h;
+        mpvFbo.internal_format = 0;
+        int flipY = 0;
+        int blockFlag = 0;
+        mpv_render_param renderParams[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        LARGE_INTEGER tR0, tR1, qfreq;
+        QueryPerformanceFrequency(&qfreq);
+        QueryPerformanceCounter(&tR0);
+        mpv_render_context_render(m_mpvGl, renderParams);
+        bool gpuOk = m_gpu->end(writeIdx);
+        QueryPerformanceCounter(&tR1);
+        double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
+        m_swRenderMsSum += renderMs;
+        m_swRenderCount++;
+        // #2540 GL render 性能自适应降级 — EMA 持续超 25ms(30fps 预算)
+        // 且积累≥30帧 → 置楔死标志走 recoverFromGpuWedge 干净重建 SW。
+        // 早于 fence 双超时楔死检测触发(避免楔死态的复杂恢复时序)。
+        m_glRenderMsEma = (m_glRenderMsEma < 0.0)
+            ? renderMs : (m_glRenderMsEma * 0.9 + renderMs * 0.1);
+        if (++m_glRenderN >= 30) {
+            if (m_glRenderMsEma > 25.0) {
+                videoGpuLog("[视频] #2540 GL render EMA=%.1fms 超25ms预算(30fps) "
+                            "持续30帧 — GL像素吞吐不足(Intel GL驱动4K实测55-87ms), "
+                            "主动降级SW渲染(硬解copy+CPU转换, 流畅优先)\n",
+                            m_glRenderMsEma);
+                m_gpuWedgeTripped.store(true, std::memory_order_release);
+            }
+            m_glRenderN = 0;
+        }
+        mpv_render_context_report_swap(m_mpvGl);
+        fb.pixels.clear();
+        if (!gpuOk) {
+            // 楔死触发检测 — end() 连续 N 次"双 fence 超时"= 本 GL
+            // 上下文命令队列被驱动永久楔死（围栏永不信号；实测 4K NV-DX
+            // interop 一旦楔死，后续 ensureSize/丢帧/watchdog replace 都
+            // 无法排空队列）。置位后本线程停靠，主线程
+            // vp_acquire_gpu_frame→recoverFromGpuWedge() 拆 interop 换 SW。
+            if (m_gpu->wedgeStreak() >= kWedgeTripStreak) {
+                m_gpuWedgeTripped.store(true, std::memory_order_release);
+                videoGpuLog("[视频] GPU楔死: 连续%d次GL fence双超时(队列永久阻塞), "
+                            "触发SW自恢复(渲染线程停靠, 等待主线程拆interop)\n",
+                            m_gpu->wedgeStreak());
+            }
+            waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
+            return false;
+        }
+        static DWORD s_hwLogT = 0;
+        DWORD nowHw = GetTickCount();
+        if (!m_hwdecLogged || (nowHw - s_hwLogT) >= 2000) {
+            m_hwdecLogged = true;
+            s_hwLogT = nowHw;
+            char* hw = mpv_get_property_string(m_mpv, "hwdec-current");
+            char* rot = mpv_get_property_string(m_mpv, "video-rotate");
+            LOGD("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                 renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
+                 m_gpu->interopName());
+            pluginLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                      renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
+                      m_gpu->interopName());
+            videoGpuLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                        renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
+                        m_gpu->interopName());
+            // 硬解回退软解的明确提示 —— nvdec/d3d11va 对
+            // 超出硬件上限的文件（如宽>4096 的 H264）双双失败，mpv 静默回退
+            // 软解，仅 hwdec-current=no 一处迹象，用户只看到"卡顿"。
+            if (hw && strcmp(hw, "no") == 0) {
+                LOGW("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
+                     "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
+                pluginLog("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
+                          "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
+            }
+            if (hw) mpv_free(hw);
+            if (rot) mpv_free(rot);
+        }
+    } else if (m_gpuInterop && m_gpu) {
+        // lite-GL 首帧锁存（预读槽）：mpv 画进普通 GL FBO，glReadPixels
+        // 回读到 SW 三缓冲 → firstFrameReady 锁存 + 主线程 SW 消费管线兼容。
+        // GL render context 与晋升后同一实例（upgradeNv 只补 interop）—
+        // 晋升时无 ctx 重建、无 replace、解码器/vo 状态原样延续 → 秒切。
+        // 播放槽过渡期（promote 后 GPU 升级完成前）也走本分支逐帧
+        // latch — 封顶到 SW 管线上限，防 4K 显示矩形下 glReadPixels 每帧
+        // 33MB 的带宽尖峰拖慢主线程纹理上传（与 capSwDims 同源策略）。
+        // (#2654风主令#12504) 播放槽过渡期(lite锁存)不再封顶到1080 —— 按显示矩形
+        // 满分辨率回读；仅预读槽(standby)保留封顶，防池内多实例各持一份 4K 缓冲。
+        if (m_standby)
+            capSwDims(w, h);
+        if (!m_gpu->ensureLatchTarget(w, h)) {
+            waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
+            return false;
+        }
+        mpv_opengl_fbo mpvFbo;
+        mpvFbo.fbo = (int)m_gpu->latchFbo();
+        mpvFbo.w = w;
+        mpvFbo.h = h;
+        mpvFbo.internal_format = 0;
+        // flipY 必须=0。mpv FLIP_Y=0 画进 FBO 时内存 row0=画面顶部
+        // （与 GPU interop 分支同约定：该内容经共享纹理 CopyResource 后显示
+        // 正确，本分支基线截图红顶蓝底实证）；glReadPixels 从 row0 起按内存
+        // 行序回读 → 缓冲即顶朝下，与 SW_POINTER/更新纹理语义一致，消费端
+        // updateTextureData 直传即正确。flipY=1 会让 mpv 多翻一次 → 锁存帧
+        // 整体上下颠倒 —— promote 秒切显示锁存首帧、GPU 升级失败保持 lite
+        // 期间全部走本分支，快速切换时表现为"视频上下颠倒"。
+        int flipY = 0;
+        int blockFlag = 0;
+        mpv_render_param renderParams[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        LARGE_INTEGER tR0, tR1, qfreq;
+        QueryPerformanceFrequency(&qfreq);
+        QueryPerformanceCounter(&tR0);
+        mpv_render_context_render(m_mpvGl, renderParams);
+        size_t needSize = (size_t)w * h * 4;
+        if (fb.pixels.size() < needSize)
+            fb.pixels.resize(needSize);
+        bool latchOk = m_gpu->latchRead(w, h, fb.pixels.data());
+        QueryPerformanceCounter(&tR1);
+        double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
+        m_swRenderMsSum += renderMs;
+        m_swRenderCount++;
+        mpv_render_context_report_swap(m_mpvGl);
+        if (!latchOk) {
+            waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
+            return false;
+        }
+    } else
+#endif
+    {
+        size_t needSize = (size_t)w * h * 4;
+        if (fb.pixels.size() < needSize)
+            fb.pixels.resize(needSize);
+        int swSize[2] = {w, h};
+        const char* swFormat = "rgba";
+        size_t swStride = (size_t)w * 4;
+        mpv_render_param renderParams[] = {
+            {MPV_RENDER_PARAM_SW_SIZE, swSize},
+            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
+            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
+            {MPV_RENDER_PARAM_SW_POINTER, fb.pixels.data()},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        LARGE_INTEGER tR0, tR1, qfreq;
+        QueryPerformanceFrequency(&qfreq);
+        QueryPerformanceCounter(&tR0);
+        mpv_render_context_render(m_mpvGl, renderParams);
+        QueryPerformanceCounter(&tR1);
+        double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
+        if (m_swLastRenderT > 0) {
+            double gapMs = tR0.QuadPart * 1000.0 / (double)qfreq.QuadPart - m_swLastRenderT;
+            if (gapMs > 0 && gapMs < 10000) { m_swGapMsSum += gapMs; m_swGapCount++; }
+        }
+        m_swLastRenderT = tR1.QuadPart * 1000.0 / (double)qfreq.QuadPart;
+        m_swRenderMsSum += renderMs;
+        m_swRenderCount++;
+        mpv_render_context_report_swap(m_mpvGl);
+    }
+    return true;
+}
+
+
+// ── 发布闸门域(refine3项19 Z2纯搬运拆分): 路径/basename双闸
+//    (闸门拦下continue→false; 通过闸门的curPath输出供发布域) ──
+bool VideoPlayer::renderThreadPublishGateOk(std::string& curPath) {
+    // Belt-and-suspenders：即便 processMpvEvents 已加路径校验，仍要在 publish 前
+    // 再确认一次本帧属于当前路径。mpv 异步管道里仍可能夹杂上一文件的解码状态，
+    // 在 FILE_LOADED 校验通过之后、本帧渲染之前，主线程也可能再次 loadFile 改 path。
+    // 此时把像素 publish 出去会把邻居帧盖上当前 epoch —— 表现为「跳过的视频帧
+    // 后来插在另外两个视频之间」。校验失败则丢弃这一帧，不更新 ready/version。
+    const std::string loadedPath = m_loadedPath;
+    curPath = m_currentPath;
+    if (loadedPath.empty() || loadedPath != curPath) {
+        s_rtGateSkipPath++;
+        return false;
+    }
+
+    // Option B: 后置 filename 闸门。上面 m_loadedPath==m_currentPath 只证明
+    // FILE_LOADED 已为我们认定的当前路径触发；但 mpv 的渲染上下文内部纹理仍
+    // 可能是上一文件 B 的解码帧（teardown 时 mpv_render_context_render 不会
+    // 清空内部纹理）。render 线程把 D 的 epoch 戳到 B 的像素上即邻居帧泄漏。
+    // 这里在 publish 前直接问 mpv：「你现在播放的文件叫什么名字」，
+    // 与 m_currentPath 的 basename 比对，作为运行期硬门，捕捉任何事件顺序混乱。
+    // 注意：mpv "filename" 是 basename（不含目录），所以做 basename-basename 比较。
+    char* fn = m_mpv ? mpv_get_property_string(m_mpv, "filename") : nullptr;
+    if (!fn || !fn[0]) {
+        // 空指针/空串：mpv 正在切换或尚未确定，保守丢弃
+        if (fn) mpv_free(fn);
+        return false;
+    }
+    std::string mpvFn(fn);
+    mpv_free(fn);
+    // 提取 m_currentPath 的 basename（同时认 \ 与 /）
+    std::string curBase;
+    if (!curPath.empty()) {
+        size_t slash = curPath.find_last_of("\\/");
+        curBase = (slash == std::string::npos) ? curPath : curPath.substr(slash + 1);
+    }
+    if (curBase.empty() || mpvFn != curBase) {
+        s_rtGateSkipBasename++;
+        return false;
+    }
+    return true;
+}
+
+// ── 帧发布域(refine3项19 Z2纯搬运拆分): epoch戳+出生证+首帧沿+扣留放行+
+//    帧追踪(#2608)+SW自恢复首帧+GPU路径1s发布率 ──
+void VideoPlayer::renderThreadPublishFrame(int w, int h, FrameBuf& fb, int writeIdx,
+                                           const std::string& curPath) {
+    // Publish under current pathEpoch so loadFile/stop 作废后旧像素不可 blit
+    const uint64_t epoch = m_pathEpoch.load(std::memory_order_acquire);
+    // 帧出生证：把通过全部闸门（loadedPath==currentPath==basename）的路径
+    // 直接写进像素所属的 FrameBuf。主线程 copyLatestSW/renderToSW 读出时
+    // 与期望路径直接比对，不再依赖 epoch/loadedPath 等间接状态。
+    // 这里 curBase 已经和 mpv 实际 filename 比对一致，是像素归属的真相。
+    fb.path = curPath;
+    m_renderIdx.store(writeIdx);
+    m_readyEpoch.store(epoch, std::memory_order_release);
+    m_latestReady.store(writeIdx, std::memory_order_release);
+    m_frameVersion.fetch_add(1, std::memory_order_release);
+    m_firstFrameReady = true;
+    if (!m_firstReadyMs) m_firstReadyMs = GetTickCount();   // (#2665无缝) 首帧时刻(退役销毁/退场上屏裕量基准)
+    m_fileChanged = false;
+    // 通用发布计数（GPU/SW/lite 同点）— 秒切看门狗与
+    // SW 自恢复看门狗都以"发布计数前进"为解除依据。
+    m_gpuPubCount.fetch_add(1, std::memory_order_relaxed);
+    // (#2654) 唤醒主循环：新帧已就绪 → 等待该句柄的节流立即返回并消费
+    signalFramePublished();
+    // (#2635) 起播扣留放行: 切回硬解+seek冲洗后的第一个新帧已发布,
+    // decoder 已定型 — 放行 unpause, 首帧出现即流畅播放。
+    if (m_holdUnpauseTillFirstFrame.load(std::memory_order_acquire)) {
+        const uint32_t swTick = m_hwdecSwitchTickMs.load(
+            std::memory_order_relaxed);
+        if (!swTick || GetTickCount() >= swTick) {
+            m_holdUnpauseTillFirstFrame.store(false,
+                                              std::memory_order_release);
+            m_pendingPauseCmd.store(0, std::memory_order_release);
+            kickPendingControls();
+            videoGpuLog("[视频] #2635 硬解首帧已发布, 放行unpause\n");
+        }
+    }
+    // (#2608) 第一帧卡顿逐帧追踪: 发布点记录, 前150帧(5s@30fps)全序列。
+    // dt=距上帧间隔(卡顿=>50ms 直接可见), tp=视频时间线位置,
+    // 缓冲暂停=paused-for-cache(demux欠载), std=待命槽实例(预读), 与文件名关联的差异将逐帧呈现。
+    {
+        const int tlN = m_tlTraceN.load(std::memory_order_relaxed);
+        if (tlN >= 0 && tlN < 150) {
+            const uint32_t tlNow = GetTickCount();
+            const uint32_t tlLast = m_tlTraceLastMs.load(std::memory_order_relaxed);
+            const uint32_t tlDt = tlLast ? (tlNow - tlLast) : 0;
+            m_tlTraceLastMs.store(tlNow, std::memory_order_relaxed);
+            double tlTp = -1; int tlPfc = 0, tlPause = 0;
+            if (m_mpv) {
+                mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tlTp);
+                mpv_get_property(m_mpv, "paused-for-cache", MPV_FORMAT_FLAG, &tlPfc);
+                mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &tlPause);
+            }
+            videoGpuLog("[帧序列#2608] n=%d dt=%ums tp=%.3f pause=%d 缓冲暂停=%d std=%d%s\n",
+                        tlN, tlDt, tlTp, tlPause, tlPfc, (int)m_standby,
+                        (tlDt > 50 && tlN > 0) ? " ←异常间隔" : "");
+            if (m_tlTraceN.fetch_add(1, std::memory_order_relaxed) + 1 == 150)
+                videoGpuLog("[帧序列#2608] 150帧窗口结束 tp=%.3f\n", tlTp);
+        }
+    }
+    if (m_swRecoveryArmed.exchange(false, std::memory_order_relaxed))
+        videoGpuLog("[视频] SW自恢复首帧已发布 %dx%d (渲染管线已恢复)\n", w, h);
+#ifdef _WIN32
+    if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
+        static int s_pub = 0;
+        static DWORD s_t0 = 0;
+        if (!s_t0) s_t0 = GetTickCount();
+        s_pub++;
+        // m_gpuPubCount 在公共发布点统一计数（GPU/SW/lite 都算）—
+        // SW 自恢复后看门狗解除依据同样是"有帧发布"。
+        DWORD now = GetTickCount();
+        if (now - s_t0 >= 1000) {
+            videoGpuLog("[视频] GPU路径: 1s 发布=%d\n", s_pub);
+            s_pub = 0;
+            s_t0 = now;
+        }
+    }
+#endif
+}
+
+// ── SW渲染诊断域(refine3项19 Z2纯搬运拆分): 1s评估窗口/暂停期前移/能力上限提示 ──
+void VideoPlayer::renderThreadSwDiag() {
+#ifdef _WIN32
+    if (!(m_gpuInterop && m_gpu && !m_gpu->lite())) // lite 锁存也走 SW 诊断
+#endif
+    {
+        double nowT = (double)GetTickCount64() / 1000.0;
+        // #9708: seek重置评估(重新热身) — seek期间发布率骤降是解码管线
+        // flush的固有现象, 不是SW渲染能力不足, 误降档后回升门槛过严会
+        // 长期卡低分辨率(seek几次→0.75^n速降, 正常丢帧率92~97%区间
+        // 既不降也不升=卡死在低档)
+        if (m_swEvalResetReq.exchange(false, std::memory_order_acq_rel)) {
+            m_swRateArmed = false;
+            m_swRateStartT = 0.0;
+        }
+        if (m_paused) {
+            // #9708: 暂停期零新帧, 发布率无意义 — 窗口起点持续前移,
+            // 恢复播放后首个窗口即真实发布率
+            m_swRateT0 = nowT;
+            m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
+            m_swRenderMsSum = 0.0; m_swRenderCount = 0;
+            m_swGapMsSum = 0.0; m_swGapCount = 0;
+        } else if (!m_swRateArmed) {
+            // 热身: 0.5s 后开始评估(原先 2s, 卡顿窗口过长)
+            if (m_swRateStartT <= 0) m_swRateStartT = nowT;
+            else if (nowT - m_swRateStartT > 0.5) {
+                m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
+                m_swRateT0 = nowT;
+                m_swRateArmed = true;
+            }
+        } else if (nowT - m_swRateT0 > 1.0) {
+            double cfps = 0.0;
+            if (m_mpv)
+                mpv_get_property(m_mpv, "container-fps", MPV_FORMAT_DOUBLE, &cfps);
+            if (cfps <= 1.0 || cfps > 1000.0) cfps = 30.0;  // 未知时保守按30
+            uint64_t ver = m_frameVersion.load(std::memory_order_relaxed);
+            double rate = (double)(ver - m_swRateFrames0) / (nowT - m_swRateT0);
+            // 诊断: 每窗口打印发布率/需求/缩放/单帧渲染耗时,
+            // 定位降级为何未触发(rate≥30但Dropped仍涨 = 解码端瓶颈)
+            double avgRenderMs = m_swRenderCount ? (m_swRenderMsSum / m_swRenderCount) : 0.0;
+            double avgGapMs = m_swGapCount ? (m_swGapMsSum / m_swGapCount) : 0.0;
+            LOGD("[视频] SW诊断: 发布率=%.1f 需求=%.1f swScale=%.2f 单帧渲染=%.1fms(%llu帧) 帧间空闲=%.1fms\n",
+                 rate, cfps, m_swScale, avgRenderMs, (unsigned long long)m_swRenderCount, avgGapMs);
+            m_swRenderMsSum = 0.0;
+            m_swRenderCount = 0;
+            m_swGapMsSum = 0.0;
+            m_swGapCount = 0;
+            m_swRateFrames0 = ver;
+            m_swRateT0 = nowT;
+            // (#2560 清晰度优先级大于帧率·风主令): 移除发布率驱动的渲染
+            // 缩放降档/回升 — 降档让 4K 播放几秒后自动变模糊(SW 渲染路径
+            // 0.75^n 速降至 35%), 用户观感不可接受。SW 渲染能力不足时宁可
+            // 低帧率跳帧也保持原生分辨率, m_swScale 恒 100%。保留 1s 评估
+            // 窗口与一次性能力上限提示(诊断不静默)。
+            if (rate < cfps * 0.92 && !m_swCapHinted) {
+                m_swCapHinted = true;
+                LOGW("[视频] ⚠ SW渲染发布率 %.1f 低于需求 %.1f fps: "
+                     "已达本机硬解+SW渲染能力上限(如 4K HEVC@高码率在"
+                     "UHD620 上约 10-12fps)。清晰度优先(#2560): 不降分"
+                     "辨率, 以跳帧保持原生清晰度\n",
+                     rate, cfps);
+            }
+        }
+    }
+}
+
+
 void VideoPlayer::renderThreadFunc() {
 #ifdef _WIN32
     // 播放槽渲染线程不用 TIME_CRITICAL。4K HEVC 实测(见 SW诊断日志):
@@ -1192,45 +2036,10 @@ void VideoPlayer::renderThreadFunc() {
             // 时长/pending控制(与正常路径同一线程模型: 全部mpv调用集中本线程)。
             // mpv自己以vo=gpu(d3d11)+wid呈现到独立窗口, 硬解d3d11va零拷贝。
             if (m_widEmbed && m_mpv) {
-                // (#2665根修) vid窗跟随移出泵线程 — 泵线程SetWindowPos(vid=主窗
-                // owner)会把WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的
-                // 主线程, 两线程互相序列化 → 拖动迭代掉3Hz。现由主线程每帧
-                // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
-                widApplyPending();
-                if (!m_widEmbed) { waitRtWake(1); continue; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
-                // (#2665) 装载看门狗: loadfile后10s无FILE_LOADED=vo初始化死锁
-                // (Intel进程内wid d3d11实测60s零装载), 回退GL管线免永久黑屏
-                if (m_fileLoaded) {
-                    if (!m_widLoadDoneMs) m_widLoadDoneMs = GetTickCount();   // (#2665无缝) FILE_LOADED沿: widReady 2s兜底计时
-                    if (m_widLoadT0) {
-                        // (#2665风主实测) 装载完成沿踢DWM重合成vid层 — 新SHOW窗
-                        // 无后续dirty时DWM惰性("默认不显示, 点击无效, 拖动=窗移动
-                        // 才显示", 风主实锤0.36.14的InvalidateRect/WM_PAINT对
-                        // swapchain窗无效); SWP_FRAMECHANGED=窗口重评估(拖动的
-                        // 最小版, DWM必重合成该层) + 失效矩形缓存(下拍就位再动一次)
-                        HWND vh = vpWidVideoHwnd();
-                        if (vh && IsWindow(vh)) {
-                            SetWindowPos(vh, nullptr, 0, 0, 0, 0,
-                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                                             SWP_NOACTIVATE | SWP_FRAMECHANGED);
-                            m_widRectLast[0] = -32767;
-                            videoGpuLog("[视频] #2665 wid装载完成: 踢DWM重合成"
-                                        "(SWP_FRAMECHANGED+rect失效)\n");
-                        }
-                    }
-                    m_widLoadT0 = 0;
-                } else if (m_widLoadT0 && GetTickCount() - m_widLoadT0 > 10000) {
-                    widFallbackToGl("装载看门狗10s");
-                    continue;
-                }
-                processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured,
-                    m_firstFrameReady, m_pendingPause, m_pendingSeek, m_duration,
-                    m_position, m_speed, m_frameW, m_frameH, m_hasVideo, m_hasAudio,
-                    m_paused, m_eofReached, m_loop);
-                widDiagTick();
-                waitRtWake(1);   // 序14: 等mpv事件沿（即时醒），1ms兜底保持泵节奏
-                continue;
+                // ── wid事件泵域(refine3项19 Z2拆分): 装载看门狗+事件消费(全路径continue) ──
+                if (renderThreadWidPump()) continue;
             }
+
             // #9640 lazy rc创建(渲染线程): initFinish把DX11路径的rc_create+
             // callback+observe+IMM移到此处(GL探测在GPU高负载下可达60s,
             // 主线程执行=忙碌)。完成后进正常循环; 失败置m_rcFailed(主线程
@@ -1252,23 +2061,9 @@ void VideoPlayer::renderThreadFunc() {
             continue;
         }
 
-        // (#2431) rc 类型重建请求消费 — rc 已存在时也必须处理: loadFile 裁定段
-        // (want=2 且当前 SW rc)置位 m_rcCreateInRenderThread 后, 若本线程仅在
-        // !m_mpvGl 时进 rc 段, 该请求永久滞留 → 挂起的 loadFile 无人补发(死锁,
-        // 实测先行预热 SW rc + 补发裁定段置位触发)。类型一致时 createRender-
-        // ContextInThread 入口短路清标志(零开销), 类型不一致则销毁重建(含 stop
-        // 卸载当前文件 — 挂起补发机制随后重发 loadfile)。
-        if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
-            if (m_rcModeReq.load(std::memory_order_acquire) == 0) {
-                waitRtWake(5);   // 序14: 等裁定沿（即时醒）
-                continue;
-            }
-            fccWatchdogSetTimeout(wdSlot, 95000);
-            createRenderContextInThread();
-            fccWatchdogSetTimeout(wdSlot, 500);
-            waitRtWake(1);   // 序14: 等请求沿（即时醒）
-            continue;
-        }
+        // ── rc重建请求域(refine3项19 Z2拆分): #2431 类型不一致销毁重建 ──
+        if (renderThreadRcRebuildReq(wdSlot)) continue;
+
 
         // (#2665) 关直通延迟隐藏vid窗 — 宿主首帧已出且场景上屏(200ms裕量,
         // 或3s兜底)才退场: 立即隐藏/首帧ready沿即动=主窗场景未重绘拍透黑闪一帧
@@ -1282,43 +2077,9 @@ void VideoPlayer::renderThreadFunc() {
                         (int)m_firstFrameReady);
         }
 
-        // ── GPU interop 升/降级请求 — 在本线程执行 ──
-        // GL 上下文与 mpv 都由渲染线程独占; 主线程只置原子请求零 GL 操作。
-        // （主线程同步执行 upgradeNv/downgrade 含 D3D 设备创建+OpenDevice,
-        // 实测 19-290ms, 会造成切换卡顿与 NV 设备抖动楔死。）
-        int gpuReq = m_gpuModeReq.exchange(0, std::memory_order_acq_rel);
-        // (#2573出图根修) 升级让路首帧: 首帧尚未发布且视频已装载时, GPU
-        // interop 升级(D3D11CreateDevice+WGL探测, epyc实测~720ms)会在本
-        // 线程内先于首次渲染/发布执行 → 4K出图被拖到「升级+seek0冲洗+硬解
-        // 重解」全部串行完成之后(实测1634ms)。让路: 请求放回, 先渲染发布
-        // 首帧(SW锁存直显), 下一轮再消费升级(锁存帧续显, GL/硬解后台接管
-        // = #2431「已发布则不打扰」原设计语义)。护栏(行为与旧版一致): 无
-        // 视频/未装载/停靠请求 → 立即消费; 2s超时 → 照常消费。
-        if ((gpuReq == 1 || gpuReq == 2) &&
-            m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
-            m_fileLoaded && m_hasVideo &&
-            !m_parkReq.load(std::memory_order_acquire)) {
-            const double nowS = (double)GetTickCount() / 1000.0;
-            if (m_gpuReqDeferT0 <= 0.0)
-                m_gpuReqDeferT0 = nowS;           // 开始让路计时
-            else if (nowS - m_gpuReqDeferT0 <= 2.0) {
-                m_gpuModeReq.store(gpuReq, std::memory_order_release);
-                gpuReq = 0;                       // 让路本轮, 稍后消费
-            } else {
-                m_gpuReqDeferT0 = 0.0;            // 超时护栏: 照常消费
-            }
-        } else {
-            m_gpuReqDeferT0 = 0.0;
-        }
-        if (gpuReq == 1 || gpuReq == 2) {
-            // GPU升降级含D3D设备创建+GL probe(高负载可长) — 预算窗口(#9711)
-            fccWatchdogSetTimeout(wdSlot, 30000);
-            if (gpuReq == 1)
-                handleGpuUpgradeInThread();
-            else
-                handleGpuDemoteInThread();
-            fccWatchdogSetTimeout(wdSlot, 500);
-        }
+        // ── GPU升降级域(refine3项19 Z2拆分): 请求消费+首帧让路(2s护栏) ──
+        renderThreadGpuModeReq(wdSlot);
+
 
         // ── Ready 预读槽自停靠 ──
         // 首帧已锁存(prefetchDoSync 标记 Ready 后置位)且无 GPU 模式请求时
@@ -1358,230 +2119,19 @@ void VideoPlayer::renderThreadFunc() {
             m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
             m_loop);
 
-        // (#2431) 预热软解切回: 宿主D3D设备就绪后即把 hwdec 切回 auto-copy
-        // — mpv 内部 D3D 设备此时为进程内第二+设备(创建快), 解码器重init
-        // 全程在后台。两种触发: ①首帧已发布(画面已上屏, 锁存帧续显至硬解
-        // 帧接管) ②预热暂停态(frame 0 软解慢如4K HEVC时, 首帧恰被 hwdec=no
-        // 卡住 — 设备就绪立即切回, d3d11va 快解 frame 0, 免软解瓶颈传导到
-        // 出图, 实测 ek 轮 present 后白等 ~670ms 根因)。
-        if (m_warmupHwdecPending.load(std::memory_order_acquire) && m_mpv) {
-            void* probeDev = nullptr;
-            fccPluginGetDx11Device(&probeDev, nullptr);
-            // (#2608) 设备就绪后延迟 3s 再切, 窗口内等"起播意图"到达:
-            // 启动 showImage 的 promote 常在设备就绪后数 ms~数百 ms 内到达,
-            // 若抢先切换, 起播后 mpv 忙于解码器重建(实测 360-900ms 零新帧) →
-            // 风主看到的"第一帧卡顿"。意图到达即放弃切换, 保持软解播放;
-            // 窗口过后仍无起播意图(主界面闲置)则切硬解, 零播放零感知。
-            bool doSwitch = false;
-            if (probeDev) {
-                if (m_playIntent.load(std::memory_order_acquire)) {
-                    // (#2608) 起播中切换 = mpv 重建解码器, 首帧显示后零新帧 →
-                    // 风主实测的"第一帧卡顿"。小/中帧一律保持软解(1080p 软解
-                    // 实测 150 帧无一次 dt>50ms); 大帧(≥8Mpx)例外: 4K 软解跟
-                    // 不上帧率, 必须切硬解(代价一次重建, 远比幻灯片可接受)。
-                    const long long px = (long long)m_frameW * m_frameH;
-                    if (px >= 8000000LL) {
-                        videoGpuLog("[视频] #2608 起播中但大帧(%lldpx): 切硬解"
-                                    "(4K 软解跟不上帧率) [inst=%p]\n",
-                                    px, (void*)this);
-                        doSwitch = true;
-                    } else {
-                        m_warmupHwdecPending.store(false, std::memory_order_release);
-                        m_hwdecSwitchArmMs.store(0, std::memory_order_release);
-                        videoGpuLog("[视频] #2608 起播意图已确立: 保持软解, 放弃硬解切换"
-                                    "(免播放中重建冻结; 换文件时前置切回硬解) [inst=%p]\n",
-                                    (void*)this);
-                    }
-                } else {
-                    const uint32_t armMs = m_hwdecSwitchArmMs.load(std::memory_order_acquire);
-                    const uint32_t nowMs = GetTickCount();
-                    if (!armMs) {
-                        m_hwdecSwitchArmMs.store(nowMs, std::memory_order_release);
-                        videoGpuLog("[视频] #2608 设备就绪: 武装延迟切换"
-                                    "(3s内等起播意图) [inst=%p]\n", (void*)this);
-                    } else if (nowMs - armMs >= 3000) {
-                        doSwitch = true;
-                    }
-                }
-            }
-            if (doSwitch) {
-                m_warmupHwdecPending.store(false, std::memory_order_release);
-                m_hwdecSwitchArmMs.store(0, std::memory_order_release);
-                videoGpuLog("[视频] #2608 预热软解完成清除pending [inst=%p]\n", (void*)this);
-                // (#2573) AV1 × 无硬解能力 → 保持 hwdec=no 纯软解: 免
-                // auto-copy 的 nvdec AV1 帧失败风暴(实测渲染线程被 mpv
-                // 内部锁阻塞 ~800ms, 旧"hwdec-codec=no,av1"排除设置因
-                // 选项不存在从未生效)。软解锁存帧直出, 零拆建零风暴。
-                char* cs = m_mpv ?
-                    mpv_get_property_string(m_mpv, "current-tracks/video/codec") : nullptr;
-                const bool av1NoHw = cs && strcmp(cs, "av1") == 0 &&
-                    !vpAv1HwdecUsable((ID3D11Device*)probeDev);
-                if (av1NoHw) {
-                    videoGpuLog("[视频] #2431 预热软解保持: AV1无硬解能力, "
-                                "hwdec=no 免解码器重init风暴(codec=%s)\n", cs);
-                    if (cs) mpv_free(cs);
-                } else {
-                    if (cs) mpv_free(cs);
-                    // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
-                    m_hwdecSwitchTickMs.store(GetTickCount(), std::memory_order_release);   // (#2608) 解码器重建窗口起点
-                    vpApplyHwdec(m_mpv, vpHwdecCopyMode());
-                    // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
-                    // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
-                    // 实测400-900ms)不冲洗则出图被在途软解拖住。中小帧相反:
-                    // (#2573实测)在途软解(~300ms内)先于 d3d11va 重init(进程内第2
-                    // 设备~400-600ms)完成 → 冲洗反拖~650ms, 等锁存直显更快。
-                    // 已发布则不打扰(锁存帧续显, 解码器后台自然重init)。
-                    // (#2573出图根修) 首帧已在渲染队列(UPDATE_FRAME待消费)时免
-                    // 冲洗 — 此时seek0会丢弃已解好的frame0再硬解重解(+~500ms),
-                    // 实测4K预热软解131ms完成、帧在队列等待, 冲洗纯属自残。
-                    const long long px = (long long)m_frameW * m_frameH;
-                    const bool frameWaiting =
-                        m_mpvGl && (mpv_render_context_update(m_mpvGl) &
-                                    MPV_RENDER_UPDATE_FRAME);
-                    videoGpuLog("[视频] #2573 切回诊断: %dx%d px=%lld "
-                                "loaded=%d pub=%u wait=%d\n",
-                                m_frameW, m_frameH, px, (int)m_fileLoaded,
-                                m_gpuPubCount.load(std::memory_order_relaxed),
-                                (int)frameWaiting);
-                    // (#2573) 仅"尺寸已知且≥8Mpx"才武装冲洗: px==0(尺寸未知)时
-                    // 一律走锁存续显 — 否则小文件(实测mt.mp4)在尺寸未上报时被
-                    // 误冲洗, seek0同步命令阻塞渲染线程~1s+硬解重init = 首帧
-                    // 短暂卡顿(风主实测)。软解瓶颈兜底只属大帧场景。
-                    if (!vpIsSoftwareAdapter() && !frameWaiting &&
-                        m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
-                        m_fileLoaded && px >= 8000000LL) {
-                        // (#2573出图根修) 改武装式: 不立即冲洗 — 起播unpause后
-                        // mpv推帧与render线程存在µs级竞态, 立即seek0会误杀即将
-                        // 到达的已解好frame0(实测4K预热软解131ms即完成)。50ms
-                        // 窗口仅防"帧已解码即将入队"的竞态; 超窗未发布(4K HEVC
-                        // 软解实测1.2-1.4s, 等软解必超预算)即由消费点冲洗走硬解
-                        // (冲洗后链路实测110-390ms)。
-                        m_warmupSeek0DeadlineMs.store(GetTickCount() + 50,
-                                                      std::memory_order_relaxed);
-                        videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy"
-                                    "(50ms内首帧未发布则seek0冲洗走硬解)\n");
-                    } else {
-                        videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
-                                    "(解码器后台重init, 锁存帧续显%s)\n",
-                                    frameWaiting ? ", 首帧在队免冲洗" : "");
-                    }
-                }
-            }
-        }
+        // ── 预热硬解切换域(refine3项19 Z2拆分): #2431/#2608/#2573 软解→硬解
+        //    切回决策(AV1例外/起播意图/大帧冲洗武装) ──
+        renderThreadWarmupHwdec();
 
-        // 诊断: 渲染线程心跳(每~5s), 打印各闸门状态与UPDATE_FRAME命中统计,
-        // 定位「发布率日志从未出现」时线程究竟停在哪个 continue 分支
-        static thread_local int s_rtBeat = 0;
-        static thread_local uint64_t s_rtFrameFlags = 0, s_rtUpdateCalls = 0;
-        static thread_local uint64_t s_rtGateSkipLoaded = 0, s_rtGateSkipReconfig = 0;
-        static thread_local uint64_t s_rtGateSkipPath = 0, s_rtGateSkipBasename = 0;
-        s_rtUpdateCalls++;
-        if ((++s_rtBeat % 5000) == 0) {
-            int paused = 0;
-            char* hw = m_mpv ? mpv_get_property_string(m_mpv, "hwdec-current") : nullptr;
-            if (m_mpv) mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &paused);
-            LOGD("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu fileLoaded=%d reconfig=%d %dx%d pause=%d hwdec=%s standby=%d lite=%d\n",
-                     (unsigned long long)s_rtUpdateCalls, (unsigned long long)s_rtFrameFlags,
-                     (unsigned long long)s_rtGateSkipLoaded, (unsigned long long)s_rtGateSkipReconfig,
-                     (unsigned long long)s_rtGateSkipPath, (unsigned long long)s_rtGateSkipBasename,
-                     (unsigned long long)m_frameVersion.load(std::memory_order_relaxed),
-                     (int)m_fileLoaded, (int)m_videoReconfigured, m_frameW, m_frameH,
-                     paused, hw ? hw : "(none)", (int)m_standby,
-                     (int)(m_gpu ? m_gpu->lite() : -1));
-            if (hw) mpv_free(hw);
-        }
 
-        // promote 秒切看门狗 — tryEnableGpuInterop 热切换 GL 后若 mpv
-        // 迟迟不推 UPDATE_FRAME（旧观察：4K 黑屏），frame-step 强制一帧；
-        // 仍无则回退旧 loadfile replace 兜底（渲染线程独占 mpv，安全下发）。
-        // 已有 GPU 帧发布（计数前进）即解除监视。
-        // 门卫去掉 m_gpuInterop 要求 — SW 自恢复（recoverFromGpuWedge）
-        // 重建 render context 后 mpv 同样可能不再推 UPDATE_FRAME（已知
-        // 行为），恢复路径显式武装本看门狗；SW-from-init 槽从不武装不受影响。
-        // frame-step 步进断言窗口 — mpv playloop 处理完 step_frames 后会
-        // 强制 set_pause(true)（防止步进期间帧被跳过的 mpv 内建语义）。watchdog
-        // 紧随 frame-step 写的一次性 pause=no 若早于该强制暂停执行（软解重建+
-        // 慢速解码时几乎必然），会被它覆盖 → mpv 永久 Paused、画面冻结
-        // （实测 5K@64fps：ver=2 后 5000 循环 0 帧发布，心跳恒 pause=1）。
-        // 改为窗口期内每轮循环比对「目标播放状态 vs mpv 实际 pause」：期望播放
-        // （m_paused==false）而 mpv 实际 paused → 重写 pause=no。窗口 1.5s
-        // （足够软解一帧）后自动关闭；用户此后主动暂停经 setPaused 同步
-        // m_paused=true → 断言条件不成立，不会误解除用户暂停。
-        // 独立于 m_glSwitchT0Ms 武装状态：发布计数前进解除监视后窗口仍生效
-        // （step 帧的「发布前进」恰发生在强制暂停之前，二者顺序不可依赖）。
-#ifdef _WIN32
-        if (m_glAssertUntilMs.load(std::memory_order_relaxed) && m_mpv) {
-            uint32_t nowMs = (uint32_t)GetTickCount();
-            uint32_t until = m_glAssertUntilMs.load(std::memory_order_relaxed);
-            if ((int32_t)(nowMs - until) >= 0) {
-                m_glAssertUntilMs.store(0, std::memory_order_relaxed);
-            } else if (!m_paused) {
-                int mpvPaused = 0;
-                if (mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &mpvPaused) >= 0 &&
-                    mpvPaused) {
-                    mpv_set_property_string(m_mpv, "pause", "no");
-                    static thread_local int s_assertLog = 0;
-                    if (++s_assertLog <= 3)
-                        videoGpuLog("[视频] 看门狗断言: mpv被步进强制暂停, 重写pause=no (#%d)\n",
-                                    s_assertLog);
-                }
-            }
-        }
+        // ── 心跳域(refine3项19 Z2拆分): 渲染线程每~5s诊断日志
+        //    (计数器thread_local已提升文件级, 闸门/发布域共用) ──
+        renderThreadHeartbeat();
 
-        if (m_videoEnabled && m_mpv &&
-            m_glSwitchT0Ms.load(std::memory_order_relaxed)) {
-            // 不再要求 m_hasVideo —— 事件丢失时它同样是 false（直开2K
-            // 无画面路径），看门狗会整体失效。武装时已确认过视频存在。
-            uint32_t glT0 = m_glSwitchT0Ms.load(std::memory_order_relaxed);
-            if (glT0) {
-                if (m_gpuPubCount.load(std::memory_order_relaxed) !=
-                    m_glPubAtSwitch.load(std::memory_order_relaxed)) {
-                    m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
-                } else {
-                    uint32_t el = (uint32_t)GetTickCount() - glT0;
-                    int stage = m_glKickStage.load(std::memory_order_relaxed);
-                    if (stage == 0 && el >= 350) {
-                        m_glKickStage.store(1, std::memory_order_relaxed);
-                        const char* step[] = {"frame-step", nullptr};
-                        mpv_command(m_mpv, step);
-                        // frame-step 会顺带暂停播放（mpv 语义：pause+步进一帧）。
-                        // 立即解除暂停，恢复"边播边等"状态；若这一步踢活了渲染管线，
-                        // UPDATE_FRAME 恢复推送 → 发布计数前进 → 看门狗解除。
-                        mpv_set_property_string(m_mpv, "pause", "no");
-                        // mpv playloop 处理完 step_frames 后会再次强制暂停
-                        // （覆盖上面的一次性 pause=no → 永久冻结）。开 1.5s 断言
-                        // 窗口，窗口期内持续比对并恢复播放状态（见上方断言块）。
-                        m_glAssertUntilMs.store((uint32_t)GetTickCount() + 1500,
-                                                std::memory_order_relaxed);
-                        videoGpuLog("[视频] GPU秒切看门狗: 350ms无GPU帧, frame-step踢一帧(+断言窗口1.5s)\n");
-                    } else if (stage == 1 && el >= 1000) {
-                        m_glKickStage.store(2, std::memory_order_relaxed);
-                        m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
-                        // 回退旧 replace 语义：完整重建硬解+GL vo（3e04ba437 行为）
-                        m_pendingPause = false;
-                        m_pendingPauseCmd.store(0, std::memory_order_release);
-                        m_paused = false;
-                        m_fileLoaded = false;
-                        m_videoReconfigured = false;
-                        m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
-                        m_hwdecLogged = false;
-                        std::string p = m_currentPath;
-                        const char* args[] = {"loadfile", p.c_str(), "replace", nullptr};
-                        int r = mpv_command_async(m_mpv, 0, args);
-                        videoGpuLog("[视频] GPU秒切看门狗: 1000ms无GPU帧, 回退loadfile replace ret=%d: %s\n",
-                                    r, p.c_str());
-                    }
-                }
-            }
-        }
-#endif
 
-        // #9668: 首帧看门狗 — 视频轨"硬解假死"运行期自适应（细节见
-        // firstFrameWatchTick 注释）；纯音频/待命槽不参与。
-#ifdef _WIN32
-        if (m_videoEnabled && m_hasVideo && !m_standby)
-            firstFrameWatchTick((uint32_t)GetTickCount());
-#endif
+        // ── GL看门狗域(refine3项19 Z2拆分): 步进断言窗口+GPU秒切+首帧看门狗 ──
+        renderThreadGlWatchdogs();
+
 
         // Check if mpv has a new frame to render
         uint64_t flags = mpv_render_context_update(m_mpvGl);
@@ -1626,111 +2176,16 @@ void VideoPlayer::renderThreadFunc() {
             continue;
         }
 
-        if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
-            // UPDATE_FRAME 已置位但尚未可渲染：休眠，避免音乐关视频轨时空转抢 CPU
-            s_rtGateSkipLoaded++;
-            waitRtWake(1);   // 序14: 等 FILE_LOADED/reconfig 沿（即时醒）
-            continue;
-        }
+        // ── 渲染闸门域(refine3项19 Z2拆分): loaded/reconfig/path三道硬门
+        //    (闸门拦下continue→false) ──
+        if (!renderThreadRenderGatesOk()) continue;
 
-        // 关键硬门：必须等到「本 loadFile 之后」的首个 VIDEO_RECONFIG 才允许渲染。
-        // 否则 mpv渲染上下文仍可能持上一文件 B 的解码帧纹理，render_context_render
-        // 会把 B 像素写入我们的缓冲——表现为「跳过的视频帧后来插在另外两个
-        // 视频之间」。m_sawFirstReconfigAfterLoad 在 loadFile 中被清零，仅由本线程在
-        // 收到
-        // VIDEO_RECONFIG 时置位。由于 loadFile 在 loadfile 之前 stopRenderThread +
-        // 排空事件队列，B 的 teardown reconfig 不可能进入新渲染线程。
-        if (!m_sawFirstReconfigAfterLoad.load(std::memory_order_acquire)) {
-            s_rtGateSkipReconfig++;
-            waitRtWake(1);   // 序14: 等 VIDEO_RECONFIG 沿（即时醒）
-            continue;
-        }
 
-        // 最后一道防线：仅当 FILE_LOADED 已为本路径设置 m_loadedPath、且仍等于
-        // m_currentPath 时才渲染并 publish 像素。mpv 通知事件不带 tag（client.h
-        // L122-125），无法在事件层区分新旧文件；任何迟到的上一文件残留状态即便
-        // 满足上面的前置条件，也会在此被拦下，不会把另一文件帧 publish 到当前路径。
-        if (m_loadedPath.empty() || m_loadedPath != m_currentPath) {
-            waitRtWake(1);   // 序14: 等 loadFile 落定沿（即时醒）
-            continue;
-        }
+        // ── 尺寸裁定域(refine3项19 Z2拆分): GPU显示矩形等待/预读自渲染封顶
+        //    (等主线程尺寸continue→false, 成功→true) ──
+        int w = 0, h = 0;
+        if (!renderThreadResolveRenderSize(w, h)) continue;
 
-        int w = m_asyncRenderW.load();
-        int h = m_asyncRenderH.load();
-#ifdef _WIN32
-        if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
-            // GPU 渲染尺寸 = 主线程显示矩形（acquireGpuFrame 已封顶写入
-            // m_asyncRenderW/H，与 SW 路径同源）— 4K 竖屏不再按源分辨率 2160x3928
-            // 渲染（mpv GL render / NV blit / 主线程 CopyResource / 展示纹理重建
-            // 成本均 ∝ 像素数，实测全分辨率发布率崩到 2-3fps）。显示矩形与片源
-            // 等比（baseW/H×scale 由 frameW/H 推出），mpv GL 全幅适配 FBO 无
-            // letterbox；旋转由 mpv 内部完成（video-rotate=0）。
-            // 刚 promote 尺寸未就绪时短等主线程提供（renderVideoFrame 每帧都
-            // 会调用 acquireGpuFrame），超时回退显示尺寸 — 仅影响切换后首帧。
-            // （lite 预读槽不走此分支：用下方预读尺寸锁存首帧）
-            w = m_asyncRenderW.load(std::memory_order_relaxed);
-            h = m_asyncRenderH.load(std::memory_order_relaxed);
-            if (w <= 0 || h <= 0) {
-                for (int spins = 0; spins < 40; ++spins) {
-                    if (!m_renderThreadRunning.load(std::memory_order_relaxed))
-                        break;
-                    waitRtWake(1);   // 序14: 等主线程尺寸沿（acquireGpuFrame 置位即醒）
-                    w = m_asyncRenderW.load(std::memory_order_relaxed);
-                    h = m_asyncRenderH.load(std::memory_order_relaxed);
-                    if (w > 0 && h > 0)
-                        break;
-                }
-                if (w <= 0 || h <= 0) {
-                    // 兜底: 显示尺寸（元数据 90/270 时对调宽高）
-                    w = frameW();
-                    h = frameH();
-                }
-            }
-            if (w <= 0 || h <= 0) {
-                waitRtWake(1);   // 序14: 等主线程尺寸沿（即时醒）
-                continue;
-            }
-        } else
-#endif
-        if (w <= 0 || h <= 0) {
-            // 播放槽：等主线程给出目标尺寸（音乐关轨时保持 0，勿 busy-spin）
-            // 预读槽：主线程不会调 renderToSW，用片源尺寸自渲染以锁存 firstFrameReady
-            // (#2431) 启动预热期播放槽同自渲染预锁存：主线程首轮 acquire 前
-            // (m_asyncRenderW==0, DX11/showImage 未到) 以片源尺寸(边长封顶1920)
-            // 自渲染 frame 0 入 SW 三缓冲 — promote 后首轮 acquireNewSWFrame
-            // 立即命中锁存帧上屏, 首帧出图≈max(设备就绪,装载) + 上传ε; 原逻辑
-            // 此处 Sleep 等主线程尺寸, 预热期 UPDATE_FRAME(frame 0) 白白过期,
-            // 首帧视觉延到 promote 后才首渲+发布(实测尾部 440~900ms)。主线程
-            // 一旦提供过尺寸(m_asyncRenderW>0)即回归原精确尺寸等待语义。
-            const bool mainProvided =
-                m_asyncRenderW.load(std::memory_order_relaxed) > 0;
-            if ((!m_standby && mainProvided) || !m_videoEnabled) {
-                waitRtWake(1);   // 序14: 等主线程尺寸沿（即时醒，勿 busy-spin）
-                continue;
-            }
-            w = m_frameW;
-            h = m_frameH;
-            // 自渲染(预读槽/预热期播放槽)限制边长，避免双实例各持一份 5K 纹理
-            const int maxEdge = 1920;
-            if (w > maxEdge || h > maxEdge) {
-                const float s = (float)maxEdge / (float)((w > h) ? w : h);
-                w = (std::max)(1, (int)(w * s));
-                h = (std::max)(1, (int)(h * s));
-            }
-#ifdef _WIN32
-        } else if (!m_gpuInterop) {
-#else
-        } else {
-#endif
-            // (#2654风主令#12504) 播放期不再降 SW 渲染分辨率：目标尺寸就是主线程
-            // 传入的显示矩形(m_asyncRenderW/H)，capSwDims 的 1920x1080 硬顶会把
-            // 4K竖屏 972x1728 压到 606x1080（画面被 GPU 放大=清晰度损失）。
-            if (m_swScale < 0.999f) {
-                int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
-                int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
-                w = sw; h = sh;
-            }
-        }
 
         int writeIdx = m_renderIdx.load();
         for (int attempt = 0; attempt < 3; attempt++) {
@@ -1743,365 +2198,22 @@ void VideoPlayer::renderThreadFunc() {
         FrameBuf& fb = m_frames[writeIdx];
         fb.w = w; fb.h = h;
 
-#ifdef _WIN32
-        if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
-            m_gpu->tickRetire();
-            if (m_gpu->width() != w || m_gpu->height() != h) {
-                for (int spins = 0; m_mainReading.load(std::memory_order_acquire) >= 0 && spins < 50; ++spins)
-                    waitRtWake(1);   // 序14: 等主线程释放读槽沿（即时醒）
-                if (!m_gpu->ensureSize(w, h)) {
-                    waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
-                    continue;
-                }
-            }
-            if (!m_gpu->begin(writeIdx)) {
-                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
-                continue;
-            }
-            unsigned targetFbo = m_gpu->drawFbo();
-            if (!targetFbo)
-                targetFbo = m_gpu->fbo(writeIdx);
-            mpv_opengl_fbo mpvFbo;
-            mpvFbo.fbo = (int)targetFbo;
-            mpvFbo.w = w;
-            mpvFbo.h = h;
-            mpvFbo.internal_format = 0;
-            int flipY = 0;
-            int blockFlag = 0;
-            mpv_render_param renderParams[] = {
-                {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
-                {MPV_RENDER_PARAM_FLIP_Y, &flipY},
-                {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag},
-                {MPV_RENDER_PARAM_INVALID, nullptr}
-            };
-            LARGE_INTEGER tR0, tR1, qfreq;
-            QueryPerformanceFrequency(&qfreq);
-            QueryPerformanceCounter(&tR0);
-            mpv_render_context_render(m_mpvGl, renderParams);
-            bool gpuOk = m_gpu->end(writeIdx);
-            QueryPerformanceCounter(&tR1);
-            double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
-            m_swRenderMsSum += renderMs;
-            m_swRenderCount++;
-            // #2540 GL render 性能自适应降级 — EMA 持续超 25ms(30fps 预算)
-            // 且积累≥30帧 → 置楔死标志走 recoverFromGpuWedge 干净重建 SW。
-            // 早于 fence 双超时楔死检测触发(避免楔死态的复杂恢复时序)。
-            m_glRenderMsEma = (m_glRenderMsEma < 0.0)
-                ? renderMs : (m_glRenderMsEma * 0.9 + renderMs * 0.1);
-            if (++m_glRenderN >= 30) {
-                if (m_glRenderMsEma > 25.0) {
-                    videoGpuLog("[视频] #2540 GL render EMA=%.1fms 超25ms预算(30fps) "
-                                "持续30帧 — GL像素吞吐不足(Intel GL驱动4K实测55-87ms), "
-                                "主动降级SW渲染(硬解copy+CPU转换, 流畅优先)\n",
-                                m_glRenderMsEma);
-                    m_gpuWedgeTripped.store(true, std::memory_order_release);
-                }
-                m_glRenderN = 0;
-            }
-            mpv_render_context_report_swap(m_mpvGl);
-            fb.pixels.clear();
-            if (!gpuOk) {
-                // 楔死触发检测 — end() 连续 N 次"双 fence 超时"= 本 GL
-                // 上下文命令队列被驱动永久楔死（围栏永不信号；实测 4K NV-DX
-                // interop 一旦楔死，后续 ensureSize/丢帧/watchdog replace 都
-                // 无法排空队列）。置位后本线程停靠，主线程
-                // vp_acquire_gpu_frame→recoverFromGpuWedge() 拆 interop 换 SW。
-                if (m_gpu->wedgeStreak() >= kWedgeTripStreak) {
-                    m_gpuWedgeTripped.store(true, std::memory_order_release);
-                    videoGpuLog("[视频] GPU楔死: 连续%d次GL fence双超时(队列永久阻塞), "
-                                "触发SW自恢复(渲染线程停靠, 等待主线程拆interop)\n",
-                                m_gpu->wedgeStreak());
-                }
-                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
-                continue;
-            }
-            static DWORD s_hwLogT = 0;
-            DWORD nowHw = GetTickCount();
-            if (!m_hwdecLogged || (nowHw - s_hwLogT) >= 2000) {
-                m_hwdecLogged = true;
-                s_hwLogT = nowHw;
-                char* hw = mpv_get_property_string(m_mpv, "hwdec-current");
-                char* rot = mpv_get_property_string(m_mpv, "video-rotate");
-                LOGD("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
-                         renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
-                         m_gpu->interopName());
-                pluginLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
-                          renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
-                          m_gpu->interopName());
-                videoGpuLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
-                            renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
-                            m_gpu->interopName());
-                // 硬解回退软解的明确提示 —— nvdec/d3d11va 对
-                // 超出硬件上限的文件（如宽>4096 的 H264）双双失败，mpv 静默回退
-                // 软解，仅 hwdec-current=no 一处迹象，用户只看到"卡顿"。
-                if (hw && strcmp(hw, "no") == 0) {
-                    LOGW("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
-                             "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
-                    pluginLog("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
-                              "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
-                }
-                if (hw) mpv_free(hw);
-                if (rot) mpv_free(rot);
-            }
-        } else if (m_gpuInterop && m_gpu) {
-            // lite-GL 首帧锁存（预读槽）：mpv 画进普通 GL FBO，glReadPixels
-            // 回读到 SW 三缓冲 → firstFrameReady 锁存 + 主线程 SW 消费管线兼容。
-            // GL render context 与晋升后同一实例（upgradeNv 只补 interop）—
-            // 晋升时无 ctx 重建、无 replace、解码器/vo 状态原样延续 → 秒切。
-            // 播放槽过渡期（promote 后 GPU 升级完成前）也走本分支逐帧
-            // latch — 封顶到 SW 管线上限，防 4K 显示矩形下 glReadPixels 每帧
-            // 33MB 的带宽尖峰拖慢主线程纹理上传（与 capSwDims 同源策略）。
-            // (#2654风主令#12504) 播放槽过渡期(lite锁存)不再封顶到1080 —— 按显示矩形
-            // 满分辨率回读；仅预读槽(standby)保留封顶，防池内多实例各持一份 4K 缓冲。
-            if (m_standby)
-                capSwDims(w, h);
-            if (!m_gpu->ensureLatchTarget(w, h)) {
-                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
-                continue;
-            }
-            mpv_opengl_fbo mpvFbo;
-            mpvFbo.fbo = (int)m_gpu->latchFbo();
-            mpvFbo.w = w;
-            mpvFbo.h = h;
-            mpvFbo.internal_format = 0;
-            // flipY 必须=0。mpv FLIP_Y=0 画进 FBO 时内存 row0=画面顶部
-            // （与 GPU interop 分支同约定：该内容经共享纹理 CopyResource 后显示
-            // 正确，本分支基线截图红顶蓝底实证）；glReadPixels 从 row0 起按内存
-            // 行序回读 → 缓冲即顶朝下，与 SW_POINTER/更新纹理语义一致，消费端
-            // updateTextureData 直传即正确。flipY=1 会让 mpv 多翻一次 → 锁存帧
-            // 整体上下颠倒 —— promote 秒切显示锁存首帧、GPU 升级失败保持 lite
-            // 期间全部走本分支，快速切换时表现为"视频上下颠倒"。
-            int flipY = 0;
-            int blockFlag = 0;
-            mpv_render_param renderParams[] = {
-                {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
-                {MPV_RENDER_PARAM_FLIP_Y, &flipY},
-                {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag},
-                {MPV_RENDER_PARAM_INVALID, nullptr}
-            };
-            LARGE_INTEGER tR0, tR1, qfreq;
-            QueryPerformanceFrequency(&qfreq);
-            QueryPerformanceCounter(&tR0);
-            mpv_render_context_render(m_mpvGl, renderParams);
-            size_t needSize = (size_t)w * h * 4;
-            if (fb.pixels.size() < needSize)
-                fb.pixels.resize(needSize);
-            bool latchOk = m_gpu->latchRead(w, h, fb.pixels.data());
-            QueryPerformanceCounter(&tR1);
-            double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
-            m_swRenderMsSum += renderMs;
-            m_swRenderCount++;
-            mpv_render_context_report_swap(m_mpvGl);
-            if (!latchOk) {
-                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
-                continue;
-            }
-        } else
-#endif
-        {
-            size_t needSize = (size_t)w * h * 4;
-            if (fb.pixels.size() < needSize)
-                fb.pixels.resize(needSize);
-            int swSize[2] = {w, h};
-            const char* swFormat = "rgba";
-            size_t swStride = (size_t)w * 4;
-            mpv_render_param renderParams[] = {
-                {MPV_RENDER_PARAM_SW_SIZE, swSize},
-                {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
-                {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
-                {MPV_RENDER_PARAM_SW_POINTER, fb.pixels.data()},
-                {MPV_RENDER_PARAM_INVALID, nullptr}
-            };
-            LARGE_INTEGER tR0, tR1, qfreq;
-            QueryPerformanceFrequency(&qfreq);
-            QueryPerformanceCounter(&tR0);
-            mpv_render_context_render(m_mpvGl, renderParams);
-            QueryPerformanceCounter(&tR1);
-            double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
-            if (m_swLastRenderT > 0) {
-                double gapMs = tR0.QuadPart * 1000.0 / (double)qfreq.QuadPart - m_swLastRenderT;
-                if (gapMs > 0 && gapMs < 10000) { m_swGapMsSum += gapMs; m_swGapCount++; }
-            }
-            m_swLastRenderT = tR1.QuadPart * 1000.0 / (double)qfreq.QuadPart;
-            m_swRenderMsSum += renderMs;
-            m_swRenderCount++;
-            mpv_render_context_report_swap(m_mpvGl);
-        }
+        // ── 帧渲染域(refine3项19 Z2拆分): GPU interop/lite锁存/SW三路分派
+        //    (分支内退避continue→false, 成功→true) ──
+        if (!renderThreadRenderFrame(w, h, fb, writeIdx)) continue;
 
-        // Belt-and-suspenders：即便 processMpvEvents 已加路径校验，仍要在 publish 前
-        // 再确认一次本帧属于当前路径。mpv 异步管道里仍可能夹杂上一文件的解码状态，
-        // 在 FILE_LOADED 校验通过之后、本帧渲染之前，主线程也可能再次 loadFile 改 path。
-        // 此时把像素 publish 出去会把邻居帧盖上当前 epoch —— 表现为「跳过的视频帧
-        // 后来插在另外两个视频之间」。校验失败则丢弃这一帧，不更新 ready/version。
-        const std::string loadedPath = m_loadedPath;
-        const std::string curPath = m_currentPath;
-        if (loadedPath.empty() || loadedPath != curPath) {
-            s_rtGateSkipPath++;
-            continue;
-        }
 
-        // Option B: 后置 filename 闸门。上面 m_loadedPath==m_currentPath 只证明
-        // FILE_LOADED 已为我们认定的当前路径触发；但 mpv 的渲染上下文内部纹理仍
-        // 可能是上一文件 B 的解码帧（teardown 时 mpv_render_context_render 不会
-        // 清空内部纹理）。render 线程把 D 的 epoch 戳到 B 的像素上即邻居帧泄漏。
-        // 这里在 publish 前直接问 mpv：「你现在播放的文件叫什么名字」，
-        // 与 m_currentPath 的 basename 比对，作为运行期硬门，捕捉任何事件顺序混乱。
-        // 注意：mpv "filename" 是 basename（不含目录），所以做 basename-basename 比较。
-        char* fn = m_mpv ? mpv_get_property_string(m_mpv, "filename") : nullptr;
-        if (!fn || !fn[0]) {
-            // 空指针/空串：mpv 正在切换或尚未确定，保守丢弃
-            if (fn) mpv_free(fn);
-            continue;
-        }
-        std::string mpvFn(fn);
-        mpv_free(fn);
-        // 提取 m_currentPath 的 basename（同时认 \ 与 /）
-        std::string curBase;
-        if (!curPath.empty()) {
-            size_t slash = curPath.find_last_of("\\/");
-            curBase = (slash == std::string::npos) ? curPath : curPath.substr(slash + 1);
-        }
-        if (curBase.empty() || mpvFn != curBase) {
-            s_rtGateSkipBasename++;
-            continue;
-        }
+        // ── 发布闸门域(refine3项19 Z2拆分): 路径/basename双闸(输出通过闸门的curPath) ──
+        std::string pubCurPath;
+        if (!renderThreadPublishGateOk(pubCurPath)) continue;
 
-        // Publish under current pathEpoch so loadFile/stop 作废后旧像素不可 blit
-        const uint64_t epoch = m_pathEpoch.load(std::memory_order_acquire);
-        // 帧出生证：把通过全部闸门（loadedPath==currentPath==basename）的路径
-        // 直接写进像素所属的 FrameBuf。主线程 copyLatestSW/renderToSW 读出时
-        // 与期望路径直接比对，不再依赖 epoch/loadedPath 等间接状态。
-        // 这里 curBase 已经和 mpv 实际 filename 比对一致，是像素归属的真相。
-        fb.path = curPath;
-        m_renderIdx.store(writeIdx);
-        m_readyEpoch.store(epoch, std::memory_order_release);
-        m_latestReady.store(writeIdx, std::memory_order_release);
-        m_frameVersion.fetch_add(1, std::memory_order_release);
-        m_firstFrameReady = true;
-        if (!m_firstReadyMs) m_firstReadyMs = GetTickCount();   // (#2665无缝) 首帧时刻(退役销毁/退场上屏裕量基准)
-        m_fileChanged = false;
-        // 通用发布计数（GPU/SW/lite 同点）— 秒切看门狗与
-        // SW 自恢复看门狗都以"发布计数前进"为解除依据。
-        m_gpuPubCount.fetch_add(1, std::memory_order_relaxed);
-        // (#2654) 唤醒主循环：新帧已就绪 → 等待该句柄的节流立即返回并消费
-        signalFramePublished();
-        // (#2635) 起播扣留放行: 切回硬解+seek冲洗后的第一个新帧已发布,
-        // decoder 已定型 — 放行 unpause, 首帧出现即流畅播放。
-        if (m_holdUnpauseTillFirstFrame.load(std::memory_order_acquire)) {
-            const uint32_t swTick = m_hwdecSwitchTickMs.load(
-                std::memory_order_relaxed);
-            if (!swTick || GetTickCount() >= swTick) {
-                m_holdUnpauseTillFirstFrame.store(false,
-                                                  std::memory_order_release);
-                m_pendingPauseCmd.store(0, std::memory_order_release);
-                kickPendingControls();
-                videoGpuLog("[视频] #2635 硬解首帧已发布, 放行unpause\n");
-            }
-        }
-        // (#2608) 第一帧卡顿逐帧追踪: 发布点记录, 前150帧(5s@30fps)全序列。
-        // dt=距上帧间隔(卡顿=>50ms 直接可见), tp=视频时间线位置,
-        // 缓冲暂停=paused-for-cache(demux欠载), std=待命槽实例(预读), 与文件名关联的差异将逐帧呈现。
-        {
-            const int tlN = m_tlTraceN.load(std::memory_order_relaxed);
-            if (tlN >= 0 && tlN < 150) {
-                const uint32_t tlNow = GetTickCount();
-                const uint32_t tlLast = m_tlTraceLastMs.load(std::memory_order_relaxed);
-                const uint32_t tlDt = tlLast ? (tlNow - tlLast) : 0;
-                m_tlTraceLastMs.store(tlNow, std::memory_order_relaxed);
-                double tlTp = -1; int tlPfc = 0, tlPause = 0;
-                if (m_mpv) {
-                    mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tlTp);
-                    mpv_get_property(m_mpv, "paused-for-cache", MPV_FORMAT_FLAG, &tlPfc);
-                    mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &tlPause);
-                }
-                videoGpuLog("[帧序列#2608] n=%d dt=%ums tp=%.3f pause=%d 缓冲暂停=%d std=%d%s\n",
-                            tlN, tlDt, tlTp, tlPause, tlPfc, (int)m_standby,
-                            (tlDt > 50 && tlN > 0) ? " ←异常间隔" : "");
-                if (m_tlTraceN.fetch_add(1, std::memory_order_relaxed) + 1 == 150)
-                    videoGpuLog("[帧序列#2608] 150帧窗口结束 tp=%.3f\n", tlTp);
-            }
-        }
-        if (m_swRecoveryArmed.exchange(false, std::memory_order_relaxed))
-            videoGpuLog("[视频] SW自恢复首帧已发布 %dx%d (渲染管线已恢复)\n", w, h);
-#ifdef _WIN32
-        if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
-            static int s_pub = 0;
-            static DWORD s_t0 = 0;
-            if (!s_t0) s_t0 = GetTickCount();
-            s_pub++;
-            // m_gpuPubCount 在公共发布点统一计数（GPU/SW/lite 都算）—
-            // SW 自恢复后看门狗解除依据同样是"有帧发布"。
-            DWORD now = GetTickCount();
-            if (now - s_t0 >= 1000) {
-                videoGpuLog("[视频] GPU路径: 1s 发布=%d\n", s_pub);
-                s_pub = 0;
-                s_t0 = now;
-            }
-        }
-#endif
+        // ── 帧发布域(refine3项19 Z2拆分): epoch戳+出生证+首帧沿+帧追踪+GPU率 ──
+        renderThreadPublishFrame(w, h, fb, writeIdx, pubCurPath);
 
-#ifdef _WIN32
-        if (!(m_gpuInterop && m_gpu && !m_gpu->lite())) // lite 锁存也走 SW 诊断
-#endif
-        {
-            double nowT = (double)GetTickCount64() / 1000.0;
-            // #9708: seek重置评估(重新热身) — seek期间发布率骤降是解码管线
-            // flush的固有现象, 不是SW渲染能力不足, 误降档后回升门槛过严会
-            // 长期卡低分辨率(seek几次→0.75^n速降, 正常丢帧率92~97%区间
-            // 既不降也不升=卡死在低档)
-            if (m_swEvalResetReq.exchange(false, std::memory_order_acq_rel)) {
-                m_swRateArmed = false;
-                m_swRateStartT = 0.0;
-            }
-            if (m_paused) {
-                // #9708: 暂停期零新帧, 发布率无意义 — 窗口起点持续前移,
-                // 恢复播放后首个窗口即真实发布率
-                m_swRateT0 = nowT;
-                m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
-                m_swRenderMsSum = 0.0; m_swRenderCount = 0;
-                m_swGapMsSum = 0.0; m_swGapCount = 0;
-            } else if (!m_swRateArmed) {
-                // 热身: 0.5s 后开始评估(原先 2s, 卡顿窗口过长)
-                if (m_swRateStartT <= 0) m_swRateStartT = nowT;
-                else if (nowT - m_swRateStartT > 0.5) {
-                    m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
-                    m_swRateT0 = nowT;
-                    m_swRateArmed = true;
-                }
-            } else if (nowT - m_swRateT0 > 1.0) {
-                double cfps = 0.0;
-                if (m_mpv)
-                    mpv_get_property(m_mpv, "container-fps", MPV_FORMAT_DOUBLE, &cfps);
-                if (cfps <= 1.0 || cfps > 1000.0) cfps = 30.0;  // 未知时保守按30
-                uint64_t ver = m_frameVersion.load(std::memory_order_relaxed);
-                double rate = (double)(ver - m_swRateFrames0) / (nowT - m_swRateT0);
-                // 诊断: 每窗口打印发布率/需求/缩放/单帧渲染耗时,
-                // 定位降级为何未触发(rate≥30但Dropped仍涨 = 解码端瓶颈)
-                double avgRenderMs = m_swRenderCount ? (m_swRenderMsSum / m_swRenderCount) : 0.0;
-                double avgGapMs = m_swGapCount ? (m_swGapMsSum / m_swGapCount) : 0.0;
-                LOGD("[视频] SW诊断: 发布率=%.1f 需求=%.1f swScale=%.2f 单帧渲染=%.1fms(%llu帧) 帧间空闲=%.1fms\n",
-                         rate, cfps, m_swScale, avgRenderMs, (unsigned long long)m_swRenderCount, avgGapMs);
-                m_swRenderMsSum = 0.0;
-                m_swRenderCount = 0;
-                m_swGapMsSum = 0.0;
-                m_swGapCount = 0;
-                m_swRateFrames0 = ver;
-                m_swRateT0 = nowT;
-                // (#2560 清晰度优先级大于帧率·风主令): 移除发布率驱动的渲染
-                // 缩放降档/回升 — 降档让 4K 播放几秒后自动变模糊(SW 渲染路径
-                // 0.75^n 速降至 35%), 用户观感不可接受。SW 渲染能力不足时宁可
-                // 低帧率跳帧也保持原生分辨率, m_swScale 恒 100%。保留 1s 评估
-                // 窗口与一次性能力上限提示(诊断不静默)。
-                if (rate < cfps * 0.92 && !m_swCapHinted) {
-                    m_swCapHinted = true;
-                    LOGW("[视频] ⚠ SW渲染发布率 %.1f 低于需求 %.1f fps: "
-                             "已达本机硬解+SW渲染能力上限(如 4K HEVC@高码率在"
-                             "UHD620 上约 10-12fps)。清晰度优先(#2560): 不降分"
-                             "辨率, 以跳帧保持原生清晰度\n",
-                             rate, cfps);
-                }
-            }
-        }
+
+        // ── SW渲染诊断域(refine3项19 Z2拆分): 1s评估窗口/lite判断在域函数内 ──
+        renderThreadSwDiag();
+
     }
 #ifdef _WIN32
     if (m_gpu)

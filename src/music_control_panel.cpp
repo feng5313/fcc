@@ -93,6 +93,10 @@ static std::string s_saveEmbeddedMsg;
 
 // 封面按钮屏幕位置（用于弹出框居中基准）
 static float s_coverBtnX = 0, s_coverBtnW = 0;
+// EQ按钮屏幕位置（用于弹出窗口定位；原为 renderMusicControlPanel 内 static，
+// refine3项19 Z2拆分后按钮行域写入、编排函数EQ弹窗调用读取，提升为文件级）
+static float s_eqBtnX = 0, s_eqBtnW = 0;
+
 
 // #3112: setPanelResident/fmtTime/cIc/cIcHi/cHov/cAct/iconBtn/seekBar/volTri
 // 与 IC 图标枚举已抽 media_panel_common.h (namespace mediapanel)
@@ -279,19 +283,32 @@ static void cueSkipTrack(int direction) {
     setPanelResident(v);
 }
 
-bool renderMusicControlPanel() {
-    auto& v=g_viewer;
-    // 非动画fcp内嵌音频(fcpAudioActive+!fcpAudioAnimMode)→音乐面板控制
-    bool fcpAudioCtx = v.fcpAudioActive && !v.fcpAudioAnimMode;
-    // #2269 面板不等mpv: isMusic即显示(文件名/按钮/歌词不依赖播放器;
-    // 进度/时长等 media:: 调用内部判handle空安全返回0). fcp音频场景
-    // 保持原 available 条件(其语义依赖媒体会话存在)
-    bool isMedia = v.isMusic || (fcpAudioCtx && media::available());
-    if(!isMedia){s_alpha=0;s_loopApplied=false;s_listPopupOpen=false;s_popupRectValid=false;return false;}
 
-    // 重置弹出框跟踪（在渲染过程中重新设置）
-    s_popupRectValid = false;
+// ── 音乐面板帧上下文(refine3项19 Z2拆分): renderMusicControlPanel 各域函数间
+// 传递的播放/CUE/几何/显隐/布局状态（各字段由生产域函数填写、消费域函数读取） ──
+struct MusicPanelCtx {
+    bool fcpAudioCtx = false;          // 非动画fcp内嵌音频上下文(编排函数置位)
+    // 播放逻辑域输出: CUE状态
+    bool cueActive = false;
+    int cueCurT = -1;
+    double cueTrackStart = 0, cueTrackDur = 0;
+    // 几何/显隐域输出
+    float panelX = 0, panelY = 0, panelW = 0, panelH = 0;
+    float alpha = 0;
+    int a = 0;
+    bool mouseInTrig = false, imgBottomAtScreen = false, shouldShow = false;
+    // 进度条域输出(按钮行时间显示复用)
+    double curPos = 0, displayDur = 0;
+    float progY = 0, progH = 0;
+    // 按钮行域输出(弹窗域定位复用)
+    float curX = 0, btnY = 0, btnS = 0, pbS = 0, fontBase = 0;
+    bool paused = false;
+};
 
+
+// ── 播放逻辑域(refine3项19 Z2纯搬运拆分): 插件歌词重建消费 + CUE解析 +
+// 循环模式重应用 + 列表循环/不循环模式的自动跳转/暂停 ──
+static void musicPanelPlaybackLogic(ViewerState& v, bool fcpAudioCtx, MusicPanelCtx& ctx) {
     // ── 消费插件发起的歌词重建请求（如 lrc_download.lua 下载完成）──
     // rebuild_lyrics(host API) 只入队；此处主线程消费，保证 MusicLyrics 线程安全。
     {
@@ -397,6 +414,15 @@ bool renderMusicControlPanel() {
         }
     }
 
+    // 回填编排函数后续域(进度条/按钮行/弹窗)所需的CUE状态
+    ctx.cueActive = cueActive;
+    ctx.cueCurT = cueCurT;
+    ctx.cueTrackStart = cueTrackStart;
+    ctx.cueTrackDur = cueTrackDur;
+}
+
+// ── 几何/显隐域(refine3项19 Z2纯搬运拆分): 面板贴图AABB定位 + 悬停触发区 + 淡入淡出 ──
+static void musicPanelShowState(ViewerState& v, MusicPanelCtx& ctx) {
     // 计算面板位置（紧贴3D渲染的图片底部）
     // 3D渲染中心 = (screenW/2 + offsetX, screenH/2 + offsetY)
     // 任意角度旋转（含非90°微调、旋转动画中）下封面实际显示为旋转矩形，
@@ -443,54 +469,23 @@ bool renderMusicControlPanel() {
         if(s_alpha<0.001f)s_alpha=0;
     }
 
-    static bool s_listPopupPrev=false;
+    // 回填编排函数所需的几何/显隐状态
+    ctx.panelX = panelX; ctx.panelY = panelY;
+    ctx.panelW = panelW; ctx.panelH = panelH;
+    ctx.mouseInTrig = mouseInTrig;
+    ctx.imgBottomAtScreen = imgBottomAtScreen;
+    ctx.shouldShow = shouldShow;
+    ctx.alpha = s_alpha;
+}
 
-    float alpha=s_alpha;
-    int a=(int)(255*alpha);
 
-    bool invisible = (s_alpha < 0.01f) && !s_listPopupPrev;
-
-    ImGui::SetNextWindowPos({panelX, panelY});
-    ImGui::SetNextWindowSize({panelW, panelH});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
-
-    ImGuiWindowFlags panelFlags=
-        ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
-        ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar|
-        ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoCollapse|
-        ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing|
-        ImGuiWindowFlags_NoBackground;
-    if(invisible) panelFlags|=ImGuiWindowFlags_NoMouseInputs;
-
-    ImGui::Begin("##mpanel", nullptr, panelFlags);
-
-    // (#2945) 全屏或图片区域贴屏幕底部时，控制面板由底部悬停唤出 →
-    // 显示在预览条缩略图上层; 其余情况(常显面板)排在预览条下层。
-    mediaPanelLayerAgainstFilmstrip((v.musicFullscreen || imgBottomAtScreen) && shouldShow);
-
-    if(invisible){
-        ImGui::End();
-        ImGui::PopStyleVar(4);
-        return false;
-    }
-
-    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop") || ImGui::IsPopupOpen("##mcoverpop") || ImGui::IsPopupOpen("##meqpop");
-
-    if(s_listPopupPrev){
-        s_alpha=1.0f;
-        s_lastMoveT=v.currentTime;
-        a=255; alpha=1.0f;
-    }
-
-    ImDrawList* dl=ImGui::GetWindowDrawList();
-
-    // 背景
-    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},mpPanelBg((int)(220*alpha)));
-    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},mpBorder((int)(120*alpha)),1.0f);
-
+// ── 进度条域(refine3项19 Z2纯搬运拆分): CUE曲内相对定位 + seekBar拖动/提交 ──
+static void musicPanelSeekBar(ViewerState& v, MusicPanelCtx& ctx) {
+    const float panelX = ctx.panelX, panelY = ctx.panelY, panelW = ctx.panelW;
+    const int a = ctx.a;
+    const bool cueActive = ctx.cueActive;
+    const int cueCurT = ctx.cueCurT;
+    const double cueTrackStart = ctx.cueTrackStart, cueTrackDur = ctx.cueTrackDur;
     // ── 进度条 ──
     float progY=panelY+3, progH=3, progPad=8;
     float progW=panelW-progPad*2;
@@ -536,6 +531,24 @@ bool renderMusicControlPanel() {
         setPanelResident(v);
     }
 
+    // 输出曲内位置/时长给按钮行时间显示
+    ctx.curPos = curPos; ctx.displayDur = displayDur;
+    ctx.progY = progY; ctx.progH = progH;
+}
+
+
+// ── 按钮行域(refine3项19 Z2纯搬运拆分): 字号/宽度预算 + 数据驱动响应式贪心隐藏布局 +
+// 全行控件(应用名/前后曲/播放/时间/倍速/循环/文件名/封面/歌词/声浪/EQ/静音/音量/列表/电源) ──
+static void musicPanelButtonRow(ViewerState& v, ImDrawList* dl, MusicPanelCtx& ctx) {
+    const float panelX = ctx.panelX, panelY = ctx.panelY, panelW = ctx.panelW, panelH = ctx.panelH;
+    const float alpha = ctx.alpha;
+    const int a = ctx.a;
+    const bool fcpAudioCtx = ctx.fcpAudioCtx;
+    const bool cueActive = ctx.cueActive;
+    const int cueCurT = ctx.cueCurT;
+    const double cueTrackStart = ctx.cueTrackStart;
+    const double curPos = ctx.curPos, displayDur = ctx.displayDur;
+    const float progY = ctx.progY, progH = ctx.progH;
     // ── 按钮行 ──
     float availH=panelH-(progH+5);
     float btnS=availH;
@@ -870,7 +883,7 @@ bool renderMusicControlPanel() {
     }
 
     // ── 均衡器 ──
-    static float s_eqBtnX = 0, s_eqBtnW = 0; // EQ按钮屏幕位置（用于弹出窗口定位）
+    // (s_eqBtnX/s_eqBtnW 提升为文件级 static — 编排函数EQ弹窗调用读取定位)
     if(showEQ) {
         ImGui::SetCursorScreenPos({curX,btnY});
         s_eqBtnX = curX; s_eqBtnW = pbS;
@@ -933,17 +946,21 @@ bool renderMusicControlPanel() {
     }
     ImGui::PopFont();
 
-    // ── 均衡器弹出小窗(公共实现 media_panel_common.h) ──
-    {
-        mediapanel::EqPopupRect eqRect;
-        mediapanel::renderEqPopup("##meqpop", "##meqbal", "##eq", fontBase,
-                                  s_eqBtnX + s_eqBtnW * 0.5f, btnY,
-                                  panelX, panelY, panelW, panelH, v, &eqRect);
-        s_popupX = eqRect.x; s_popupY = eqRect.y;
-        s_popupW = eqRect.w; s_popupH = eqRect.h;
-        if (eqRect.valid) s_popupRectValid = true;
-    }
+    // 回填弹窗域定位所需的行布局(列表/歌词/封面弹窗与EQ弹窗调用)
+    ctx.curX = curX; ctx.btnY = btnY; ctx.btnS = btnS; ctx.pbS = pbS;
+    ctx.fontBase = fontBase; ctx.paused = paused;
+}
 
+
+// ── 音乐列表弹窗域(refine3项19 Z2纯搬运拆分): CUE文件显示曲目列表(TITLE+起始时间)，
+// 其他文件显示同目录音乐列表 ──
+static void musicPanelListPopup(ViewerState& v, MusicPanelCtx& ctx) {
+    const float curX = ctx.curX, pbS = ctx.pbS, btnS = ctx.btnS, btnY = ctx.btnY;
+    const float fontBase = ctx.fontBase, panelX = ctx.panelX, panelY = ctx.panelY,
+                panelW = ctx.panelW, panelH = ctx.panelH;
+    const bool cueActive = ctx.cueActive;
+    const int cueCurT = ctx.cueCurT;
+    const bool paused = ctx.paused;
     // ── 音乐列表面出小窗 ──
     // CUE 文件：显示曲目列表（TITLE + 起始时间）
     // 其他文件：显示同目录音乐列表
@@ -1124,7 +1141,13 @@ bool renderMusicControlPanel() {
           ImGui::PopStyleVar(4);
       }
     }
+}
 
+
+// ── 歌词菜单弹窗域(refine3项19 Z2纯搬运拆分): Lua菜单项(下载歌词) +
+// 保存为内嵌歌词 + 歌词源选择("无歌词"源即关闭显示) ──
+static void musicPanelLyricsPopup(ViewerState& v, MusicPanelCtx& ctx) {
+    const float btnS = ctx.btnS, btnY = ctx.btnY, panelW = ctx.panelW;
     // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
     // "下载歌词"实现在 lua/lrc_download.lua，经 register_menu_item
     // 的 afterLabel="##mlyrpop" 声明归属本弹窗（同"设为封面"→"视频截帧"机制）。
@@ -1271,7 +1294,13 @@ bool renderMusicControlPanel() {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(4);
     }
+}
 
+
+// ── 封面弹窗域(refine3项19 Z2纯搬运拆分): 封面列表分类/排序 + 加载文件 +
+// 保存内嵌封面 + 风吹吹(none模式) + 内嵌/外部封面选择 ──
+static void musicPanelCoverPopup(ViewerState& v, MusicPanelCtx& ctx) {
+    const float btnS = ctx.btnS, btnY = ctx.btnY;
     // ── 封面选择弹出小窗 ──
     {
         // 确保封面列表已构建
@@ -1530,11 +1559,12 @@ bool renderMusicControlPanel() {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(4);
     }
+}
 
 
-    ImGui::End();
-    ImGui::PopStyleVar(4);
-
+// ── 延迟/后台动作域(refine3项19 Z2纯搬运拆分): 封面文件选择对话框 +
+// 内嵌歌词/封面后台保存 + 保存结果反馈 ──
+static void musicPanelDeferredActions(ViewerState& v) {
     // 延迟处理封面文件选择对话框（必须在ImGui frame外调用，避免阻塞渲染）
     if(s_pendingCoverFileDlg){
         s_pendingCoverFileDlg = false;
@@ -1668,6 +1698,115 @@ bool renderMusicControlPanel() {
         }
         v.needsUpdate = true;
     }
+}
+
+
+bool renderMusicControlPanel() {
+    auto& v=g_viewer;
+    // 非动画fcp内嵌音频(fcpAudioActive+!fcpAudioAnimMode)→音乐面板控制
+    bool fcpAudioCtx = v.fcpAudioActive && !v.fcpAudioAnimMode;
+    // #2269 面板不等mpv: isMusic即显示(文件名/按钮/歌词不依赖播放器;
+    // 进度/时长等 media:: 调用内部判handle空安全返回0). fcp音频场景
+    // 保持原 available 条件(其语义依赖媒体会话存在)
+    bool isMedia = v.isMusic || (fcpAudioCtx && media::available());
+    if(!isMedia){s_alpha=0;s_loopApplied=false;s_listPopupOpen=false;s_popupRectValid=false;return false;}
+
+    // 重置弹出框跟踪（在渲染过程中重新设置）
+    s_popupRectValid = false;
+
+    // ── 播放逻辑域: 插件歌词重建消费 + CUE解析 + 循环模式应用 + 列表循环/不循环自动跳转 ──
+    MusicPanelCtx ctx;
+    ctx.fcpAudioCtx = fcpAudioCtx;
+    musicPanelPlaybackLogic(v, fcpAudioCtx, ctx);
+
+    // ── 几何/显隐域: 面板贴图AABB定位 + 悬停触发区 + 淡入淡出 ──
+    musicPanelShowState(v, ctx);
+    const float panelX=ctx.panelX, panelY=ctx.panelY, panelW=ctx.panelW, panelH=ctx.panelH;
+    const bool mouseInTrig=ctx.mouseInTrig, imgBottomAtScreen=ctx.imgBottomAtScreen,
+               shouldShow=ctx.shouldShow;
+
+    static bool s_listPopupPrev=false;
+
+    float alpha=s_alpha;
+    int a=(int)(255*alpha);
+
+    bool invisible = (s_alpha < 0.01f) && !s_listPopupPrev;
+
+    ImGui::SetNextWindowPos({panelX, panelY});
+    ImGui::SetNextWindowSize({panelW, panelH});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+
+    ImGuiWindowFlags panelFlags=
+        ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+        ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar|
+        ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoCollapse|
+        ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing|
+        ImGuiWindowFlags_NoBackground;
+    if(invisible) panelFlags|=ImGuiWindowFlags_NoMouseInputs;
+
+    ImGui::Begin("##mpanel", nullptr, panelFlags);
+
+    // (#2945) 全屏或图片区域贴屏幕底部时，控制面板由底部悬停唤出 →
+    // 显示在预览条缩略图上层; 其余情况(常显面板)排在预览条下层。
+    mediaPanelLayerAgainstFilmstrip((v.musicFullscreen || imgBottomAtScreen) && shouldShow);
+
+    if(invisible){
+        ImGui::End();
+        ImGui::PopStyleVar(4);
+        return false;
+    }
+
+    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop") || ImGui::IsPopupOpen("##mcoverpop") || ImGui::IsPopupOpen("##meqpop");
+
+    if(s_listPopupPrev){
+        s_alpha=1.0f;
+        s_lastMoveT=v.currentTime;
+        a=255; alpha=1.0f;
+    }
+    ctx.alpha = alpha; ctx.a = a;   // (拆分) 弹窗常驻修正后的透明度传给进度条/按钮行域
+
+    ImDrawList* dl=ImGui::GetWindowDrawList();
+
+    // 背景
+    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},mpPanelBg((int)(220*alpha)));
+    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},mpBorder((int)(120*alpha)),1.0f);
+
+    // ── 进度条域: CUE曲内相对定位 + seekBar拖动/提交 ──
+    musicPanelSeekBar(v, ctx);
+
+    // ── 按钮行域: 宽度预算/响应式布局 + 全行控件(应用名/前后曲/播放/时间/倍速/
+    //    循环/文件名/封面/歌词/声浪/EQ/静音/音量/列表/电源) ──
+    musicPanelButtonRow(v, dl, ctx);
+
+    // ── 均衡器弹出小窗(公共实现 media_panel_common.h) ──
+    {
+        mediapanel::EqPopupRect eqRect;
+        mediapanel::renderEqPopup("##meqpop", "##meqbal", "##eq", ctx.fontBase,
+                                  s_eqBtnX + s_eqBtnW * 0.5f, ctx.btnY,
+                                  panelX, panelY, panelW, panelH, v, &eqRect);
+        s_popupX = eqRect.x; s_popupY = eqRect.y;
+        s_popupW = eqRect.w; s_popupH = eqRect.h;
+        if (eqRect.valid) s_popupRectValid = true;
+    }
+
+    // ── 音乐列表弹窗域: CUE曲目列表 / 同目录音乐列表 ──
+    musicPanelListPopup(v, ctx);
+
+    // ── 歌词菜单弹窗域: Lua菜单项(下载歌词) + 保存内嵌歌词 + 歌词源选择 ──
+    musicPanelLyricsPopup(v, ctx);
+
+    // ── 封面弹窗域: 封面列表分类 + 加载/保存 + none模式 + 内嵌/外部封面 ──
+    musicPanelCoverPopup(v, ctx);
+
+
+    ImGui::End();
+    ImGui::PopStyleVar(4);
+
+    // ── 延迟/后台动作域: 封面文件对话框 + 内嵌歌词/封面保存 + 结果反馈 ──
+    musicPanelDeferredActions(v);
 
     if(mouseInTrig){v.needsUpdate=true;s_lastMoveT=v.currentTime;}
 
