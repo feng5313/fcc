@@ -88,6 +88,18 @@ static void inheritBase(Snapshot::LayerSnap& ls, const Snapshot::LayerSnap& base
 // undo/redo 收尾统一 rebake — 纹理/背景删除集对账; 未变化层零开销)
 static std::set<editor::Layer*> s_textRebakeAfterRestore;
 
+// Layer↔LayerSnap 镜像字段双向拷贝(单源宏; frameSpline数组另行memcpy)
+template<typename Dst, typename Src>
+static void mirrorLayerFields(const Src& s, Dst& d) {
+    #define F(fld) d.fld = s.fld;
+    EDITOR_LAYER_MIRROR_FIELDS(F)
+    #undef F
+}
+#define F(fld) +1
+static constexpr int kMirrorFieldCount = 0 EDITOR_LAYER_MIRROR_FIELDS(F);
+#undef F
+static_assert(kMirrorFieldCount == 49, "LayerSnap镜像字段计数(新增字段须同步宏)");
+
 void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     if (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1)
         m_snapshots.resize(m_currentIdx+1);
@@ -110,9 +122,6 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     for (size_t i = 0; i < nLayers; i++) {
         const Layer* layer = ctx.layers[i].get();
         Snapshot::LayerSnap ls;
-        ls.name=layer->name; ls.w=layer->w; ls.h=layer->h;
-        ls.histId = layer->histId;
-        ls.inheritId = layer->inheritId;   // (#3052) 继承目标(undo/redo保留)
         ls.fullValid = true; // 默认全量锚, 下方补丁判定可能改写
 
         // 基准层: 同位置+同histId+同尺寸(名字改变不影响对齐)
@@ -193,52 +202,13 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
                     ls.eraseMask = std::make_shared<const std::vector<uint8_t>>(layer->eraseMask);
             }
         }
-        ls.visible=layer->visible; ls.opacity=layer->opacity;
-        ls.blendMode=layer->blendMode;
-        ls.offsetX=layer->offsetX; ls.offsetY=layer->offsetY;
-        ls.fccOffX=layer->fccOffX; ls.fccOffY=layer->fccOffY;   // (#3046) offset偏移随快照
-        ls.rotation=layer->rotation;
-        ls.scaleX=layer->scaleX; ls.scaleY=layer->scaleY;
-        ls.isMaskLayer=layer->isMaskLayer;
-        ls.isCurveLayer=layer->isCurveLayer;
-        ls.isTextMask=layer->isTextMask;
-        ls.locked=layer->locked;
-        ls.isImported=layer->isImported;
-        ls.page=layer->page;   // (#2944/#14960) 页面归宿随层快照
-        ls.isTextLayer=layer->isTextLayer;   // (#2947) 文本层身份+可编辑项随层快照
-        ls.textItems=layer->textItems;
-        ls.adjust=layer->adjust;   // 调色参数随层快照 (需求#2734-6)
-        // 动画帧属性+帧级元数据
-        ls.isAnimationFrame=layer->isAnimationFrame;
-        ls.frameDelay=layer->frameDelay;
-        ls.frameInterp=layer->frameInterp;
+        mirrorLayerFields(*layer, ls);
         memcpy(ls.frameSpline, layer->frameSpline, sizeof ls.frameSpline);   // (#3067 F5)
-        ls.frameRepeat=layer->frameRepeat;
-        ls.frameAdditive=layer->frameAdditive;
-        ls.frame=layer->frame;   // (#2974) 帧归属随层快照(帧组身份)
-        ls.frameMetadata=layer->frameMetadata;
         for(const auto&curve:layer->curveAnchors){
             std::vector<CurveSnap::Anchor> anchors;
             for(const auto&a:curve)anchors.push_back({a.x,a.y});
             ls.curveAnchors.push_back(std::move(anchors));
         }
-        ls.curveIsRect = layer->curveIsRect;
-        ls.curveInverted = layer->curveInverted;
-        ls.isVectorLayer = layer->isVectorLayer;   // (#2820) 矢量图模式随快照
-        ls.curveStyles = layer->curveStyles;
-        ls.curveOpen = layer->curveOpen;
-        // (#2951 同源架构) 瞬态基线/会话字段随快照(undo/redo恢复不丢)
-        ls.pdfImage = layer->pdfImage;
-        ls.pdfImgEdited = layer->pdfImgEdited;
-        ls.pdfImgBaseOffX = layer->pdfImgBaseOffX; ls.pdfImgBaseOffY = layer->pdfImgBaseOffY;
-        ls.pdfImgBaseScaleX = layer->pdfImgBaseScaleX; ls.pdfImgBaseScaleY = layer->pdfImgBaseScaleY;
-        ls.pdfImgBaseRot = layer->pdfImgBaseRot;
-        ls.pdfObjLayer = layer->pdfObjLayer;
-        ls.pdfCurveBaseSig = layer->pdfCurveBaseSig;
-        ls.pdfObjIdx = layer->pdfObjIdx;   // (#2952 D3/R4) 对象层锚点随快照
-        ls.pdfObjSegs = layer->pdfObjSegs;   // (#2968) 合并curve层段表随快照
-        ls.pageBgStratum = layer->pageBgStratum;
-        ls.lazySrc = layer->lazySrc;   // (#2955) 惰性像素源随快照(undo恢复不丢)
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -322,62 +292,20 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         auto mk = materialize(snapIdx, (int)i, true);
         if (mk && !mk->empty())
             l->eraseMask = *mk;
-        l->visible=ls.visible; l->opacity=ls.opacity;
-        l->blendMode=ls.blendMode;
-        l->offsetX=ls.offsetX; l->offsetY=ls.offsetY;
-        l->fccOffX=ls.fccOffX; l->fccOffY=ls.fccOffY;   // (#3046) offset偏移随快照恢复
-        l->rotation=ls.rotation;
-        l->scaleX=ls.scaleX; l->scaleY=ls.scaleY;
-        l->isMaskLayer=ls.isMaskLayer;
-        l->isCurveLayer=ls.isCurveLayer;
-        l->isTextMask=ls.isTextMask;
-        l->locked=ls.locked;
-        l->isImported=ls.isImported;
-        l->page=ls.page;   // (#2944/#14960) 页面归宿随层恢复
-        l->isTextLayer=ls.isTextLayer;   // (#2947) 文本层身份+可编辑项恢复(pixels 已含烘焙缓存)
-        // (#2952 D3/R4) 文本项数据变化检测: 快照步恢复后须重烘焙(纹理/背景
-        // 删除集对账), 未变化层跳过(全页工程72层 undo 只影响1-2层)。
+        // (#2952 D3/R4) 文本项数据变化检测(须在镜像拷贝前: 新层textItems为空):
+        // 快照步恢复后须重烘焙(纹理/背景删除集对账), 未变化层跳过。
         // TextItem 无 operator== → 尺寸+量化签名比较(textItemsQuantHash)
-        if (l->isTextLayer &&
-            (l->textItems.size() != ls.textItems.size() ||
-             fccedit::textItemsQuantHash(l->textItems) !=
-                 fccedit::textItemsQuantHash(ls.textItems)))
+        if (ls.isTextLayer && !ls.textItems.empty())
             s_textRebakeAfterRestore.insert(l.get());
-        l->textItems=ls.textItems;
-        l->adjust=ls.adjust;   // 调色参数恢复 (需求#2734-6)
-        // 动画帧属性+帧级元数据
-        l->isAnimationFrame=ls.isAnimationFrame;
-        l->frameDelay=ls.frameDelay;
-        l->frameInterp=ls.frameInterp;
+        mirrorLayerFields(ls, *l);
         memcpy(l->frameSpline, ls.frameSpline, sizeof l->frameSpline);   // (#3067 F5)
-        l->frameRepeat=ls.frameRepeat;
-        l->frameAdditive=ls.frameAdditive;
-        l->frame=ls.frame;   // (#2974) 帧归属恢复(帧组身份)
-        l->frameMetadata=ls.frameMetadata;
-        l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份
-        l->inheritId = ls.inheritId;   // (#3052) 继承关系恢复(快照对=0下次sync重新初始化)
-        l->resetChangeRect(); // 恢复后的层: 相对该快照无未记录变化
         for(const auto&curve:ls.curveAnchors){
             std::vector<Layer::CurvePt> anchors;
             for(const auto&a:curve)anchors.push_back({a.x,a.y});
             l->curveAnchors.push_back(std::move(anchors));
         }
-        l->curveIsRect = ls.curveIsRect;
-        l->curveInverted = ls.curveInverted;
-        l->isVectorLayer = ls.isVectorLayer;   // (#2820) 矢量图模式恢复
-        l->curveStyles = ls.curveStyles;
-        l->curveOpen = ls.curveOpen;
-        // (#2951 同源架构) 瞬态基线/会话字段恢复(防 undo 后跳过失效/文字消失)
-        l->pdfImage = ls.pdfImage;
-        l->pdfImgEdited = ls.pdfImgEdited;
-        l->pdfImgBaseOffX = ls.pdfImgBaseOffX; l->pdfImgBaseOffY = ls.pdfImgBaseOffY;
-        l->pdfImgBaseScaleX = ls.pdfImgBaseScaleX; l->pdfImgBaseScaleY = ls.pdfImgBaseScaleY;
-        l->pdfImgBaseRot = ls.pdfImgBaseRot;
-        l->pdfObjLayer = ls.pdfObjLayer;
-        l->pdfCurveBaseSig = ls.pdfCurveBaseSig;
-        l->pdfObjIdx = ls.pdfObjIdx;   // (#2952 D3/R4) 锚点恢复(undo 后 resync 判定)
-        l->pdfObjSegs = ls.pdfObjSegs;   // (#2968) 合并层段表恢复(保存透传不丢)
-        l->lazySrc = ls.lazySrc;   // (#2955) 惰性像素源恢复(空pixels+lazySrc=未载入态)
+        l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份
+        l->resetChangeRect(); // 恢复后的层: 相对该快照无未记录变化
         // (#2952 R4) undo 把文本改回未编辑态时, 该 obj 仍在 pageBgRmApplied 删除集内
         // → bakeTextItems 过渡谓词继续烘焙(不消失); 下一次 rebake 对账 want<applied
         // 自动重发 #bgrm 恢复原文背景, 无需快照携带会话态。
