@@ -60,7 +60,7 @@ Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (VS 采样)
 Texture2D<float> shoreDistTexVS : register(t1);  // #10150 有符号岸距离场 (米,
                                                 // 水>0岸<0; CPU EDT 连续场 —
                                                 // 替代二值mask采样根治岸带量化)
-Texture2D rippleTexVS : register(t2);   // #2209 交互波高度场 (RG32F, R=height;
+Texture2D rippleTexVS : register(t2);   // #2209 交互波高度场 (R16G16F, R=height;
                                         // HF 各向异性域 [0,1]², 与 PS t2 同资源)
 SamplerState sampWWrap : register(s0);     // WRAP (CPU VSSetSamplers 绑)
 SamplerState sampWLin : register(s1);     // WRAP+LINEAR (#10150 根修: 网格

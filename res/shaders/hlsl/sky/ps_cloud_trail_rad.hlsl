@@ -3,7 +3,8 @@
 // ps_cloud_trail_rad.hlsl — (#2870 风主令#14435) 半径记录场更新 pass
 // (78aed96 原式恢复, 单输出, 与生成场 pass 同 CB cbG)
 //
-// RGBA16F 2048², 域 ±40.96km:
+// RGBA16F 1024² (#3322: 写-only 无采样点, 降分辨率 — 见 dx11_sky.cpp
+// kTrailAuxRes), 域 ±40.96km:
 //   R = 该处笔迹半径 (米) — 风主令「按住 shift 时已生成云带会变厚」的根源是
 //       march/云影用**当前生效滑条**算半径 (Shift 把值 ×-2 → 翻倍); 半径属于
 //       沉积时的材质记录 → 本 pass 平流回采 + **生成 stamp** max 写入。

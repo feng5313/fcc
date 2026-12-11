@@ -563,9 +563,11 @@ static bool rpcEditor_info(const char* op, const json& args, json& out) {
                 j["textCaret"]["imeContext"] = fccImeContextActive();   // (#2952 R5) IME 上下文关联证据
 #endif
                 // (#2952 R8 验收) 历史构成: 像素快照数 vs 文本增量步数
+                // (#3322) 历史字节(预算物化观测)
                 j["hist"] = {{"snapshots", (int)editor::historySnapshotCount()},
                              {"textOps", (int)editor::textHistoryCount()},
-                             {"textApplied", editor::textHistoryAppliedIdx()}};
+                             {"textApplied", editor::textHistoryAppliedIdx()},
+                             {"bytes", (long long)editor::historyMemoryBytes()}};
                 // (#2952 R4 验收) 各页背景已生效删除集(画面 = 背景 ∪ 烘焙项)
                 json rm = json::array();
                 for (auto& kv : ctx.pageBgRmApplied)

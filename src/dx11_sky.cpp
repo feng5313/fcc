@@ -1955,6 +1955,11 @@ static int s_trailDispN = 0;   // 环形缓冲写满 128 后滚动覆盖
 
 
 static constexpr int kTrailRes = 2048;        // 2048² texel (域±40.96km → 40m/texel)
+// (#3322 refine3项21) 生成场/半径记录场分辨率 — 全 shader 侧无采样点
+// (ps_clouds.hlsl t8/t9 仅声明; march brush 只消费 t10 驱散场, 合成端只消费
+// t18 活场): 两场为写-only 状态场, 1024² 保留生成链演化语义同时
+// 4×2048²→4×1024², 显存 134MB→34MB (201MB→100MB)。
+static constexpr int kTrailAuxRes = 1024;     // 生成链场 (80m/texel)
 // #2663八轮/九轮: 1024² (80m/texel) 在近场 (t3≈8km, ≈9px/texel) 把带体量化成
 // 大块 = "一大块一大块打补丁"观感根因之一; 2048² → 近场≈2.2px/texel 连续。
 // #2663十五轮 (风主令#12604): **去除种子→目标带生长过程** — stamp 直接按
@@ -2098,6 +2103,8 @@ static bool ensureTrailRT() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     // (#2870) 生成链: 生成场 + 半径记录场 (78aed96 语义, 与驱散场同格式)
+    // (#3322) 分辨率 kTrailAuxRes=1024 (写-only 场, 无采样点 — 见常量注释)
+    td.Width = kTrailAuxRes; td.Height = kTrailAuxRes;
     const float zeroG[4] = {0, 0, 0, 0};
     for (int i = 0; i < 2; i++) {
         if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_trailGen[i].tex)) ||
@@ -2752,10 +2759,10 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         cbG.r2[3] = cbT.r2[3];      // dt
         int srcG = s_trailGenCur, dstG = 1 - s_trailGenCur;
         ID3D11ShaderResourceView* srvGen[1] = { s_trailGen[srcG].srv };
-        drawQuad(s_trailGen[dstG].rtv, kTrailRes, kTrailRes, s_psTrailGen,
+        drawQuad(s_trailGen[dstG].rtv, kTrailAuxRes, kTrailAuxRes, s_psTrailGen,
                  srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG));
         ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[srcG].srv };
-        drawQuad(s_trailRad[dstG].rtv, kTrailRes, kTrailRes, s_psTrailRad,
+        drawQuad(s_trailRad[dstG].rtv, kTrailAuxRes, kTrailAuxRes, s_psTrailRad,
                  srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG));
         s_trailGenCur = dstG;
         // 生成场 AABB 随平流平移 (同 s_trailAabb 逻辑, 材料风漂域内恒覆盖)

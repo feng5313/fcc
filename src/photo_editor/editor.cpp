@@ -3337,6 +3337,45 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
     return true;
 }
 
+// (#3322 refine3项21a) 帧组GPU合成 — 动画帧组导出路径(collectLayersAsFrames)
+// 的 CPU alpha-over 替代: 背景垫底 + 帧组层按栈序级联over渲染进共享 F16 合成RT
+// + 单次流式回读。语义与CPU路径一致(最近邻采样、层透明度入blend、背景恒垫底)。
+// 返回false=GPU资源缺失, 调用方回退CPU路径。
+static bool editorGpuCompositeFrameGroup(const std::vector<Layer*>& group,
+                                         render::TexHandle bgTex, uint8_t* outRGBA) {
+    auto* B = render::g_backend;
+    render::MeshHandle mesh = g_editorMesh;
+    const int rtW = g_ctx.canvasW, rtH = g_ctx.canvasH;
+    if (!B || mesh == render::INVALID_MESH || rtW <= 0 || rtH <= 0 || !outRGBA) return false;
+    if (s_mergeRT == render::INVALID_TEX || s_mergeRTW != rtW || s_mergeRTH != rtH) {
+        if (s_mergeRT != render::INVALID_TEX) B->destroyTexture(s_mergeRT);
+        s_mergeRT = B->createStagingTextureF16(rtW, rtH);
+        s_mergeRTW = rtW; s_mergeRTH = rtH;
+    }
+    if (s_mergeRT == render::INVALID_TEX) return false;
+    if (bgTex != render::INVALID_TEX)
+        B->premulTexture(s_mergeRT, bgTex, rtW, rtH);
+    if (!B->beginPaintTarget(s_mergeRT)) return false;
+    if (bgTex == render::INVALID_TEX) B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->setScissorRect(0, 0, 0, 0);
+    B->setDeformBuffer(nullptr, 0);
+    B->setBlendMode(0);
+    B->setNearestFilter(true);       // 与CPU最近邻取样一致
+    for (Layer* layer : group) {
+        if (!layer || layer->pixels.empty()) continue;   // 惰性层(未载入像素)不参与
+        if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
+        if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
+        if (!layer->texHandle) continue;
+        render::Mat4 mvp;
+        buildLayerRelMVP(mvp, layer, layer->effOffX(), layer->effOffY(), rtW, rtH);
+        B->renderMesh(mesh, (render::TexHandle)layer->texHandle, mvp, layer->opacity, 0, 0, 0);
+    }
+    B->setNearestFilter(false);
+    B->endPaintTarget();
+    B->readbackTextureF16Unpremul(s_mergeRT, outRGBA, 0, 0, rtW, rtH);
+    return true;
+}
+
 // 层MVP(无viewer变换, edScale=1) + 画布→RT全局缩放gsx/gy:
 // 备份GPU合成(1:1)与主色提取小RT下采样共用 — gsx=gy=1时与buildLayerRelMVP
 // 数学等价(quad尺寸/锚点/正交矩阵逐项一致)。
@@ -7876,6 +7915,13 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
         std::vector<uint8_t> bg;   // 可见背景(非帧层) — 播放语义垫底
         buildPreviewBackground(bg);
         const bool hasBg = !bg.empty();
+        // (#3322) GPU合成门: 可用时帧组走GPU合成+流式回读(免每层画布快照),
+        // 失败回退CPU alpha-over
+        const bool gpuUsable = render::g_backend && g_editorMesh != render::INVALID_MESH &&
+                               ctx.canvasW > 0 && ctx.canvasH > 0;
+        render::TexHandle bgTex = render::INVALID_TEX;
+        if (gpuUsable && hasBg)
+            bgTex = render::g_backend->createTexture(bg.data(), ctx.canvasW, ctx.canvasH);
         std::map<int, std::vector<int>> frameGroups;   // 帧号→层idx(栈序)
         for (size_t i = 0; i < ctx.layers.size(); i++) {
             const auto& l = ctx.layers[i];
@@ -7888,59 +7934,66 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
         for (const auto& kv : frameGroups) {          // 帧号升序=时间轴序
             if (onlyFrame >= 0 && kv.first != onlyFrame) continue;   // (#3079) 只收集指定帧组(ICO挑帧)
             std::vector<uint8_t> acc((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-            if (hasBg) memcpy(acc.data(), bg.data(), acc.size());
             const Layer* firstLayer = nullptr;
+            std::vector<Layer*> grp;
             for (int li : kv.second) {
                 const auto& l = ctx.layers[li];
                 if (!l) continue;
                 if (!firstLayer) firstLayer = l.get();
-                // 画布化快照(无变换快路径/变换逆映射) + 组内层级联over
-                std::vector<uint8_t> snap((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-                float sc = l->scaleX;
-                bool hasRot = std::abs(l->rotation) > 0.01f;
-                if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
-                if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
-                    int dX0 = std::max(0, (int)l->effOffX()), dY0 = std::max(0, (int)l->effOffY());   // (#3046) 有效偏移
-                    int dX1 = std::min(ctx.canvasW, (int)l->effOffX() + l->w);
-                    int dY1 = std::min(ctx.canvasH, (int)l->effOffY() + l->h);
-                    for (int y = dY0; y < dY1; y++) {
-                        const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->effOffY()) * l->w * 4 + (size_t)dX0 * 4;
-                        uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
-                        memcpy(d, s, (size_t)(dX1 - dX0) * 4);
-                    }
-                } else {
-                    float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046) 有效偏移
-                    float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
-                    float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
-                    float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
-                    for (int y = 0; y < ctx.canvasH; y++) {
-                        uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
-                        for (int x = 0; x < ctx.canvasW; x++) {
-                            float dx = x - cxL, dy = y - cyL;
-                            float lx = (dx * cosR + dy * sinR) * inv + l->w * 0.5f;
-                            float ly = (-dx * sinR + dy * cosR) * inv + l->h * 0.5f;
-                            int sx = (int)(lx + 0.5f), sy = (int)(ly + 0.5f);
-                            if (sx < 0 || sy < 0 || sx >= l->w || sy >= l->h) continue;
-                            const uint8_t* s = l->pixels.data() + ((size_t)sy * l->w + sx) * 4;
-                            d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+                grp.push_back(l.get());
+            }
+            bool done = gpuUsable && editorGpuCompositeFrameGroup(grp, bgTex, acc.data());
+            if (!done) {
+                // CPU回退: 画布化快照(无变换快路径/变换逆映射) + 组内层级联over
+                if (hasBg) memcpy(acc.data(), bg.data(), acc.size());
+                for (Layer* l : grp) {
+                    std::vector<uint8_t> snap((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+                    float sc = l->scaleX;
+                    bool hasRot = std::abs(l->rotation) > 0.01f;
+                    if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
+                    if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
+                        int dX0 = std::max(0, (int)l->effOffX()), dY0 = std::max(0, (int)l->effOffY());   // (#3046) 有效偏移
+                        int dX1 = std::min(ctx.canvasW, (int)l->effOffX() + l->w);
+                        int dY1 = std::min(ctx.canvasH, (int)l->effOffY() + l->h);
+                        for (int y = dY0; y < dY1; y++) {
+                            const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->effOffY()) * l->w * 4 + (size_t)dX0 * 4;
+                            uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
+                            memcpy(d, s, (size_t)(dX1 - dX0) * 4);
+                        }
+                    } else {
+                        float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046) 有效偏移
+                        float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
+                        float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
+                        float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
+                        for (int y = 0; y < ctx.canvasH; y++) {
+                            uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
+                            for (int x = 0; x < ctx.canvasW; x++) {
+                                float dx = x - cxL, dy = y - cyL;
+                                float lx = (dx * cosR + dy * sinR) * inv + l->w * 0.5f;
+                                float ly = (-dx * sinR + dy * cosR) * inv + l->h * 0.5f;
+                                int sx = (int)(lx + 0.5f), sy = (int)(ly + 0.5f);
+                                if (sx < 0 || sy < 0 || sx >= l->w || sy >= l->h) continue;
+                                const uint8_t* s = l->pixels.data() + ((size_t)sy * l->w + sx) * 4;
+                                d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+                            }
                         }
                     }
-                }
-                if (l->opacity > 0.f) {   // 全画布alpha over(带层透明度)
-                    const size_t n = (size_t)ctx.canvasW * ctx.canvasH * 4;
-                    for (size_t p = 0; p < n; p += 4) {
-                        const uint8_t* s = snap.data() + p;
-                        uint8_t* d = acc.data() + p;
-                        float sa = (s[3] / 255.f) * l->opacity;
-                        if (sa <= 0.f) continue;
-                        float da = d[3] / 255.f;
-                        float outA = sa + da * (1.f - sa);
-                        if (outA < 1e-6f) continue;
-                        float oinv = 1.f / outA;
-                        for (int c = 0; c < 3; c++)
-                            d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa +
-                                 d[c] / 255.f * da * (1.f - sa)) * oinv * 255.f, 0.f, 255.f);
-                        d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                    if (l->opacity > 0.f) {   // 全画布alpha over(带层透明度)
+                        const size_t n = (size_t)ctx.canvasW * ctx.canvasH * 4;
+                        for (size_t p = 0; p < n; p += 4) {
+                            const uint8_t* s = snap.data() + p;
+                            uint8_t* d = acc.data() + p;
+                            float sa = (s[3] / 255.f) * l->opacity;
+                            if (sa <= 0.f) continue;
+                            float da = d[3] / 255.f;
+                            float outA = sa + da * (1.f - sa);
+                            if (outA < 1e-6f) continue;
+                            float oinv = 1.f / outA;
+                            for (int c = 0; c < 3; c++)
+                                d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa +
+                                     d[c] / 255.f * da * (1.f - sa)) * oinv * 255.f, 0.f, 255.f);
+                            d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                        }
                     }
                 }
             }
@@ -7952,6 +8005,7 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
                                   (float)(1.0 / (ctx.animFps > 0 ? ctx.animFps : 12.0)));
             any = true;
         }
+        if (bgTex != render::INVALID_TEX) render::g_backend->destroyTexture(bgTex);
         if (any) {
             releaseNonDisplayLayers(ctx);   // (#2944) 合成后释放非显示层RT
             // (#2957) 帧序列烘焙画布方向(与旧路径统一, 所见即所得)

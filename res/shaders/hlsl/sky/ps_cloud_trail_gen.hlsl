@@ -7,7 +7,8 @@
 //
 // 输入 t0 = src 场 (RGBA16F: R=生成幅 [0,1] / G=空转
 //                   B=生成幅年龄(s) / A=空转) → 输出 RT = dst 场
-// 域: 世界 XZ ±40.96km (farKm=40 上限) → uv = (xz+40960)/81920; 2048²=40m/texel
+// 域: 世界 XZ ±40.96km (farKm=40 上限) → uv = (xz+40960)/81920; 1024²=80m/texel
+// (#3322: 生成链场降为 1024² — 写-only 无采样点, 见 dx11_sky.cpp kTrailAuxRes)
 //   ① 风平流: 采样域随云风偏移 (×0.6 与云 march 同值) → 航迹与云层同速漂移
 //   ② R 年龄包络 (差分比): 0-22s 平台 → 22-30s 渐落 0 (#2765: 年龄轴×k=
 //      evolve/0.1, k=0 恒平台永不消散)
@@ -45,8 +46,7 @@ float tNoise(float2 p) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    static const float kTex = 1.0 / 2048.0;   // 场 texel 步长 (2048²)
-    float2 xz = i.uv * 81920.0 - 40960.0;     // 本 texel 世界坐标
+    float2 xz = i.uv * 81920.0 - 40960.0;     // 本 texel 世界坐标 (uv 域, 分辨率无关)
     // ① 风平流回采: R=生成幅 B=生成年龄 (G/A 空转)
     float2 base = i.uv - r2.xy;
     float4 s0 = srcT.Sample(sampTrail, base);
