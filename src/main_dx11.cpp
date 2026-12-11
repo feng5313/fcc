@@ -4056,6 +4056,506 @@ static void frameRipplesSimStep(dx11ripples::Params& rp, float rippleBreeze,
 }
 
 
+// (#3313 C7b) 原mainImpl 5210 loop级static提升文件级 — 粒子合成段(C7b)与
+// 粒子运行段(C8)跨函数共享(纯搬运)。
+static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
+
+// (#3313 C7b) 海洋对齐段 — 原mainImpl 5110..5203 纯搬运提取:
+// s_oceanSplit=shouldRun + oaDiag2取证 + oa[12]粒子水下判定参数(对齐/波高/
+// 浮叶漂移水流) → s_oceanAlignParams。无入参; s_oaDiag* statics内化。
+static void frameOceanAlignStep() {
+    // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
+    //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
+    //    d组(#9964 浮叶随波漂移): 云风向(单位向量)+峰波相速
+    s_oceanSplit = dx11ocean::shouldRun();
+    // #15669 诊断: shouldRun 逐因子取证 (2s节流)
+    static double s_oaDiagT2 = 0.0;
+    {
+        double tD = platformGetTime();
+        if (logDebugEnabled() && tD - s_oaDiagT2 > 2.0) {
+            s_oaDiagT2 = tD;
+            LOGD("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
+                     "mode=%d maskAct=%d horizon=%0.3f\n",
+                     s_oceanSplit ? 1 : 0,
+                     aq::effectsDisabled() ? 1 : 0,
+                     weather::params().oceanEnabled ? 1 : 0,
+                     (int)aq::effectiveMode(),
+                     fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0,
+                     dx11ocean::oceanHorizonV());
+        }
+    }
+    {
+        float oa[12] = {};
+        if (s_oceanSplit) {
+            const weather::Params& wp = weather::params();
+            const weather::State& wst = weather::state();
+            const float fovV = wp.fovVRad();  // #2412 相机视角滑条(ocean CB 同源)
+            float uMin, vMin, uMax, vMax;
+            float vC = 0.75f;  // mask不可用兜底: 水域典型中带
+            if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax))
+                vC = (vMin + vMax) * 0.5f;
+            // #3016 锚定单一权威: 海洋几何地平线 cb.oceanHorizon (渲染网格
+            // VS/rd/波面信息图同源), 海洋帧未产出回退天气天际线 — 旧用
+            // wst.horizonV 在无天空线框图比渲染锚低 0.07·H → 粒子水线偏低,
+            // 近场跌破屏底钉在图片底部 (风主#15337)。k/sinWm 同锚自洽。
+            const float anchorV = (std::max)(0.0f, (std::min)(0.92f,
+                dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
+                                                   : wst.horizonV));
+            const float sinWm = sinf((anchorV - vC) * fovV);
+            // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
+            // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
+            static double s_oaDiagT = 0.0;
+            {
+                double tD = platformGetTime();
+                if (logDebugEnabled() && tD - s_oaDiagT > 2.0) {
+                    s_oaDiagT = tD;
+                    LOGD("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
+                             "fovV=%.3f sinWm=%.4f h=%d\n",
+                             s_oceanSplit ? 1 : 0, anchorV, vC, fovV,
+                             sinWm, g_dx11.height);
+                }
+            }
+            float aspect =
+                vacc::isRotated90()
+                    ? (float)vacc::baseH() / (std::max)((float)vacc::baseW(), 1.0f)
+                    : (float)vacc::baseW() / (std::max)((float)vacc::baseH(), 1.0f);
+            // 水域中心在地平线下足够深才启用 (否则全水上=现状折射关闭)
+            if (sinWm < -0.05f && g_dx11.height > 16) {
+                float cPx = 2.0f * (float)g_dx11.height;  // 粒子相机距离(显示域高×2)
+                // 锚定: 贴屏浅层最近端 z=+0.14C 恰在水面 (y=0), 浅层主体(z≤0)
+                // 沉水下~0.16·camH — 鱼域整体水下✓, 比例与分辨率无关
+                oa[0] = 1.0f;
+                // 视高下限2m, 与海洋渲染同源
+                float camH = (std::max)(wp.camHeight, weather::Params::kCamHeightMin);
+                oa[1] = camH;
+                oa[2] = camH / (cPx * 0.86f * (-sinWm));  // k m/px
+                oa[3] = cPx;  // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
+                oa[4] = anchorV;   // #3016 粒子水线锚=海洋几何地平线(与渲染同源)
+                oa[5] = fovV;
+                oa[6] = aspect;
+                // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;
+                // #10287 海洋地平线锚改走粒子 b1 uOceanHorizon 独立槽)
+                oa[7] = (std::max)(wp.waveHeight, 0.05f);
+                // #9964 浮叶随波漂移: 主波涌向 #2293 = 水流方向 flowDir (与
+                // FFT 谱主向/dx11_ocean CB 同源) + 峰波相速
+                // c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT 同源)
+                // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
+                //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
+                {
+                    float fd = wp.flowDir * 3.14159265f / 180.0f;
+                    oa[8] = sinf(fd);
+                    oa[9] = cosf(fd);
+                    float peakLen = (std::max)(wp.waveLength, 4.0f);
+                    oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
+                    oa[11] = 0.0f;
+                    if (wp.flowSpeed > 0.001f) {
+                        oa[10] = wp.flowSpeed;
+                        oa[11] = 1.0f;  // mode=水流
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < 12; i++)
+            s_oceanAlignParams[i] = oa[i];
+    }
+}
+
+// (#3313 C7b) 粒子overlay合成段 — 原mainImpl 5205..5241 纯搬运提取:
+// 涟漪后/海洋前粒子层blit到sceneTex(鱼群水下观感) + 流光点光resolve。
+// partOX/OY/OW/OH 引用读写(s_overlay*快照+全屏兜底, 海洋段续用);
+// s_particleTex文件级直访。
+static void frameParticleComposeStep(bool contentReady, bool uplwDragFreeze,
+                                     bool doRender, int& partOX, int& partOY,
+                                     int& partOW, int& partOH) {
+    // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
+    //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
+    //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
+    //    表现落点); 非海洋帧顺序不变(粒子仍在涟漪之上)。
+    //    纹理为本帧粒子渲染尚未更新前的上一帧内容(16ms滞后不可感)。
+    // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
+    if (partOW <= 0 || partOH <= 0) {
+        partOX = 0;
+        partOY = 0;
+        partOW = g_dx11.width;
+        partOH = g_dx11.height;
+    }
+    if (contentReady && s_particleTex && !vacc::imageHidden() &&
+        !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
+        !vacc::isVideo() && !vacc::isAnimatedGif() &&
+        // (#2804) 空载帧门控: render()无内容(雨未画+零活粒子+无lua
+        // 管线)=RT全透明, 全屏blit纯浪费; 60Hz节流跳帧保帧语义一致
+        (!particles::g_particleSystem ||
+         particles::g_particleSystem->lastRenderHadContent())) {
+        // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
+        // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
+        float map8[8] = {};
+        ID3D11ShaderResourceView* msrv = nullptr;
+        // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
+        // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
+        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
+                                   true, msrv, msrv ? map8 : nullptr);
+        // #2420 流光点光resolve: 能量RT(全屏)乘法blend直合成到当前
+        // 场景RT — 光照不受ImageArea粒子RT/overlay矩形裁剪, 无scene
+        // 快照依赖(当帧dst); 函数内部自判Spark链路在场
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->resolveLightToSceneDX();
+    }
+    if (doRender) gpuprof::mark("ripple");
+}
+
+// (#3313 C7b) 海洋段 — 原mainImpl 5243..5305 纯搬运提取:
+// 折射底部注入粒子overlay(s_fishTex t5水下层) + 海洋渲染门(编辑/隐藏/
+// dbgSkip bit4/手势冻结) + dx11ocean::frame + 水面mask内粒子直绘。
+// partOX等值传入; s_noPart/s_particleTex/s_fishTex statics直访。
+static void frameOceanStep(bool doRender, bool contentReady, bool rippleEditorActive,
+                           bool uplwDragFreeze, unsigned dbgSkip,
+                           int partOX, int partOY, int partOW, int partOH) {
+    // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
+    // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
+    // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
+    // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
+    // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
+    // DX域鱼层=RT SRV直通(顶行在前, 附录A#0) → partFlip=false
+    // (ps_ocean按GL底行数据flip; DX直通无需翻转)。
+    // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
+    if (dx11ocean::shouldRun()) {
+        static int s_noPart = -1;
+        if (s_noPart < 0) {
+            s_noPart = 0;
+            if (const char* e = fcc::envGet("FCC_OCEAN_NO_PART"))
+                if (*e) s_noPart = atoi(e);
+        }
+        dx11ocean::setParticleOverlay(
+            (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr, false,
+            partOX, partOY, partOW, partOH);
+    }
+
+    // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
+    // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
+    // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
+    // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
+    // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
+    if (doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
+        !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
+        !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
+        dx11ocean::shouldRun()) {
+        g_curStageStr = "ocean";
+        dx11ocean::frame();
+        // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
+        // 海洋pass重绘水面mask区域覆盖先行overlay合成 → 在水面mask内再
+        // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
+        // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
+        // map8=图片放置 (与makeImageXform同公式)。
+        // (#2804) 空载帧门控: 同涟漪后blit — RT全透明时跳过水面mask
+        // 内重绘(4K masked blit); 有内容立即恢复(发射帧同帧rtContent)
+        if (s_particleTex &&
+            (!particles::g_particleSystem ||
+             particles::g_particleSystem->lastRenderHadContent())) {
+            if (ID3D11ShaderResourceView* wmask =
+                    fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
+                float scX2 = (float)g_dx11.width /
+                             (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
+                float scY2 = (float)g_dx11.height /
+                             (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+                float rotRad = vacc::rotation() * 3.14159265f / 180.0f;
+                float mapRow8[8] = {
+                    1.0f,
+                    0.0f,
+                    (vacc::screenW() * 0.5f + vacc::offsetX()) * scX2,
+                    (vacc::screenH() * 0.5f + vacc::offsetY()) * scY2,
+                    (std::max)(1.0f, vacc::baseW() * vacc::scale() * scX2),
+                    (std::max)(1.0f, vacc::baseH() * vacc::scale() * scY2),
+                    cosf(rotRad),
+                    sinf(rotRad)};
+                dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
+                                           true, true, wmask, mapRow8);
+            }
+        }
+    }
+    if (doRender) gpuprof::mark("ocean");
+}
+
+
+// (#3313 C7b) 摆动/挂饰段 — 原mainImpl 5307..5576 纯搬运提取:
+// sway门控+微风发生器(恒定风+间歇风+1s平滑)+声浪+风矢合成+FCC_WIND_AMP
+// 诊断注风+dx11sway::frame(sp); ornRun门控+柔体合成风+图片拖动惯性+
+// 冲量直驱+dx11orn::frame(op)。s_bz*/s_wwwPrinted statics内化;
+// ornRun为段内局部(仅本函数消费)。
+static void frameSwayOrnStep(bool doRender, bool contentReady, unsigned dbgSkip,
+                             bool uplwDragFreeze) {
+    // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
+    // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
+    // 粒子面板风是 per-slot 的(属粒子特效), 不作为摆动风源
+    // 挂饰gate与粒子init解耦: 挂饰为纯DX11后处理, 不依赖GL粒子系统 —
+    //   无粒子配置的图没人kickParticleInitAsync→stage永0, 若以
+    //   s_partFinishStage>=4 为条件挂饰会被永久拦截。粒子未就绪时粒子层
+    //   本就不绘制, 不存在覆盖问题.
+    const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
+                        !vacc::imageHidden() &&  // 隐藏图片时挂饰不绘制
+                        dx11orn::shouldRun();
+    // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
+    //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
+    //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
+    if (doRender && contentReady && !editor::isEditorActive() &&
+        !vacc::imageHidden() &&  // 隐藏图片时摆动后处理不绘制(暂停)
+        !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
+        !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
+        dx11sway::shouldRun()) {
+        g_curStageStr = "sway";  // 临时异常定位标记
+        dx11sway::Params sp;
+        {
+            g_curStageStr = "sway-params";  // 临时: sp构造力源定位
+            float wx = 0.0f, wy = 0.0f;     // 合成风矢量 (图片UV空间: +u=右, +v=下)
+            float effTurb = 0.0f;           // 湍流 (微风/声浪脉动贡献)
+            bool hasWind = false;
+            float gustNorm = 0.0f;
+            {
+                // 1) sway 专用微风发生器 — 不用 getBreezeForce(其发生器 tick
+                //   挂在柔体物理步进 updateSoftBody 里, 柔体门控 GPU 积压
+                //   >150ms 时 0 步跳过 → 微风停发 → windAmp 衰减 → 树 θ 自由
+                //   衰减 3s 停; sway 每帧跑, 自带发生器不断供)。摆动不应用微风
+                //   "持续时间/间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机
+                //   游走 + 1s 平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由
+                //   内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
+                //   #2486恒定风: 稳定分量(无包络)与间歇风矢量叠加为微风目标 —
+                //   阵风停歇期恒定风持续驱动, 树草不再完全静止。
+                // 方向公式(sinθ,-cosθ)=3D风向(#11549: 0=北+Z深处)的2D投影UV=(X,-Z),
+                // 数值与旧2D语义全角度恒等 — 北风→树冠向上(深处)倾
+                static float s_bzAmpSm = 0.0f;
+                static float s_bzAmpTgt = 0.0f;
+                static float s_bzDx = 0.94f, s_bzDy = -0.34f;
+                static double s_bzLst = 0.0, s_bzWalk = 0.0;
+                double bNowT = platformGetTime();
+                float bDt = (s_bzLst > 0.0) ? (float)(bNowT - s_bzLst) : 0.016f;
+                s_bzLst = bNowT;
+                if (bDt < 0.0f) bDt = 0.0f;
+                if (bDt > 0.1f) bDt = 0.1f;
+                if (bNowT - s_bzWalk >= 2.0) {
+                    s_bzWalk = bNowT;
+                    if (g_config.windEnabled) {
+                        float lo = (std::min)(g_config.windForceMin, g_config.windForceMax);
+                        float hi = (std::max)(g_config.windForceMin, g_config.windForceMax);
+                        // 间歇风: 阵风幅度 = 力度min/max随机域 × forceFactor × 间歇风档位
+                        float gAmp = (lo + (hi - lo) * ((float)rand() / (float)RAND_MAX)) *
+                                     g_config.forceFactor * g_config.windStrength;
+                        float gDx = s_bzDx, gDy = s_bzDy;
+                        if (g_config.windDirection < 0.0f) {
+                            float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
+                            gDx = sinf(ang);
+                            gDy = cosf(ang);
+                        } else {
+                            float ang = g_config.windDirection * 3.14159265f / 180.0f;
+                            gDx = sinf(ang);
+                            gDy = -cosf(ang);
+                        }
+                        // 恒定风 (#2486): 稳定分量 = 米/秒 × kWindForcePerMps ×
+                        // forceFactor, 随机风向独立掷向; 与间歇风矢量叠加为微风目标
+                        float cAmp = g_config.windConstant * FccConfig::kWindForcePerMps *
+                                     g_config.forceFactor;
+                        float cDx = 0.0f, cDy = 0.0f;
+                        if (cAmp > 1e-9f) {
+                            if (g_config.windDirection < 0.0f) {
+                                float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
+                                cDx = sinf(ang);
+                                cDy = cosf(ang);
+                            } else {
+                                cDx = gDx;
+                                cDy = gDy;
+                            }
+                        }
+                        float vx = gDx * gAmp + cDx * cAmp;
+                        float vy = gDy * gAmp + cDy * cAmp;
+                        float vm = sqrtf(vx * vx + vy * vy);
+                        s_bzAmpTgt = vm;
+                        if (vm > 1e-9f) {
+                            s_bzDx = vx / vm;
+                            s_bzDy = vy / vm;
+                        }
+                    } else {
+                        s_bzAmpTgt = 0.0f;  // 微风关 → 平滑停风
+                    }
+                }
+                s_bzAmpSm += (s_bzAmpTgt - s_bzAmpSm) * (1.0f - expf(-bDt / 1.0f));
+                float bx = s_bzDx * s_bzAmpSm;
+                float by = s_bzDy * s_bzAmpSm;
+                float bMagInst = s_bzAmpSm;  // 已平滑, 无需再低通
+                // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
+                //    3D风(#11549): Z=北(深处) → 2D投影 UV v=-Z (数值与旧Y全角度恒等)
+                float ax = getDirectWindForceX() + getClothWindForceX();
+                float az = getDirectWindForceZ() + getClothWindForceZ();
+                // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor —
+                //   若 bMax=windForceMax*forceFactor 分子分母同随档位缩放,
+                //   bNorm 恒满档, 档位信息全丢; 固定量程后 bNorm=用户档位
+                //   幅度 ∈[0,1] 线性可视
+                float bMax = 1.0f * g_config.forceFactor;
+                float bNorm = (bMax > 1e-9f) ? (std::min)(bMagInst / bMax, 1.0f)
+                                             : (bMagInst > 1e-7f ? 1.0f : 0.0f);
+                // 幅度线性跟随风力档位 — 0.001档≈静止,
+                //   1档满摆, 全程单调可辨(无可见性底线)。
+                if (bNorm > 1e-4f && bMagInst > 1e-9f) {
+                    wx += s_bzDx * bNorm * 6.0f;  // 微风满档 ≈ 6m/s 等效
+                    wy += s_bzDy * bNorm * 6.0f;
+                    hasWind = true;
+                }
+                effTurb = (std::max)(effTurb, 0.35f * bNorm);
+                float aMag = sqrtf(ax * ax + az * az);
+                float aNorm = tanhf(aMag * 2.5f);
+                if (aMag > 1e-7f) {
+                    wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
+                    wy += (-az / aMag) * aNorm * 10.0f;  // Z=北 → v=-Z 向上
+                    hasWind = true;
+                }
+                gustNorm = aNorm;  // 声浪→阵风增强
+                effTurb = (std::max)(effTurb, 0.5f * aNorm);
+            }
+            if (hasWind) {
+                float wlen = sqrtf(wx * wx + wy * wy);
+                if (wlen > 1e-6f) {
+                    sp.windDirX = wx / wlen;
+                    sp.windDirY = wy / wlen;
+                }
+            } else {
+                sp.windDirX = 0.0f;  // 无风源时默认风向向上(底部固定摆)
+                sp.windDirY = -1.0f;
+            }
+            // 无假风幅底线 — 树=有状态弹簧,
+            //   风停(amp=0)后靠惯性继续摆动慢慢停; 假底线使树永不受"失去
+            //   外力"(永被强制驱动), 且声浪幅值波动直接调制树摆幅=抽搐。
+            //   草的常在活感由 shader bladeTheta 呼吸底噪提供(不乘风幅)。
+            float wAbs = sqrtf(wx * wx + wy * wy);
+            sp.windAmp = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
+            sp.windSpeed = wAbs;  // 草频率档位判据 (等效风速)
+            if (effTurb > 2.0f) effTurb = 2.0f;
+            sp.windTurb = effTurb;
+            sp.gustAmp = 1.5f * gustNorm;
+        }
+        // 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风
+        //   (摆动带风的帧率剖析用)
+        {
+            char wb[16] = {};
+            if (GetEnvironmentVariableA("FCC_WIND_AMP", wb, sizeof(wb)) && wb[0]) {
+                float wamp = (float)atof(wb);
+                if (wamp > 0.0f) {
+                    sp.windAmp = wamp;
+                    sp.windDirX = 0.94f;
+                    sp.windDirY = -0.34f;
+                    sp.windSpeed = 6.0f;
+                    sp.windTurb = 0.8f;
+                    sp.gustAmp = 0.6f;
+                    static bool s_wwwPrinted = false;
+                    if (!s_wwwPrinted) {
+                        s_wwwPrinted = true;
+                        cliPrint("[sway#1742] FCC_WIND_AMP 注风 amp=%.2f "
+                                 "dir=(0.94,-0.34)\n",
+                                 (double)wamp);
+                    }
+                }
+            }
+        }
+        g_curStageStr = "sway-frame";  // 临时: frame定位
+        dx11sway::frame(sp);
+        g_curStageStr = "sway-done";  // 临时: frame后
+    }
+    // 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
+    // 力源: 柔体最终合成风(微风+声浪direct, per-image参数,
+    // 已含sin包络 — 与柔体取同一份输出!) + 图片拖动惯性(柔体imageVel同源)
+    if (ornRun) {
+        g_curStageStr = "ornament";  // 临时异常定位标记
+        dx11orn::Params op;
+        {
+            float wx = 0.0f, wy = 0.0f;  // 合成力矢量 (图片UV空间: +u=右, +v=下)
+            bool hasF = false;
+            float gustNorm = 0.0f;
+            float effTurb = 0.0f;
+            {
+                // 1) 柔体最终合成风力 (g_config 已被 per-image 参数覆盖:
+                //    有图片独立物理参数时优先用之; 力含微风+直接风+sin包络)
+                if (isSoftBodyWindActive()) {
+                    float fx = getSoftBodyWindForceX();
+                    float fy = getSoftBodyWindForceY();
+                    float fMag = sqrtf(fx * fx + fy * fy);
+                    if (fMag > 1e-9f) {
+                        // 归一参考 = 间歇风峰值 + 恒定风 (#2486: 柔体合成力已含两者)
+                        float bMax = g_config.windForceMax * g_config.forceFactor *
+                                         g_config.windStrength +
+                                     g_config.windConstant * FccConfig::kWindForcePerMps *
+                                         g_config.forceFactor;
+                        float fNorm = (bMax > 1e-9f) ? (std::min)(fMag / bMax, 1.0f) : 1.0f;
+                        wx += (fx / fMag) * fNorm * 6.0f;  // 满档 ≈ 6m/s 等效
+                        wy += (fy / fMag) * fNorm * 6.0f;
+                        hasF = true;
+                        effTurb = (std::max)(effTurb, 0.35f * fNorm);
+                    }
+                }
+                // 2) 声浪阵风口径 (cloth通道不进主风 — 已含在柔体合成力内; 仅作阵风)
+                //    3D风(#11549): 幅值=√(X²+Z²), 方向不用于2D挂饰
+                float ax = getClothWindForceX();
+                float az = getClothWindForceZ();
+                float aMag = sqrtf(ax * ax + az * az);
+                float aNorm = tanhf(aMag * 2.5f);
+                gustNorm =
+                    (std::max)(aNorm, isSoftBodyWindActive()
+                                          ? (std::min)(sqrtf(getSoftBodyWindForceX() *
+                                                                 getSoftBodyWindForceX() +
+                                                             getSoftBodyWindForceY() *
+                                                                 getSoftBodyWindForceY()) *
+                                                           1e4f,
+                                                       0.6f)
+                                          : 0.0f);
+                effTurb = (std::max)(effTurb, 0.3f * aNorm);
+                // 3) 图片拖动惯性 (柔体 imageVel 同源):
+                //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
+                float ivx = getSoftBodyImageVelX();
+                float ivy = getSoftBodyImageVelY();
+                float ivMag = sqrtf(ivx * ivx + ivy * ivy);
+                if (ivMag > 1e-3f) {
+                    // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
+                    float iNorm = tanhf(ivMag * 0.45f);
+                    wx -= (ivx / ivMag) * iNorm * 18.0f;  // 反向=惯性甩动
+                    wy -= (ivy / ivMag) * iNorm * 18.0f;
+                    hasF = true;
+                    gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
+                    effTurb = (std::max)(effTurb, 0.6f * iNorm);
+                }
+                // 声浪期间挂饰晃动幅度压档
+                //   ×0.15
+                if (aNorm > 0.05f) {
+                    wx *= 0.15f;
+                    wy *= 0.15f;
+                    gustNorm *= 0.15f;
+                    effTurb *= 0.15f;
+                }
+                // 除风向合成外, 增加独立
+                // 冲量直驱通道 — 水平拖拽速度反向直接作为位移偏置(不经风包络),
+                // orn内部快攻慢衰(0.10s攻/0.65s衰) → 拖拽瞬间反向鞭甩+松手回弹.
+                // 分量式符号取反: 拖右(ivx>0)→挂饰左移(负), 满档4.5%图宽(dx11orn内)
+                op.impulseX = -tanhf(ivx * 0.45f);
+            }
+            if (hasF) {
+                float flen = sqrtf(wx * wx + wy * wy);
+                if (flen > 1e-6f) {
+                    op.windDirX = wx / flen;
+                    op.windDirY = wy / flen;
+                    op.windAmp = tanhf(0.25f * flen);  // 0~1 力度归一
+                }
+            } else {
+                // 无微风/声浪/惯性时挂饰应基本静止(挂饰≠树草, 悬垂物
+                // 无风即静)! 仅留0.03级微颤防死板.
+                // (sway 的 kSwayMinAmp 底线独立保留互不影响)
+                op.windDirX = 0.0f;
+                op.windDirY = 1.0f;
+                op.windAmp = 0.03f;
+            }
+            if (effTurb > 2.0f) effTurb = 2.0f;
+            op.windTurb = effTurb;
+            op.gustAmp = 1.5f * gustNorm;
+        }
+        dx11orn::frame(op);
+    }
+    if (doRender) gpuprof::mark("swayorn");
+}
+
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 // (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
@@ -5107,473 +5607,17 @@ static int mainImpl(int argc, char** argv) {
                                     inside, down);
             }
 
-            // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
-            //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
-            //    d组(#9964 浮叶随波漂移): 云风向(单位向量)+峰波相速
-            s_oceanSplit = dx11ocean::shouldRun();
-            // #15669 诊断: shouldRun 逐因子取证 (2s节流)
-            static double s_oaDiagT2 = 0.0;
-            {
-                double tD = platformGetTime();
-                if (logDebugEnabled() && tD - s_oaDiagT2 > 2.0) {
-                    s_oaDiagT2 = tD;
-                    LOGD("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
-                             "mode=%d maskAct=%d horizon=%0.3f\n",
-                             s_oceanSplit ? 1 : 0,
-                             aq::effectsDisabled() ? 1 : 0,
-                             weather::params().oceanEnabled ? 1 : 0,
-                             (int)aq::effectiveMode(),
-                             fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0,
-                             dx11ocean::oceanHorizonV());
-                }
-            }
-            {
-                float oa[12] = {};
-                if (s_oceanSplit) {
-                    const weather::Params& wp = weather::params();
-                    const weather::State& wst = weather::state();
-                    const float fovV = wp.fovVRad();  // #2412 相机视角滑条(ocean CB 同源)
-                    float uMin, vMin, uMax, vMax;
-                    float vC = 0.75f;  // mask不可用兜底: 水域典型中带
-                    if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax))
-                        vC = (vMin + vMax) * 0.5f;
-                    // #3016 锚定单一权威: 海洋几何地平线 cb.oceanHorizon (渲染网格
-                    // VS/rd/波面信息图同源), 海洋帧未产出回退天气天际线 — 旧用
-                    // wst.horizonV 在无天空线框图比渲染锚低 0.07·H → 粒子水线偏低,
-                    // 近场跌破屏底钉在图片底部 (风主#15337)。k/sinWm 同锚自洽。
-                    const float anchorV = (std::max)(0.0f, (std::min)(0.92f,
-                        dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
-                                                           : wst.horizonV));
-                    const float sinWm = sinf((anchorV - vC) * fovV);
-                    // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
-                    // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
-                    static double s_oaDiagT = 0.0;
-                    {
-                        double tD = platformGetTime();
-                        if (logDebugEnabled() && tD - s_oaDiagT > 2.0) {
-                            s_oaDiagT = tD;
-                            LOGD("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
-                                     "fovV=%.3f sinWm=%.4f h=%d\n",
-                                     s_oceanSplit ? 1 : 0, anchorV, vC, fovV,
-                                     sinWm, g_dx11.height);
-                        }
-                    }
-                    float aspect =
-                        vacc::isRotated90()
-                            ? (float)vacc::baseH() / (std::max)((float)vacc::baseW(), 1.0f)
-                            : (float)vacc::baseW() / (std::max)((float)vacc::baseH(), 1.0f);
-                    // 水域中心在地平线下足够深才启用 (否则全水上=现状折射关闭)
-                    if (sinWm < -0.05f && g_dx11.height > 16) {
-                        float cPx = 2.0f * (float)g_dx11.height;  // 粒子相机距离(显示域高×2)
-                        // 锚定: 贴屏浅层最近端 z=+0.14C 恰在水面 (y=0), 浅层主体(z≤0)
-                        // 沉水下~0.16·camH — 鱼域整体水下✓, 比例与分辨率无关
-                        oa[0] = 1.0f;
-                        // 视高下限2m, 与海洋渲染同源
-                        float camH = (std::max)(wp.camHeight, weather::Params::kCamHeightMin);
-                        oa[1] = camH;
-                        oa[2] = camH / (cPx * 0.86f * (-sinWm));  // k m/px
-                        oa[3] = cPx;  // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
-                        oa[4] = anchorV;   // #3016 粒子水线锚=海洋几何地平线(与渲染同源)
-                        oa[5] = fovV;
-                        oa[6] = aspect;
-                        // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;
-                        // #10287 海洋地平线锚改走粒子 b1 uOceanHorizon 独立槽)
-                        oa[7] = (std::max)(wp.waveHeight, 0.05f);
-                        // #9964 浮叶随波漂移: 主波涌向 #2293 = 水流方向 flowDir (与
-                        // FFT 谱主向/dx11_ocean CB 同源) + 峰波相速
-                        // c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT 同源)
-                        // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
-                        //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
-                        {
-                            float fd = wp.flowDir * 3.14159265f / 180.0f;
-                            oa[8] = sinf(fd);
-                            oa[9] = cosf(fd);
-                            float peakLen = (std::max)(wp.waveLength, 4.0f);
-                            oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
-                            oa[11] = 0.0f;
-                            if (wp.flowSpeed > 0.001f) {
-                                oa[10] = wp.flowSpeed;
-                                oa[11] = 1.0f;  // mode=水流
-                            }
-                        }
-                    }
-                }
-                for (int i = 0; i < 12; i++)
-                    s_oceanAlignParams[i] = oa[i];
-            }
-
-            // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
-            //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
-            //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
-            //    表现落点); 非海洋帧顺序不变(粒子仍在涟漪之上)。
-            //    纹理为本帧粒子渲染尚未更新前的上一帧内容(16ms滞后不可感)。
-            static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
+            // (#3313 C7b) oceanAlign/粒子合成/海洋段已纯搬运至本文件上方 3 函数
+            frameOceanAlignStep();
             int partOX = s_overlayX, partOY = s_overlayY;
             int partOW = s_overlayW, partOH = s_overlayH;
-            // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
-            if (partOW <= 0 || partOH <= 0) {
-                partOX = 0;
-                partOY = 0;
-                partOW = g_dx11.width;
-                partOH = g_dx11.height;
-            }
-            if (contentReady && s_particleTex && !vacc::imageHidden() &&
-                !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
-                !vacc::isVideo() && !vacc::isAnimatedGif() &&
-                // (#2804) 空载帧门控: render()无内容(雨未画+零活粒子+无lua
-                // 管线)=RT全透明, 全屏blit纯浪费; 60Hz节流跳帧保帧语义一致
-                (!particles::g_particleSystem ||
-                 particles::g_particleSystem->lastRenderHadContent())) {
-                // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
-                // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
-                float map8[8] = {};
-                ID3D11ShaderResourceView* msrv = nullptr;
-                // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
-                // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
-                dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
-                                           true, msrv, msrv ? map8 : nullptr);
-                // #2420 流光点光resolve: 能量RT(全屏)乘法blend直合成到当前
-                // 场景RT — 光照不受ImageArea粒子RT/overlay矩形裁剪, 无scene
-                // 快照依赖(当帧dst); 函数内部自判Spark链路在场
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->resolveLightToSceneDX();
-            }
-            if (doRender) gpuprof::mark("ripple");
-
-            // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
-            // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
-            // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
-            // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
-            // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
-            // DX域鱼层=RT SRV直通(顶行在前, 附录A#0) → partFlip=false
-            // (ps_ocean按GL底行数据flip; DX直通无需翻转)。
-            // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
-            if (dx11ocean::shouldRun()) {
-                static int s_noPart = -1;
-                if (s_noPart < 0) {
-                    s_noPart = 0;
-                    if (const char* e = fcc::envGet("FCC_OCEAN_NO_PART"))
-                        if (*e) s_noPart = atoi(e);
-                }
-                dx11ocean::setParticleOverlay(
-                    (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr, false,
-                    partOX, partOY, partOW, partOH);
-            }
-
-            // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
-            // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
-            // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
-            // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
-            // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
-            if (doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
-                !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
-                !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
-                dx11ocean::shouldRun()) {
-                g_curStageStr = "ocean";
-                dx11ocean::frame();
-                // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
-                // 海洋pass重绘水面mask区域覆盖先行overlay合成 → 在水面mask内再
-                // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
-                // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
-                // map8=图片放置 (与makeImageXform同公式)。
-                // (#2804) 空载帧门控: 同涟漪后blit — RT全透明时跳过水面mask
-                // 内重绘(4K masked blit); 有内容立即恢复(发射帧同帧rtContent)
-                if (s_particleTex &&
-                    (!particles::g_particleSystem ||
-                     particles::g_particleSystem->lastRenderHadContent())) {
-                    if (ID3D11ShaderResourceView* wmask =
-                            fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
-                        float scX2 = (float)g_dx11.width /
-                                     (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                        float scY2 = (float)g_dx11.height /
-                                     (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                        float rotRad = vacc::rotation() * 3.14159265f / 180.0f;
-                        float mapRow8[8] = {
-                            1.0f,
-                            0.0f,
-                            (vacc::screenW() * 0.5f + vacc::offsetX()) * scX2,
-                            (vacc::screenH() * 0.5f + vacc::offsetY()) * scY2,
-                            (std::max)(1.0f, vacc::baseW() * vacc::scale() * scX2),
-                            (std::max)(1.0f, vacc::baseH() * vacc::scale() * scY2),
-                            cosf(rotRad),
-                            sinf(rotRad)};
-                        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                                   true, true, wmask, mapRow8);
-                    }
-                }
-            }
-            if (doRender) gpuprof::mark("ocean");
-
-            // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
-            // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
-            // 粒子面板风是 per-slot 的(属粒子特效), 不作为摆动风源
-            // 挂饰gate与粒子init解耦: 挂饰为纯DX11后处理, 不依赖GL粒子系统 —
-            //   无粒子配置的图没人kickParticleInitAsync→stage永0, 若以
-            //   s_partFinishStage>=4 为条件挂饰会被永久拦截。粒子未就绪时粒子层
-            //   本就不绘制, 不存在覆盖问题.
-            const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
-                                !vacc::imageHidden() &&  // 隐藏图片时挂饰不绘制
-                                dx11orn::shouldRun();
-            // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
-            //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
-            //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
-            if (doRender && contentReady && !editor::isEditorActive() &&
-                !vacc::imageHidden() &&  // 隐藏图片时摆动后处理不绘制(暂停)
-                !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
-                !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
-                dx11sway::shouldRun()) {
-                g_curStageStr = "sway";  // 临时异常定位标记
-                dx11sway::Params sp;
-                {
-                    g_curStageStr = "sway-params";  // 临时: sp构造力源定位
-                    float wx = 0.0f, wy = 0.0f;     // 合成风矢量 (图片UV空间: +u=右, +v=下)
-                    float effTurb = 0.0f;           // 湍流 (微风/声浪脉动贡献)
-                    bool hasWind = false;
-                    float gustNorm = 0.0f;
-                    {
-                        // 1) sway 专用微风发生器 — 不用 getBreezeForce(其发生器 tick
-                        //   挂在柔体物理步进 updateSoftBody 里, 柔体门控 GPU 积压
-                        //   >150ms 时 0 步跳过 → 微风停发 → windAmp 衰减 → 树 θ 自由
-                        //   衰减 3s 停; sway 每帧跑, 自带发生器不断供)。摆动不应用微风
-                        //   "持续时间/间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机
-                        //   游走 + 1s 平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由
-                        //   内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
-                        //   #2486恒定风: 稳定分量(无包络)与间歇风矢量叠加为微风目标 —
-                        //   阵风停歇期恒定风持续驱动, 树草不再完全静止。
-                        // 方向公式(sinθ,-cosθ)=3D风向(#11549: 0=北+Z深处)的2D投影UV=(X,-Z),
-                        // 数值与旧2D语义全角度恒等 — 北风→树冠向上(深处)倾
-                        static float s_bzAmpSm = 0.0f;
-                        static float s_bzAmpTgt = 0.0f;
-                        static float s_bzDx = 0.94f, s_bzDy = -0.34f;
-                        static double s_bzLst = 0.0, s_bzWalk = 0.0;
-                        double bNowT = platformGetTime();
-                        float bDt = (s_bzLst > 0.0) ? (float)(bNowT - s_bzLst) : 0.016f;
-                        s_bzLst = bNowT;
-                        if (bDt < 0.0f) bDt = 0.0f;
-                        if (bDt > 0.1f) bDt = 0.1f;
-                        if (bNowT - s_bzWalk >= 2.0) {
-                            s_bzWalk = bNowT;
-                            if (g_config.windEnabled) {
-                                float lo = (std::min)(g_config.windForceMin, g_config.windForceMax);
-                                float hi = (std::max)(g_config.windForceMin, g_config.windForceMax);
-                                // 间歇风: 阵风幅度 = 力度min/max随机域 × forceFactor × 间歇风档位
-                                float gAmp = (lo + (hi - lo) * ((float)rand() / (float)RAND_MAX)) *
-                                             g_config.forceFactor * g_config.windStrength;
-                                float gDx = s_bzDx, gDy = s_bzDy;
-                                if (g_config.windDirection < 0.0f) {
-                                    float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
-                                    gDx = sinf(ang);
-                                    gDy = cosf(ang);
-                                } else {
-                                    float ang = g_config.windDirection * 3.14159265f / 180.0f;
-                                    gDx = sinf(ang);
-                                    gDy = -cosf(ang);
-                                }
-                                // 恒定风 (#2486): 稳定分量 = 米/秒 × kWindForcePerMps ×
-                                // forceFactor, 随机风向独立掷向; 与间歇风矢量叠加为微风目标
-                                float cAmp = g_config.windConstant * FccConfig::kWindForcePerMps *
-                                             g_config.forceFactor;
-                                float cDx = 0.0f, cDy = 0.0f;
-                                if (cAmp > 1e-9f) {
-                                    if (g_config.windDirection < 0.0f) {
-                                        float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
-                                        cDx = sinf(ang);
-                                        cDy = cosf(ang);
-                                    } else {
-                                        cDx = gDx;
-                                        cDy = gDy;
-                                    }
-                                }
-                                float vx = gDx * gAmp + cDx * cAmp;
-                                float vy = gDy * gAmp + cDy * cAmp;
-                                float vm = sqrtf(vx * vx + vy * vy);
-                                s_bzAmpTgt = vm;
-                                if (vm > 1e-9f) {
-                                    s_bzDx = vx / vm;
-                                    s_bzDy = vy / vm;
-                                }
-                            } else {
-                                s_bzAmpTgt = 0.0f;  // 微风关 → 平滑停风
-                            }
-                        }
-                        s_bzAmpSm += (s_bzAmpTgt - s_bzAmpSm) * (1.0f - expf(-bDt / 1.0f));
-                        float bx = s_bzDx * s_bzAmpSm;
-                        float by = s_bzDy * s_bzAmpSm;
-                        float bMagInst = s_bzAmpSm;  // 已平滑, 无需再低通
-                        // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
-                        //    3D风(#11549): Z=北(深处) → 2D投影 UV v=-Z (数值与旧Y全角度恒等)
-                        float ax = getDirectWindForceX() + getClothWindForceX();
-                        float az = getDirectWindForceZ() + getClothWindForceZ();
-                        // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor —
-                        //   若 bMax=windForceMax*forceFactor 分子分母同随档位缩放,
-                        //   bNorm 恒满档, 档位信息全丢; 固定量程后 bNorm=用户档位
-                        //   幅度 ∈[0,1] 线性可视
-                        float bMax = 1.0f * g_config.forceFactor;
-                        float bNorm = (bMax > 1e-9f) ? (std::min)(bMagInst / bMax, 1.0f)
-                                                     : (bMagInst > 1e-7f ? 1.0f : 0.0f);
-                        // 幅度线性跟随风力档位 — 0.001档≈静止,
-                        //   1档满摆, 全程单调可辨(无可见性底线)。
-                        if (bNorm > 1e-4f && bMagInst > 1e-9f) {
-                            wx += s_bzDx * bNorm * 6.0f;  // 微风满档 ≈ 6m/s 等效
-                            wy += s_bzDy * bNorm * 6.0f;
-                            hasWind = true;
-                        }
-                        effTurb = (std::max)(effTurb, 0.35f * bNorm);
-                        float aMag = sqrtf(ax * ax + az * az);
-                        float aNorm = tanhf(aMag * 2.5f);
-                        if (aMag > 1e-7f) {
-                            wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
-                            wy += (-az / aMag) * aNorm * 10.0f;  // Z=北 → v=-Z 向上
-                            hasWind = true;
-                        }
-                        gustNorm = aNorm;  // 声浪→阵风增强
-                        effTurb = (std::max)(effTurb, 0.5f * aNorm);
-                    }
-                    if (hasWind) {
-                        float wlen = sqrtf(wx * wx + wy * wy);
-                        if (wlen > 1e-6f) {
-                            sp.windDirX = wx / wlen;
-                            sp.windDirY = wy / wlen;
-                        }
-                    } else {
-                        sp.windDirX = 0.0f;  // 无风源时默认风向向上(底部固定摆)
-                        sp.windDirY = -1.0f;
-                    }
-                    // 无假风幅底线 — 树=有状态弹簧,
-                    //   风停(amp=0)后靠惯性继续摆动慢慢停; 假底线使树永不受"失去
-                    //   外力"(永被强制驱动), 且声浪幅值波动直接调制树摆幅=抽搐。
-                    //   草的常在活感由 shader bladeTheta 呼吸底噪提供(不乘风幅)。
-                    float wAbs = sqrtf(wx * wx + wy * wy);
-                    sp.windAmp = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
-                    sp.windSpeed = wAbs;  // 草频率档位判据 (等效风速)
-                    if (effTurb > 2.0f) effTurb = 2.0f;
-                    sp.windTurb = effTurb;
-                    sp.gustAmp = 1.5f * gustNorm;
-                }
-                // 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风
-                //   (摆动带风的帧率剖析用)
-                {
-                    char wb[16] = {};
-                    if (GetEnvironmentVariableA("FCC_WIND_AMP", wb, sizeof(wb)) && wb[0]) {
-                        float wamp = (float)atof(wb);
-                        if (wamp > 0.0f) {
-                            sp.windAmp = wamp;
-                            sp.windDirX = 0.94f;
-                            sp.windDirY = -0.34f;
-                            sp.windSpeed = 6.0f;
-                            sp.windTurb = 0.8f;
-                            sp.gustAmp = 0.6f;
-                            static bool s_wwwPrinted = false;
-                            if (!s_wwwPrinted) {
-                                s_wwwPrinted = true;
-                                cliPrint("[sway#1742] FCC_WIND_AMP 注风 amp=%.2f "
-                                         "dir=(0.94,-0.34)\n",
-                                         (double)wamp);
-                            }
-                        }
-                    }
-                }
-                g_curStageStr = "sway-frame";  // 临时: frame定位
-                dx11sway::frame(sp);
-                g_curStageStr = "sway-done";  // 临时: frame后
-            }
-            // 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
-            // 力源: 柔体最终合成风(微风+声浪direct, per-image参数,
-            // 已含sin包络 — 与柔体取同一份输出!) + 图片拖动惯性(柔体imageVel同源)
-            if (ornRun) {
-                g_curStageStr = "ornament";  // 临时异常定位标记
-                dx11orn::Params op;
-                {
-                    float wx = 0.0f, wy = 0.0f;  // 合成力矢量 (图片UV空间: +u=右, +v=下)
-                    bool hasF = false;
-                    float gustNorm = 0.0f;
-                    float effTurb = 0.0f;
-                    {
-                        // 1) 柔体最终合成风力 (g_config 已被 per-image 参数覆盖:
-                        //    有图片独立物理参数时优先用之; 力含微风+直接风+sin包络)
-                        if (isSoftBodyWindActive()) {
-                            float fx = getSoftBodyWindForceX();
-                            float fy = getSoftBodyWindForceY();
-                            float fMag = sqrtf(fx * fx + fy * fy);
-                            if (fMag > 1e-9f) {
-                                // 归一参考 = 间歇风峰值 + 恒定风 (#2486: 柔体合成力已含两者)
-                                float bMax = g_config.windForceMax * g_config.forceFactor *
-                                                 g_config.windStrength +
-                                             g_config.windConstant * FccConfig::kWindForcePerMps *
-                                                 g_config.forceFactor;
-                                float fNorm = (bMax > 1e-9f) ? (std::min)(fMag / bMax, 1.0f) : 1.0f;
-                                wx += (fx / fMag) * fNorm * 6.0f;  // 满档 ≈ 6m/s 等效
-                                wy += (fy / fMag) * fNorm * 6.0f;
-                                hasF = true;
-                                effTurb = (std::max)(effTurb, 0.35f * fNorm);
-                            }
-                        }
-                        // 2) 声浪阵风口径 (cloth通道不进主风 — 已含在柔体合成力内; 仅作阵风)
-                        //    3D风(#11549): 幅值=√(X²+Z²), 方向不用于2D挂饰
-                        float ax = getClothWindForceX();
-                        float az = getClothWindForceZ();
-                        float aMag = sqrtf(ax * ax + az * az);
-                        float aNorm = tanhf(aMag * 2.5f);
-                        gustNorm =
-                            (std::max)(aNorm, isSoftBodyWindActive()
-                                                  ? (std::min)(sqrtf(getSoftBodyWindForceX() *
-                                                                         getSoftBodyWindForceX() +
-                                                                     getSoftBodyWindForceY() *
-                                                                         getSoftBodyWindForceY()) *
-                                                                   1e4f,
-                                                               0.6f)
-                                                  : 0.0f);
-                        effTurb = (std::max)(effTurb, 0.3f * aNorm);
-                        // 3) 图片拖动惯性 (柔体 imageVel 同源):
-                        //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
-                        float ivx = getSoftBodyImageVelX();
-                        float ivy = getSoftBodyImageVelY();
-                        float ivMag = sqrtf(ivx * ivx + ivy * ivy);
-                        if (ivMag > 1e-3f) {
-                            // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
-                            float iNorm = tanhf(ivMag * 0.45f);
-                            wx -= (ivx / ivMag) * iNorm * 18.0f;  // 反向=惯性甩动
-                            wy -= (ivy / ivMag) * iNorm * 18.0f;
-                            hasF = true;
-                            gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
-                            effTurb = (std::max)(effTurb, 0.6f * iNorm);
-                        }
-                        // 声浪期间挂饰晃动幅度压档
-                        //   ×0.15
-                        if (aNorm > 0.05f) {
-                            wx *= 0.15f;
-                            wy *= 0.15f;
-                            gustNorm *= 0.15f;
-                            effTurb *= 0.15f;
-                        }
-                        // 除风向合成外, 增加独立
-                        // 冲量直驱通道 — 水平拖拽速度反向直接作为位移偏置(不经风包络),
-                        // orn内部快攻慢衰(0.10s攻/0.65s衰) → 拖拽瞬间反向鞭甩+松手回弹.
-                        // 分量式符号取反: 拖右(ivx>0)→挂饰左移(负), 满档4.5%图宽(dx11orn内)
-                        op.impulseX = -tanhf(ivx * 0.45f);
-                    }
-                    if (hasF) {
-                        float flen = sqrtf(wx * wx + wy * wy);
-                        if (flen > 1e-6f) {
-                            op.windDirX = wx / flen;
-                            op.windDirY = wy / flen;
-                            op.windAmp = tanhf(0.25f * flen);  // 0~1 力度归一
-                        }
-                    } else {
-                        // 无微风/声浪/惯性时挂饰应基本静止(挂饰≠树草, 悬垂物
-                        // 无风即静)! 仅留0.03级微颤防死板.
-                        // (sway 的 kSwayMinAmp 底线独立保留互不影响)
-                        op.windDirX = 0.0f;
-                        op.windDirY = 1.0f;
-                        op.windAmp = 0.03f;
-                    }
-                    if (effTurb > 2.0f) effTurb = 2.0f;
-                    op.windTurb = effTurb;
-                    op.gustAmp = 1.5f * gustNorm;
-                }
-                dx11orn::frame(op);
-            }
-            if (doRender) gpuprof::mark("swayorn");
+            frameParticleComposeStep(contentReady, uplwDragFreeze, doRender,
+                                     partOX, partOY, partOW, partOH);
+            frameOceanStep(doRender, contentReady, rippleEditorActive, uplwDragFreeze,
+                           dbgSkip, partOX, partOY, partOW, partOH);
+            // (#3313 C7b) 摆动/挂饰段已纯搬运至本文件上方 frameSwayOrnStep
+            // (微风发生器+声浪+拖动惯性→sway/orn参数, dx11sway/dx11orn::frame)
+            frameSwayOrnStep(doRender, contentReady, dbgSkip, uplwDragFreeze);
             tMesh = platformGetTime() - t3DStart;
 
             // 粒子系统渲染 (异步收尾完成前不碰粒子D3D, 避免出图后卡顿)
