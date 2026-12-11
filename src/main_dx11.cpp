@@ -5213,6 +5213,466 @@ static void frameParticleRunStep(bool contentReady, bool doRender, double curTim
 }
 
 
+// (#3313 C9) 后渲染段 — 原mainImpl主循环翻转/hold捕获/ImGui渲染纯搬运提取:
+// 左右翻转FB(镜像轴=图像显示中心)→hold帧捕获(切图/rebuild铺底, ImGui不入
+// hold)→ImGui渲染(HDR先uiTex后composite / LDR composite后直绘+反色光标)。
+// 返回段末时间戳, 调用方据此推导 tImGui/t3D。
+static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
+                                  bool doRender, bool frameContentDrawn) {
+    // 左右翻转 = 翻转渲染完成的FB(而非图片本身) —
+    // 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
+    // 之前镜像主RT: 水面/特效区域随内容一起镜像, 整链一致。镜像轴=图像
+    // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
+    // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
+    if (contentReady && !vacc::imageHidden() && vacc::flipH() &&
+        !editor::isEditorActive() && !uplwDragFreeze) {
+        float sxScale =
+            (vacc::screenW() > 0.0f) ? (float)g_dx11.width / vacc::screenW() : 1.0f;
+        float cxPx = (vacc::screenW() * 0.5f + vacc::offsetX()) * sxScale;
+        if (doRender) dx11FlipFrameH(cxPx / (float)g_dx11.width);
+    }
+
+    // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
+    // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
+    g_curStageStr = "holdCapture";
+
+    if (doRender && contentReady && !editor::isEditorActive() && !vacc::imageHidden() &&
+        !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
+    {
+        gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
+        GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
+        dx11HoldFrameCapture();
+    }
+
+    // ImGui 渲染（最上层）
+    // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
+    // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
+    // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
+    // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
+    // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
+    // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
+    // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
+    // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
+    // (#2564) HDR 模式时序反转: ImGui 先画离屏 uiTex
+    // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
+    // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
+    // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
+    if (doRender && !uplwDragFreeze) {
+        gpuDbgRegister(kGpuDbgComposite, "composite");
+        GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
+        if (dx11HdrOut()) {
+            dx11UiFrameBegin();
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            // (#2571) HDR: 反色光标画 uiTex(sRGB 显示域, blend 反色才有
+            // 意义), 须在 composite 前落笔, 出口 blit 随 UI 上屏
+            if (editor::isEditorActive()) editor::drawEditorCursorGPU();
+            dx11CompositeScene();
+        } else {
+            dx11CompositeScene();
+            {
+                gpuDbgRegister(kGpuDbgImgui, "imgui");
+                GPU_DBG_SCOPE(kGpuDbgImgui);   // (#2727诊断) ImGui子段
+                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            }
+            // (#2571) LDR: 光标画呈现目标(backbuffer; UPLW/WARP 为
+            // sceneTex, 由 dx11CursorTargetRtv 权威判定)
+            if (editor::isEditorActive()) editor::drawEditorCursorGPU();
+        }
+        gpuprof::mark("composite");
+        g_curStageStr = "imgui";
+        gpuprof::mark("ui");
+    }
+    return platformGetTime();  // 原局部_tAfterImGui: 调用方推导 tImGui/t3D
+}
+
+// (#2654) 本迭代消费到的新解码帧上屏时刻 — present段写/帧率限制段读(媒体合并点)
+static double s_mediaFrameRenderT = 0.0;
+
+// (#3313 C9) present段 — 原mainImpl主循环present块纯搬运提取: rpc截图/
+// /screenshot区域抓帧/录屏tick消费→SSR历史帧更新→Present(视频pacing门控+
+// 内容有效性门控+光标在屏标记)→延迟粒子帧消费→vid窗同步→首帧含图一次性
+// 打点→WARP↔DX交接(延后N帧切root+延迟右键菜单/键位动作)→WARP资源拆卸→
+// 帧末gpuprof。返回段耗时供调用方tPresent。s_firstContentMarked/s_warpSwitchN/
+// s_warpTeardown statics内化; s_mediaFrameRenderT提升文件级(帧率限制段读)。
+static double framePresentStep(bool doRender, bool frameContentDrawn,
+                               bool uplwDragFreeze) {
+    double _tPresStart = platformGetTime();
+    g_curStageStr = "present";
+    // rpc截图请求消费 — 此刻backbuffer含完整帧(ImGui面板已渲染)
+    consumeShotRequest();
+    // /screenshot 区域抓帧消费 — 同一完整帧时点(BMP直出)
+    debugServerCaptureFrameTick();
+    // #2304: 录屏帧采集/收尾结果轮询 — 同一完整帧时点(仅渲染帧)
+    if (doRender) {
+        capture::tickRecording();
+        capture::tickPoll();
+    }
+    // VSync: vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
+    // (见下方帧率限制段), 不用 Present(1):
+    //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;
+    //   2. Present(1) 使帧在 GPU 队列排队至 vblank, 帧延迟管线(3帧)常满 —
+    //      粒子系统 GL↔DX 混合渲染(65536粒子SSBO+碰撞FBO+interop共享纹理)的
+    //      GL 命令提交被 GPU 队列反压阻塞(part 阶段 11.5ms vs 队列浅时0.6ms),
+    //      主线程+GL驱动线程双核占满(150%);
+    //   3. Present(0)+预睡: GPU 队列浅, GL 提交即时, 主线程在预睡中真正休眠。
+    int syncInterval = 0;
+    // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
+    // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
+    if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
+    // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
+    // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
+    // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
+    // 与渲染帧(含 UI)交替 = 全部 ImGui UI 疯狂闪烁(fx=0 轻载槽位门控高频跳帧
+    // 必现; fx=1 特效档恒渲染不现 — 与实测吻合); hold 帧旧图片残影 alpha>0
+    // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
+    // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
+    // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
+    // (#2654风主令) 视频节拍门: 播放期只有"本迭代消费到新解码帧"才Present —
+    // 旧实现每迭代都Present(实测 presented=61次/s > 刷新60Hz), FLIP_DISCARD 把
+    // 还没上屏的解码帧挤掉 → 画面更新率被压到58~59(满帧率不达标真凶)。无新帧
+    // 迭代屏幕保持上次上屏画面(UI随下一个新帧一并上屏, 60fps下延迟≤16ms);
+    // 暂停期门不生效(UI需持续上屏)。
+    // (#2654满帧率根修) 本迭代是否消费到新解码帧 — 记录上屏时刻供节流派生，
+    // 无新帧迭代不Present(旧每迭代Present=61次/s>刷新60，FLIP挤掉未上屏帧)。
+    const bool newMediaFrame = consumeVideoFrameFlag();
+    if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
+    // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
+    // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
+    const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
+    // (#2847风主令) 未绘制可见内容的帧不上屏 — 后备缓冲=全透明, Present
+    // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
+    // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
+    if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
+    // (#2972) 环未随本帧上屏(跳Present/冻结帧不含环) → 撤销"环在屏"标记,
+    // 帧钩子据此交还系统箭头, 避免画布上无任何光标
+    else if (doRender) editor::g_cursorState.painted = false;
+    if (uplwDragFreeze) editor::g_cursorState.painted = false;
+    // (#2899) 消费延迟的粒子帧: FS overlay Present(flush点)与主链Present
+    // 合并到帧末 — 消除帧中部flush对CPU-GPU流水线的切断(双向空转)。
+    // 无条件消费(粒子FS层内容不受presSkip/frameContentDrawn门控,
+    // 与旧时序等价: consume原本在粒子块内无条件跑)。
+    if (s_pendConsumeValid) {
+        s_pendConsumeValid = false;
+        consumeParticleFrameDX(s_pendConsume);
+        s_pendConsume = PwResult{};
+    }
+    // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
+    // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
+    // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
+    // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
+    // 矩形同帧就位, 每帧最多一次窗口重定位。
+    // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
+    // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
+    // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
+    if (vacc::isVideo()) media::widSyncWindow();
+    // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
+    // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
+    // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
+    // 无图帧/回读弃帧都不上屏), 据此打点会过早拆卸 warpboot 先行图
+    // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。
+    // (#2604) DComp 机同修: 打点须 s_gateContentValid(本帧画了有效
+    // 画面) — textureId 只证明图已加载, 4K 大图布料 mesh 未建窗口
+    // (纹理就绪→contentReady)远长于倒数 N 帧, 期间 display-gate 无
+    // hold 透明帧照常 Present 进 NV 交换链; 旧判定在首个透明帧即打
+    // 点, 倒数结束切 root 时前台仍是透明帧 = DWM 合成透明物理覆盖
+    // 先行图 → 露桌面 N 帧(闪烁)。含图/hold/语义帧才打点, 确保切
+    // root 时含图帧已稳定占前台。
+    static bool s_firstContentMarked = false;
+    if (doRender && !s_firstContentMarked && vacc::textureId() &&
+        s_gateContentValid &&
+        (!dx11UplwPresentActive() || dx11UplwContentShown())) {
+        s_firstContentMarked = true;
+        bootMark("首帧呈现含图片(视觉出图)");
+    }
+    // (#2345无缝接管) 首个含图NV帧present后**再等N帧**才切DComp root:
+    // 帧k的present返回≠已到swapchain前台(FLIP管线异步) — 立即SetRoot+
+    // Commit, DWM可能取到gate期透明帧k-1 = 露桌面一帧(实测闪烁根因)。
+    // 延后N帧(FCC_WARP_OVERLAP_FRAMES, 默认3)让含图帧稳定占前台。
+    static int s_warpSwitchN = -1;
+    if (s_firstContentMarked && s_warpSwitchN < 0)
+        s_warpSwitchN = ([] {
+                            const char* e = fcc::envGet("FCC_WARP_OVERLAP_FRAMES");
+                            return e ? atoi(e) : 3;
+                        })() +
+                        1;
+    if (s_warpSwitchN > 0 && doRender) {
+        s_warpSwitchN--;
+        if (s_warpSwitchN == 0 && warpboot::holdsPresentation()) {
+            if (g_dx11.dcompVisual) {
+                warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
+                // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
+                invalidateHitRegionCache();
+                LOGI("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
+            } else {
+                // (#2560) UPLW(hwndSwapChain)接管: 与先行图同为
+                // LAYERED像素流呈现, 首个含图帧已物理覆盖先行图 →
+                // 直接拆卸WARP资源(无DComp root切换语义)
+                warpboot::teardown();
+                invalidateHitRegionCache();
+                LOGI("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
+            }
+            // (#2785) WARP期延迟操作(右键菜单/Ctrl+E等键位动作) —
+            // 此刻DX正式图已接管前台, 实际执行。右键菜单经
+            // g_contextMenuTriggered 下一渲染帧 OpenPopup 弹出;
+            // 键位动作走 queueUIAction 主路径同分发链(下一帧
+            // processKeyboard 顶部 pump 消费)。needsUpdate 唤醒
+            // 静止期渲染帧(250ms节拍)立即呈现。
+            warpboot::PendingOp op;
+            if (warpboot::consumePendingOp(&op)) {
+                if (op.kind == warpboot::PendingOp::ContextMenu) {
+                    extern bool g_contextMenuTriggered;
+                    extern float g_contextMenuX, g_contextMenuY;
+                    extern bool g_contextMenuAtFixedPos;  // settings_ui.cpp
+                    g_contextMenuTriggered = true;
+                    g_contextMenuX = op.menuX;
+                    g_contextMenuY = op.menuY;
+                    g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
+                    vacc::markNeedsUpdate();
+                    LOGD("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
+                             op.menuX, op.menuY);
+                } else if (op.kind == warpboot::PendingOp::Action) {
+                    queueUIAction(op.action);
+                    vacc::markNeedsUpdate();
+                    LOGD("[warpboot] 延迟键位动作执行: %s\n",
+                             op.action.c_str());
+                }
+            }
+        }
+    }
+    // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
+    // 否则visual被释放而DComp root仍指向它=画面冻结卡死。
+    static int s_warpTeardown = -1;
+    if (s_warpTeardown < 0 && warpboot::rootSwitched()) s_warpTeardown = 4;
+    if (s_warpTeardown > 0 && --s_warpTeardown == 0) {
+        warpboot::teardown();
+        invalidateHitRegionCache();  // (#2557) WARP/DX交班完成, Rgn缓存失效重设
+    }
+    if (doRender) gpuprof::frameEnd();
+    return platformGetTime() - _tPresStart;
+}
+
+// (#3313 C9) 帧率限制(第二层)段 — 原mainImpl主循环帧率块纯搬运提取:
+// maxFps/vsync预睡/媒体内容fps封顶/手势期解除上限/切图期钳制/非渲染迭代
+// 精确睡到渲染放行时刻/节流上限镜像自适应画质/hpWaitUntil媒体帧节律+空转Sleep。
+// s_vsyncFrameTime/s_lastQueryT statics内化; s_mediaFrameRenderT为文件级(present段写)。
+static void frameRateLimitStep(double frameStart, bool doRender) {
+    // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
+    // 桌面背景进程硬上限 120fps
+    // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
+    // vsync=true + maxFps=1000(哨兵不限): 仅Present(1), 不额外sleep
+    // vsync=false + maxFps=60: 仅sleep限制
+    // vsync=false + maxFps=1000(哨兵不限): 无限制
+    // 视频/动图再以内容自身fps为上限(取更严者); 音乐/图片无额外上限按fpsMode
+    int fpsCap = g_config.maxFps;
+    // 视频/动图不强制锁60 — 帧率上限按 fpsMode 用户设置:
+    // 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
+    // renderToSW 先比对 m_frameVersion==m_consumedVersion, 无新帧快速
+    // 返回false, 不做重活), UI帧率提高不放大解码/渲染成本;
+    // (#2560清晰度优先) 弱机 SW 渲染能力不足时以跳帧保原生分辨率
+    // (渲染缩放降档已移除)。音乐封面走布料/粒子本就不锁。
+#ifdef _WIN32
+    if (desktopWallpaperIsActive()) {
+        if (fpsCap <= 0 || fpsCap >= 1000 || fpsCap > 120) fpsCap = 120;
+        // #2334 窗口覆盖率分档: >50%→≤20fps, >75%→≤10fps (降档带迟滞)
+        int covCap = desktopWallpaperFpsCap();
+        if (covCap > 0 && (fpsCap <= 0 || fpsCap > covCap)) fpsCap = covCap;
+    }
+#endif
+    // vsync(Present(0)+预睡)时按刷新率帧步进 — 防双核占满:
+    // 主循环满速 Present 会把 GPU 帧延迟管线(3帧)灌满; 粒子系统 GL↔DX 混合
+    // 渲染的 GL 提交被队列反压阻塞 → 主线程+GL驱动线程双核占满(150%)。
+    // 方案: vsync 时预睡到 [本帧开始 + 刷新率周期 - 2ms 余量] —
+    //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
+    //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
+    //   maxFps<1000 时取更严的 maxFps 限制(如 vsync+60=锁60)。
+    // 刷新率查询条件含媒体模式 — 媒体内容更新率 ≤ 视频帧率 ≤ 刷新率,
+    // 任何超出刷新率的主循环重绘都是纯浪费(DWM 只按刷新率合成), 且 4K 下
+    // Present(0) 本身 ~3.7ms GPU 时间, 无限制重绘会把 GPU 灌满(4090D
+    // 100%/221W), mpv GL 渲染的 fence 永远排队超时 → 视频帧全丢(4K60
+    // 无画面只有声音; 详见下方封顶注释)。
+    // 帧率治理分治 — ①视频/动图: 主循环刷新率上限=内容自身fps
+    // (内容帧到达率=内容fps, 超出的循环只是重复Present同一帧; 见下方封顶),
+    // 内容fps未知回落刷新率封顶兜底。②音乐/图片等其他模式: 不设任何
+    // 额外帧率上限, 完全按 fpsMode 用户设置(vsync=锁刷新率绿/自定义FPS上限蓝/
+    // 无限全速橙)。媒体封顶作用域仅视频/动图 — 封顶动机(Present GPU饱和→
+    // mpv fence超时)全部与mpv视频相关, 音乐封面=静态图+布料/粒子不经mpv,
+    // 恒锁刷新率会覆盖fpsMode属误伤。
+    const bool mediaMode =
+        !desktopWallpaperIsActive() && (vacc::isVideo() || vacc::isAnimatedGif());
+    double vsyncFrameTime = 0.0;
+    if (g_config.vsync || mediaMode) {
+        static double s_vsyncFrameTime = 0.0;
+        static double s_lastQueryT = -1e9;
+        if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
+            // 首帧/每30s复查: 显示器模式可能切换(改刷新率/换屏幕)
+            int hz = dx11RefreshRateHz();
+            if (hz > 0) {
+                s_vsyncFrameTime = 1.0 / (double)hz;
+                s_lastQueryT = frameStart;
+            }
+        }
+        vsyncFrameTime = s_vsyncFrameTime;
+    }
+    {
+        double targetFrameTime = 0.0;
+        if (vsyncFrameTime > 0.0 && g_config.vsync) {
+            // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
+            // 余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
+            // maxFps<1000 时再取更严的 maxFps 限制(60=锁60)
+            targetFrameTime = vsyncFrameTime * 0.98;
+            if (fpsCap > 0 && fpsCap < 1000) {
+                double capT = 1.0 / (double)fpsCap;
+                if (capT > targetFrameTime) targetFrameTime = capT;
+            }
+        } else if (fpsCap > 0 && fpsCap < 1000) {
+            targetFrameTime = 1.0 / (double)fpsCap;
+        }
+        // 视频/动图主循环上限=内容自身fps。内容帧到达率=内容fps,
+        // 更快的循环只是重复 Present 同一帧白烧 GPU(4K Present 饱和
+        // → mpv fence 超时问题同样被本封顶解决, 且比刷新率封顶更省: 24fps
+        // 视频@60Hz屏 Present 60→24次/s)。取值(#2654): 视频用
+        // media::contentFps() = container-fps优先(标称帧率, 稳定不
+        // 含解码掉帧; 容器未知回落estimated-vf-fps) — 旧取纯
+        // estimated-vf-fps(解码产出节奏, 含掉帧)时, 后台负载引发
+        // 解码抖动→估计跌到45/30→显示帧率被锁到解码低谷, 卡顿
+        // 持续远超诱因时长; 信息栏#12283显示实测上屏率
+        // videoShownFps, 与本节流不同源。内置
+        // 动画(GIF/WebP/光标/FCP/WebM)用 总帧数/总时长。仅放缓不加速(取更大
+        // 周期): vsync/180fps 更严时自然保留其约束。估计不可用(加载中/异常值)
+        // 回落刷新率封顶兜底, GPU 保护不缺位。
+        double contentFps = 0.0;
+        // 暂停期不封顶：无新内容帧到达，UI/交互按刷新率重绘(前台最高优先级)
+        if (mediaMode && !mediaPlaybackPaused()) {
+            if (vacc::isVideo()) {
+                double ef = media::contentFps();
+                if (ef > 5.0 && ef < 240.0) contentFps = ef;
+            } else {
+                int n = 0;
+                double dur = 0.0;
+                if (vacc::gif().isLoaded()) {
+                    n = vacc::gif().totalFrames();
+                    dur = vacc::gif().duration();
+                } else if (vacc::webp().isLoaded()) {
+                    n = vacc::webp().totalFrames();
+                    dur = vacc::webp().duration();
+                } else if (vacc::cursorAnim().isLoaded()) {
+                    n = vacc::cursorAnim().totalFrames();
+                    dur = vacc::cursorAnim().duration();
+                } else if (vacc::fcp().isLoaded()) {
+                    n = vacc::fcp().getFrameCount();
+                    dur = vacc::fcp().duration();
+                } else if (vacc::webm().isLoaded()) {
+                    n = vacc::webm().totalFrames();
+                    dur = vacc::webm().duration();
+                }
+                if (n > 1 && dur > 0.0) {
+                    double f = (double)n / dur;
+                    if (f > 5.0 && f < 240.0) contentFps = f;
+                }
+            }
+        }
+        if (contentFps > 0.0) {
+            double capT = 1.0 / contentFps;
+            // (#2654) 内容fps≈刷新率时不让节流严于vsync节奏: 按
+            // 1/60=16.67ms sleep 会跨 vsync 边界抖动(实测偶发59fps),
+            // 取 vsync 周期×0.98 让 Present 自身按刷新率对齐。
+            if (vsyncFrameTime > 0.0 && capT < vsyncFrameTime * 1.06)
+                capT = vsyncFrameTime * 0.98;
+            if (capT > targetFrameTime) targetFrameTime = capT;
+        } else if (mediaMode && vsyncFrameTime > 0.0 &&
+                   (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
+            targetFrameTime = vsyncFrameTime * 0.98;  // 兜底(内容fps未知)
+        // (#2678E风主令) 交互手势期解除帧率上限(预睡): 拖动/缩放/旋转/
+        // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
+        // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
+        // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
+        // (#2678风主令·实时显示) ①编辑器画布按住(画笔/橡皮/渐变/选区)
+        // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
+        // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
+        // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
+        const bool gesturePacingFree =
+            vacc::isDragging() || vacc::zoomAnimating() ||
+            vacc::rotAnimating() || g_overlay.isDraggingPoint ||
+            g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
+            (editor::isEditorActive() &&
+             (editor::editorCanvasInteracting() ||
+              editor::editorCursorFollowing()));
+        if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
+        else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
+            // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
+            // 被内容fps节律(如29.97→33ms)钳到~30Hz, 面板/画面跟随迟滞
+            // 巨大(风主"拖动视频面板不实时跟随"实锤)。放宽到 vsync 节律:
+            // wid 模式 vid 窗自播与宿主节律无关; SW 纹理路径有新帧
+            // hpWaitUntil 即时醒零漏帧, 无新帧按 vsync 重绘 = 60Hz 跟手。
+            // 保持 vsync 上限不归零: 媒体模式全速空转烧 CPU + Present
+            // GPU 饱和(见 8935 注释), vsync 足够且省电。
+            targetFrameTime = vsyncFrameTime * 0.98;
+        }
+        if (!mediaMode && !vacc::pendingImage().path.empty() &&
+            vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
+            targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
+        // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
+        // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
+        // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
+        // 门控已放行(remain=0)时仍保留900fps空转上限防全速烧一核。
+        if (!doRender) {
+            double dueIn = dx11RenderDueRemainSec();
+            if (dueIn > 0.0) {
+                double want = dueIn < 0.05 ? dueIn : 0.05;
+                if (targetFrameTime < want) targetFrameTime = want;
+            } else if (targetFrameTime < 1.0 / 900.0) {
+                targetFrameTime = 1.0 / 900.0;
+            }
+        }
+        // (#2654) 节流上限镜像给自适应画质: 内容被节流到30fps时
+        // 1秒平均30fps是节流结果而非过载, 降档阈值须感知上限
+        // (aq内部收紧为 min(kDownFps, cap×0.9))。每帧更新, 无节流
+        // (targetFrameTime=0)自动复位为无上限。
+        aq::setContentCapFps(targetFrameTime > 0.0 ? 1.0 / targetFrameTime : 0.0);
+        if (targetFrameTime > 0.0) {
+            // (#2654满帧率根修) mpv 播放期节律 = 内容帧到达节律，而不是
+            // 固定 sleep。旧纯 deadline 睡眠被定时器超调(~1ms)支配 →
+            // loop=57.4 < 内容到达60 → 每次缺口漏一个已解码帧(shown=56.6)。
+            //   有未消费新帧 → 到 wakeAt(合并下限)即醒立刻渲染，绝不睡过货；
+            //   无新帧     → 睡到 deadline，期间发布事件先到且已过合并点即醒。
+            // 合并下限 mediaMerge = 刷新周期*0.92：内容fps>刷新率时多余帧
+            // 按刷新率合并(迭代率≤~65/s，不超额烧CPU/GPU)。
+            double deadline = frameStart + targetFrameTime;
+            HANDLE mediaEvt = nullptr;
+            if (vacc::isVideo() && !mediaPlaybackPaused()) {
+                mediaEvt = (HANDLE)media::frameEvent();
+                double mediaMerge = vsyncFrameTime > 0.0 ? vsyncFrameTime * 0.92
+                                                          : targetFrameTime * 0.92;
+                // 合并点只看「上次内容帧上屏时刻」(s_mediaFrameRenderT)，绝不用
+                // frameStart 推导 —— 用 frameStart 会把刚到达的解码帧压到下个
+                // deadline 之后，两次到达被合并成一次消费，旧帧从未上屏
+                // (实测 pace s≈176/186次·3s、shown=57~59 的真凶)。
+                double mergeAt = s_mediaFrameRenderT + mediaMerge;
+                if (media::hasNewFrame()) {
+                    // 有货：合并点一到就渲染(下限1ms防无谓空转)
+                    hpWaitUntil(std::max(mergeAt, frameStart + 0.001),
+                                mediaEvt, mergeAt);
+                } else if (mediaEvt) {
+                    // 无货：睡到 deadline，期间新帧发布且已过合并点 → 立即醒渲染
+                    hpWaitUntil(deadline, mediaEvt, mergeAt);
+                } else {
+                    hpWaitUntil(deadline);  // 老DLL无导出 → 原纯deadline
+                }
+            } else {
+                hpWaitUntil(deadline);
+            }
+        } else if (mediaMode) {
+            // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=1000哨兵)时
+            // 主循环全速空转(5000+fps)——视频帧由 mpv 解码节奏发布（如
+            // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
+            // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转
+            // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
+            // (内容fps估计与刷新率查询双双失败才落到这里)
+            Sleep(1);
+        }
+    }
+}
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 // (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
@@ -6332,227 +6792,16 @@ static int mainImpl(int argc, char** argv) {
                 }
             }
 
-            // 左右翻转 = 翻转渲染完成的FB(而非图片本身) —
-            // 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
-            // 之前镜像主RT: 水面/特效区域随内容一起镜像, 整链一致。镜像轴=图像
-            // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
-            // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
-            if (contentReady && !vacc::imageHidden() && vacc::flipH() &&
-                !editor::isEditorActive() && !uplwDragFreeze) {
-                float sxScale =
-                    (vacc::screenW() > 0.0f) ? (float)g_dx11.width / vacc::screenW() : 1.0f;
-                float cxPx = (vacc::screenW() * 0.5f + vacc::offsetX()) * sxScale;
-                if (doRender) dx11FlipFrameH(cxPx / (float)g_dx11.width);
-            }
-
-            // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
-            // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
-            g_curStageStr = "holdCapture";
-
-            if (doRender && contentReady && !editor::isEditorActive() && !vacc::imageHidden() &&
-                !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
-            {
-                gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
-                GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
-                dx11HoldFrameCapture();
-            }
-
-            // ImGui 渲染（最上层）
-            // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
-            // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
-            // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
-            // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
-            // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
-            // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
-            // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
-            // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
-            // (#2564) HDR 模式时序反转: ImGui 先画离屏 uiTex
-            // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
-            // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
-            // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
-            if (doRender && !uplwDragFreeze) {
-                gpuDbgRegister(kGpuDbgComposite, "composite");
-                GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
-                if (dx11HdrOut()) {
-                    dx11UiFrameBegin();
-                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-                    // (#2571) HDR: 反色光标画 uiTex(sRGB 显示域, blend 反色才有
-                    // 意义), 须在 composite 前落笔, 出口 blit 随 UI 上屏
-                    if (editor::isEditorActive()) editor::drawEditorCursorGPU();
-                    dx11CompositeScene();
-                } else {
-                    dx11CompositeScene();
-                    {
-                        gpuDbgRegister(kGpuDbgImgui, "imgui");
-                        GPU_DBG_SCOPE(kGpuDbgImgui);   // (#2727诊断) ImGui子段
-                        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-                    }
-                    // (#2571) LDR: 光标画呈现目标(backbuffer; UPLW/WARP 为
-                    // sceneTex, 由 dx11CursorTargetRtv 权威判定)
-                    if (editor::isEditorActive()) editor::drawEditorCursorGPU();
-                }
-                gpuprof::mark("composite");
-                g_curStageStr = "imgui";
-                gpuprof::mark("ui");
-            }
-            double _tAfterImGui = platformGetTime();
+            // (#3313 C9) 后渲染段(左右翻转/hold帧捕获/ImGui渲染)已纯搬运至本文件上方
+            // framePostRenderStep; 返回段末时间戳供下方 tImGui/t3D 推导
+            double _tAfterImGui = framePostRenderStep(contentReady, uplwDragFreeze,
+                                                      doRender, frameContentDrawn);
             tImGui = _tAfterImGui - _tAfterPart;
             t3D = _tAfterImGui - t3DStart;
 
-            double _tPresStart = platformGetTime();
-            g_curStageStr = "present";
-            // rpc截图请求消费 — 此刻backbuffer含完整帧(ImGui面板已渲染)
-            consumeShotRequest();
-            // /screenshot 区域抓帧消费 — 同一完整帧时点(BMP直出)
-            debugServerCaptureFrameTick();
-            // #2304: 录屏帧采集/收尾结果轮询 — 同一完整帧时点(仅渲染帧)
-            if (doRender) {
-                capture::tickRecording();
-                capture::tickPoll();
-            }
-            // VSync: vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
-            // (见下方帧率限制段), 不用 Present(1):
-            //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;
-            //   2. Present(1) 使帧在 GPU 队列排队至 vblank, 帧延迟管线(3帧)常满 —
-            //      粒子系统 GL↔DX 混合渲染(65536粒子SSBO+碰撞FBO+interop共享纹理)的
-            //      GL 命令提交被 GPU 队列反压阻塞(part 阶段 11.5ms vs 队列浅时0.6ms),
-            //      主线程+GL驱动线程双核占满(150%);
-            //   3. Present(0)+预睡: GPU 队列浅, GL 提交即时, 主线程在预睡中真正休眠。
-            int syncInterval = 0;
-            // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
-            // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-            if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
-            // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
-            // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
-            // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
-            // 与渲染帧(含 UI)交替 = 全部 ImGui UI 疯狂闪烁(fx=0 轻载槽位门控高频跳帧
-            // 必现; fx=1 特效档恒渲染不现 — 与实测吻合); hold 帧旧图片残影 alpha>0
-            // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
-            // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
-            // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
-            // (#2654风主令) 视频节拍门: 播放期只有"本迭代消费到新解码帧"才Present —
-            // 旧实现每迭代都Present(实测 presented=61次/s > 刷新60Hz), FLIP_DISCARD 把
-            // 还没上屏的解码帧挤掉 → 画面更新率被压到58~59(满帧率不达标真凶)。无新帧
-            // 迭代屏幕保持上次上屏画面(UI随下一个新帧一并上屏, 60fps下延迟≤16ms);
-            // 暂停期门不生效(UI需持续上屏)。
-            // (#2654满帧率根修) 本迭代是否消费到新解码帧 — 记录上屏时刻供节流派生，
-            // 无新帧迭代不Present(旧每迭代Present=61次/s>刷新60，FLIP挤掉未上屏帧)。
-            static double s_mediaFrameRenderT = 0.0;
-            const bool newMediaFrame = consumeVideoFrameFlag();
-            if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
-            // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
-            // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
-            const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
-            // (#2847风主令) 未绘制可见内容的帧不上屏 — 后备缓冲=全透明, Present
-            // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
-            // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
-            if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
-            // (#2972) 环未随本帧上屏(跳Present/冻结帧不含环) → 撤销"环在屏"标记,
-            // 帧钩子据此交还系统箭头, 避免画布上无任何光标
-            else if (doRender) editor::g_cursorState.painted = false;
-            if (uplwDragFreeze) editor::g_cursorState.painted = false;
-            // (#2899) 消费延迟的粒子帧: FS overlay Present(flush点)与主链Present
-            // 合并到帧末 — 消除帧中部flush对CPU-GPU流水线的切断(双向空转)。
-            // 无条件消费(粒子FS层内容不受presSkip/frameContentDrawn门控,
-            // 与旧时序等价: consume原本在粒子块内无条件跑)。
-            if (s_pendConsumeValid) {
-                s_pendConsumeValid = false;
-                consumeParticleFrameDX(s_pendConsume);
-                s_pendConsume = PwResult{};
-            }
-            // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
-            // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
-            // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
-            // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
-            // 矩形同帧就位, 每帧最多一次窗口重定位。
-            // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
-            // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
-            // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
-            if (vacc::isVideo()) media::widSyncWindow();
-            // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
-            // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
-            // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
-            // 无图帧/回读弃帧都不上屏), 据此打点会过早拆卸 warpboot 先行图
-            // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。
-            // (#2604) DComp 机同修: 打点须 s_gateContentValid(本帧画了有效
-            // 画面) — textureId 只证明图已加载, 4K 大图布料 mesh 未建窗口
-            // (纹理就绪→contentReady)远长于倒数 N 帧, 期间 display-gate 无
-            // hold 透明帧照常 Present 进 NV 交换链; 旧判定在首个透明帧即打
-            // 点, 倒数结束切 root 时前台仍是透明帧 = DWM 合成透明物理覆盖
-            // 先行图 → 露桌面 N 帧(闪烁)。含图/hold/语义帧才打点, 确保切
-            // root 时含图帧已稳定占前台。
-            static bool s_firstContentMarked = false;
-            if (doRender && !s_firstContentMarked && vacc::textureId() &&
-                s_gateContentValid &&
-                (!dx11UplwPresentActive() || dx11UplwContentShown())) {
-                s_firstContentMarked = true;
-                bootMark("首帧呈现含图片(视觉出图)");
-            }
-            // (#2345无缝接管) 首个含图NV帧present后**再等N帧**才切DComp root:
-            // 帧k的present返回≠已到swapchain前台(FLIP管线异步) — 立即SetRoot+
-            // Commit, DWM可能取到gate期透明帧k-1 = 露桌面一帧(实测闪烁根因)。
-            // 延后N帧(FCC_WARP_OVERLAP_FRAMES, 默认3)让含图帧稳定占前台。
-            static int s_warpSwitchN = -1;
-            if (s_firstContentMarked && s_warpSwitchN < 0)
-                s_warpSwitchN = ([] {
-                                    const char* e = fcc::envGet("FCC_WARP_OVERLAP_FRAMES");
-                                    return e ? atoi(e) : 3;
-                                })() +
-                                1;
-            if (s_warpSwitchN > 0 && doRender) {
-                s_warpSwitchN--;
-                if (s_warpSwitchN == 0 && warpboot::holdsPresentation()) {
-                    if (g_dx11.dcompVisual) {
-                        warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
-                        // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
-                        invalidateHitRegionCache();
-                        LOGI("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
-                    } else {
-                        // (#2560) UPLW(hwndSwapChain)接管: 与先行图同为
-                        // LAYERED像素流呈现, 首个含图帧已物理覆盖先行图 →
-                        // 直接拆卸WARP资源(无DComp root切换语义)
-                        warpboot::teardown();
-                        invalidateHitRegionCache();
-                        LOGI("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
-                    }
-                    // (#2785) WARP期延迟操作(右键菜单/Ctrl+E等键位动作) —
-                    // 此刻DX正式图已接管前台, 实际执行。右键菜单经
-                    // g_contextMenuTriggered 下一渲染帧 OpenPopup 弹出;
-                    // 键位动作走 queueUIAction 主路径同分发链(下一帧
-                    // processKeyboard 顶部 pump 消费)。needsUpdate 唤醒
-                    // 静止期渲染帧(250ms节拍)立即呈现。
-                    warpboot::PendingOp op;
-                    if (warpboot::consumePendingOp(&op)) {
-                        if (op.kind == warpboot::PendingOp::ContextMenu) {
-                            extern bool g_contextMenuTriggered;
-                            extern float g_contextMenuX, g_contextMenuY;
-                            extern bool g_contextMenuAtFixedPos;  // settings_ui.cpp
-                            g_contextMenuTriggered = true;
-                            g_contextMenuX = op.menuX;
-                            g_contextMenuY = op.menuY;
-                            g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
-                            vacc::markNeedsUpdate();
-                            LOGD("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
-                                     op.menuX, op.menuY);
-                        } else if (op.kind == warpboot::PendingOp::Action) {
-                            queueUIAction(op.action);
-                            vacc::markNeedsUpdate();
-                            LOGD("[warpboot] 延迟键位动作执行: %s\n",
-                                     op.action.c_str());
-                        }
-                    }
-                }
-            }
-            // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
-            // 否则visual被释放而DComp root仍指向它=画面冻结卡死。
-            static int s_warpTeardown = -1;
-            if (s_warpTeardown < 0 && warpboot::rootSwitched()) s_warpTeardown = 4;
-            if (s_warpTeardown > 0 && --s_warpTeardown == 0) {
-                warpboot::teardown();
-                invalidateHitRegionCache();  // (#2557) WARP/DX交班完成, Rgn缓存失效重设
-            }
-            if (doRender) gpuprof::frameEnd();
-            tPresent = platformGetTime() - _tPresStart;
+            // (#3313 C9) present段已纯搬运至本文件上方 framePresentStep
+            // (s_mediaFrameRenderT提升为文件级: 帧率限制段媒体合并点需读)
+            tPresent = framePresentStep(doRender, frameContentDrawn, uplwDragFreeze);
 
             // (#3114) 帧时序诊断段已纯搬运至 main_frame_diag.cpp
             // (t* 只读传值; s_prevFrameTotal 引用传出供 doRender 主链自适应物理步数)
@@ -6560,223 +6809,8 @@ static int mainImpl(int argc, char** argv) {
                           tPart, t3D, tPresent, tPump, tInput, tCursor, tPre,
                           tPending, tNav, tDxBegin, tImGui, s_prevFrameTotal);
 
-            // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
-            // 桌面背景进程硬上限 120fps
-            // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
-            // vsync=true + maxFps=1000(哨兵不限): 仅Present(1), 不额外sleep
-            // vsync=false + maxFps=60: 仅sleep限制
-            // vsync=false + maxFps=1000(哨兵不限): 无限制
-            // 视频/动图再以内容自身fps为上限(取更严者); 音乐/图片无额外上限按fpsMode
-            {
-                int fpsCap = g_config.maxFps;
-                // 视频/动图不强制锁60 — 帧率上限按 fpsMode 用户设置:
-                // 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
-                // renderToSW 先比对 m_frameVersion==m_consumedVersion, 无新帧快速
-                // 返回false, 不做重活), UI帧率提高不放大解码/渲染成本;
-                // (#2560清晰度优先) 弱机 SW 渲染能力不足时以跳帧保原生分辨率
-                // (渲染缩放降档已移除)。音乐封面走布料/粒子本就不锁。
-#ifdef _WIN32
-                if (desktopWallpaperIsActive()) {
-                    if (fpsCap <= 0 || fpsCap >= 1000 || fpsCap > 120) fpsCap = 120;
-                    // #2334 窗口覆盖率分档: >50%→≤20fps, >75%→≤10fps (降档带迟滞)
-                    int covCap = desktopWallpaperFpsCap();
-                    if (covCap > 0 && (fpsCap <= 0 || fpsCap > covCap)) fpsCap = covCap;
-                }
-#endif
-                // vsync(Present(0)+预睡)时按刷新率帧步进 — 防双核占满:
-                // 主循环满速 Present 会把 GPU 帧延迟管线(3帧)灌满; 粒子系统 GL↔DX 混合
-                // 渲染的 GL 提交被队列反压阻塞 → 主线程+GL驱动线程双核占满(150%)。
-                // 方案: vsync 时预睡到 [本帧开始 + 刷新率周期 - 2ms 余量] —
-                //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
-                //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
-                //   maxFps<1000 时取更严的 maxFps 限制(如 vsync+60=锁60)。
-                // 刷新率查询条件含媒体模式 — 媒体内容更新率 ≤ 视频帧率 ≤ 刷新率,
-                // 任何超出刷新率的主循环重绘都是纯浪费(DWM 只按刷新率合成), 且 4K 下
-                // Present(0) 本身 ~3.7ms GPU 时间, 无限制重绘会把 GPU 灌满(4090D
-                // 100%/221W), mpv GL 渲染的 fence 永远排队超时 → 视频帧全丢(4K60
-                // 无画面只有声音; 详见下方封顶注释)。
-                // 帧率治理分治 — ①视频/动图: 主循环刷新率上限=内容自身fps
-                // (内容帧到达率=内容fps, 超出的循环只是重复Present同一帧; 见下方封顶),
-                // 内容fps未知回落刷新率封顶兜底。②音乐/图片等其他模式: 不设任何
-                // 额外帧率上限, 完全按 fpsMode 用户设置(vsync=锁刷新率绿/自定义FPS上限蓝/
-                // 无限全速橙)。媒体封顶作用域仅视频/动图 — 封顶动机(Present GPU饱和→
-                // mpv fence超时)全部与mpv视频相关, 音乐封面=静态图+布料/粒子不经mpv,
-                // 恒锁刷新率会覆盖fpsMode属误伤。
-                const bool mediaMode =
-                    !desktopWallpaperIsActive() && (vacc::isVideo() || vacc::isAnimatedGif());
-                double vsyncFrameTime = 0.0;
-                if (g_config.vsync || mediaMode) {
-                    static double s_vsyncFrameTime = 0.0;
-                    static double s_lastQueryT = -1e9;
-                    if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
-                        // 首帧/每30s复查: 显示器模式可能切换(改刷新率/换屏幕)
-                        int hz = dx11RefreshRateHz();
-                        if (hz > 0) {
-                            s_vsyncFrameTime = 1.0 / (double)hz;
-                            s_lastQueryT = frameStart;
-                        }
-                    }
-                    vsyncFrameTime = s_vsyncFrameTime;
-                }
-                {
-                    double targetFrameTime = 0.0;
-                    if (vsyncFrameTime > 0.0 && g_config.vsync) {
-                        // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
-                        // 余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
-                        // maxFps<1000 时再取更严的 maxFps 限制(60=锁60)
-                        targetFrameTime = vsyncFrameTime * 0.98;
-                        if (fpsCap > 0 && fpsCap < 1000) {
-                            double capT = 1.0 / (double)fpsCap;
-                            if (capT > targetFrameTime) targetFrameTime = capT;
-                        }
-                    } else if (fpsCap > 0 && fpsCap < 1000) {
-                        targetFrameTime = 1.0 / (double)fpsCap;
-                    }
-                    // 视频/动图主循环上限=内容自身fps。内容帧到达率=内容fps,
-                    // 更快的循环只是重复 Present 同一帧白烧 GPU(4K Present 饱和
-                    // → mpv fence 超时问题同样被本封顶解决, 且比刷新率封顶更省: 24fps
-                    // 视频@60Hz屏 Present 60→24次/s)。取值(#2654): 视频用
-                    // media::contentFps() = container-fps优先(标称帧率, 稳定不
-                    // 含解码掉帧; 容器未知回落estimated-vf-fps) — 旧取纯
-                    // estimated-vf-fps(解码产出节奏, 含掉帧)时, 后台负载引发
-                    // 解码抖动→估计跌到45/30→显示帧率被锁到解码低谷, 卡顿
-                    // 持续远超诱因时长; 信息栏#12283显示实测上屏率
-                    // videoShownFps, 与本节流不同源。内置
-                    // 动画(GIF/WebP/光标/FCP/WebM)用 总帧数/总时长。仅放缓不加速(取更大
-                    // 周期): vsync/180fps 更严时自然保留其约束。估计不可用(加载中/异常值)
-                    // 回落刷新率封顶兜底, GPU 保护不缺位。
-                    double contentFps = 0.0;
-                    // 暂停期不封顶：无新内容帧到达，UI/交互按刷新率重绘(前台最高优先级)
-                    if (mediaMode && !mediaPlaybackPaused()) {
-                        if (vacc::isVideo()) {
-                            double ef = media::contentFps();
-                            if (ef > 5.0 && ef < 240.0) contentFps = ef;
-                        } else {
-                            int n = 0;
-                            double dur = 0.0;
-                            if (vacc::gif().isLoaded()) {
-                                n = vacc::gif().totalFrames();
-                                dur = vacc::gif().duration();
-                            } else if (vacc::webp().isLoaded()) {
-                                n = vacc::webp().totalFrames();
-                                dur = vacc::webp().duration();
-                            } else if (vacc::cursorAnim().isLoaded()) {
-                                n = vacc::cursorAnim().totalFrames();
-                                dur = vacc::cursorAnim().duration();
-                            } else if (vacc::fcp().isLoaded()) {
-                                n = vacc::fcp().getFrameCount();
-                                dur = vacc::fcp().duration();
-                            } else if (vacc::webm().isLoaded()) {
-                                n = vacc::webm().totalFrames();
-                                dur = vacc::webm().duration();
-                            }
-                            if (n > 1 && dur > 0.0) {
-                                double f = (double)n / dur;
-                                if (f > 5.0 && f < 240.0) contentFps = f;
-                            }
-                        }
-                    }
-                    if (contentFps > 0.0) {
-                        double capT = 1.0 / contentFps;
-                        // (#2654) 内容fps≈刷新率时不让节流严于vsync节奏: 按
-                        // 1/60=16.67ms sleep 会跨 vsync 边界抖动(实测偶发59fps),
-                        // 取 vsync 周期×0.98 让 Present 自身按刷新率对齐。
-                        if (vsyncFrameTime > 0.0 && capT < vsyncFrameTime * 1.06)
-                            capT = vsyncFrameTime * 0.98;
-                        if (capT > targetFrameTime) targetFrameTime = capT;
-                    } else if (mediaMode && vsyncFrameTime > 0.0 &&
-                               (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
-                        targetFrameTime = vsyncFrameTime * 0.98;  // 兜底(内容fps未知)
-                    // (#2678E风主令) 交互手势期解除帧率上限(预睡): 拖动/缩放/旋转/
-                    // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
-                    // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
-                    // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
-                    // (#2678风主令·实时显示) ①编辑器画布按住(画笔/橡皮/渐变/选区)
-                    // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
-                    // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
-                    // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
-                    const bool gesturePacingFree =
-                        vacc::isDragging() || vacc::zoomAnimating() ||
-                        vacc::rotAnimating() || g_overlay.isDraggingPoint ||
-                        g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
-                        (editor::isEditorActive() &&
-                         (editor::editorCanvasInteracting() ||
-                          editor::editorCursorFollowing()));
-                    if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
-                    else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
-                        // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
-                        // 被内容fps节律(如29.97→33ms)钳到~30Hz, 面板/画面跟随迟滞
-                        // 巨大(风主"拖动视频面板不实时跟随"实锤)。放宽到 vsync 节律:
-                        // wid 模式 vid 窗自播与宿主节律无关; SW 纹理路径有新帧
-                        // hpWaitUntil 即时醒零漏帧, 无新帧按 vsync 重绘 = 60Hz 跟手。
-                        // 保持 vsync 上限不归零: 媒体模式全速空转烧 CPU + Present
-                        // GPU 饱和(见 8935 注释), vsync 足够且省电。
-                        targetFrameTime = vsyncFrameTime * 0.98;
-                    }
-                    if (!mediaMode && !vacc::pendingImage().path.empty() &&
-                        vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
-                        targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
-                    // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
-                    // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
-                    // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
-                    // 门控已放行(remain=0)时仍保留900fps空转上限防全速烧一核。
-                    if (!doRender) {
-                        double dueIn = dx11RenderDueRemainSec();
-                        if (dueIn > 0.0) {
-                            double want = dueIn < 0.05 ? dueIn : 0.05;
-                            if (targetFrameTime < want) targetFrameTime = want;
-                        } else if (targetFrameTime < 1.0 / 900.0) {
-                            targetFrameTime = 1.0 / 900.0;
-                        }
-                    }
-                    // (#2654) 节流上限镜像给自适应画质: 内容被节流到30fps时
-                    // 1秒平均30fps是节流结果而非过载, 降档阈值须感知上限
-                    // (aq内部收紧为 min(kDownFps, cap×0.9))。每帧更新, 无节流
-                    // (targetFrameTime=0)自动复位为无上限。
-                    aq::setContentCapFps(targetFrameTime > 0.0 ? 1.0 / targetFrameTime : 0.0);
-                    if (targetFrameTime > 0.0) {
-                        // (#2654满帧率根修) mpv 播放期节律 = 内容帧到达节律，而不是
-                        // 固定 sleep。旧纯 deadline 睡眠被定时器超调(~1ms)支配 →
-                        // loop=57.4 < 内容到达60 → 每次缺口漏一个已解码帧(shown=56.6)。
-                        //   有未消费新帧 → 到 wakeAt(合并下限)即醒立刻渲染，绝不睡过货；
-                        //   无新帧     → 睡到 deadline，期间发布事件先到且已过合并点即醒。
-                        // 合并下限 mediaMerge = 刷新周期*0.92：内容fps>刷新率时多余帧
-                        // 按刷新率合并(迭代率≤~65/s，不超额烧CPU/GPU)。
-                        double deadline = frameStart + targetFrameTime;
-                        HANDLE mediaEvt = nullptr;
-                        if (vacc::isVideo() && !mediaPlaybackPaused()) {
-                            mediaEvt = (HANDLE)media::frameEvent();
-                            double mediaMerge = vsyncFrameTime > 0.0 ? vsyncFrameTime * 0.92
-                                                                      : targetFrameTime * 0.92;
-                            // 合并点只看「上次内容帧上屏时刻」(s_mediaFrameRenderT)，绝不用
-                            // frameStart 推导 —— 用 frameStart 会把刚到达的解码帧压到下个
-                            // deadline 之后，两次到达被合并成一次消费，旧帧从未上屏
-                            // (实测 pace s≈176/186次·3s、shown=57~59 的真凶)。
-                            double mergeAt = s_mediaFrameRenderT + mediaMerge;
-                            if (media::hasNewFrame()) {
-                                // 有货：合并点一到就渲染(下限1ms防无谓空转)
-                                hpWaitUntil(std::max(mergeAt, frameStart + 0.001),
-                                            mediaEvt, mergeAt);
-                            } else if (mediaEvt) {
-                                // 无货：睡到 deadline，期间新帧发布且已过合并点 → 立即醒渲染
-                                hpWaitUntil(deadline, mediaEvt, mergeAt);
-                            } else {
-                                hpWaitUntil(deadline);  // 老DLL无导出 → 原纯deadline
-                            }
-                        } else {
-                            hpWaitUntil(deadline);
-                        }
-                    } else if (mediaMode) {
-                        // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=1000哨兵)时
-                        // 主循环全速空转(5000+fps)——视频帧由 mpv 解码节奏发布（如
-                        // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
-                        // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转
-                        // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
-                        // (内容fps估计与刷新率查询双双失败才落到这里)
-                        Sleep(1);
-                }
-            }
-        }
+            // (#3313 C9) 帧率限制(第二层)段已纯搬运至本文件上方 frameRateLimitStep
+            frameRateLimitStep(frameStart, doRender);
         } catch (const std::exception& e) {
             LOGW(
                 "[fcc] 主循环异常: %s (阶段=%s 时序 pre=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f imgui=%.1f)\n",
