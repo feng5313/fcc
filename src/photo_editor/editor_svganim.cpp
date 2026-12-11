@@ -868,19 +868,36 @@ std::vector<svganim::Track> svgFrameDiffTracks(
                 const std::string seq0 = svgFrameCmdSeq(dHost);
                 std::vector<float> aff(6 * N, 0.f);
                 std::vector<std::string> dvals(N);
+                // (#16257) d轨geoKeys源: 每帧锚点flat表(画布px域, 单子路径) —
+                // 直接物化免d串往返解析; key序与dvals/keys严格对齐(host/缺失/
+                // 正常帧三路全push, lerp点数帧间不一致时evalTrackGeo安全取段首)
+                std::vector<std::vector<std::vector<float>>> geoFrames;
                 bool affOk = true, dOk = true;
                 {
                     float cur[6] = { 1.f, 0.f, 0.f, 0.f, 1.f, 0.f };
                     std::string dprev = dHost;
+                    auto pushGeo = [&](const std::vector<Layer::CurvePt>& pts) {
+                        std::vector<float> flat;
+                        flat.reserve(pts.size() * 2);
+                        for (const auto& p : pts) {
+                            flat.push_back(p.x * cw);
+                            flat.push_back(p.y * ch);
+                        }
+                        geoFrames.push_back({std::move(flat)});
+                    };
                     for (int k = 0; k < N; ++k) {
                         if (k == m.host) {
                             dvals[k] = dHost;
+                            pushGeo(a0);
                             continue;
                         }
                         Layer* lk = frameLayer(k);
                         if (!lk) {   // 缺失帧: 沿用最近几何(display=none 遮蔽)
                             for (int i = 0; i < 6; ++i) aff[k * 6 + i] = cur[i];
                             dvals[k] = dprev;
+                            geoFrames.push_back(geoFrames.empty()
+                                ? std::vector<std::vector<float>>{}
+                                : geoFrames.back());
                             continue;
                         }
                         // (#3318) 帧k差分锚点=素材k变换×宿主变换逆(宿主显示域,
@@ -903,7 +920,10 @@ std::vector<svganim::Track> svgFrameDiffTracks(
                             if (rectk == rect0 && openk == open0) {
                                 std::string d;
                                 svgPathBody(d, ak, cw, ch, !openk, rectk);
-                                if (svgFrameCmdSeq(d) == seq0) { dvals[k] = d; dprev = d; }
+                                if (svgFrameCmdSeq(d) == seq0) {
+                                    dvals[k] = d; dprev = d;
+                                    pushGeo(ak);   // (#16257) dOk成功帧锚点表入geoFrames
+                                }
                                 else dOk = false;
                             } else dOk = false;
                         }
@@ -964,6 +984,20 @@ std::vector<svganim::Track> svgFrameDiffTracks(
                         }
                 } else if (dOk && anyDiff(dvals, m.host)) {
                     svgMkFrameTrack(tracks, "d", D, Tk, std::move(dvals), st, false, { ci });
+                    // (#16257) d轨geoKeys直接填充(锚点表, 免d串往返解析):
+                    // 渲染链evalTrackGeo要求geoKeys非空(帧差异轨道旧版恒空=
+                    // d轨几何动画永不物化根因, 编辑器改变换/帧编辑后播放"旧数据"
+                    // 体感的几何半边)。单曲线轨道=单子路径; geoSubOf按目标序全标0。
+                    // hold末key(svgMkFrameTrack追加t=1末帧值)对齐补一帧(末段物化)。
+                    // d串value保留(导出SMIL animate d)。
+                    if (!tracks.empty() && tracks.back().attribute == "d") {
+                        svganim::Track& ntr = tracks.back();
+                        ntr.geoKeys = std::move(geoFrames);
+                        if (!ntr.geoKeys.empty()) {
+                            ntr.geoKeys.push_back(ntr.geoKeys.back());
+                            ntr.geoSubOf.assign(ntr.targetCurves.size(), 0);
+                        }
+                    }
                 }
             // (#3085 F11-问题3, F10口径) 显隐轨道合并: 层级(独显/删除/缺失→none)
             // OR 素材级(该帧曲线填充与描边均不可见) → none。此前只按层级判定,

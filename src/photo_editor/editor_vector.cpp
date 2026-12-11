@@ -3117,6 +3117,54 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
     return slot->tex;
 }
 
+// (#16257) 轨道表签名: 槽键须含轨道内容 — 编辑器变换修改/帧编辑→起播重新
+// 装载(editorFrameAnimTracks实时差分)轨道值变而层内容签名不变 → 动画槽命中
+// 旧RT+旧轨道快照(ownedTracks深拷贝)=播放旧数据。覆盖求值全部输入:
+// attribute/时间参数/additive/keys(t/value/calcMode/spline)/targetCurves/
+// geoKeys(维度+数据)/hostL·R/geoSubOf。轨道表小(条×keys), 每帧µs级。
+static uint64_t svgTrackSetSignature(const std::vector<svganim::Track>& tracks) {
+    uint64_t h = 1469598103934665603ull;
+    for (const auto& tr : tracks) {
+        h = hashBytes(h, tr.attribute.data(), tr.attribute.size());
+        h = hashF(h, tr.dur);
+        h = hashF(h, tr.begin);
+        h = hashF(h, tr.end);
+        h = hashBits(h, (uint32_t)tr.repeatCount);
+        h = hashF(h, tr.repeatDur);
+        h = hashBits(h, (uint32_t)tr.additive);
+        h = hashBits(h, (uint32_t)((tr.freeze ? 1 : 0) | (tr.accumulate ? 2 : 0) |
+                                   (tr.toAnim ? 4 : 0) | (tr.cssBackwards ? 8 : 0) |
+                                   (tr.isCss ? 16 : 0) | (tr.isMotion ? 32 : 0)));
+        h = hashBits(h, (uint32_t)tr.cssDir);
+        h = hashBits(h, (uint32_t)tr.keys.size());
+        for (const auto& k : tr.keys) {
+            h = hashF(h, k.t);
+            h = hashBytes(h, k.value.data(), k.value.size());
+            h = hashBits(h, (uint32_t)k.calcMode);
+            for (int q = 0; q < 4; q++) h = hashF(h, k.spline[q]);
+        }
+        h = hashBits(h, (uint32_t)tr.targetCurves.size());
+        for (int c : tr.targetCurves) h = hashBits(h, (uint32_t)c);
+        if (tr.hasDom)
+            for (int q = 0; q < 6; q++) {
+                h = hashF(h, tr.hostL[q]);
+                h = hashF(h, tr.hostR[q]);
+            }
+        h = hashBits(h, (uint32_t)tr.geoKeys.size());
+        for (const auto& fr : tr.geoKeys) {
+            h = hashBits(h, (uint32_t)fr.size());
+            for (const auto& sub : fr) {
+                h = hashBits(h, (uint32_t)sub.size());
+                if (!sub.empty())
+                    h = hashBytes(h, sub.data(), sub.size() * sizeof(float));
+            }
+        }
+        h = hashBits(h, (uint32_t)tr.geoSubOf.size());
+        for (int c : tr.geoSubOf) h = hashBits(h, (uint32_t)c);
+    }
+    return h;
+}
+
 // (#3042 S3) 动画驱动的编辑显示RT: layerVectorData → vd序↔Layer曲线序映射
 // (layerVectorData skip 无效曲线, targetCurves=Layer曲线序) → perCurve/base
 // 构建(base op 系自 srcXml, 同源拆分对回溯同看图链) → (#3092)统一动画渲染器
@@ -3152,6 +3200,12 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
     }
     uint64_t lsig = layerVectorSignature(l);
     if (lsig == 0) return 0;
+    // (#16257) 轨道表签名混入槽键: 起播装载轨道=ctx实时差分(编辑器变换修改/
+    // 帧编辑→重装载新轨道值), 层内容签名不变 → 槽命中旧RT+旧轨道快照
+    // (ownedTracks深拷贝)=播放旧数据(存盘退出编辑才失效的根因)。轨道内容变化
+    // →键变→槽失效→当帧重建=立刻新数据。
+    lsig ^= svgTrackSetSignature(tracks);
+    if (lsig == 0) lsig = 1;
     VectorCurveData data;
     layerVectorData(l, data);
     std::vector<int> vdSrc;   // vd序 → Layer.curveAnchors 序(skip 同 layerVectorData)
