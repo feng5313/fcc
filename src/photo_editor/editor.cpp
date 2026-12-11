@@ -5068,6 +5068,11 @@ bool ensureEditorInitialized() {
             ctx.pendingSelectExclusive = false;
             ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
             ctx.sourceImagePath = path;
+            // (#3326) viewer几何就绪: baseW/H=画布尺寸 → syncEditorViewFromViewer
+            // viewScale=v.scale*baseW/canvasW=100%(非baseW=0的fit全屏铺满)
+            g_viewer.dimsLoaded = true;
+            g_viewer.baseW = kW;
+            g_viewer.baseH = kH;
             ctx.initCanvas(kW, kH);
             ctx.animMode = false;   // 新文档非动画(防崩溃恢复残档串态)
             ctx.animFps = 12.0;
@@ -5076,9 +5081,35 @@ bool ensureEditorInitialized() {
             // currentNatural 保持上一张图(如 embedded 出厂图4K)会误显旧值
             g_viewer.currentNaturalW = kW;
             g_viewer.currentNaturalH = kH;
-            auto l = std::make_unique<Layer>(ctx.ensureUniqueName(_("背景"), -1),
+            // (#3326) 默认图层命名=文件名(无扩展名), 同loadFromRGBA口径
+            std::string bgName = _("背景");
+            if (!path.empty()) {
+                auto slash = path.find_last_of("\\/");
+                if (slash != std::string::npos) bgName = path.substr(slash + 1);
+                auto dot = bgName.find('.');
+                if (dot != std::string::npos) bgName = bgName.substr(0, dot);
+                if (bgName.empty()) bgName = _("背景");
+            }
+            auto l = std::make_unique<Layer>(ctx.ensureUniqueName(bgName, -1),
                                              kW, kH);
-            std::fill(l->pixels.begin(), l->pixels.end(), 0xFF);  // 纯白 RGBA
+            // (#3326) 空svg文件→空矢量图层(isCurveLayer+isVectorLayer无像素),
+            // 其余扩展名→纯白像素图层
+            {
+                std::string lext = path;
+                auto ld = lext.find_last_of('.');
+                if (ld != std::string::npos) {
+                    lext = lext.substr(ld);
+                    for (auto& c : lext) c = (char)tolower((unsigned char)c);
+                }
+                if (lext == ".svg") {
+                    l->isCurveLayer = true;
+                    l->isVectorLayer = true;
+                    l->pixels.clear(); l->pixels.shrink_to_fit();
+                    l->initEraseMask();
+                } else {
+                    std::fill(l->pixels.begin(), l->pixels.end(), 0xFF);  // 纯白 RGBA
+                }
+            }
             l->texDirty = true;
             ctx.layers.push_back(std::move(l));
             ctx.activeLayerIdx = 0;

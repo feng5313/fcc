@@ -1516,8 +1516,10 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     // (#2678) 异步操作推进(备份回读/PNG收尾/笔画回读) — 每渲染帧必经,
     // 编辑器关闭后在飞回读也能收尾(内部全静态状态, 非编辑器模式无操作)
     editor::editorPollAsyncOps();
-    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) { blankDiag("几何未就绪"); return; }
-    if (!v.textureId) { blankDiag("底图纹理缺失"); return; }
+    // (#3326) 0字节文件无解码 dimsLoaded=false/textureId=0, 但编辑器空白文档
+    // 已建合成纹理 — 看图底图早退判定豁免编辑器模式, 否则编辑器合成永不渲染(黑屏)
+    if ((!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) && !editor::isEditorActive()) { blankDiag("几何未就绪"); return; }
+    if (!v.textureId && !editor::isEditorActive()) { blankDiag("底图纹理缺失"); return; }
     // (#3025) 悬垂纹理门禁 — 退出编辑链 invalidateTexture 已销毁缓存纹理,
     // showImage cache-miss 分支保留旧句柄+旧几何(解码期间延续画面口径);
     // 旧口径对"缓存仍存活"的普通切图成立, 对已销毁句柄=GPU采样未定义行为
@@ -1540,7 +1542,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         v.textureId != 0 && g_viewer.fbxPlayer.isLoaded() &&
         v.textureId == (ImTextureID)(intptr_t)g_viewer.fbxPlayer.backgroundTexId();
     if (!v.isVideo && !v.isAnimatedGif && !v.isMusic && !v.textureIsAnimOwned &&
-        !plugins().isDisplayOverridden() && !fbxOwned &&
+        !plugins().isDisplayOverridden() && !fbxOwned && !editor::isEditorActive() &&
         !textureCacheAlive((unsigned int)(intptr_t)v.textureId)) {
         blankDiag("底图纹理悬垂(缓存已销毁,解码中)");
         return;
