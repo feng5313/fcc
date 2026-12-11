@@ -2191,7 +2191,7 @@ public:
         struct AdjCB {
             float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4];
             float scrA[84][4]; // sa.xy, (sb-sa).xy
-            float scrB[84][4]; // bright, pad
+            float scrB[84][4]; // bright, invLen2(项16遗留外提#3343b)
             float spotA[5][4]; // cx, cy, rad, ct
         };
         AdjCB cbData = {};
@@ -2224,6 +2224,11 @@ public:
                 cbData.scrA[i][0] = hx * imgW; cbData.scrA[i][1] = hy * imgH;
                 cbData.scrA[i][2] = std::cos(ang) * len; cbData.scrA[i][3] = std::sin(ang) * len;
                 cbData.scrB[i][0] = 0.06f + 0.16f * hb;
+                // 项16遗留收尾(#3343b): 原GPU循环内uniform常量 dot(ba,ba)/max/div
+                // 逐像素重算 → pad槽存invLen2(1/max(len2,1), 与adjust_ps.hlsl原式逐位一致)
+                float len2 = cbData.scrA[i][2] * cbData.scrA[i][2]
+                           + cbData.scrA[i][3] * cbData.scrA[i][3];
+                cbData.scrB[i][1] = 1.0f / std::max(len2, 1.0f);
             }
             for (int j = 0; j < 5; j++) {
                 float fj = (float)j;
