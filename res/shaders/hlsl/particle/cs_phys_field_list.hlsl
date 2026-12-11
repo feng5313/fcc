@@ -21,6 +21,6 @@ void CSMain(uint3 DTid : SV_DispatchThreadID){
     if (p.velLife.w <= 0.0) return;                          // 死槽
     if (p.typeColor.x != 4.0 || p.typeColor.y != 49.0) return; // 电场type4+sv7(svSp4=7⇔y=49)
     uint slot;
-    fieldCount.InterlockedAdd(0, 1, slot);
+    InterlockedAdd(fieldCount[0], 1u, slot);  // SM5全局函数形式(fxc不支持方法形式)
     fieldList[slot] = idx;
 }
