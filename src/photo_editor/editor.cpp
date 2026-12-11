@@ -5259,6 +5259,261 @@ static bool editorInitLoadPsd(EditorContext& ctx, const std::string& path) {
     return false;
 }
 
+// (#2944/#15387) ora/fcc载入后处理: mergedimage兜底 + 页归属工程基线 + Krita层序 +
+// 活动层/入口页独显 + 范围链接剔除 + fcp元数据分发 + 动画帧连续化 + startup.lua钩子
+static void editorInitOraFccPostLoad(EditorContext& ctx, const std::string& path,
+                                     const std::vector<uint8_t>& fdata,
+                                     const std::vector<ZipFileEntry>& entries,
+                                     int canvasW, int canvasH,
+                                     bool hasCroppedLayer,
+                                     const std::vector<Layer*>& animIdxLayer) {
+    if (ctx.layers.empty()) {
+        // 没有图层信息, 使用mergedimage.png作为单层
+        int miIdx = zipFindFile(entries, "mergedimage.png");
+        if (miIdx >= 0) {
+            auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[miIdx]);
+            int lw = 0, lh = 0;
+            std::vector<uint8_t> rgbaVec;
+            if (fcp::decodeLayerRGBA(pngData.data(), pngData.size(), lw, lh, rgbaVec) &&
+                lw > 0 && lh > 0) {
+                ctx.loadFromRGBA(rgbaVec.data(), lw, lh, path);
+            }
+        }
+    }
+    // (#2944) 页归属工程后处理: 识别已提前(见载入分支开头, #2955 惰性
+    // 载入需要入口页先于层解析)。此处: 未标注层(page<0)统一归属入口页
+    // 并同步 "P{n+1} "名称前缀 — 此后全部交互规则(移动/删除/新建)按
+    // page 运作。
+    {
+        if (ctx.pageMode()) {
+            for (auto& ly : ctx.layers)
+                setLayerPage(ctx, ly.get(), ly->page >= 0 ? ly->page : ctx.pdfEditPage);
+            // (#2951 同源架构) PDF 工程载入态 = 完整整页 PDFium
+            // 背景同源态 → 矢量/图像对象层记基线(未编辑跳过渲染判定
+            // pdfObjSkipRender 锚点); 用户新建层不经此路径=恒渲染
+            for (auto& ly : ctx.layers) {
+                if (!ly) continue;
+                if (ly->pdfImage) {
+                    ly->pdfObjLayer = true;
+                    ly->pdfImgBaseRot = ly->rotation;   // 提取摆放基线(恢复段已置)
+                } else if (ly->isCurveLayer && ly->isVectorLayer) {
+                    ly->pdfObjLayer = true;
+                    ly->pdfCurveBaseSig = layerVectorSignature(*ly);
+                }
+            }
+            // (#2952 D3/R4) 页级对象基线全集: 文本项 srcRuns.objIndex
+            // ∪ 对象层 pdfObjIdx 按页聚合(该页被提取成分层数据的全部顶层
+            // 对象)。(#15106) editorPageBgWant = 基线 ∪ 现层对象序 → 背景
+            // 恒为残底(整页−已分层内容), 可见性/编辑由图层自身承担。
+            ctx.pageBgObjBaseline.clear();
+            ctx.pageBgPrefetchSig.clear();
+            for (const auto& ly : ctx.layers) {
+                if (!ly) continue;
+                const int pg = ly->page;
+                if (pg < 0) continue;
+                auto& bl = ctx.pageBgObjBaseline[pg];
+                if (ly->isTextLayer) {
+                    for (const auto& it : ly->textItems)
+                        for (const auto& r : it.srcRuns)
+                            if (r.objIndex >= 0) bl.push_back(r.objIndex);
+                } else if (ly->pdfObjLayer) {
+                    for (int v : ly->pdfObjIdx)
+                        if (v >= 0) bl.push_back(v);
+                }
+            }
+            for (auto& kv : ctx.pageBgObjBaseline) {
+                std::sort(kv.second.begin(), kv.second.end());
+                kv.second.erase(std::unique(kv.second.begin(),
+                                           kv.second.end()),
+                                kv.second.end());
+            }
+            // (#15106 严格分层) 残底删除集缓存建立 + 文本层像素缓存复位:
+            // 背景恒=整页−已分层对象, 全部项由各层自渲染 → 清 pixels
+            // 让渲染管线按残底集重建(#2923惰性口径不变)
+            ctx.pageBgResidual.clear();
+            for (const auto& kv : ctx.pageBgObjBaseline) editorPageBgWant(kv.first);
+            for (auto& ly : ctx.layers) {
+                if (!ly || !ly->isTextLayer || ly->textItems.empty()) continue;
+                std::vector<uint8_t>().swap(ly->pixels);
+                ly->texDirty = true;
+            }
+            // (#2944) 工程带入的 "P{n} PDF 背景" 槽层统一按惰性
+            // 背景层管理(切页释放/切回渲染补齐可复用该层, 见
+            // pageHasBackgroundLayer/pollPageBackground 的 reuse 路径)
+            for (auto& ly : ctx.layers)
+                if (ly && ly->name.find("PDF 背景") != std::string::npos)
+                    ly->pageBgStratum = true;
+            // (#15112 残底归位) 带入 bg 槽位按插件"整页背景"语义排在
+            // [under对象]之后/over对象之前; 严格分层下不透明白残底必须
+            // 垫页组最底(全部对象层画其上, 否则 under 对象被盖=丢失)
+            for (int i = 0; i < (int)ctx.layers.size(); i++) {
+                Layer* ly = ctx.layers[i].get();
+                if (!ly || !ly->pageBgStratum) continue;
+                const int pg = ly->page >= 0 ? ly->page : ctx.pdfEditPage;
+                int first = i;
+                for (int k = 0; k < (int)ctx.layers.size(); k++) {
+                    Layer* o = ctx.layers[k].get();
+                    if (!o || o == ly) continue;
+                    if ((o->page >= 0 ? o->page : ctx.pdfEditPage) != pg) continue;
+                    if (k < first) first = k;
+                }
+                if (first < i) {
+                    auto bg = std::move(ctx.layers[i]);
+                    ctx.layers.erase(ctx.layers.begin() + i);
+                    ctx.layers.insert(ctx.layers.begin() + first, std::move(bg));
+                    i = first;   // 已落底, 从该位继续扫描
+                }
+            }
+            dbgPrint("[editor] (#2944) 页归属工程: %s entry=%d srcPages=%d layers=%zu inserted=%zu\n",
+                     path.c_str(), ctx.pdfEditPage, ctx.pdfSourcePages,
+                     ctx.layers.size(), ctx.insertedAnchors.size());
+        }
+    }
+    // 检测是否为第三方工具(Krita等)保存的ORA:
+    // Krita使用TOP-DOWN图层顺序(第一个=最顶层), 与OpenRaster规范相反(第一个=最底层)
+    // fcc自身保存的ORA使用bottom-up顺序且每层尺寸=画布尺寸
+    // 检测方法: 存在PNG尺寸≠画布尺寸的图层 = Krita格式, 需要反转图层顺序
+    bool isKritaFormat = hasCroppedLayer;
+    if (isKritaFormat && ctx.layers.size() > 1) {
+        std::reverse(ctx.layers.begin(), ctx.layers.end());
+        // Krita格式: 不要重命名/锁定0号图层(那是Krita的顶层,不是fcc原图)
+    } else {
+        // fcc格式: 0号原图图层命名=文件名(无扩展名)
+        if (!ctx.layers.empty()) {
+            std::string fn = path;
+            auto slash = fn.find_last_of("\\/");
+            if (slash != std::string::npos) fn = fn.substr(slash+1);
+            auto dot = fn.find_last_of('.');
+            if (dot != std::string::npos) fn = fn.substr(0, dot);
+            // (#2944) 页归属工程: 0号层名保留页前缀(命名须含页 id)
+            // (#2955) 页归属工程 0 号层名已含页前缀(stack.xml 权威:
+            // 插件提取层 "P{n} xxx"/用户保存层名)时不再覆盖为
+            // "P{page} {stem}" — 覆盖会丢用户层名+插件背景层标记名
+            // ("PDF 背景"字符串判定); 仅名字缺页前缀时补齐。
+            Layer* l0 = ctx.layers[0].get();
+            if (!(l0 && ctx.pageMode() &&
+                  layerPageFromName(l0->name) >= 0)) {
+                if (!fn.empty()) ctx.layers[0]->name =
+                    ctx.ensureUniqueName(
+                        layerPagePrefix(l0 ? l0->page : -1) + fn, 0);
+            }
+        }
+    }
+    ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
+    // (#14960) 页归属工程: 载入后当前页须为入口页 —— 默认活动层是 1 号层
+    // (归属第一页), 会把 currentEditPage/displayPage 拉回 P1; 改选入口页
+    // 图层组的最上层, 新建/移动等规则的归宿也随之一致
+    if (ctx.pageMode()) {
+        for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
+            if (ctx.layers[i] && ctx.layers[i]->page == ctx.pdfEditPage) {
+                ctx.activeLayerIdx = i;
+                ctx.multiSelectIndices = {i};
+                break;
+            }
+        }
+        // (#15083风主令) 多页文件进编辑默认独显入口页: fcp持久化各层
+        // visible 可能全为 true → 自动展开集把所有页都展开=选中状态混乱。
+        // 载入完成即强制独显入口页(其他页层 hidden, 面板只展开入口页,
+        // 其余页折叠仅显缩略图), 与"默认只加载显示当前页"语义一致;
+        // 用户之后手动开多页 visible 保持不变(直到下次显示页切换)。
+        ctx.setDisplayPageExclusive(ctx.pdfEditPage);
+    } else if (ctx.viewerEntryPage >= 0 && ctx.hasPageStructure()) {
+        // (#3002风主令) 普通多页工程(无PDF源)从看图逐页条目进入:
+        // 与页归属工程同语义 —— 改选入口页图层组最上层 + 独显该页
+        // (否则进编辑画面=栈序首个页组, 与看图所见页不一致)
+        for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
+            if (ctx.layers[i] && ctx.layers[i]->page == ctx.viewerEntryPage) {
+                ctx.activeLayerIdx = i;
+                ctx.multiSelectIndices = {i};
+                break;
+            }
+        }
+        ctx.setDisplayPageExclusive(ctx.viewerEntryPage);
+    }
+    ctx.compositeDirty = true;
+    dbgPrint("[editor] loaded ora: %s %dx%d %zu layers (krita=%d)\n", path.c_str(), canvasW, canvasH, ctx.layers.size(), isKritaFormat ? 1 : 0);
+    // (#2749) 剔除悬空范围链接(指向已不存在的线框/蒙版图层)
+    for (auto& ly : ctx.layers) {
+        if (ly->adjust.maskLinks.empty()) continue;
+        std::vector<uint32_t> keep;
+        for (uint32_t id : ly->adjust.maskLinks) {
+            Layer* ml = ctx.findLayerByHistId(id);
+            if (ml && (ml->isMaskLayer || ml->isCurveLayer || ml->isTextLayer)) keep.push_back(id);
+        }
+        ly->adjust.maskLinks = std::move(keep);
+    }
+    notifyLayersChanged(); // 重建overlay曲线
+    ctx.previewMode = false; // 新图重置预览模式
+    // 注: animMode/animFps/animGlobalInterp 已在分支开头按
+    // stack.xml <image> 属性设置(此处不重置, 否则覆盖fcp动画模式)
+    clearHistory();
+    pushHistorySnapshot();
+    ctx.backupDirty = false; // 加载完成, 无未保存变更
+    // 导入fcp用户元数据条目(文本/二进制/音频); 零像素解码轻量读取
+    // ora/普通图无manifest → loadFcpMetadataItems返回false, metadataItems保持空(向后兼容)
+    // 帧级条目(frame>=0)按fcc_anim_idx分发到动画帧图层frameMetadata;
+    // 文件级条目(frame<0)留ctx.metadataItems(工具面板"元数据"类别编辑)
+    ctx.metadataItems.clear();
+    ctx.metadataDirty = false;
+    {
+        std::vector<fcp::FcpMetadataItem> loadedItems;
+        if (fcp::loadFcpMetadataItems(path, loadedItems) && !loadedItems.empty()) {
+            std::vector<fcp::FcpMetadataItem> fileLevel;
+            fileLevel.reserve(loadedItems.size());
+            int frameItems = 0;
+            for (auto& it : loadedItems) {
+                if (it.frame < 0) { fileLevel.push_back(std::move(it)); continue; }
+                // A3(#2859): frame_layer(帧图层histId稳定身份)优先
+                // — 插帧/重排后仍精准归属; 未声明(旧档)走frame序号
+                Layer* tl = nullptr;
+                if (it.frameLayer > 0)
+                    tl = ctx.findLayerByHistId((uint32_t)it.frameLayer);
+                if (!tl && it.frame < (int)animIdxLayer.size())
+                    tl = animIdxLayer[it.frame];
+                if (tl) {
+                    tl->frameMetadata.push_back(std::move(it));
+                    frameItems++;
+                } else {
+                    fileLevel.push_back(std::move(it)); // 目标帧层缺失: 留文件级(不丢数据)
+                }
+            }
+            ctx.metadataItems = std::move(fileLevel);
+            dbgPrint("[editor] loaded fcp metadata: %s %zu file items, %d frame items\n",
+                     path.c_str(), ctx.metadataItems.size(), frameItems);
+        }
+    }
+
+    // (#2974) fcc动画工程: 帧号连续化(帧组=同fcc_anim_idx层集合) +
+    // 当前帧=0(排他显示首帧组; 编辑画面=帧0组+公共背景层)
+    if (ctx.animMode && ctx.animFrameCount() > 0) {
+        ctx.renumberFrames();
+        ctx.setDisplayFrameExclusive(0);
+    }
+
+    // (#15387) .fcc 内嵌启动脚本钩子: 打开文档(进编辑器)时执行文件级
+    // text 元数据条目 name=="startup.lua"(可多个, 按 manifest 序)。
+    // 经 lua 插件 worker 异步执行(plugins().luaExec), 宿主不等待;
+    // 脚本错误由 worker 双路降级(日志+结果队列), 不阻塞打开。
+    // 能力边界声明(#15387⑤): 内嵌脚本与 <exe>/lua/*.lua 插件脚本同级
+    // 权限 — LuaJIT 标准库全开(io/os 任意文件)、fcc.* 含宿主文件IO
+    // (VFS无路径白名单)与http; 付费体系仅经公共 rpc(extpay=购买流程,
+    // 不触密钥/凭证内部)。FCE加密条目无密钥不载入→不执行(锁定不跑)。
+    // 全局开关 g_config.luaEmbeddedScript(默认开; lua侧可查
+    // fcc.config_get_bool("luaEmbeddedScript"))。脚本可经
+    // fcc.rpc("editor",...) 操作文档(info/layer/meta/canvas等)。
+    if (fcp::isFccPath(path) && g_config.luaEmbeddedScript && !ctx.metadataItems.empty()) {
+        int scriptsRun = 0;
+        for (const auto& it : ctx.metadataItems) {
+            if (!it.isStartupScript()) continue;
+            std::string code = it.text();
+            if (code.empty()) continue;
+            if (plugins().luaExec(code.c_str()) > 0) scriptsRun++;
+        }
+        if (scriptsRun)
+            LOGI("[editor] startup.lua x%d executed on open: %s", scriptsRun, path.c_str());
+    }
+}
+
 bool ensureEditorInitialized() {
     auto& ctx = g_ctx;
     if (ctx.pendingImagePath.empty()) return true;
@@ -6042,251 +6297,8 @@ bool ensureEditorInitialized() {
                             }
                         }
                     }
-                    if (ctx.layers.empty()) {
-                        // 没有图层信息, 使用mergedimage.png作为单层
-                        int miIdx = zipFindFile(entries, "mergedimage.png");
-                        if (miIdx >= 0) {
-                            auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[miIdx]);
-                            int lw = 0, lh = 0;
-                            std::vector<uint8_t> rgbaVec;
-                            if (fcp::decodeLayerRGBA(pngData.data(), pngData.size(), lw, lh, rgbaVec) &&
-                                lw > 0 && lh > 0) {
-                                ctx.loadFromRGBA(rgbaVec.data(), lw, lh, path);
-                            }
-                        }
-                    }
-                    // (#2944) 页归属工程后处理: 识别已提前(见载入分支开头, #2955 惰性
-                    // 载入需要入口页先于层解析)。此处: 未标注层(page<0)统一归属入口页
-                    // 并同步 "P{n+1} "名称前缀 — 此后全部交互规则(移动/删除/新建)按
-                    // page 运作。
-                    {
-                        if (ctx.pageMode()) {
-                            for (auto& ly : ctx.layers)
-                                setLayerPage(ctx, ly.get(), ly->page >= 0 ? ly->page : ctx.pdfEditPage);
-                            // (#2951 同源架构) PDF 工程载入态 = 完整整页 PDFium
-                            // 背景同源态 → 矢量/图像对象层记基线(未编辑跳过渲染判定
-                            // pdfObjSkipRender 锚点); 用户新建层不经此路径=恒渲染
-                            for (auto& ly : ctx.layers) {
-                                if (!ly) continue;
-                                if (ly->pdfImage) {
-                                    ly->pdfObjLayer = true;
-                                    ly->pdfImgBaseRot = ly->rotation;   // 提取摆放基线(恢复段已置)
-                                } else if (ly->isCurveLayer && ly->isVectorLayer) {
-                                    ly->pdfObjLayer = true;
-                                    ly->pdfCurveBaseSig = layerVectorSignature(*ly);
-                                }
-                            }
-                            // (#2952 D3/R4) 页级对象基线全集: 文本项 srcRuns.objIndex
-                            // ∪ 对象层 pdfObjIdx 按页聚合(该页被提取成分层数据的全部顶层
-                            // 对象)。(#15106) editorPageBgWant = 基线 ∪ 现层对象序 → 背景
-                            // 恒为残底(整页−已分层内容), 可见性/编辑由图层自身承担。
-                            ctx.pageBgObjBaseline.clear();
-                            ctx.pageBgPrefetchSig.clear();
-                            for (const auto& ly : ctx.layers) {
-                                if (!ly) continue;
-                                const int pg = ly->page;
-                                if (pg < 0) continue;
-                                auto& bl = ctx.pageBgObjBaseline[pg];
-                                if (ly->isTextLayer) {
-                                    for (const auto& it : ly->textItems)
-                                        for (const auto& r : it.srcRuns)
-                                            if (r.objIndex >= 0) bl.push_back(r.objIndex);
-                                } else if (ly->pdfObjLayer) {
-                                    for (int v : ly->pdfObjIdx)
-                                        if (v >= 0) bl.push_back(v);
-                                }
-                            }
-                            for (auto& kv : ctx.pageBgObjBaseline) {
-                                std::sort(kv.second.begin(), kv.second.end());
-                                kv.second.erase(std::unique(kv.second.begin(),
-                                                           kv.second.end()),
-                                                kv.second.end());
-                            }
-                            // (#15106 严格分层) 残底删除集缓存建立 + 文本层像素缓存复位:
-                            // 背景恒=整页−已分层对象, 全部项由各层自渲染 → 清 pixels
-                            // 让渲染管线按残底集重建(#2923惰性口径不变)
-                            ctx.pageBgResidual.clear();
-                            for (const auto& kv : ctx.pageBgObjBaseline) editorPageBgWant(kv.first);
-                            for (auto& ly : ctx.layers) {
-                                if (!ly || !ly->isTextLayer || ly->textItems.empty()) continue;
-                                std::vector<uint8_t>().swap(ly->pixels);
-                                ly->texDirty = true;
-                            }
-                            // (#2944) 工程带入的 "P{n} PDF 背景" 槽层统一按惰性
-                            // 背景层管理(切页释放/切回渲染补齐可复用该层, 见
-                            // pageHasBackgroundLayer/pollPageBackground 的 reuse 路径)
-                            for (auto& ly : ctx.layers)
-                                if (ly && ly->name.find("PDF 背景") != std::string::npos)
-                                    ly->pageBgStratum = true;
-                            // (#15112 残底归位) 带入 bg 槽位按插件"整页背景"语义排在
-                            // [under对象]之后/over对象之前; 严格分层下不透明白残底必须
-                            // 垫页组最底(全部对象层画其上, 否则 under 对象被盖=丢失)
-                            for (int i = 0; i < (int)ctx.layers.size(); i++) {
-                                Layer* ly = ctx.layers[i].get();
-                                if (!ly || !ly->pageBgStratum) continue;
-                                const int pg = ly->page >= 0 ? ly->page : ctx.pdfEditPage;
-                                int first = i;
-                                for (int k = 0; k < (int)ctx.layers.size(); k++) {
-                                    Layer* o = ctx.layers[k].get();
-                                    if (!o || o == ly) continue;
-                                    if ((o->page >= 0 ? o->page : ctx.pdfEditPage) != pg) continue;
-                                    if (k < first) first = k;
-                                }
-                                if (first < i) {
-                                    auto bg = std::move(ctx.layers[i]);
-                                    ctx.layers.erase(ctx.layers.begin() + i);
-                                    ctx.layers.insert(ctx.layers.begin() + first, std::move(bg));
-                                    i = first;   // 已落底, 从该位继续扫描
-                                }
-                            }
-                            dbgPrint("[editor] (#2944) 页归属工程: %s entry=%d srcPages=%d layers=%zu inserted=%zu\n",
-                                     path.c_str(), ctx.pdfEditPage, ctx.pdfSourcePages,
-                                     ctx.layers.size(), ctx.insertedAnchors.size());
-                        }
-                    }
-                    // 检测是否为第三方工具(Krita等)保存的ORA:
-                    // Krita使用TOP-DOWN图层顺序(第一个=最顶层), 与OpenRaster规范相反(第一个=最底层)
-                    // fcc自身保存的ORA使用bottom-up顺序且每层尺寸=画布尺寸
-                    // 检测方法: 存在PNG尺寸≠画布尺寸的图层 = Krita格式, 需要反转图层顺序
-                    bool isKritaFormat = hasCroppedLayer;
-                    if (isKritaFormat && ctx.layers.size() > 1) {
-                        std::reverse(ctx.layers.begin(), ctx.layers.end());
-                        // Krita格式: 不要重命名/锁定0号图层(那是Krita的顶层,不是fcc原图)
-                    } else {
-                        // fcc格式: 0号原图图层命名=文件名(无扩展名)
-                        if (!ctx.layers.empty()) {
-                            std::string fn = path;
-                            auto slash = fn.find_last_of("\\/");
-                            if (slash != std::string::npos) fn = fn.substr(slash+1);
-                            auto dot = fn.find_last_of('.');
-                            if (dot != std::string::npos) fn = fn.substr(0, dot);
-                            // (#2944) 页归属工程: 0号层名保留页前缀(命名须含页 id)
-                            // (#2955) 页归属工程 0 号层名已含页前缀(stack.xml 权威:
-                            // 插件提取层 "P{n} xxx"/用户保存层名)时不再覆盖为
-                            // "P{page} {stem}" — 覆盖会丢用户层名+插件背景层标记名
-                            // ("PDF 背景"字符串判定); 仅名字缺页前缀时补齐。
-                            Layer* l0 = ctx.layers[0].get();
-                            if (!(l0 && ctx.pageMode() &&
-                                  layerPageFromName(l0->name) >= 0)) {
-                                if (!fn.empty()) ctx.layers[0]->name =
-                                    ctx.ensureUniqueName(
-                                        layerPagePrefix(l0 ? l0->page : -1) + fn, 0);
-                            }
-                        }
-                    }
-                    ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
-                    // (#14960) 页归属工程: 载入后当前页须为入口页 —— 默认活动层是 1 号层
-                    // (归属第一页), 会把 currentEditPage/displayPage 拉回 P1; 改选入口页
-                    // 图层组的最上层, 新建/移动等规则的归宿也随之一致
-                    if (ctx.pageMode()) {
-                        for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
-                            if (ctx.layers[i] && ctx.layers[i]->page == ctx.pdfEditPage) {
-                                ctx.activeLayerIdx = i;
-                                ctx.multiSelectIndices = {i};
-                                break;
-                            }
-                        }
-                        // (#15083风主令) 多页文件进编辑默认独显入口页: fcp持久化各层
-                        // visible 可能全为 true → 自动展开集把所有页都展开=选中状态混乱。
-                        // 载入完成即强制独显入口页(其他页层 hidden, 面板只展开入口页,
-                        // 其余页折叠仅显缩略图), 与"默认只加载显示当前页"语义一致;
-                        // 用户之后手动开多页 visible 保持不变(直到下次显示页切换)。
-                        ctx.setDisplayPageExclusive(ctx.pdfEditPage);
-                    } else if (ctx.viewerEntryPage >= 0 && ctx.hasPageStructure()) {
-                        // (#3002风主令) 普通多页工程(无PDF源)从看图逐页条目进入:
-                        // 与页归属工程同语义 —— 改选入口页图层组最上层 + 独显该页
-                        // (否则进编辑画面=栈序首个页组, 与看图所见页不一致)
-                        for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
-                            if (ctx.layers[i] && ctx.layers[i]->page == ctx.viewerEntryPage) {
-                                ctx.activeLayerIdx = i;
-                                ctx.multiSelectIndices = {i};
-                                break;
-                            }
-                        }
-                        ctx.setDisplayPageExclusive(ctx.viewerEntryPage);
-                    }
-                    ctx.compositeDirty = true;
-                    dbgPrint("[editor] loaded ora: %s %dx%d %zu layers (krita=%d)\n", path.c_str(), canvasW, canvasH, ctx.layers.size(), isKritaFormat ? 1 : 0);
-                    // (#2749) 剔除悬空范围链接(指向已不存在的线框/蒙版图层)
-                    for (auto& ly : ctx.layers) {
-                        if (ly->adjust.maskLinks.empty()) continue;
-                        std::vector<uint32_t> keep;
-                        for (uint32_t id : ly->adjust.maskLinks) {
-                            Layer* ml = ctx.findLayerByHistId(id);
-                            if (ml && (ml->isMaskLayer || ml->isCurveLayer || ml->isTextLayer)) keep.push_back(id);
-                        }
-                        ly->adjust.maskLinks = std::move(keep);
-                    }
-                    notifyLayersChanged(); // 重建overlay曲线
-                    ctx.previewMode = false; // 新图重置预览模式
-                    // 注: animMode/animFps/animGlobalInterp 已在分支开头按
-                    // stack.xml <image> 属性设置(此处不重置, 否则覆盖fcp动画模式)
-                    clearHistory();
-                    pushHistorySnapshot();
-                    ctx.backupDirty = false; // 加载完成, 无未保存变更
-                    // 导入fcp用户元数据条目(文本/二进制/音频); 零像素解码轻量读取
-                    // ora/普通图无manifest → loadFcpMetadataItems返回false, metadataItems保持空(向后兼容)
-                    // 帧级条目(frame>=0)按fcc_anim_idx分发到动画帧图层frameMetadata;
-                    // 文件级条目(frame<0)留ctx.metadataItems(工具面板"元数据"类别编辑)
-                    ctx.metadataItems.clear();
-                    ctx.metadataDirty = false;
-                    {
-                        std::vector<fcp::FcpMetadataItem> loadedItems;
-                        if (fcp::loadFcpMetadataItems(path, loadedItems) && !loadedItems.empty()) {
-                            std::vector<fcp::FcpMetadataItem> fileLevel;
-                            fileLevel.reserve(loadedItems.size());
-                            int frameItems = 0;
-                            for (auto& it : loadedItems) {
-                                if (it.frame < 0) { fileLevel.push_back(std::move(it)); continue; }
-                                // A3(#2859): frame_layer(帧图层histId稳定身份)优先
-                                // — 插帧/重排后仍精准归属; 未声明(旧档)走frame序号
-                                Layer* tl = nullptr;
-                                if (it.frameLayer > 0)
-                                    tl = ctx.findLayerByHistId((uint32_t)it.frameLayer);
-                                if (!tl && it.frame < (int)animIdxLayer.size())
-                                    tl = animIdxLayer[it.frame];
-                                if (tl) {
-                                    tl->frameMetadata.push_back(std::move(it));
-                                    frameItems++;
-                                } else {
-                                    fileLevel.push_back(std::move(it)); // 目标帧层缺失: 留文件级(不丢数据)
-                                }
-                            }
-                            ctx.metadataItems = std::move(fileLevel);
-                            dbgPrint("[editor] loaded fcp metadata: %s %zu file items, %d frame items\n",
-                                     path.c_str(), ctx.metadataItems.size(), frameItems);
-                        }
-                    }
-
-                    // (#2974) fcc动画工程: 帧号连续化(帧组=同fcc_anim_idx层集合) +
-                    // 当前帧=0(排他显示首帧组; 编辑画面=帧0组+公共背景层)
-                    if (ctx.animMode && ctx.animFrameCount() > 0) {
-                        ctx.renumberFrames();
-                        ctx.setDisplayFrameExclusive(0);
-                    }
-
-                    // (#15387) .fcc 内嵌启动脚本钩子: 打开文档(进编辑器)时执行文件级
-                    // text 元数据条目 name=="startup.lua"(可多个, 按 manifest 序)。
-                    // 经 lua 插件 worker 异步执行(plugins().luaExec), 宿主不等待;
-                    // 脚本错误由 worker 双路降级(日志+结果队列), 不阻塞打开。
-                    // 能力边界声明(#15387⑤): 内嵌脚本与 <exe>/lua/*.lua 插件脚本同级
-                    // 权限 — LuaJIT 标准库全开(io/os 任意文件)、fcc.* 含宿主文件IO
-                    // (VFS无路径白名单)与http; 付费体系仅经公共 rpc(extpay=购买流程,
-                    // 不触密钥/凭证内部)。FCE加密条目无密钥不载入→不执行(锁定不跑)。
-                    // 全局开关 g_config.luaEmbeddedScript(默认开; lua侧可查
-                    // fcc.config_get_bool("luaEmbeddedScript"))。脚本可经
-                    // fcc.rpc("editor",...) 操作文档(info/layer/meta/canvas等)。
-                    if (fcp::isFccPath(path) && g_config.luaEmbeddedScript && !ctx.metadataItems.empty()) {
-                        int scriptsRun = 0;
-                        for (const auto& it : ctx.metadataItems) {
-                            if (!it.isStartupScript()) continue;
-                            std::string code = it.text();
-                            if (code.empty()) continue;
-                            if (plugins().luaExec(code.c_str()) > 0) scriptsRun++;
-                        }
-                        if (scriptsRun)
-                            LOGI("[editor] startup.lua x%d executed on open: %s", scriptsRun, path.c_str());
-                    }
+                    editorInitOraFccPostLoad(ctx, path, fdata, entries, canvasW, canvasH,
+                                             hasCroppedLayer, animIdxLayer);
 
                     finishInit();           // (#2678F) 初始化完成→清空pending
                     return true;
