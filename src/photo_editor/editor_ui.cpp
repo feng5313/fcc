@@ -7329,93 +7329,8 @@ static void renderLeftAnimSettings(EditorContext& ctx){
     ImGui::Separator();
 }
 
-static void renderLeftPanel(){
-    auto&ctx=editorCtx();
-    s_animSetDbg = AnimSetPanelDbg{};   // (#3053 S2) 每帧重置(未渲染=零值)
-    // 计算统一label宽度: 取所有滑动条label的最大宽度, 保证滑动条等长对齐
-    // (#3070 F7) 移到 pw 之前: uisl 行的内在需求宽要用统一标签列宽(见下方 needUisl)
-    {
-        const char* labels[]={
-            _("大小"),_("硬度"),_("透明度"),_("容差"),_("羽化"),_("缩放步进"),
-            _("缩放图层"),_("旋转图层"),
-            _("曝光"),_("高光"),_("阴影"),_("亮度"),_("对比度"),_("色相"),_("饱和度"),
-            _("明度"),_("黑场"),_("白场"),_("Gamma"),_("色温"),_("色调"),
-            _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续"),
-            // 常驻但曾遗漏的 label(右列对齐基准须含全部实际行; uisl 另有
-            // max(列宽,实测宽)兜底防超长译文撑宽面板, 此处保证等长对齐)
-            _("压缩质量"),_("右键功能"),_("帧时长(秒)"),_("插值(下一帧)")
-        };
-        float maxW=0;
-        for(const char* l:labels){float w=ImGui::CalcTextSize(l).x;if(w>maxW)maxW=w;}
-        s_sliderLabelW=maxW+ImGui::GetStyle().ItemSpacing.x+8.f;
-    }
-
-    // ── (#3070 F7) 显式单向宽度(反馈环根治核心; 通用模式说明见 panel_snap.h) ──────
-    // pw = max(基准, uisl 行需求, 各行登记的内在需求 prev) —— 各项都由文字/图标实测
-    // 得出, 与"面板当前宽"无关 → 不存在自引用; 超出 pw 的行按 imgui 口径裁断(旧版
-    // AlwaysAutoResize 会把超宽行折算成面板宽度, ε 误差逐帧累加成"疯长")。
-    char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
-    const ImGuiStyle& sty=ImGui::GetStyle();
-    float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
-    // uisl 行(滑条/下拉)需求: < > 两个微调按钮(ui_slider.cpp: GetFrameHeight()*0.7)
-    // + 滑条最小宽(sliderWidth 下限 40, 按字号等比) + 2×间距 + 统一标签列宽(#2947 口径)
-    float needUisl=2.f*(ImGui::GetFrameHeight()*0.7f)+uiPx(40.f)
-                   +2.f*sty.ItemSpacing.x+s_sliderLabelW+sty.WindowPadding.x*2.f;
-    // 按钮行/自然宽链登记的内在需求(uisl::buttonRow → psnap::noteDemand, 取上帧值;
-    // 需求只由文字实测得出 → 单帧收敛, 不会逐帧累加)
-    pw=std::max(pw,std::max(needUisl,psnap::demandPrev(title)));
-    // 不随竖向滚动条加宽: 加了会让 avail/网格方块高与滚动条互为因果(实测 h 1024↔1037
-    // 抖动)。行都是 avail 填充口径, 少一条滚动条宽不会裁断内容(buttonRow 还有理想宽钳位)
-    // 上限: 再长的译文也不许吃掉大半屏(超出部分裁断, #15200"不再无限撑宽"同口径)
-    pw=std::min(pw,std::max(uiPx(300),g_viewer.screenW*0.5f));
-
-    // 高度: 内容理想高(上帧实测)+装饰, 钳到屏内。imgui 的 AlwaysAutoResize 无法只
-    // 放开一个轴 —— 该标志使 UpdateWindowManualResize 直接 return, 面板不可拖拽改
-    // 宽(#15094-2 图层面板同因同解), 故弃用并显式给尺寸 + 约束里钉死 Y、放开 X。
-    const float titleBarH=ImGui::GetFontSize()+sty.FramePadding.y*2.f;
-    const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
-    const float maxH=std::max(minH,(float)g_viewer.screenH);
-    // 高度控制器(余量+死区): 面板内方形网格(色板/笔刷格)尺寸随 avail 变, 竖向滚动条一出现
-    // 就把内容理想高压低一条滚动条宽 → "高=内容高"落在二态边界上(实测 h 1013↔1038 逐帧抖)。
-    // ①目标高留一条滚动条余量 → 稳态是"无滚动条、avail 恒定、测量自洽";
-    // ②一个滚动条幅度内的摆动不改高(死区) → 消除边界二态来回跳;
-    // ③超出余量才真变高 → 内容增减仍能正常跟随(单帧生效, 单调收敛)。
-    const float sbSlack=sty.ScrollbarSize;
-    float ph=s_leftPanelH>0.f?s_leftPanelH:uiPx(400.0f);   // 首帧沿用旧预估高, 下帧按实测收敛
-    if(s_toolPanelDbg.contentIdealH>0.f){
-        float target=std::min(maxH,s_toolPanelDbg.contentIdealH+sty.WindowPadding.y*2.f
-                               +titleBarH+sbSlack);
-        if(std::fabs(target-ph)>sbSlack)ph=target;   // 死区: ≤一条滚动条宽的摆动保持原高
-        ph=std::clamp(ph,minH,maxH);
-    }
-    // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
-    const bool resizingPrev=s_leftPanel.snap.resizingLast;
-    // 用户拖宽(会话期保持, #15094-2 惯例); pw 是硬下限(写在约束 min 里, 拖不穿)
-    const float maxW=std::max(pw,(float)g_viewer.screenW);
-    const float winW=s_leftUserSized?std::clamp(s_leftUserW,pw,maxW):pw;
-    // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603)
-    psnap::frame(s_leftPanel.snap, {/*snapX*/ s_leftPanel.isLeftSide?2:1, /*snapY*/ 3,
-                                    /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                                    /*estW*/ winW, /*estH*/ ph,
-                                    /*name*/ "editor_left"});
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,ph),ImVec2(maxW,ph));
-    if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(winW,ph),ImGuiCond_Always);
-    // 工具面板: 宽度=pw(显式, 可拖但不得窄于 pw), 高度=内容自适应, 有标题栏可拖动
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings;
-    if(!ImGui::Begin(title,nullptr,wf)){finishPanelSnap(s_leftPanel);ImGui::End();return;}
-    finishPanelSnap(s_leftPanel);
-    {   // (#3070 F7) 拖宽采集 + 宽度快照(RPC 检测"是否单调增长")。拖拽按住期间逐帧记录:
-        // userResizingWindow 释放当帧即复位, "上一帧在拖"收尾判定抓不到(#2651)
-        ImGuiWindow* lw=ImGui::GetCurrentWindowRead();
-        if(psnap::userResizingWindow(lw)){
-            s_leftUserSized=true;
-            s_leftUserW=lw->Size.x;
-        }
-        s_toolPanelDbg.w=lw->Size.x;
-        s_toolPanelDbg.pw=pw;
-        s_toolPanelDbg.userSized=s_leftUserSized;
-    }
-
+// (#3340 refine3项19a) renderLeftPanel续拆: 顶部操作域(工具栏/右键功能/保存行/全局光标) — 纯搬运, 行为零变更
+static void renderLeftToolbarBlock(EditorContext& ctx){
     // 前景/背景色 + 画笔/橡皮/渐变参数持久化 (#14297/#14298): 首帧读回应用,
     // 之后快照比对防抖落盘
     editorToolPrefsTick(ctx);
@@ -7641,6 +7556,1111 @@ static void renderLeftPanel(){
         if(ImGui::IsItemHovered())
             uiTip("%s",_("勾选后鼠标右下显示取色器同款5x5像素放大窗口（全局生效，取色模式自动勾选）"));
     }
+}
+
+// (#3340 refine3项19a) renderLeftPanel续拆: 画笔/橡皮工具属性域(参数/形状/预设/历史画笔) — 纯搬运, 行为零变更
+static void renderLeftBrushProps(EditorContext& ctx){
+    bool er=ctx.currentTool==Tool::Eraser;
+    // 画笔/橡皮参数分离
+    float* pSize=er?&ctx.eraser.size:&ctx.brush.size;
+    float* pHardness=er?&ctx.eraser.hardness:&ctx.brush.hardness;
+    float* pOpacity=er?&ctx.eraser.opacity:&ctx.brush.opacity;
+    BrushShape* pShape=er?&ctx.eraser.shape:&ctx.brush.shape;
+    // "橡皮擦"标题 (擦除直接作用于选中的未锁定像素图层, 需求#2734-5)
+    ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));
+    if(!er){
+        // (#2830) "画笔"右侧: 矢量图/绑定勾选框
+        ImGui::SameLine();
+        if(ImGui::Checkbox(_("矢量图"),&ctx.brush.vectorMode)){
+            // (#14078) 取消矢量图时同步取消绑定线框(联动)
+            if(!ctx.brush.vectorMode){
+                editorCleanupVectorStroke();   // 进行中的矢量笔画中断
+                s_paint.painting=false;s_paint.gpuActive=false;
+                s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();
+                if(ctx.brush.bindFrame){
+                    ctx.brush.bindFrame=false;
+                    editorCancelAllBrushBinds();
+                }
+            }
+            g_viewer.needsUpdate=true;
+        }
+        ImGui::SameLine();
+        // (#14078) 矢量图未勾选时禁用绑定
+        ImGui::BeginDisabled(!ctx.brush.vectorMode);
+        if(ImGui::Checkbox(_("绑定"),&ctx.brush.bindFrame)){
+            if(ctx.brush.bindFrame)g_viewer.showToast(_("点击线框控制点切换绑定"));
+            else editorCancelAllBrushBinds();   // 取消所有绑定(保留参数)
+            g_viewer.needsUpdate=true;
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::Separator();
+    // (#2996风主令#15220/#15233) "大小"参数域: 下限0; 上限随画布分辨率自动设定=
+    // 画布较长边的30%(向下取整到像素, 严格不超出), 且该上限最小为100(极小画布保底)。
+    // 画笔与橡皮共用同一动态域, 越界值(旧持久化/RPC/预设)每帧归整入域。
+    float szMax=editorBrushSizeMax(ctx);
+    *pSize=std::clamp(*pSize,0.f,szMax);
+    if(er){
+        sliderRow("##es",pSize,0.f,szMax,_("大小"));
+        sliderRow("##eh",pHardness,0,1,_("硬度"));
+        sliderRow("##eop",pOpacity,0.01f,1,_("透明度"));
+    }else{
+        // (#2830/#2996) 画笔大小0~画布动态上限(两位小数显示, 微调步进按量程自动对齐10幂);
+        // 透明度0~1.0
+        auto brushSlider=[](const char*id,float*v,float mn,float mx,
+                            const char* label,float step){
+            uisl::Opts o;
+            o.step=step;o.fmt="%.2f";o.shown=label;
+            o.useItemWidth=false;
+            o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
+            o.labelPad=8.f;
+            uisl::Result res;
+            bool changed=uisl::sliderFloat(id,v,mn,mx,o,&res);
+            // (#14080-6) 滑条释放=绑定边线参数调节完成(同步后入undo)
+            if(res.dragDone)s_bindSnapPending=true;
+            return changed;
+        };
+        if(brushSlider("##bs",pSize,0.f,szMax,_("大小"),0.f))
+            *pSize=std::clamp(*pSize,0.f,szMax);
+        if(brushSlider("##bh",pHardness,0.f,1.f,_("硬度"),0.f))
+            *pHardness=std::clamp(*pHardness,0.f,1.f);
+        if(brushSlider("##bop",pOpacity,0.f,1.f,_("透明度"),0.f)){
+            *pOpacity=std::clamp(*pOpacity,0.f,1.f);
+            // (#14072-8) 透明度参数与前景色alpha通道双向同步联动
+            ctx.brush.color[3]=(uint8_t)(*pOpacity*255.f+0.5f);
+        }
+    }
+    // (#14524风主令) 压感勾选框已删除: 压感=大小+透明度同时控制, 比例由
+    // 硬度线性插值(硬度0=毛笔只控大小, 硬度1=金刚石只控透明度); 喷枪
+    // 完全不受压感控制(叠加纯由时间决定)。见editorRenderLiveGrp渲染链。
+    // 4种笔刷形状 - 与工具按钮风格一致的自定义矢量图标按钮
+    // (#2996风主令: 方块边长减半; 悬浮时弹独立笔迹预览框=当前参数只改形状)
+    ImGui::Separator();
+    ImGui::Text("%s",_("笔刷形状"));
+    {
+        const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("粉笔")};
+        int btnPerRow=4;
+        float gap=2.f;
+        // (#2996风主令: 边长减半; #15222追加: 减半后再加大33%)
+        float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow*0.5f*1.33f;
+        ImDrawList*dl=ImGui::GetWindowDrawList();
+        s_hoveredShape=-1;
+        for(int i=0;i<4;i++){
+            if(i%btnPerRow>0)ImGui::SameLine(0,gap);
+            bool sel=((int)(*pShape)==i);
+            ImGui::PushID(200+i);
+            ImGui::InvisibleButton("##bs",ImVec2(btnSz,btnSz));
+            ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+            bool hov=ImGui::IsItemHovered();
+            // 与toolBtn相同的背景风格
+            if(sel)dl->AddRectFilled(mn,mx,eSel(220),4.f);
+            else if(hov)dl->AddRectFilled(mn,mx,eHov(200),4.f);
+            ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
+            drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?eIcHi(255):eIc(255));
+            if(hov){
+                // 悬浮: 独立笔迹预览框(renderEditorPanels悬浮预览区消费)
+                s_hoveredShape=i;
+                s_hoverShapeParams.sz=*pSize; s_hoverShapeParams.hd=*pHardness;
+                s_hoverShapeParams.op=*pOpacity; s_hoverShapeParams.sh=i;
+                uiTip("%s",shapeNames[i]);
+            }
+            if(ImGui::IsItemClicked())*pShape=(BrushShape)i;
+            ImGui::PopID();
+        }
+    }
+    // 12种预设画笔 - 以实际笔迹为图标, 右键菜单(复原/换画笔), 持久化到fcc.json
+    // 悬浮预设时, 弹出独立笔迹预览框显示该预设效果
+    if(!s_hoveredPresetValid) {
+        s_hoveredPreset = -1;
+        s_hoveredPresetValid = true;
+    }
+    ImGui::Text("%s",_("预设画笔"));
+    {
+        struct Preset{float sz,hd,op; int sh;};
+        // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
+        // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
+        // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
+        // (#2996: 大小范围下限为0, 上限随画布分辨率; 预设尺寸保持细→粗原梯度,
+        // 超出当前上限时应用时归整) 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
+        static const Preset defaultPresets[12]={
+            {2, 0.98f, 1.0f, 0},   // 铅笔: 极细极硬
+            {5, 0.95f, 1.0f, 0},   // 硬笔: 细硬
+            {12,0.8f, 1.0f, 0},    // 钢笔: 中硬
+            {25,0.5f, 1.0f, 0},    // 马克笔: 中粗中柔
+            {40,0.3f, 0.9f, 0},    // 水彩: 粗柔半透
+            {60,0.2f, 0.7f, 0},    // 大刷: 超粗超柔
+            {15,0.6f, 0.8f, 1},    // 斜条: 中等斜
+            {30,0.9f, 1.0f, 1},    // 扁刷: 粗斜硬
+            {25,0.3f, 0.3f, 2},    // 喷枪: 中等喷洒
+            {50,0.15f,0.2f, 2},    // 大喷: 粗喷低密度
+            {18,0.5f, 0.6f, 3},    // 粉笔: 中等颗粒
+            {35,0.85f,0.9f, 3},    // 油画: 粗颗粒高密度
+        };
+        // 可变预设(从持久化加载或使用默认)
+        static Preset presets[12];
+        static bool presetsLoaded=false;
+        if(!presetsLoaded){
+            std::vector<BrushPreset> loaded;
+            editorLoadBrushPresets(loaded);
+            if(loaded.size()==12){
+                // 版本检测: 旧版持久化数据全部sh==0(圆形), 不含形状信息
+                // → 使用新默认预设(含各种形状)
+                bool allRound=true;
+                for(int i=0;i<12;i++) if(loaded[i].sh!=0){allRound=false;break;}
+                if(allRound){
+                    memcpy(presets,defaultPresets,sizeof(presets));
+                }else{
+                    for(int i=0;i<12;i++){
+                        presets[i]={loaded[i].sz,loaded[i].hd,loaded[i].op,loaded[i].sh};
+                    }
+                }
+            } else {
+                memcpy(presets,defaultPresets,sizeof(presets));
+            }
+            presetsLoaded=true;
+        }
+
+        int btnPerRow=6;
+        int nPresets=12;
+        float gap=2.f;
+        float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
+        ImDrawList*dl=ImGui::GetWindowDrawList();
+        s_hoveredPreset = -1;
+        for(int i=0;i<nPresets;i++){
+            if(i%btnPerRow>0)ImGui::SameLine(0,gap);
+            ImGui::PushID(100+i);
+            // 纯手动按钮检测(同toolBtn), 不用InvisibleButton
+            ImGuiWindow*pw=ImGui::GetCurrentWindow();
+            ImGuiID pid=pw->GetID("##preset");
+            ImRect pbb(pw->DC.CursorPos,{pw->DC.CursorPos.x+btnSz,pw->DC.CursorPos.y+btnSz});
+            ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
+            bool pAdded=ImGui::ItemAdd(pbb,pid);
+            ImVec2 mn=pbb.Min,mx=pbb.Max;
+            bool hov=pAdded&&pbb.Contains(ImGui::GetIO().MousePos);
+            bool plclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+            bool prclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+            if(hov) s_hoveredPreset = i;
+            // 以实际笔迹作为图标: 用当前前景色渲染真实笔迹纹理
+            // (#14072-4) 前景色透明通道参与预览(预设op×前景色alpha=透明融合)
+            int iconSize=(int)btnSz;
+            renderBrushPreviewTexture(s_presetPreviewCache[i],
+                presets[i].sz, presets[i].hd,
+                presets[i].op*ctx.brush.color[3]/255.f, 1.f,
+                presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
+            // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
+            drawDomColorBgUnder(dl,mn,mx);
+            if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
+            // 用clip rect限制笔迹在按钮范围内
+            if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
+                ImTextureID tid=toImTex(s_presetPreviewCache[i].tex);
+                if(tid) dl->AddImage(tid, mn, mx, ImVec2(0,0), ImVec2(1,1));
+            }
+            // 边框
+            dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,1.f,0);
+            // 左键: 应用预设到当前画笔 (#2996: 大小归整入当前画布动态域[0,上限])
+            if(plclk){
+                ctx.brush.size=std::clamp(presets[i].sz,0.f,szMax);
+                ctx.brush.hardness=presets[i].hd;
+                ctx.brush.opacity=presets[i].op;
+                // (#14072-5) 同步前景色alpha=预设透明度(维持#14072-8
+                // 双向同步不变式, 预览/实际绘制透明度一致)
+                ctx.brush.color[3]=(uint8_t)(presets[i].op*255.f+0.5f);
+                ctx.brush.shape=(BrushShape)presets[i].sh;
+            }
+            // 右键: 上下文菜单 (不透穿鼠标)
+            if(prclk){
+                ImGui::OpenPopup("##presetMenu");
+            }
+            if(ImGui::BeginPopup("##presetMenu")){
+                ImGui::Text("%s %d",_("预设"),i+1);
+                ImGui::Separator();
+                if(ImGui::MenuItem(_("复原"))){
+                    presets[i]=defaultPresets[i];
+                    std::vector<BrushPreset> toSave;
+                    for(int j=0;j<12;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
+                    editorSaveBrushPresets(toSave);
+                }
+                if(ImGui::MenuItem(_("换画笔"))){
+                    presets[i].sz=ctx.brush.size;
+                    presets[i].hd=ctx.brush.hardness;
+                    presets[i].op=ctx.brush.opacity;
+                    presets[i].sh=(int)ctx.brush.shape;
+                    std::vector<BrushPreset> toSave;
+                    for(int j=0;j<12;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
+                    editorSaveBrushPresets(toSave);
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+        }
+        if(s_hoveredPreset >= 0) {
+            s_hoverPresetParams.sz = presets[s_hoveredPreset].sz;
+            s_hoverPresetParams.hd = presets[s_hoveredPreset].hd;
+            s_hoverPresetParams.op = presets[s_hoveredPreset].op;
+            s_hoverPresetParams.sh = presets[s_hoveredPreset].sh;
+        }
+    }
+    // (#2862) 历史画笔: 预设画笔下方可折叠类别(默认折叠) (#2996: 原"笔迹"区已删除)
+    // 显示60格(自动去重): [0]当前画笔(实时) → 当前图片所有矢量线框/曲线
+    // 所用画笔(实时自动更新, #14332) → FIFO记录(实际绘画保持20秒未修改
+    // 参数/保存时入队, 新的靠前)
+    ImGui::Separator();
+    {
+        static bool s_histOpen = false;   // 默认折叠
+        BrushHistEntry cur = brushHistFromCtx(ctx);
+        // 显示序列(去重): 当前画笔 → 文档矢量曲线画笔(实时) → FIFO记录
+        std::vector<BrushHistEntry> disp;
+        disp.reserve(60);
+        disp.push_back(cur);
+        auto pushUnique=[&](const BrushHistEntry& e){
+            for(const auto& x:disp)if(brushHistSame(x,e))return;
+            if(disp.size()<60)disp.push_back(e);
+        };
+        for(const auto& e:brushHistFromCanvas(ctx))pushUnique(e);
+        for(const auto& e:s_brushHist)pushUnique(e);
+        char head[64];
+        snprintf(head,sizeof head,"%s (%d)",_("历史画笔"),(int)disp.size());
+        ImGuiTreeNodeFlags hf = s_histOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+        s_histOpen = ImGui::CollapsingHeader(head,hf);
+        if(s_histOpen){
+            int btnPerRow=6;
+            float gap=2.f;
+            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
+            ImDrawList*dl=ImGui::GetWindowDrawList();
+            // 显示序列: [0]=当前画笔(实时) [1..]=文档矢量曲线画笔(实时)→FIFO记录
+            for(int i=0;i<(int)disp.size();i++){
+                if(i%btnPerRow>0)ImGui::SameLine(0,gap);
+                const BrushHistEntry* e = &disp[i];
+                bool isCur = (i==0);
+                ImGui::PushID(300+i);
+                // 纯手动按钮检测(同预设画笔), 不用InvisibleButton
+                ImGuiWindow*pw=ImGui::GetCurrentWindow();
+                ImGuiID pid=pw->GetID("##hist");
+                ImRect hbb(pw->DC.CursorPos,{pw->DC.CursorPos.x+btnSz,pw->DC.CursorPos.y+btnSz});
+                ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
+                bool hAdded=ImGui::ItemAdd(hbb,pid);
+                ImVec2 mn=hbb.Min,mx=hbb.Max;
+                bool hov=hAdded&&hbb.Contains(ImGui::GetIO().MousePos);
+                bool hlclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                // 以实际笔迹作为图标(该画笔自己的颜色)
+                int iconSize=(int)btnSz;
+                renderBrushPreviewTexture(s_histPreviewCache[i],
+                    e->sz, e->hd, e->op, 1.f, e->sh, e->col, iconSize, iconSize, false);
+                // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
+                drawDomColorBgUnder(dl,mn,mx);
+                if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
+                if(s_histPreviewCache[i].tex != render::INVALID_TEX) {
+                    ImTextureID tid=toImTex(s_histPreviewCache[i].tex);
+                    if(tid) dl->AddImage(tid, mn, mx, ImVec2(0,0), ImVec2(1,1));
+                }
+                // 边框: 当前画笔项=选中色
+                dl->AddRect(mn,mx,isCur?eSel(255):IM_COL32(100,100,110,180),4.f,1.f,0);
+                // 悬浮: 独立笔迹预览框(见renderEditorPanels悬浮预览区)
+                if(hov){
+                    s_hoveredHist = i;
+                    s_hoverHistEntry = *e;
+                    uiTip("%s (%s%.1f %s%.2f %s%.2f)",
+                          isCur?_("当前画笔"):_("历史画笔"),
+                          _("大小"),e->sz,_("硬度"),e->hd,_("透明度"),e->op);
+                }
+                // 左键: 应用该画笔参数到当前画笔(当前项=自身无操作)
+                if(hlclk && !isCur){
+                    ctx.brush.size=e->sz;
+                    ctx.brush.hardness=e->hd;
+                    ctx.brush.opacity=e->op;   // 与col[3]一致(#14072-8口径)
+                    memcpy(ctx.brush.color,e->col,4);
+                    ctx.brush.shape=(BrushShape)e->sh;
+                    g_viewer.needsUpdate=true;
+                }
+                ImGui::PopID();
+            }
+        }
+    }
+}
+
+// (#3340 refine3项19a) renderLeftPanel续拆: 文本工具属性域(字体/排版/阴影/加边) — 纯搬运, 行为零变更
+static void renderLeftTextProps(EditorContext& ctx){
+    // (#2947) 文本图层参数面板: 作用于当前输入焦点文本框(focusTextItem),
+    // 无焦点时作为新建文本框的默认参数; 改动即时写回并重烘焙像素缓存。
+    // ("输入文字"输入框已删除, 文字在画布文本框内直接编辑)
+    ImGui::Text("%s",_("文本"));
+    ImGui::Separator();
+    fccedit::TextItem* fi = ctx.focusTextItem();
+    Layer* fl = (fi && ctx.textParams.focusLayer >= 0 &&
+                 ctx.textParams.focusLayer < (int)ctx.layers.size())
+                ? ctx.layers[ctx.textParams.focusLayer].get() : nullptr;
+    bool dirty=false, snap=false;
+    // (#2952 R8) 参数改动前项态(增量步 oldState; 连改由 HistoryManager coalesce 并一步)
+    fccedit::TextItem txBefore; const bool txHasBefore=(fi!=nullptr);
+    if(fi) txBefore=*fi;
+    auto txSnap=[&]{ if(fi&&fl&&txHasBefore)
+                     txPushEditOp(ctx.textParams.focusLayer,ctx.textParams.focusItem,txBefore,*fi); };
+    float fs = fi ? fi->fontSizePx : ctx.textParams.fontSize;
+    if(sliderRow("##txFs",&fs,1.f,1000.f,_("字号"))){
+        // (#16195) 框随字号等比缩放 → 排版(换行/对齐)不变
+        if(fi){ const float r=fs/std::max(1.f,fi->fontSizePx);
+                 fi->fontSizePx=fs; fi->w*=r; fi->h*=r; }
+        ctx.textParams.fontSize=fs; dirty=true; snap=true;
+    }
+    {   // 字体下拉(#14295 样式, 项0=默认): 同步 fontFamily + fontPath(g_fontFamilies 查路径)
+        std::vector<const char*> fonts;
+        fonts.reserve(g_fontFamilies.size()+1);
+        fonts.push_back(_("默认"));
+        for(const auto&f:g_fontFamilies) fonts.push_back(f.name.c_str());
+        int fidx=0;
+        const std::string& fam = fi ? fi->fontFamily : ctx.textParams.fontFamily;
+        for(int i=0;i<(int)g_fontFamilies.size();i++)
+            if(g_fontFamilies[i].name==fam){fidx=i+1;break;}
+        if(comboRow("##txFont",&fidx,fonts.data(),(int)fonts.size(),_("字体"))){
+            std::string nm = fidx<=0?std::string():g_fontFamilies[fidx-1].name;
+            if(fi){
+                fi->fontFamily=nm;
+                fi->fontPath.clear(); fi->fontFace=0;
+                resolveItemFontPath(*fi);   // (#2983) FT 权威解析(注册表+face 校验)
+            }
+            ctx.textParams.fontFamily=nm; dirty=true; snap=true;
+        }
+    }
+    bool itl = fi ? (fi->italic!=0) : (ctx.textParams.italic!=0);
+    if(ImGui::Checkbox(_("斜体"),&itl)){ if(fi)fi->italic=itl?1:0; ctx.textParams.italic=itl?1:0; dirty=true; snap=true; }
+    bool bol = fi ? (fi->bold!=0) : (ctx.textParams.bold!=0);
+    if(ImGui::Checkbox(_("粗体"),&bol)){ if(fi)fi->bold=bol?1:0; ctx.textParams.bold=bol?1:0; dirty=true; snap=true; }
+    int wt = fi ? fi->weight : std::max(100,std::min(900,ctx.textParams.weight));
+    if(sliderIntRow("##txWeight",&wt,100,900,_("粗细"))){ if(fi)fi->weight=wt; ctx.textParams.weight=wt; dirty=true; snap=true; }
+    // (#2983-R5) 排版参数: 字距/行距/换行/对齐(作用于焦点项; 无焦点=新建默认)
+    float tls = fi ? fi->letterSpacingPx : ctx.textParams.letterSpacingPx;
+    if(sliderRow("##txLs",&tls,-20.f,100.f,_("字距"))){
+        if(fi)fi->letterSpacingPx=tls; ctx.textParams.letterSpacingPx=tls; dirty=true; snap=true; }
+    float tlh = fi ? fi->lineHeightMul : ctx.textParams.lineHeightMul;
+    if(sliderRow("##txLh",&tlh,0.8f,3.f,_("行距"))){
+        if(fi)fi->lineHeightMul=tlh; ctx.textParams.lineHeightMul=tlh; dirty=true; snap=true; }
+    // (#3011) 换行: "自动换行"勾选框(替代原下拉; wrapMode 0=自动换行 1=不换行)
+    {   bool wrap = fi ? (fi->wrapMode==0) : (ctx.textParams.wrapMode==0);
+        if(ImGui::Checkbox(_("自动换行"),&wrap)){
+            int wm = wrap?0:1;
+            if(fi)fi->wrapMode=wm; ctx.textParams.wrapMode=wm; dirty=true; snap=true; } }
+    // (#3011) 对齐: 3个圆圈单选项(替代原下拉; 0=左 1=中 2=右)
+    {   int al = fi ? fi->textAlign : ctx.textParams.textAlign;
+        if(ImGui::RadioButton(_("左对齐"),&al,0)){
+            if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; }
+        ImGui::SameLine();
+        if(ImGui::RadioButton(_("居中"),&al,1)){
+            if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; }
+        ImGui::SameLine();
+        if(ImGui::RadioButton(_("右对齐"),&al,2)){
+            if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; } }
+    ImGui::Separator();
+    float sa = fi ? fi->shadowAngleDeg : ctx.textParams.shadowAngleDeg;
+    if(sliderRow("##txShAng",&sa,0.f,360.f,_("阴影方向"))){ if(fi)fi->shadowAngleDeg=sa; ctx.textParams.shadowAngleDeg=sa; dirty=true; snap=true; }
+    float sd = fi ? fi->shadowDistPx : ctx.textParams.shadowDistPx;
+    if(sliderRow("##txShDist",&sd,0.f,64.f,_("阴影距离"))){ if(fi)fi->shadowDistPx=sd; ctx.textParams.shadowDistPx=sd; dirty=true; snap=true; }
+    uint8_t* scol = fi ? fi->shadowColor : ctx.textParams.shadowColor;
+    if(uiColorRow("##txShCol",_("阴影色"),scol)){ memcpy(ctx.textParams.shadowColor,scol,4); dirty=true; snap=true; }
+    float ow = fi ? fi->outlineWidthPx : ctx.textParams.outlineWidthPx;
+    if(sliderRow("##txOlW",&ow,0.f,32.f,_("加边宽度"))){ if(fi)fi->outlineWidthPx=ow; ctx.textParams.outlineWidthPx=ow; dirty=true; snap=true; }
+    uint8_t* ocol = fi ? fi->outlineColor : ctx.textParams.outlineColor;
+    if(uiColorRow("##txOlCol",_("加边色"),ocol)){ memcpy(ctx.textParams.outlineColor,ocol,4); dirty=true; snap=true; }
+    if(dirty){ if(fl)rebakeTextLayer(fl); ctx.markDirty(); g_viewer.needsUpdate=true; if(snap)txSnap(); }
+}
+
+// (#3340 refine3项19a) renderLeftPanel续拆: Move工具-图层加密类别(原case内lambda提取) — 纯搬运, 行为零变更
+// ── (#3038) 图层加密(#15382): 选中图层(含组/帧/页面图层)独立密码; 可折叠类别默认折叠, 渲染在水平翻转下方(风主令) ──
+static void renderLeftLayerCryptoCat(EditorContext& ctx){
+    const std::string& fpath = ctx.sourceImagePath;
+    const int cst = editorCryptoSelectionState();
+    std::string layHead = _("图层加密");   // 折叠标题带选中加密状态
+    if (cst == 2) layHead += _("（选中图层已锁定）");
+    else if (cst == 3) layHead += _("（选中含未加密与已锁定图层）");
+    else if (cst == 1) layHead += _("（选中图层未加密）");
+    if (ImGui::CollapsingHeader((layHead + "##layenc").c_str())) {
+    static char s_lpwd[256] = {};
+    static char s_lpwd2[256] = {};
+    static std::string s_lpwdPath;
+    if (s_lpwdPath != fpath) { s_lpwdPath = fpath; s_lpwd[0] = 0; s_lpwd2[0] = 0; }
+    if (cst == 0) {
+        ImGui::TextDisabled("%s",_("选中图层后可加密(独立密钥, 打开需密码查看)"));
+    } else {
+        ImGui::InputTextWithHint("##laypwd", _("密码"), s_lpwd, sizeof(s_lpwd),
+                                 ImGuiInputTextFlags_Password);
+        if (cst == 1 || cst == 3) {
+            ImGui::InputTextWithHint("##laypwd2", _("确认密码"), s_lpwd2, sizeof(s_lpwd2),
+                                     ImGuiInputTextFlags_Password);
+            if (ImGui::IsItemHovered()) uiTip("%s",_("两次输入须一致"));
+        }
+        // (#3070 F7) 按钮链(加密选中 | 移除图层加密 / 解锁选中)自然宽+SameLine:
+        // 内在需求=各按钮理想宽+间距(取同时同屏最多的组合) → 进 pw 下限不撑宽
+        {
+            const char* const cry[]={_("加密选中"),_("移除图层加密"),_("解锁选中")};
+            float need=0.f;
+            for(const char* c:cry)need+=uisl::btnIdealW(c);
+            psnap::noteDemand(need+2.f*ImGui::GetStyle().ItemSpacing.x
+                        +ImGui::GetStyle().WindowPadding.x*2.f);
+        }
+        ImGui::BeginDisabled(fpath.empty());
+        ImGui::BeginDisabled(editorReadOnlyActive());   // 只读: 加密设定禁用(解锁可看)
+        if (cst == 1 || cst == 3) {
+            if (ImGui::Button(_("加密选中"))) {
+                std::string err;
+                if (s_lpwd[0] == '\0') err = "请输入密码";
+                else if (std::strcmp(s_lpwd, s_lpwd2) != 0) err = "两次输入的密码不一致";
+                if (err.empty()) {
+                    if (editorCryptoEncryptSelected(s_lpwd, err) >= 0) {
+                        s_lpwd[0] = 0; s_lpwd2[0] = 0;
+                        g_viewer.showToast(_("图层加密已设定，保存后生效"));
+                    } else g_viewer.showToast(_(err.c_str()));
+                } else g_viewer.showToast(_(err.c_str()));
+            }
+            if (ImGui::IsItemHovered()) uiTip("%s",_("为选中图层新建密钥槽并加密其像素条目\n动画帧图层的序列条目整条加密(所有帧同步锁定)\n保存后生效"));
+            ImGui::SameLine();
+        }
+        if (ImGui::Button(_("移除图层加密"))) {
+            std::string err;
+            if (editorCryptoRemoveSelected(err)) g_viewer.showToast(_("已移除图层加密，保存后生效"));
+            else g_viewer.showToast(_(err.c_str()));
+        }
+        if (ImGui::IsItemHovered()) uiTip("%s",_("取消选中图层的密钥槽(锁定层需先解锁)\n不再使用的槽一并回收"));
+        ImGui::EndDisabled();   // 只读门控
+        if (cst == 2 || cst == 3) {   // 解锁=查看性操作, 只读模式同样允许
+            if (ImGui::Button(_("解锁选中"))) {
+                std::string err;
+                if (s_lpwd[0] == '\0') err = "请输入密码";
+                else if (editorCryptoUnlockSelected(s_lpwd, err)) { s_lpwd[0] = 0; g_viewer.showToast(_("已解锁选中图层")); }
+                else g_viewer.showToast(_(err.c_str()));
+            }
+            if (ImGui::IsItemHovered()) uiTip("%s",_("输入该图层组的密码解出像素(数据仍受密码保护)"));
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::Separator();
+    }
+}
+
+// (#3340 refine3项19a) renderLeftPanel续拆: Move工具属性域(缩放/旋转/烘焙/offset/翻转/继承) — 纯搬运, 行为零变更
+static void renderLeftMoveProps(EditorContext& ctx){
+    ImGui::Text("%s",_("左键移动/滚轮缩放/滑动条旋转"));
+    if(ImGui::IsItemHovered())uiTip("%s",_("左键拖动=移动图层\n滚轮=缩放图层(以鼠标位置为中心)\n滑动条=旋转图层"));
+    ImGui::Separator();
+    sliderRow("##lsspeed",&s_layerScaleSpeed,1.f,100.f,_("缩放步进"));
+    {
+        auto selIndices=ctx.getSelectedIndices();
+        if(!selIndices.empty()){
+            Layer* al=ctx.activeLayer();
+            bool isCurve = al && al->isCurveLayer;
+            // curve图层使用独立的累积缩放/旋转状态
+            static float s_curveScalePct = 100.f;
+            static float s_curveRotDeg = 0.f;
+            static int s_curveTrackLayer = -1;
+            // 切换图层时重置累积状态
+            if(ctx.activeLayerIdx != s_curveTrackLayer){
+                s_curveScalePct = 100.f;
+                s_curveRotDeg = 0.f;
+                s_curveTrackLayer = ctx.activeLayerIdx;
+            }
+
+            // 缩放滑动条 (统一实现 uisl): < > 微调按钮 + 滑条 + 右侧标签;
+            // 步进对齐10幂(域199→0.1), 落值归整为步进倍数
+            // (#3318补接线) dragDone/stepped=滑条落值事件, 矢量图层在落值时烘焙摆放变换
+            uisl::Result scaleRes;
+            float scalePct, prev;
+            if(isCurve){
+                scalePct = s_curveScalePct;
+            } else {
+                if(std::abs(al->scaleX-al->scaleY)>0.001f) al->scaleY=al->scaleX;
+                scalePct = al->scaleX*100.f;
+            }
+            prev = scalePct;
+            {
+                uisl::Opts o;
+                o.fmt = "%.1f%%";
+                o.shown = _("缩放图层");
+                o.useItemWidth = false;
+                o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
+                o.labelPad = 8.f;
+                uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o, &scaleRes);
+            }
+            if(std::abs(scalePct-prev)>0.01f){
+                float factor=scalePct/prev;
+                if(isCurve) s_curveScalePct = scalePct;
+                bool anyCurve=false;
+                for(int idx:selIndices){
+                    if(idx<0||idx>=(int)ctx.layers.size())continue;
+                    Layer* sl=ctx.layers[idx].get();
+                    if(sl->isCurveLayer){
+                        if(sl->isVectorLayer){
+                            // (#3318) 矢量图层: 层摆放变换(继承/动画帧经摆放对账跟随),
+                            // 释放时烘焙为矢量自身变换(锚点未动→不触发overlay同步)
+                            float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                            float px=sl->effOffX()+sl->w*0.5f-pcx;
+                            float py=sl->effOffY()+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
+                            sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
+                            sl->scaleX*=factor;sl->scaleY*=factor;
+                            sl->scaleX=std::max(sl->scaleX,0.01f);
+                            sl->scaleY=std::max(sl->scaleY,0.01f);
+                        } else {
+                            anyCurve=true;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){
+                                    pt.x = 0.5f + (pt.x - 0.5f) * factor;
+                                    pt.y = 0.5f + (pt.y - 0.5f) * factor;
+                                }
+                            }
+                            editorGradPointsScale(*sl,factor);   // (#2820/#14018) 渐变控制点同步
+                        }
+                    } else {
+                        // 普通图层: 以画布中心为中心缩放 (#2735: 与curve锚点缩放
+                        // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
+                        // 图层中心(offset+wh/2)绕画布中心缩放, scale=内容绕
+                        // 图层中心缩放, 合成效果=整图层绕画布中心等比缩放
+                        // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
+                        float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                        float px=sl->effOffX()+sl->w*0.5f-pcx;
+                        float py=sl->effOffY()+sl->h*0.5f-pcy;
+                        sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
+                        sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
+                        // 2. 缩放图层尺寸
+                        sl->scaleX*=factor;sl->scaleY*=factor;
+                        sl->scaleX=std::max(sl->scaleX,0.01f);
+                        sl->scaleY=std::max(sl->scaleY,0.01f);
+                    }
+                }
+                if(anyCurve) syncOverlayFromCurveLayers();
+                ctx.markDirty();
+            }
+            // 旋转滑动条 (统一实现 uisl; 域360→步进0.1°, 落值归整为0.1°倍数)
+            // (#3318补接线) dragDone/stepped=滑条落值事件, 矢量图层在落值时烘焙摆放变换
+            uisl::Result rotRes;
+            float rotDeg, prevRot;
+            if(isCurve){
+                rotDeg = s_curveRotDeg;
+            } else {
+                rotDeg = al->rotation;
+            }
+            prevRot = rotDeg;
+            {
+                uisl::Opts o;
+                o.fmt = "%.1f°";
+                o.step = 0.1f;
+                o.shown = _("旋转图层");
+                o.useItemWidth = false;
+                o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
+                o.labelPad = 8.f;
+                uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o, &rotRes);
+            }
+            if(std::abs(rotDeg-prevRot)>0.01f){
+                if(isCurve) s_curveRotDeg = rotDeg;
+                float deltaRad=(rotDeg-prevRot)*3.14159265358979f/180.f;
+                float cosA=cosf(deltaRad), sinA=sinf(deltaRad);
+                // 归一化坐标旋转需考虑宽高比, 否则非正方形画布会变形
+                float aspect=(float)ctx.canvasW/(float)ctx.canvasH;
+                bool anyCurve=false;
+                for(int idx:selIndices){
+                    if(idx<0||idx>=(int)ctx.layers.size())continue;
+                    Layer* sl=ctx.layers[idx].get();
+                    if(sl->isCurveLayer){
+                        if(sl->isVectorLayer){
+                            // (#3318) 矢量图层: 层摆放旋转(继承/动画帧经摆放对账跟随),
+                            // 释放时烘焙为矢量自身变换(锚点未动→不触发overlay同步)
+                            float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                            float px=sl->effOffX()+sl->w*0.5f-pcx;
+                            float py=sl->effOffY()+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
+                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
+                            sl->rotation += (rotDeg - prevRot);
+                        } else {
+                            anyCurve=true;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){
+                                    // 归一化→等比坐标(补偿宽高比)→旋转→归一化
+                                    float dx=(pt.x-0.5f)*aspect;
+                                    float dy=pt.y-0.5f;
+                                    pt.x = 0.5f + (dx*cosA - dy*sinA)/aspect;
+                                    pt.y = 0.5f + dx*sinA + dy*cosA;
+                                }
+                            }
+                            editorGradPointsRotateCenter(*sl,deltaRad,aspect);   // (#2820/#14018) 渐变控制点同步
+                        }
+                    } else {
+                        // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
+                        // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
+                        // 1. 图层中心(offset+wh/2)绕画布中心旋转后写回offset
+                        // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
+                        float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                        float px=sl->effOffX()+sl->w*0.5f-pcx;
+                        float py=sl->effOffY()+sl->h*0.5f-pcy;
+                        sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
+                        sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
+                        // 2. 累加旋转角度(相对旋转, 不覆盖各图层原有角度)
+                        // rotation=内容绕图层中心自转, 与offset公转合成=绕画布中心
+                        sl->rotation += (rotDeg - prevRot);
+                    }
+                }
+                if(anyCurve) syncOverlayFromCurveLayers();
+                ctx.markDirty();
+            }
+            // ── (#3318补接线) 缩放/旋转滑条落值(dragDone=拖动释放, stepped=微调
+            // 步进): 矢量图层把摆放变换(placement: offset/rotation/scale)烘焙为
+            // 矢量自身变换(锚点+渐变控制点+线宽), 使贝塞尔曲线overlay与已应用
+            // placement的渲染对齐(渲染quad MVP含placement而overlay几何不含, 不烘焙
+            // 则锚点停留原位)。烘焙链含继承下游对账, 层=权威重建overlay; 超界(bbox
+            // 超出画布)时保留摆放(#3318既有语义)。──
+            {
+                bool bakeEvt = (rotRes.dragDone || scaleRes.dragDone);   // 落值(释放)
+                bool bakeStep = (rotRes.stepped || scaleRes.stepped);    // 微调步进(连发仅烘焙不入undo)
+                if(bakeEvt || bakeStep){
+                    bool anyVec=false;
+                    for(int idx:selIndices){
+                        if(idx<0||idx>=(int)ctx.layers.size())continue;
+                        Layer* sl=ctx.layers[idx].get();
+                        if(sl->isCurveLayer && sl->isVectorLayer){
+                            editorVectorBakePlacementChainSync(idx);   // 烘焙+overlay重建
+                            anyVec=true;
+                        }
+                    }
+                    if(anyVec){
+                        ctx.markDirty();g_viewer.needsUpdate=true;
+                        if(bakeEvt) pushHistorySnapshot();   // (#14080-6) 矢量操作纳入undo/redo
+                    }
+                }
+            }
+            // ── (#3046) offset偏移 X/Y 数字输入: 图层在更大画布合成空间的附加平移 ──
+            // 选中图层(含组行=递归全选成员): 显示=组首层(sel[0])代表值(同帧时长模式),
+            // 编辑=DELTA同步全部选中层(组offset累积作用于各子层, 相对布局保持;
+            // 页面图层/帧图层同口径)。与move工具摆放(offsetX/Y)独立持久化(fcc_offX/Y)。
+            {
+                Layer* rep = nullptr;
+                for (int idx : selIndices) {
+                    if (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx]) {
+                        rep = ctx.layers[idx].get();   // 组首层=最低栈索引(栈序首现)
+                        break;
+                    }
+                }
+                if (rep) {
+                    float offX = rep->fccOffX, offY = rep->fccOffY;
+                    bool chX = uiNumInputRow("##EdLayerOffX", _("偏移 X"), &offX, "%.1f");
+                    bool chY = uiNumInputRow("##EdLayerOffY", _("偏移 Y"), &offY, "%.1f");
+                    if ((chX || chY) && (std::abs(offX - rep->fccOffX) > 1e-4f ||
+                                         std::abs(offY - rep->fccOffY) > 1e-4f)) {
+                        float dX = offX - rep->fccOffX, dY = offY - rep->fccOffY;
+                        for (int idx : selIndices) {
+                            if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
+                            Layer* sl = ctx.layers[idx].get();
+                            if (!sl || sl->cryptoLocked) continue;
+                            sl->fccOffX += dX;
+                            sl->fccOffY += dY;
+                        }
+                        ctx.markDirty();
+                        g_viewer.needsUpdate = true;   // 实时生效(下一帧重绘)
+                    }
+                    if (ImGui::IsItemHovered())
+                        uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
+                }
+            }
+            // 水平/垂直翻转 (#3070 F7) 统一按钮行: 等宽填满+自动预留n个间距+i18n
+            // (按钮先提交, 行为按返回索引分发; 内在宽需求由 buttonRow 登记)
+            const char* const flipLabels[]={"水平翻转##EdFlipLayer","垂直翻转"};
+            const int flipHit=uisl::buttonRow(flipLabels,2);
+            if(flipHit==0){
+                bool anyCurve=false;
+                for(int idx:selIndices){
+                    if(idx<0||idx>=(int)ctx.layers.size())continue;
+                    Layer* sl=ctx.layers[idx].get();
+                    if(sl->isCurveLayer){
+                        anyCurve=true;
+                        for(auto&curvePts:sl->curveAnchors){
+                            for(auto&pt:curvePts){pt.x=1.f-pt.x;}
+                        }
+                        editorGradPointsFlip(*sl,true);   // (#2820/#14018) 渐变控制点同步
+                    } else {
+                        for(int y=0;y<sl->h;y++){
+                            uint8_t*r=sl->rowPtr(y);
+                            for(int x=0;x<sl->w/2;x++)
+                                for(int c2=0;c2<4;c2++)std::swap(r[x*4+c2],r[(sl->w-1-x)*4+c2]);
+                        }
+                        if(sl->hasEraseMask()){
+                            for(int y=0;y<sl->h;y++){
+                                uint8_t*r=sl->eraseMask.data()+(size_t)y*sl->w;
+                                for(int x=0;x<sl->w/2;x++)std::swap(r[x],r[sl->w-1-x]);
+                            }
+                            sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
+                        }
+                        sl->texDirty=true;
+                        sl->markFullChange(); // undo增量: 翻转全图
+                    }
+                }
+                if(anyCurve) syncOverlayFromCurveLayers();
+                ctx.markDirty();pushHistorySnapshot();
+            }
+            if(flipHit==1){
+                bool anyCurve=false;
+                for(int idx:selIndices){
+                    if(idx<0||idx>=(int)ctx.layers.size())continue;
+                    Layer* sl=ctx.layers[idx].get();
+                    if(sl->isCurveLayer){
+                        anyCurve=true;
+                        for(auto&curvePts:sl->curveAnchors){
+                            for(auto&pt:curvePts){pt.y=1.f-pt.y;}
+                        }
+                        editorGradPointsFlip(*sl,false);   // (#2820/#14018) 渐变控制点同步
+                    } else {
+                        for(int y=0;y<sl->h/2;y++){
+                            uint8_t*r1=sl->rowPtr(y),*r2=sl->rowPtr(sl->h-1-y);
+                            std::swap_ranges(r1,r1+sl->w*4,r2);
+                        }
+                        if(sl->hasEraseMask()){
+                            for(int y=0;y<sl->h/2;y++){
+                                uint8_t*r1=sl->eraseMask.data()+(size_t)y*sl->w;
+                                uint8_t*r2=sl->eraseMask.data()+(size_t)(sl->h-1-y)*sl->w;
+                                std::swap_ranges(r1,r1+sl->w,r2);
+                            }
+                            sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
+                        }
+                        sl->texDirty=true;
+                        sl->markFullChange(); // undo增量: 翻转全图
+                    }
+                }
+                if(anyCurve) syncOverlayFromCurveLayers();
+                ctx.markDirty();pushHistorySnapshot();
+            }
+        }
+        // (#3052 S1-继承核心) 继承下拉框: 单选图层时显示 — 物化继承同类型图层
+        // 内容(候选排除自身+继承链上游防环), 每帧对账跟随上游变化; 自身修改→
+        // 差异保留。选"不继承"=数据保留(塌实化)。
+        if (selIndices.size() == 1) {
+            const int li = selIndices[0];
+            Layer* il = (li >= 0 && li < (int)ctx.layers.size()) ? ctx.layers[li].get() : nullptr;
+            if (il) {
+                // 类型键: normal=0 mask=1 curve(含矢量)=2 text=4 image=5(同类才候选)
+                auto layerTypeKeyOf = [](const Layer* l) -> int {
+                    if (l->isTextLayer) return 4;
+                    if (l->isCurveLayer) return 2;
+                    if (l->isMaskLayer) return 1;
+                    if (l->pdfImage) return 5;
+                    return 0;
+                };
+                const int myType = layerTypeKeyOf(il);
+                std::vector<std::string> items;
+                std::vector<uint32_t> ids;
+                items.push_back(_("不继承"));
+                ids.push_back(0);
+                {
+                    // 继承链上游histId集(防环: 不允许选回自己的上游)
+                    std::vector<uint32_t> upstream;
+                    for (uint32_t up = il->inheritId; up != 0 && upstream.size() < 64;) {
+                        upstream.push_back(up);
+                        Layer* ul = ctx.findLayerByHistId(up);
+                        if (!ul) break;
+                        up = ul->inheritId;
+                    }
+                    for (int k = 0; k < (int)ctx.layers.size(); k++) {
+                        Layer* cl = ctx.layers[k] ? ctx.layers[k].get() : nullptr;
+                        if (!cl || k == li) continue;
+                        if (layerTypeKeyOf(cl) != myType) continue;
+                        if (std::find(upstream.begin(), upstream.end(), cl->histId) != upstream.end())
+                            continue;
+                        if (cl->cryptoLocked) continue;   // 锁定态无内容可继承
+                        if (!cl->isTextLayer && !cl->isCurveLayer && cl->pixels.empty())
+                            continue;                     // 像素未载入(惰性层)
+                        items.push_back(cl->name);
+                        ids.push_back(cl->histId);
+                    }
+                    // 当前继承目标可解析但非候选(如类型变化) → 追加显示其名
+                    if (il->inheritId) {
+                        Layer* cur = ctx.findLayerByHistId(il->inheritId);
+                        if (cur && std::find(ids.begin(), ids.end(), il->inheritId) == ids.end()) {
+                            items.push_back(cur->name);
+                            ids.push_back(cur->histId);
+                        }
+                    }
+                }
+                int cur = 0;
+                for (size_t k = 0; k < ids.size(); k++)
+                    if (ids[k] == il->inheritId) { cur = (int)k; break; }
+                std::vector<const char*> itemPtrs;
+                itemPtrs.reserve(items.size());
+                for (auto& s : items) itemPtrs.push_back(s.c_str());
+                int sel = cur;
+                if (comboRow("##EdInherit", &sel, itemPtrs.data(), (int)itemPtrs.size(), _("继承"))) {
+                    if (sel <= 0 || (size_t)sel >= ids.size()) {
+                        // 不继承: 数据保留(塌实化), 快照对置0
+                        il->inheritId = 0;
+                        il->inheritSrcSig = il->inheritOwnSig = 0;
+                        il->inheritSrcLook = il->inheritOwnLook = 0;
+                        memset(il->inheritSrcXf, 0, sizeof(il->inheritSrcXf));
+                        memset(il->inheritOwnXf, 0, sizeof(il->inheritOwnXf));
+                        ctx.markDirty();
+                        pushHistorySnapshot();
+                    } else if (editorLayerSetInherit(ctx, li, ids[sel])) {
+                        ctx.markDirty();
+                        pushHistorySnapshot();
+                        // (#3318) 物化拷贝改层锚点: 须层=权威重建overlay,
+                        // 否则每帧overlay→层回写覆盖物化内容(#3052既有洞)
+                        syncOverlayFromCurveLayers();
+                    }
+                }
+            }
+        }
+    }
+    renderLeftLayerCryptoCat(ctx);   // (#3038风主令) 渲染于水平/垂直翻转按钮下方, 默认折叠
+}
+
+// (#3340 refine3项19a) renderLeftPanel续拆: Curve工具属性域(矩形线框/切换矢量图) — 纯搬运, 行为零变更
+static void renderLeftCurveProps(EditorContext& ctx){
+    ImGui::Text("%s",_("线框"));
+    ImGui::SameLine(0,20); // 间隔20像素
+    ImGui::Checkbox(_("矩形线框 ( Ctrl )"),&ctx.curve.rectMode);
+    if(ImGui::IsItemHovered())uiTip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
+    // (#2820/#14009-3) "反相（Shift）"勾选框已删除(反相只通过右键菜单和快捷键切换),
+    // Shift键功能=矢量渐变填充; (#14009-4) 曲线精度滑条已删除(精度自动计算)
+    ImGui::Separator();
+    // (#2820/#14009-3) 矢量图模式开启时提示Shift+左键=渐变填充
+    bool anyVecSel=false;
+    for(int idx:ctx.getSelectedIndices()){
+        if(idx<0||idx>=(int)ctx.layers.size())continue;
+        Layer*cl=ctx.layers[idx].get();
+        if(cl&&cl->isCurveLayer&&cl->isVectorLayer){anyVecSel=true;break;}
+    }
+    ImGui::Text("%s",anyVecSel?_("左键画线框，Shift+左键 渐变填充"):_("左键画线框"));
+
+    // ── (#14079) 切换矢量图按钮(替代原"矢量图模式"折叠栏/开启勾选框) ──
+    ImGui::Separator();
+    {
+        std::vector<Layer*> tgt;   // 目标=选中且未锁定的线框图层(文字蒙版层不参与)
+        for(int idx:ctx.getSelectedIndices()){
+            if(idx<0||idx>=(int)ctx.layers.size())continue;
+            Layer* cl=ctx.layers[idx].get();
+            if(cl&&cl->isCurveLayer&&!cl->isTextMask&&!cl->locked)tgt.push_back(cl);
+        }
+        if(tgt.empty()){
+            ImGui::TextDisabled("%s",_("未选中线框图层"));
+        } else {
+            for(auto*cl:tgt)alignCurveMeta(*cl);
+            bool anyOn=false;for(auto*cl:tgt)if(cl->isVectorLayer){anyOn=true;break;}
+            // (#14072-7) 按钮名固定"切换矢量图"(不显示开/关状态字)
+            if(ImGui::Button(_("切换矢量图"))){
+                for(auto*cl:tgt){
+                    // (#14078-5) 转矢量=标准名改"矢量图<id>"; (#14080-3) 切回普通=标准名
+                    // 改回"线框<id>"; 手动改过名的图层(非标准形式)绝不自动改名(#14083 i18n)
+                    if(!anyOn){
+                        if(!cl->isVectorLayer&&isStdLayerName(_("线框"),cl->name))
+                            cl->name=ctx.ensureUniqueName(layerPagePrefix(cl->page)+
+                                nextVectorLayerName(ctx,true),-1);   // (#2944 保留页前缀)
+                        // (#14072-7) 转矢量且线框无边线数据(size<=0.01=纯蒙版线框)
+                        // → 用当前画笔参数初始化所有线框边线样式
+                        for(auto&st:cl->curveStyles)
+                            if(st.size<=0.01f)st=vectorStyleFromBrush(ctx);
+                    }else if(isStdLayerName(_("矢量图"),cl->name)){
+                        cl->name=ctx.ensureUniqueName(layerPagePrefix(cl->page)+
+                            nextVectorLayerName(ctx,false),-1);   // (#2944 保留页前缀)
+                    }
+                    cl->isVectorLayer=!anyOn;
+                }
+                // (#2921) 切换=隐式像素蒙版(矢量渲alpha)与线框光栅化的
+                // 语义切换: 置脏立即重建蒙版与派生选区
+                s_curveMaskDirty=true;
+                ctx.markDirty();pushHistorySnapshot();g_viewer.needsUpdate=true;
+            }
+            if(ImGui::IsItemHovered())uiTip("%s",_("切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)"));
+            // (#14080) 渐变填充状态无提示: 渐变双色(前景/背景色)透明度都为0=清除渐变
+        }
+    }
+}
+
+// (#3340 refine3项19a) renderLeftPanel续拆: Hand工具-文件加密折叠类别(全加密/解锁/只读) — 纯搬运, 行为零变更
+static void renderLeftFileCryptoCat(EditorContext& ctx){
+    // ── (#3038) 文件加密(#15379 原生全加密) + 只读模式(#15380): 可折叠类别, 默认折叠(风主令) ──
+    const std::string& fpath = ctx.sourceImagePath;
+    fcp::crypto::DocSecurity sec;
+    if (!fpath.empty()) fcp::crypto::loadDocSecurity(fpath, &sec);
+    const bool hasSec = !fpath.empty() && fcp::crypto::getDocSecurity(fpath, sec);
+    const bool unlocked = !fpath.empty() && fcp::crypto::isSlotUnlocked(fpath, 0);
+    std::string encHead = _("文件加密");   // 折叠标题带加密状态(收起时仍可见概况)
+    if (sec.fullEnc) encHead += sec.hasMaster() ? _("（全加密：已设定）") : _("（全加密：待保存）");
+    else if (sec.hasMaster()) encHead += _("（已设密码）");
+    else if (hasSec) encHead += _("（有图层密钥）");
+    if (ImGui::CollapsingHeader((encHead + "##encsec").c_str())) {
+        static char s_encPwd[256] = {};
+        static char s_encPwd2[256] = {};
+        static std::string s_encPwdPath;
+        if (s_encPwdPath != fpath) {
+            s_encPwdPath = fpath; s_encPwd[0] = 0; s_encPwd2[0] = 0;
+        }
+        ImGui::InputTextWithHint("##encpwd", _("密码"), s_encPwd, sizeof(s_encPwd),
+                                 ImGuiInputTextFlags_Password);
+        if (!sec.hasMaster()) {
+            ImGui::InputTextWithHint("##encpwd2", _("确认密码"), s_encPwd2, sizeof(s_encPwd2),
+                                     ImGuiInputTextFlags_Password);
+            if (ImGui::IsItemHovered()) uiTip("%s", _("两次输入须一致"));
+        }
+        // (#3070 F7) 同行三按钮(设定/修改密码 | 解锁 | 移除加密)自然宽链内在需求
+        psnap::noteDemand(std::max(uisl::btnIdealW(_("修改密码")),uisl::btnIdealW(_("设定加密")))
+                    +uisl::btnIdealW(_("解锁"))+uisl::btnIdealW(_("移除加密"))
+                    +2.f*ImGui::GetStyle().ItemSpacing.x
+                    +ImGui::GetStyle().WindowPadding.x*2.f);
+        const bool ro = editorReadOnlyActive();
+        ImGui::BeginDisabled(ro || fpath.empty());
+        if (ImGui::Button(sec.hasMaster() ? _("修改密码") : _("设定加密"))) {
+            std::string err;
+            if (!sec.hasMaster() && std::strcmp(s_encPwd, s_encPwd2) != 0) err = "两次输入的密码不一致";
+            if (err.empty() && s_encPwd[0] == '\0') err = "请输入密码";
+            if (err.empty() && fcp::crypto::setSlotPassword(fpath, 0, s_encPwd, err)) {
+                fcp::crypto::getDocSecurity(fpath, sec);
+                sec.fullEnc = true;                       // 原生全加密: 保存时全部条目入slot0
+                fcp::crypto::setDocSecurity(fpath, sec);
+                ctx.backupDirty = true;                   // 加密设定不受只读门控(此处已禁只读)
+                s_encPwd[0] = 0; s_encPwd2[0] = 0;
+                g_viewer.showToast(_("加密已设定，保存后生效"));
+            } else g_viewer.showToast(_(err.c_str()));
+        }
+        if (ImGui::IsItemHovered()) uiTip("%s", _("全部内容条目加密(AES-256-GCM, Argon2id派生主密钥)\n打开需密码; 保存后生效"));
+        ImGui::SameLine();
+        if (ImGui::Button(_("解锁"))) {
+            std::string err;
+            if (s_encPwd[0] == '\0') err = "请输入密码";
+            if (!sec.hasMaster()) err = "此文件没有加密信息";
+            if (err.empty() && fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err)) {
+                s_encPwd[0] = 0;
+                g_viewer.showToast(_("已解锁"));
+            } else g_viewer.showToast(_(err.c_str()));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_("移除加密"))) {
+            std::string err;
+            if (!sec.hasMaster()) err = "此文件没有加密信息";
+            if (err.empty() && !unlocked) {
+                if (s_encPwd[0] == '\0') err = "请输入密码";
+                else if (!fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err)) g_viewer.showToast(_(err.c_str()));
+            }
+            if (err.empty() && (unlocked || fcp::crypto::isSlotUnlocked(fpath, 0))) {
+                fcp::crypto::removeSlotPassword(fpath, 0);   // 主槽清除(fullEnc一并复位)
+                fcp::crypto::getDocSecurity(fpath, sec);
+                sec.fullEnc = false; sec.readOnly = false;
+                fcp::crypto::setDocSecurity(fpath, sec);
+                ctx.backupDirty = true;
+                s_encPwd[0] = 0;
+                g_viewer.showToast(_("加密已移除，保存后生效"));
+            } else if (!err.empty()) g_viewer.showToast(_(err.c_str()));
+        }
+        if (ImGui::IsItemHovered()) uiTip("%s", _("移除主密码与全加密标记(需当前密码)\n图层密钥槽须先全部移除"));
+        ImGui::EndDisabled();
+        // ── 只读模式(#15380): 勾选/取消都需主密码 ──
+        {
+            bool roChk = sec.readOnly;
+            ImGui::BeginDisabled(!sec.hasMaster());
+            if (ImGui::Checkbox(_("只读"), &roChk)) {
+                std::string err;
+                bool okKey = unlocked || (s_encPwd[0] != '\0' && fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err));
+                if (!okKey) {
+                    if (err.empty()) err = "请输入密码";
+                    g_viewer.showToast(_(err.c_str()));
+                } else {
+                    sec.readOnly = roChk;
+                    fcp::crypto::setDocSecurity(fpath, sec);
+                    std::vector<uint8_t> sb;
+                    fcp::crypto::buildSecurity(sec, sb);
+                    if (fcp::writeFcpSecurityEntry(fpath, sb)) {
+                        ctx.readOnlyMode = roChk;          // 只读只改安全头: 即时落盘免整档重写
+                        s_encPwd[0] = 0;
+                        g_viewer.showToast(roChk ? _("只读模式已开启") : _("只读模式已取消"));
+                    } else {
+                        g_viewer.showToast(_("写入失败"));
+                    }
+                }
+            }
+            if (ImGui::IsItemHovered()) uiTip("%s", _("禁止一切修改(画布编辑/图层/元数据/保存)\n勾选与取消都需要输入密码"));
+            ImGui::EndDisabled();
+        }
+    }
+}
+
+static void renderLeftPanel(){
+    auto&ctx=editorCtx();
+    s_animSetDbg = AnimSetPanelDbg{};   // (#3053 S2) 每帧重置(未渲染=零值)
+    // 计算统一label宽度: 取所有滑动条label的最大宽度, 保证滑动条等长对齐
+    // (#3070 F7) 移到 pw 之前: uisl 行的内在需求宽要用统一标签列宽(见下方 needUisl)
+    {
+        const char* labels[]={
+            _("大小"),_("硬度"),_("透明度"),_("容差"),_("羽化"),_("缩放步进"),
+            _("缩放图层"),_("旋转图层"),
+            _("曝光"),_("高光"),_("阴影"),_("亮度"),_("对比度"),_("色相"),_("饱和度"),
+            _("明度"),_("黑场"),_("白场"),_("Gamma"),_("色温"),_("色调"),
+            _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续"),
+            // 常驻但曾遗漏的 label(右列对齐基准须含全部实际行; uisl 另有
+            // max(列宽,实测宽)兜底防超长译文撑宽面板, 此处保证等长对齐)
+            _("压缩质量"),_("右键功能"),_("帧时长(秒)"),_("插值(下一帧)")
+        };
+        float maxW=0;
+        for(const char* l:labels){float w=ImGui::CalcTextSize(l).x;if(w>maxW)maxW=w;}
+        s_sliderLabelW=maxW+ImGui::GetStyle().ItemSpacing.x+8.f;
+    }
+
+    // ── (#3070 F7) 显式单向宽度(反馈环根治核心; 通用模式说明见 panel_snap.h) ──────
+    // pw = max(基准, uisl 行需求, 各行登记的内在需求 prev) —— 各项都由文字/图标实测
+    // 得出, 与"面板当前宽"无关 → 不存在自引用; 超出 pw 的行按 imgui 口径裁断(旧版
+    // AlwaysAutoResize 会把超宽行折算成面板宽度, ε 误差逐帧累加成"疯长")。
+    char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
+    const ImGuiStyle& sty=ImGui::GetStyle();
+    float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
+    // uisl 行(滑条/下拉)需求: < > 两个微调按钮(ui_slider.cpp: GetFrameHeight()*0.7)
+    // + 滑条最小宽(sliderWidth 下限 40, 按字号等比) + 2×间距 + 统一标签列宽(#2947 口径)
+    float needUisl=2.f*(ImGui::GetFrameHeight()*0.7f)+uiPx(40.f)
+                   +2.f*sty.ItemSpacing.x+s_sliderLabelW+sty.WindowPadding.x*2.f;
+    // 按钮行/自然宽链登记的内在需求(uisl::buttonRow → psnap::noteDemand, 取上帧值;
+    // 需求只由文字实测得出 → 单帧收敛, 不会逐帧累加)
+    pw=std::max(pw,std::max(needUisl,psnap::demandPrev(title)));
+    // 不随竖向滚动条加宽: 加了会让 avail/网格方块高与滚动条互为因果(实测 h 1024↔1037
+    // 抖动)。行都是 avail 填充口径, 少一条滚动条宽不会裁断内容(buttonRow 还有理想宽钳位)
+    // 上限: 再长的译文也不许吃掉大半屏(超出部分裁断, #15200"不再无限撑宽"同口径)
+    pw=std::min(pw,std::max(uiPx(300),g_viewer.screenW*0.5f));
+
+    // 高度: 内容理想高(上帧实测)+装饰, 钳到屏内。imgui 的 AlwaysAutoResize 无法只
+    // 放开一个轴 —— 该标志使 UpdateWindowManualResize 直接 return, 面板不可拖拽改
+    // 宽(#15094-2 图层面板同因同解), 故弃用并显式给尺寸 + 约束里钉死 Y、放开 X。
+    const float titleBarH=ImGui::GetFontSize()+sty.FramePadding.y*2.f;
+    const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
+    const float maxH=std::max(minH,(float)g_viewer.screenH);
+    // 高度控制器(余量+死区): 面板内方形网格(色板/笔刷格)尺寸随 avail 变, 竖向滚动条一出现
+    // 就把内容理想高压低一条滚动条宽 → "高=内容高"落在二态边界上(实测 h 1013↔1038 逐帧抖)。
+    // ①目标高留一条滚动条余量 → 稳态是"无滚动条、avail 恒定、测量自洽";
+    // ②一个滚动条幅度内的摆动不改高(死区) → 消除边界二态来回跳;
+    // ③超出余量才真变高 → 内容增减仍能正常跟随(单帧生效, 单调收敛)。
+    const float sbSlack=sty.ScrollbarSize;
+    float ph=s_leftPanelH>0.f?s_leftPanelH:uiPx(400.0f);   // 首帧沿用旧预估高, 下帧按实测收敛
+    if(s_toolPanelDbg.contentIdealH>0.f){
+        float target=std::min(maxH,s_toolPanelDbg.contentIdealH+sty.WindowPadding.y*2.f
+                               +titleBarH+sbSlack);
+        if(std::fabs(target-ph)>sbSlack)ph=target;   // 死区: ≤一条滚动条宽的摆动保持原高
+        ph=std::clamp(ph,minH,maxH);
+    }
+    // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
+    const bool resizingPrev=s_leftPanel.snap.resizingLast;
+    // 用户拖宽(会话期保持, #15094-2 惯例); pw 是硬下限(写在约束 min 里, 拖不穿)
+    const float maxW=std::max(pw,(float)g_viewer.screenW);
+    const float winW=s_leftUserSized?std::clamp(s_leftUserW,pw,maxW):pw;
+    // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603)
+    psnap::frame(s_leftPanel.snap, {/*snapX*/ s_leftPanel.isLeftSide?2:1, /*snapY*/ 3,
+                                    /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                                    /*estW*/ winW, /*estH*/ ph,
+                                    /*name*/ "editor_left"});
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,ph),ImVec2(maxW,ph));
+    if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(winW,ph),ImGuiCond_Always);
+    // 工具面板: 宽度=pw(显式, 可拖但不得窄于 pw), 高度=内容自适应, 有标题栏可拖动
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings;
+    if(!ImGui::Begin(title,nullptr,wf)){finishPanelSnap(s_leftPanel);ImGui::End();return;}
+    finishPanelSnap(s_leftPanel);
+    {   // (#3070 F7) 拖宽采集 + 宽度快照(RPC 检测"是否单调增长")。拖拽按住期间逐帧记录:
+        // userResizingWindow 释放当帧即复位, "上一帧在拖"收尾判定抓不到(#2651)
+        ImGuiWindow* lw=ImGui::GetCurrentWindowRead();
+        if(psnap::userResizingWindow(lw)){
+            s_leftUserSized=true;
+            s_leftUserW=lw->Size.x;
+        }
+        s_toolPanelDbg.w=lw->Size.x;
+        s_toolPanelDbg.pw=pw;
+        s_toolPanelDbg.userSized=s_leftUserSized;
+    }
+
+    renderLeftToolbarBlock(ctx);
 
     // ── 调色板 + 当前颜色 (调色板左, 重叠色块右, 等高) ──
     renderLeftPaletteBlock(ctx);
@@ -7662,322 +8682,7 @@ static void renderLeftPanel(){
     auto colorEdit=[&](const char*id,uint8_t c[4]){ImVec4 col(c[0]/255.f,c[1]/255.f,c[2]/255.f,c[3]/255.f);ImGui::ColorEdit4(id,(float*)&col);c[0]=(uint8_t)(col.x*255);c[1]=(uint8_t)(col.y*255);c[2]=(uint8_t)(col.z*255);c[3]=(uint8_t)(col.w*255);};
     switch(ctx.currentTool){
     case Tool::Brush:case Tool::Eraser:{
-        bool er=ctx.currentTool==Tool::Eraser;
-        // 画笔/橡皮参数分离
-        float* pSize=er?&ctx.eraser.size:&ctx.brush.size;
-        float* pHardness=er?&ctx.eraser.hardness:&ctx.brush.hardness;
-        float* pOpacity=er?&ctx.eraser.opacity:&ctx.brush.opacity;
-        BrushShape* pShape=er?&ctx.eraser.shape:&ctx.brush.shape;
-        // "橡皮擦"标题 (擦除直接作用于选中的未锁定像素图层, 需求#2734-5)
-        ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));
-        if(!er){
-            // (#2830) "画笔"右侧: 矢量图/绑定勾选框
-            ImGui::SameLine();
-            if(ImGui::Checkbox(_("矢量图"),&ctx.brush.vectorMode)){
-                // (#14078) 取消矢量图时同步取消绑定线框(联动)
-                if(!ctx.brush.vectorMode){
-                    editorCleanupVectorStroke();   // 进行中的矢量笔画中断
-                    s_paint.painting=false;s_paint.gpuActive=false;
-                    s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();
-                    if(ctx.brush.bindFrame){
-                        ctx.brush.bindFrame=false;
-                        editorCancelAllBrushBinds();
-                    }
-                }
-                g_viewer.needsUpdate=true;
-            }
-            ImGui::SameLine();
-            // (#14078) 矢量图未勾选时禁用绑定
-            ImGui::BeginDisabled(!ctx.brush.vectorMode);
-            if(ImGui::Checkbox(_("绑定"),&ctx.brush.bindFrame)){
-                if(ctx.brush.bindFrame)g_viewer.showToast(_("点击线框控制点切换绑定"));
-                else editorCancelAllBrushBinds();   // 取消所有绑定(保留参数)
-                g_viewer.needsUpdate=true;
-            }
-            ImGui::EndDisabled();
-        }
-        ImGui::Separator();
-        // (#2996风主令#15220/#15233) "大小"参数域: 下限0; 上限随画布分辨率自动设定=
-        // 画布较长边的30%(向下取整到像素, 严格不超出), 且该上限最小为100(极小画布保底)。
-        // 画笔与橡皮共用同一动态域, 越界值(旧持久化/RPC/预设)每帧归整入域。
-        float szMax=editorBrushSizeMax(ctx);
-        *pSize=std::clamp(*pSize,0.f,szMax);
-        if(er){
-            sliderRow("##es",pSize,0.f,szMax,_("大小"));
-            sliderRow("##eh",pHardness,0,1,_("硬度"));
-            sliderRow("##eop",pOpacity,0.01f,1,_("透明度"));
-        }else{
-            // (#2830/#2996) 画笔大小0~画布动态上限(两位小数显示, 微调步进按量程自动对齐10幂);
-            // 透明度0~1.0
-            auto brushSlider=[](const char*id,float*v,float mn,float mx,
-                                const char* label,float step){
-                uisl::Opts o;
-                o.step=step;o.fmt="%.2f";o.shown=label;
-                o.useItemWidth=false;
-                o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
-                o.labelPad=8.f;
-                uisl::Result res;
-                bool changed=uisl::sliderFloat(id,v,mn,mx,o,&res);
-                // (#14080-6) 滑条释放=绑定边线参数调节完成(同步后入undo)
-                if(res.dragDone)s_bindSnapPending=true;
-                return changed;
-            };
-            if(brushSlider("##bs",pSize,0.f,szMax,_("大小"),0.f))
-                *pSize=std::clamp(*pSize,0.f,szMax);
-            if(brushSlider("##bh",pHardness,0.f,1.f,_("硬度"),0.f))
-                *pHardness=std::clamp(*pHardness,0.f,1.f);
-            if(brushSlider("##bop",pOpacity,0.f,1.f,_("透明度"),0.f)){
-                *pOpacity=std::clamp(*pOpacity,0.f,1.f);
-                // (#14072-8) 透明度参数与前景色alpha通道双向同步联动
-                ctx.brush.color[3]=(uint8_t)(*pOpacity*255.f+0.5f);
-            }
-        }
-        // (#14524风主令) 压感勾选框已删除: 压感=大小+透明度同时控制, 比例由
-        // 硬度线性插值(硬度0=毛笔只控大小, 硬度1=金刚石只控透明度); 喷枪
-        // 完全不受压感控制(叠加纯由时间决定)。见editorRenderLiveGrp渲染链。
-        // 4种笔刷形状 - 与工具按钮风格一致的自定义矢量图标按钮
-        // (#2996风主令: 方块边长减半; 悬浮时弹独立笔迹预览框=当前参数只改形状)
-        ImGui::Separator();
-        ImGui::Text("%s",_("笔刷形状"));
-        {
-            const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("粉笔")};
-            int btnPerRow=4;
-            float gap=2.f;
-            // (#2996风主令: 边长减半; #15222追加: 减半后再加大33%)
-            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow*0.5f*1.33f;
-            ImDrawList*dl=ImGui::GetWindowDrawList();
-            s_hoveredShape=-1;
-            for(int i=0;i<4;i++){
-                if(i%btnPerRow>0)ImGui::SameLine(0,gap);
-                bool sel=((int)(*pShape)==i);
-                ImGui::PushID(200+i);
-                ImGui::InvisibleButton("##bs",ImVec2(btnSz,btnSz));
-                ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
-                bool hov=ImGui::IsItemHovered();
-                // 与toolBtn相同的背景风格
-                if(sel)dl->AddRectFilled(mn,mx,eSel(220),4.f);
-                else if(hov)dl->AddRectFilled(mn,mx,eHov(200),4.f);
-                ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
-                drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?eIcHi(255):eIc(255));
-                if(hov){
-                    // 悬浮: 独立笔迹预览框(renderEditorPanels悬浮预览区消费)
-                    s_hoveredShape=i;
-                    s_hoverShapeParams.sz=*pSize; s_hoverShapeParams.hd=*pHardness;
-                    s_hoverShapeParams.op=*pOpacity; s_hoverShapeParams.sh=i;
-                    uiTip("%s",shapeNames[i]);
-                }
-                if(ImGui::IsItemClicked())*pShape=(BrushShape)i;
-                ImGui::PopID();
-            }
-        }
-        // 12种预设画笔 - 以实际笔迹为图标, 右键菜单(复原/换画笔), 持久化到fcc.json
-        // 悬浮预设时, 弹出独立笔迹预览框显示该预设效果
-        if(!s_hoveredPresetValid) {
-            s_hoveredPreset = -1;
-            s_hoveredPresetValid = true;
-        }
-        ImGui::Text("%s",_("预设画笔"));
-        {
-            struct Preset{float sz,hd,op; int sh;};
-            // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
-            // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
-            // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
-            // (#2996: 大小范围下限为0, 上限随画布分辨率; 预设尺寸保持细→粗原梯度,
-            // 超出当前上限时应用时归整) 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
-            static const Preset defaultPresets[12]={
-                {2, 0.98f, 1.0f, 0},   // 铅笔: 极细极硬
-                {5, 0.95f, 1.0f, 0},   // 硬笔: 细硬
-                {12,0.8f, 1.0f, 0},    // 钢笔: 中硬
-                {25,0.5f, 1.0f, 0},    // 马克笔: 中粗中柔
-                {40,0.3f, 0.9f, 0},    // 水彩: 粗柔半透
-                {60,0.2f, 0.7f, 0},    // 大刷: 超粗超柔
-                {15,0.6f, 0.8f, 1},    // 斜条: 中等斜
-                {30,0.9f, 1.0f, 1},    // 扁刷: 粗斜硬
-                {25,0.3f, 0.3f, 2},    // 喷枪: 中等喷洒
-                {50,0.15f,0.2f, 2},    // 大喷: 粗喷低密度
-                {18,0.5f, 0.6f, 3},    // 粉笔: 中等颗粒
-                {35,0.85f,0.9f, 3},    // 油画: 粗颗粒高密度
-            };
-            // 可变预设(从持久化加载或使用默认)
-            static Preset presets[12];
-            static bool presetsLoaded=false;
-            if(!presetsLoaded){
-                std::vector<BrushPreset> loaded;
-                editorLoadBrushPresets(loaded);
-                if(loaded.size()==12){
-                    // 版本检测: 旧版持久化数据全部sh==0(圆形), 不含形状信息
-                    // → 使用新默认预设(含各种形状)
-                    bool allRound=true;
-                    for(int i=0;i<12;i++) if(loaded[i].sh!=0){allRound=false;break;}
-                    if(allRound){
-                        memcpy(presets,defaultPresets,sizeof(presets));
-                    }else{
-                        for(int i=0;i<12;i++){
-                            presets[i]={loaded[i].sz,loaded[i].hd,loaded[i].op,loaded[i].sh};
-                        }
-                    }
-                } else {
-                    memcpy(presets,defaultPresets,sizeof(presets));
-                }
-                presetsLoaded=true;
-            }
-
-            int btnPerRow=6;
-            int nPresets=12;
-            float gap=2.f;
-            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
-            ImDrawList*dl=ImGui::GetWindowDrawList();
-            s_hoveredPreset = -1;
-            for(int i=0;i<nPresets;i++){
-                if(i%btnPerRow>0)ImGui::SameLine(0,gap);
-                ImGui::PushID(100+i);
-                // 纯手动按钮检测(同toolBtn), 不用InvisibleButton
-                ImGuiWindow*pw=ImGui::GetCurrentWindow();
-                ImGuiID pid=pw->GetID("##preset");
-                ImRect pbb(pw->DC.CursorPos,{pw->DC.CursorPos.x+btnSz,pw->DC.CursorPos.y+btnSz});
-                ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
-                bool pAdded=ImGui::ItemAdd(pbb,pid);
-                ImVec2 mn=pbb.Min,mx=pbb.Max;
-                bool hov=pAdded&&pbb.Contains(ImGui::GetIO().MousePos);
-                bool plclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                bool prclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-                if(hov) s_hoveredPreset = i;
-                // 以实际笔迹作为图标: 用当前前景色渲染真实笔迹纹理
-                // (#14072-4) 前景色透明通道参与预览(预设op×前景色alpha=透明融合)
-                int iconSize=(int)btnSz;
-                renderBrushPreviewTexture(s_presetPreviewCache[i],
-                    presets[i].sz, presets[i].hd,
-                    presets[i].op*ctx.brush.color[3]/255.f, 1.f,
-                    presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
-                // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
-                drawDomColorBgUnder(dl,mn,mx);
-                if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
-                // 用clip rect限制笔迹在按钮范围内
-                if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
-                    ImTextureID tid=toImTex(s_presetPreviewCache[i].tex);
-                    if(tid) dl->AddImage(tid, mn, mx, ImVec2(0,0), ImVec2(1,1));
-                }
-                // 边框
-                dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,1.f,0);
-                // 左键: 应用预设到当前画笔 (#2996: 大小归整入当前画布动态域[0,上限])
-                if(plclk){
-                    ctx.brush.size=std::clamp(presets[i].sz,0.f,szMax);
-                    ctx.brush.hardness=presets[i].hd;
-                    ctx.brush.opacity=presets[i].op;
-                    // (#14072-5) 同步前景色alpha=预设透明度(维持#14072-8
-                    // 双向同步不变式, 预览/实际绘制透明度一致)
-                    ctx.brush.color[3]=(uint8_t)(presets[i].op*255.f+0.5f);
-                    ctx.brush.shape=(BrushShape)presets[i].sh;
-                }
-                // 右键: 上下文菜单 (不透穿鼠标)
-                if(prclk){
-                    ImGui::OpenPopup("##presetMenu");
-                }
-                if(ImGui::BeginPopup("##presetMenu")){
-                    ImGui::Text("%s %d",_("预设"),i+1);
-                    ImGui::Separator();
-                    if(ImGui::MenuItem(_("复原"))){
-                        presets[i]=defaultPresets[i];
-                        std::vector<BrushPreset> toSave;
-                        for(int j=0;j<12;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
-                        editorSaveBrushPresets(toSave);
-                    }
-                    if(ImGui::MenuItem(_("换画笔"))){
-                        presets[i].sz=ctx.brush.size;
-                        presets[i].hd=ctx.brush.hardness;
-                        presets[i].op=ctx.brush.opacity;
-                        presets[i].sh=(int)ctx.brush.shape;
-                        std::vector<BrushPreset> toSave;
-                        for(int j=0;j<12;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
-                        editorSaveBrushPresets(toSave);
-                    }
-                    ImGui::EndPopup();
-                }
-                ImGui::PopID();
-            }
-            if(s_hoveredPreset >= 0) {
-                s_hoverPresetParams.sz = presets[s_hoveredPreset].sz;
-                s_hoverPresetParams.hd = presets[s_hoveredPreset].hd;
-                s_hoverPresetParams.op = presets[s_hoveredPreset].op;
-                s_hoverPresetParams.sh = presets[s_hoveredPreset].sh;
-            }
-        }
-        // (#2862) 历史画笔: 预设画笔下方可折叠类别(默认折叠) (#2996: 原"笔迹"区已删除)
-        // 显示60格(自动去重): [0]当前画笔(实时) → 当前图片所有矢量线框/曲线
-        // 所用画笔(实时自动更新, #14332) → FIFO记录(实际绘画保持20秒未修改
-        // 参数/保存时入队, 新的靠前)
-        ImGui::Separator();
-        {
-            static bool s_histOpen = false;   // 默认折叠
-            BrushHistEntry cur = brushHistFromCtx(ctx);
-            // 显示序列(去重): 当前画笔 → 文档矢量曲线画笔(实时) → FIFO记录
-            std::vector<BrushHistEntry> disp;
-            disp.reserve(60);
-            disp.push_back(cur);
-            auto pushUnique=[&](const BrushHistEntry& e){
-                for(const auto& x:disp)if(brushHistSame(x,e))return;
-                if(disp.size()<60)disp.push_back(e);
-            };
-            for(const auto& e:brushHistFromCanvas(ctx))pushUnique(e);
-            for(const auto& e:s_brushHist)pushUnique(e);
-            char head[64];
-            snprintf(head,sizeof head,"%s (%d)",_("历史画笔"),(int)disp.size());
-            ImGuiTreeNodeFlags hf = s_histOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
-            s_histOpen = ImGui::CollapsingHeader(head,hf);
-            if(s_histOpen){
-                int btnPerRow=6;
-                float gap=2.f;
-                float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
-                ImDrawList*dl=ImGui::GetWindowDrawList();
-                // 显示序列: [0]=当前画笔(实时) [1..]=文档矢量曲线画笔(实时)→FIFO记录
-                for(int i=0;i<(int)disp.size();i++){
-                    if(i%btnPerRow>0)ImGui::SameLine(0,gap);
-                    const BrushHistEntry* e = &disp[i];
-                    bool isCur = (i==0);
-                    ImGui::PushID(300+i);
-                    // 纯手动按钮检测(同预设画笔), 不用InvisibleButton
-                    ImGuiWindow*pw=ImGui::GetCurrentWindow();
-                    ImGuiID pid=pw->GetID("##hist");
-                    ImRect hbb(pw->DC.CursorPos,{pw->DC.CursorPos.x+btnSz,pw->DC.CursorPos.y+btnSz});
-                    ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
-                    bool hAdded=ImGui::ItemAdd(hbb,pid);
-                    ImVec2 mn=hbb.Min,mx=hbb.Max;
-                    bool hov=hAdded&&hbb.Contains(ImGui::GetIO().MousePos);
-                    bool hlclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                    // 以实际笔迹作为图标(该画笔自己的颜色)
-                    int iconSize=(int)btnSz;
-                    renderBrushPreviewTexture(s_histPreviewCache[i],
-                        e->sz, e->hd, e->op, 1.f, e->sh, e->col, iconSize, iconSize, false);
-                    // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
-                    drawDomColorBgUnder(dl,mn,mx);
-                    if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
-                    if(s_histPreviewCache[i].tex != render::INVALID_TEX) {
-                        ImTextureID tid=toImTex(s_histPreviewCache[i].tex);
-                        if(tid) dl->AddImage(tid, mn, mx, ImVec2(0,0), ImVec2(1,1));
-                    }
-                    // 边框: 当前画笔项=选中色
-                    dl->AddRect(mn,mx,isCur?eSel(255):IM_COL32(100,100,110,180),4.f,1.f,0);
-                    // 悬浮: 独立笔迹预览框(见renderEditorPanels悬浮预览区)
-                    if(hov){
-                        s_hoveredHist = i;
-                        s_hoverHistEntry = *e;
-                        uiTip("%s (%s%.1f %s%.2f %s%.2f)",
-                              isCur?_("当前画笔"):_("历史画笔"),
-                              _("大小"),e->sz,_("硬度"),e->hd,_("透明度"),e->op);
-                    }
-                    // 左键: 应用该画笔参数到当前画笔(当前项=自身无操作)
-                    if(hlclk && !isCur){
-                        ctx.brush.size=e->sz;
-                        ctx.brush.hardness=e->hd;
-                        ctx.brush.opacity=e->op;   // 与col[3]一致(#14072-8口径)
-                        memcpy(ctx.brush.color,e->col,4);
-                        ctx.brush.shape=(BrushShape)e->sh;
-                        g_viewer.needsUpdate=true;
-                    }
-                    ImGui::PopID();
-                }
-            }
-        }
+        renderLeftBrushProps(ctx);
         break;}
     case Tool::Fill:
         ImGui::Text("%s",_("油漆桶"));ImGui::Separator();
@@ -7990,87 +8695,7 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("起始色=前景色, 终止色=背景色"));
         break;
     case Tool::Text: {
-        // (#2947) 文本图层参数面板: 作用于当前输入焦点文本框(focusTextItem),
-        // 无焦点时作为新建文本框的默认参数; 改动即时写回并重烘焙像素缓存。
-        // ("输入文字"输入框已删除, 文字在画布文本框内直接编辑)
-        ImGui::Text("%s",_("文本"));
-        ImGui::Separator();
-        fccedit::TextItem* fi = ctx.focusTextItem();
-        Layer* fl = (fi && ctx.textParams.focusLayer >= 0 &&
-                     ctx.textParams.focusLayer < (int)ctx.layers.size())
-                    ? ctx.layers[ctx.textParams.focusLayer].get() : nullptr;
-        bool dirty=false, snap=false;
-        // (#2952 R8) 参数改动前项态(增量步 oldState; 连改由 HistoryManager coalesce 并一步)
-        fccedit::TextItem txBefore; const bool txHasBefore=(fi!=nullptr);
-        if(fi) txBefore=*fi;
-        auto txSnap=[&]{ if(fi&&fl&&txHasBefore)
-                         txPushEditOp(ctx.textParams.focusLayer,ctx.textParams.focusItem,txBefore,*fi); };
-        float fs = fi ? fi->fontSizePx : ctx.textParams.fontSize;
-        if(sliderRow("##txFs",&fs,1.f,1000.f,_("字号"))){
-            // (#16195) 框随字号等比缩放 → 排版(换行/对齐)不变
-            if(fi){ const float r=fs/std::max(1.f,fi->fontSizePx);
-                     fi->fontSizePx=fs; fi->w*=r; fi->h*=r; }
-            ctx.textParams.fontSize=fs; dirty=true; snap=true;
-        }
-        {   // 字体下拉(#14295 样式, 项0=默认): 同步 fontFamily + fontPath(g_fontFamilies 查路径)
-            std::vector<const char*> fonts;
-            fonts.reserve(g_fontFamilies.size()+1);
-            fonts.push_back(_("默认"));
-            for(const auto&f:g_fontFamilies) fonts.push_back(f.name.c_str());
-            int fidx=0;
-            const std::string& fam = fi ? fi->fontFamily : ctx.textParams.fontFamily;
-            for(int i=0;i<(int)g_fontFamilies.size();i++)
-                if(g_fontFamilies[i].name==fam){fidx=i+1;break;}
-            if(comboRow("##txFont",&fidx,fonts.data(),(int)fonts.size(),_("字体"))){
-                std::string nm = fidx<=0?std::string():g_fontFamilies[fidx-1].name;
-                if(fi){
-                    fi->fontFamily=nm;
-                    fi->fontPath.clear(); fi->fontFace=0;
-                    resolveItemFontPath(*fi);   // (#2983) FT 权威解析(注册表+face 校验)
-                }
-                ctx.textParams.fontFamily=nm; dirty=true; snap=true;
-            }
-        }
-        bool itl = fi ? (fi->italic!=0) : (ctx.textParams.italic!=0);
-        if(ImGui::Checkbox(_("斜体"),&itl)){ if(fi)fi->italic=itl?1:0; ctx.textParams.italic=itl?1:0; dirty=true; snap=true; }
-        bool bol = fi ? (fi->bold!=0) : (ctx.textParams.bold!=0);
-        if(ImGui::Checkbox(_("粗体"),&bol)){ if(fi)fi->bold=bol?1:0; ctx.textParams.bold=bol?1:0; dirty=true; snap=true; }
-        int wt = fi ? fi->weight : std::max(100,std::min(900,ctx.textParams.weight));
-        if(sliderIntRow("##txWeight",&wt,100,900,_("粗细"))){ if(fi)fi->weight=wt; ctx.textParams.weight=wt; dirty=true; snap=true; }
-        // (#2983-R5) 排版参数: 字距/行距/换行/对齐(作用于焦点项; 无焦点=新建默认)
-        float tls = fi ? fi->letterSpacingPx : ctx.textParams.letterSpacingPx;
-        if(sliderRow("##txLs",&tls,-20.f,100.f,_("字距"))){
-            if(fi)fi->letterSpacingPx=tls; ctx.textParams.letterSpacingPx=tls; dirty=true; snap=true; }
-        float tlh = fi ? fi->lineHeightMul : ctx.textParams.lineHeightMul;
-        if(sliderRow("##txLh",&tlh,0.8f,3.f,_("行距"))){
-            if(fi)fi->lineHeightMul=tlh; ctx.textParams.lineHeightMul=tlh; dirty=true; snap=true; }
-        // (#3011) 换行: "自动换行"勾选框(替代原下拉; wrapMode 0=自动换行 1=不换行)
-        {   bool wrap = fi ? (fi->wrapMode==0) : (ctx.textParams.wrapMode==0);
-            if(ImGui::Checkbox(_("自动换行"),&wrap)){
-                int wm = wrap?0:1;
-                if(fi)fi->wrapMode=wm; ctx.textParams.wrapMode=wm; dirty=true; snap=true; } }
-        // (#3011) 对齐: 3个圆圈单选项(替代原下拉; 0=左 1=中 2=右)
-        {   int al = fi ? fi->textAlign : ctx.textParams.textAlign;
-            if(ImGui::RadioButton(_("左对齐"),&al,0)){
-                if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; }
-            ImGui::SameLine();
-            if(ImGui::RadioButton(_("居中"),&al,1)){
-                if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; }
-            ImGui::SameLine();
-            if(ImGui::RadioButton(_("右对齐"),&al,2)){
-                if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; } }
-        ImGui::Separator();
-        float sa = fi ? fi->shadowAngleDeg : ctx.textParams.shadowAngleDeg;
-        if(sliderRow("##txShAng",&sa,0.f,360.f,_("阴影方向"))){ if(fi)fi->shadowAngleDeg=sa; ctx.textParams.shadowAngleDeg=sa; dirty=true; snap=true; }
-        float sd = fi ? fi->shadowDistPx : ctx.textParams.shadowDistPx;
-        if(sliderRow("##txShDist",&sd,0.f,64.f,_("阴影距离"))){ if(fi)fi->shadowDistPx=sd; ctx.textParams.shadowDistPx=sd; dirty=true; snap=true; }
-        uint8_t* scol = fi ? fi->shadowColor : ctx.textParams.shadowColor;
-        if(uiColorRow("##txShCol",_("阴影色"),scol)){ memcpy(ctx.textParams.shadowColor,scol,4); dirty=true; snap=true; }
-        float ow = fi ? fi->outlineWidthPx : ctx.textParams.outlineWidthPx;
-        if(sliderRow("##txOlW",&ow,0.f,32.f,_("加边宽度"))){ if(fi)fi->outlineWidthPx=ow; ctx.textParams.outlineWidthPx=ow; dirty=true; snap=true; }
-        uint8_t* ocol = fi ? fi->outlineColor : ctx.textParams.outlineColor;
-        if(uiColorRow("##txOlCol",_("加边色"),ocol)){ memcpy(ctx.textParams.outlineColor,ocol,4); dirty=true; snap=true; }
-        if(dirty){ if(fl)rebakeTextLayer(fl); ctx.markDirty(); g_viewer.needsUpdate=true; if(snap)txSnap(); }
+        renderLeftTextProps(ctx);
         break;
     }
     case Tool::SelectMagic:
@@ -8084,615 +8709,22 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("选择"));ImGui::Separator();
         sliderRow("##sf",&ctx.selectionFeather,0,50,_("羽化"));break;
     case Tool::Move:{
-        // ── (#3038) 图层加密(#15382): 选中图层(含组/帧/页面图层)独立密码; 可折叠类别默认折叠, 渲染在水平翻转下方(风主令) ──
-        auto renderLayerCryptoCategory = [&ctx]() {
-            const std::string& fpath = ctx.sourceImagePath;
-            const int cst = editorCryptoSelectionState();
-            std::string layHead = _("图层加密");   // 折叠标题带选中加密状态
-            if (cst == 2) layHead += _("（选中图层已锁定）");
-            else if (cst == 3) layHead += _("（选中含未加密与已锁定图层）");
-            else if (cst == 1) layHead += _("（选中图层未加密）");
-            if (ImGui::CollapsingHeader((layHead + "##layenc").c_str())) {
-            static char s_lpwd[256] = {};
-            static char s_lpwd2[256] = {};
-            static std::string s_lpwdPath;
-            if (s_lpwdPath != fpath) { s_lpwdPath = fpath; s_lpwd[0] = 0; s_lpwd2[0] = 0; }
-            if (cst == 0) {
-                ImGui::TextDisabled("%s",_("选中图层后可加密(独立密钥, 打开需密码查看)"));
-            } else {
-                ImGui::InputTextWithHint("##laypwd", _("密码"), s_lpwd, sizeof(s_lpwd),
-                                         ImGuiInputTextFlags_Password);
-                if (cst == 1 || cst == 3) {
-                    ImGui::InputTextWithHint("##laypwd2", _("确认密码"), s_lpwd2, sizeof(s_lpwd2),
-                                             ImGuiInputTextFlags_Password);
-                    if (ImGui::IsItemHovered()) uiTip("%s",_("两次输入须一致"));
-                }
-                // (#3070 F7) 按钮链(加密选中 | 移除图层加密 / 解锁选中)自然宽+SameLine:
-                // 内在需求=各按钮理想宽+间距(取同时同屏最多的组合) → 进 pw 下限不撑宽
-                {
-                    const char* const cry[]={_("加密选中"),_("移除图层加密"),_("解锁选中")};
-                    float need=0.f;
-                    for(const char* c:cry)need+=uisl::btnIdealW(c);
-                    psnap::noteDemand(need+2.f*ImGui::GetStyle().ItemSpacing.x
-                                +ImGui::GetStyle().WindowPadding.x*2.f);
-                }
-                ImGui::BeginDisabled(fpath.empty());
-                ImGui::BeginDisabled(editorReadOnlyActive());   // 只读: 加密设定禁用(解锁可看)
-                if (cst == 1 || cst == 3) {
-                    if (ImGui::Button(_("加密选中"))) {
-                        std::string err;
-                        if (s_lpwd[0] == '\0') err = "请输入密码";
-                        else if (std::strcmp(s_lpwd, s_lpwd2) != 0) err = "两次输入的密码不一致";
-                        if (err.empty()) {
-                            if (editorCryptoEncryptSelected(s_lpwd, err) >= 0) {
-                                s_lpwd[0] = 0; s_lpwd2[0] = 0;
-                                g_viewer.showToast(_("图层加密已设定，保存后生效"));
-                            } else g_viewer.showToast(_(err.c_str()));
-                        } else g_viewer.showToast(_(err.c_str()));
-                    }
-                    if (ImGui::IsItemHovered()) uiTip("%s",_("为选中图层新建密钥槽并加密其像素条目\n动画帧图层的序列条目整条加密(所有帧同步锁定)\n保存后生效"));
-                    ImGui::SameLine();
-                }
-                if (ImGui::Button(_("移除图层加密"))) {
-                    std::string err;
-                    if (editorCryptoRemoveSelected(err)) g_viewer.showToast(_("已移除图层加密，保存后生效"));
-                    else g_viewer.showToast(_(err.c_str()));
-                }
-                if (ImGui::IsItemHovered()) uiTip("%s",_("取消选中图层的密钥槽(锁定层需先解锁)\n不再使用的槽一并回收"));
-                ImGui::EndDisabled();   // 只读门控
-                if (cst == 2 || cst == 3) {   // 解锁=查看性操作, 只读模式同样允许
-                    if (ImGui::Button(_("解锁选中"))) {
-                        std::string err;
-                        if (s_lpwd[0] == '\0') err = "请输入密码";
-                        else if (editorCryptoUnlockSelected(s_lpwd, err)) { s_lpwd[0] = 0; g_viewer.showToast(_("已解锁选中图层")); }
-                        else g_viewer.showToast(_(err.c_str()));
-                    }
-                    if (ImGui::IsItemHovered()) uiTip("%s",_("输入该图层组的密码解出像素(数据仍受密码保护)"));
-                }
-                ImGui::EndDisabled();
-            }
-            ImGui::Separator();
-            }
-        };
 
         if(ctx.anySelectedLocked()){
             ImGui::Text("%s",_("图层已锁定"));
-            renderLayerCryptoCategory();   // 加密未解锁层仍需可达解锁入口(位置调整后保功能)
+            renderLeftLayerCryptoCat(ctx);   // 加密未解锁层仍需可达解锁入口(位置调整后保功能)
             break;
         }
-        ImGui::Text("%s",_("左键移动/滚轮缩放/滑动条旋转"));
-        if(ImGui::IsItemHovered())uiTip("%s",_("左键拖动=移动图层\n滚轮=缩放图层(以鼠标位置为中心)\n滑动条=旋转图层"));
-        ImGui::Separator();
-        sliderRow("##lsspeed",&s_layerScaleSpeed,1.f,100.f,_("缩放步进"));
-        {
-            auto selIndices=ctx.getSelectedIndices();
-            if(!selIndices.empty()){
-                Layer* al=ctx.activeLayer();
-                bool isCurve = al && al->isCurveLayer;
-                // curve图层使用独立的累积缩放/旋转状态
-                static float s_curveScalePct = 100.f;
-                static float s_curveRotDeg = 0.f;
-                static int s_curveTrackLayer = -1;
-                // 切换图层时重置累积状态
-                if(ctx.activeLayerIdx != s_curveTrackLayer){
-                    s_curveScalePct = 100.f;
-                    s_curveRotDeg = 0.f;
-                    s_curveTrackLayer = ctx.activeLayerIdx;
-                }
-
-                // 缩放滑动条 (统一实现 uisl): < > 微调按钮 + 滑条 + 右侧标签;
-                // 步进对齐10幂(域199→0.1), 落值归整为步进倍数
-                // (#3318补接线) dragDone/stepped=滑条落值事件, 矢量图层在落值时烘焙摆放变换
-                uisl::Result scaleRes;
-                float scalePct, prev;
-                if(isCurve){
-                    scalePct = s_curveScalePct;
-                } else {
-                    if(std::abs(al->scaleX-al->scaleY)>0.001f) al->scaleY=al->scaleX;
-                    scalePct = al->scaleX*100.f;
-                }
-                prev = scalePct;
-                {
-                    uisl::Opts o;
-                    o.fmt = "%.1f%%";
-                    o.shown = _("缩放图层");
-                    o.useItemWidth = false;
-                    o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
-                    o.labelPad = 8.f;
-                    uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o, &scaleRes);
-                }
-                if(std::abs(scalePct-prev)>0.01f){
-                    float factor=scalePct/prev;
-                    if(isCurve) s_curveScalePct = scalePct;
-                    bool anyCurve=false;
-                    for(int idx:selIndices){
-                        if(idx<0||idx>=(int)ctx.layers.size())continue;
-                        Layer* sl=ctx.layers[idx].get();
-                        if(sl->isCurveLayer){
-                            if(sl->isVectorLayer){
-                                // (#3318) 矢量图层: 层摆放变换(继承/动画帧经摆放对账跟随),
-                                // 释放时烘焙为矢量自身变换(锚点未动→不触发overlay同步)
-                                float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                                float px=sl->effOffX()+sl->w*0.5f-pcx;
-                                float py=sl->effOffY()+sl->h*0.5f-pcy;
-                                sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
-                                sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
-                                sl->scaleX*=factor;sl->scaleY*=factor;
-                                sl->scaleX=std::max(sl->scaleX,0.01f);
-                                sl->scaleY=std::max(sl->scaleY,0.01f);
-                            } else {
-                                anyCurve=true;
-                                for(auto&curvePts:sl->curveAnchors){
-                                    for(auto&pt:curvePts){
-                                        pt.x = 0.5f + (pt.x - 0.5f) * factor;
-                                        pt.y = 0.5f + (pt.y - 0.5f) * factor;
-                                    }
-                                }
-                                editorGradPointsScale(*sl,factor);   // (#2820/#14018) 渐变控制点同步
-                            }
-                        } else {
-                            // 普通图层: 以画布中心为中心缩放 (#2735: 与curve锚点缩放
-                            // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
-                            // 图层中心(offset+wh/2)绕画布中心缩放, scale=内容绕
-                            // 图层中心缩放, 合成效果=整图层绕画布中心等比缩放
-                            // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
-                            float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                            float px=sl->effOffX()+sl->w*0.5f-pcx;
-                            float py=sl->effOffY()+sl->h*0.5f-pcy;
-                            sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
-                            sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
-                            // 2. 缩放图层尺寸
-                            sl->scaleX*=factor;sl->scaleY*=factor;
-                            sl->scaleX=std::max(sl->scaleX,0.01f);
-                            sl->scaleY=std::max(sl->scaleY,0.01f);
-                        }
-                    }
-                    if(anyCurve) syncOverlayFromCurveLayers();
-                    ctx.markDirty();
-                }
-                // 旋转滑动条 (统一实现 uisl; 域360→步进0.1°, 落值归整为0.1°倍数)
-                // (#3318补接线) dragDone/stepped=滑条落值事件, 矢量图层在落值时烘焙摆放变换
-                uisl::Result rotRes;
-                float rotDeg, prevRot;
-                if(isCurve){
-                    rotDeg = s_curveRotDeg;
-                } else {
-                    rotDeg = al->rotation;
-                }
-                prevRot = rotDeg;
-                {
-                    uisl::Opts o;
-                    o.fmt = "%.1f°";
-                    o.step = 0.1f;
-                    o.shown = _("旋转图层");
-                    o.useItemWidth = false;
-                    o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
-                    o.labelPad = 8.f;
-                    uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o, &rotRes);
-                }
-                if(std::abs(rotDeg-prevRot)>0.01f){
-                    if(isCurve) s_curveRotDeg = rotDeg;
-                    float deltaRad=(rotDeg-prevRot)*3.14159265358979f/180.f;
-                    float cosA=cosf(deltaRad), sinA=sinf(deltaRad);
-                    // 归一化坐标旋转需考虑宽高比, 否则非正方形画布会变形
-                    float aspect=(float)ctx.canvasW/(float)ctx.canvasH;
-                    bool anyCurve=false;
-                    for(int idx:selIndices){
-                        if(idx<0||idx>=(int)ctx.layers.size())continue;
-                        Layer* sl=ctx.layers[idx].get();
-                        if(sl->isCurveLayer){
-                            if(sl->isVectorLayer){
-                                // (#3318) 矢量图层: 层摆放旋转(继承/动画帧经摆放对账跟随),
-                                // 释放时烘焙为矢量自身变换(锚点未动→不触发overlay同步)
-                                float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                                float px=sl->effOffX()+sl->w*0.5f-pcx;
-                                float py=sl->effOffY()+sl->h*0.5f-pcy;
-                                sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
-                                sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
-                                sl->rotation += (rotDeg - prevRot);
-                            } else {
-                                anyCurve=true;
-                                for(auto&curvePts:sl->curveAnchors){
-                                    for(auto&pt:curvePts){
-                                        // 归一化→等比坐标(补偿宽高比)→旋转→归一化
-                                        float dx=(pt.x-0.5f)*aspect;
-                                        float dy=pt.y-0.5f;
-                                        pt.x = 0.5f + (dx*cosA - dy*sinA)/aspect;
-                                        pt.y = 0.5f + dx*sinA + dy*cosA;
-                                    }
-                                }
-                                editorGradPointsRotateCenter(*sl,deltaRad,aspect);   // (#2820/#14018) 渐变控制点同步
-                            }
-                        } else {
-                            // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
-                            // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
-                            // 1. 图层中心(offset+wh/2)绕画布中心旋转后写回offset
-                            // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
-                            float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                            float px=sl->effOffX()+sl->w*0.5f-pcx;
-                            float py=sl->effOffY()+sl->h*0.5f-pcy;
-                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
-                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
-                            // 2. 累加旋转角度(相对旋转, 不覆盖各图层原有角度)
-                            // rotation=内容绕图层中心自转, 与offset公转合成=绕画布中心
-                            sl->rotation += (rotDeg - prevRot);
-                        }
-                    }
-                    if(anyCurve) syncOverlayFromCurveLayers();
-                    ctx.markDirty();
-                }
-                // ── (#3318补接线) 缩放/旋转滑条落值(dragDone=拖动释放, stepped=微调
-                // 步进): 矢量图层把摆放变换(placement: offset/rotation/scale)烘焙为
-                // 矢量自身变换(锚点+渐变控制点+线宽), 使贝塞尔曲线overlay与已应用
-                // placement的渲染对齐(渲染quad MVP含placement而overlay几何不含, 不烘焙
-                // 则锚点停留原位)。烘焙链含继承下游对账, 层=权威重建overlay; 超界(bbox
-                // 超出画布)时保留摆放(#3318既有语义)。──
-                {
-                    bool bakeEvt = (rotRes.dragDone || scaleRes.dragDone);   // 落值(释放)
-                    bool bakeStep = (rotRes.stepped || scaleRes.stepped);    // 微调步进(连发仅烘焙不入undo)
-                    if(bakeEvt || bakeStep){
-                        bool anyVec=false;
-                        for(int idx:selIndices){
-                            if(idx<0||idx>=(int)ctx.layers.size())continue;
-                            Layer* sl=ctx.layers[idx].get();
-                            if(sl->isCurveLayer && sl->isVectorLayer){
-                                editorVectorBakePlacementChainSync(idx);   // 烘焙+overlay重建
-                                anyVec=true;
-                            }
-                        }
-                        if(anyVec){
-                            ctx.markDirty();g_viewer.needsUpdate=true;
-                            if(bakeEvt) pushHistorySnapshot();   // (#14080-6) 矢量操作纳入undo/redo
-                        }
-                    }
-                }
-                // ── (#3046) offset偏移 X/Y 数字输入: 图层在更大画布合成空间的附加平移 ──
-                // 选中图层(含组行=递归全选成员): 显示=组首层(sel[0])代表值(同帧时长模式),
-                // 编辑=DELTA同步全部选中层(组offset累积作用于各子层, 相对布局保持;
-                // 页面图层/帧图层同口径)。与move工具摆放(offsetX/Y)独立持久化(fcc_offX/Y)。
-                {
-                    Layer* rep = nullptr;
-                    for (int idx : selIndices) {
-                        if (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx]) {
-                            rep = ctx.layers[idx].get();   // 组首层=最低栈索引(栈序首现)
-                            break;
-                        }
-                    }
-                    if (rep) {
-                        float offX = rep->fccOffX, offY = rep->fccOffY;
-                        bool chX = uiNumInputRow("##EdLayerOffX", _("偏移 X"), &offX, "%.1f");
-                        bool chY = uiNumInputRow("##EdLayerOffY", _("偏移 Y"), &offY, "%.1f");
-                        if ((chX || chY) && (std::abs(offX - rep->fccOffX) > 1e-4f ||
-                                             std::abs(offY - rep->fccOffY) > 1e-4f)) {
-                            float dX = offX - rep->fccOffX, dY = offY - rep->fccOffY;
-                            for (int idx : selIndices) {
-                                if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
-                                Layer* sl = ctx.layers[idx].get();
-                                if (!sl || sl->cryptoLocked) continue;
-                                sl->fccOffX += dX;
-                                sl->fccOffY += dY;
-                            }
-                            ctx.markDirty();
-                            g_viewer.needsUpdate = true;   // 实时生效(下一帧重绘)
-                        }
-                        if (ImGui::IsItemHovered())
-                            uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
-                    }
-                }
-                // 水平/垂直翻转 (#3070 F7) 统一按钮行: 等宽填满+自动预留n个间距+i18n
-                // (按钮先提交, 行为按返回索引分发; 内在宽需求由 buttonRow 登记)
-                const char* const flipLabels[]={"水平翻转##EdFlipLayer","垂直翻转"};
-                const int flipHit=uisl::buttonRow(flipLabels,2);
-                if(flipHit==0){
-                    bool anyCurve=false;
-                    for(int idx:selIndices){
-                        if(idx<0||idx>=(int)ctx.layers.size())continue;
-                        Layer* sl=ctx.layers[idx].get();
-                        if(sl->isCurveLayer){
-                            anyCurve=true;
-                            for(auto&curvePts:sl->curveAnchors){
-                                for(auto&pt:curvePts){pt.x=1.f-pt.x;}
-                            }
-                            editorGradPointsFlip(*sl,true);   // (#2820/#14018) 渐变控制点同步
-                        } else {
-                            for(int y=0;y<sl->h;y++){
-                                uint8_t*r=sl->rowPtr(y);
-                                for(int x=0;x<sl->w/2;x++)
-                                    for(int c2=0;c2<4;c2++)std::swap(r[x*4+c2],r[(sl->w-1-x)*4+c2]);
-                            }
-                            if(sl->hasEraseMask()){
-                                for(int y=0;y<sl->h;y++){
-                                    uint8_t*r=sl->eraseMask.data()+(size_t)y*sl->w;
-                                    for(int x=0;x<sl->w/2;x++)std::swap(r[x],r[sl->w-1-x]);
-                                }
-                                sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
-                            }
-                            sl->texDirty=true;
-                            sl->markFullChange(); // undo增量: 翻转全图
-                        }
-                    }
-                    if(anyCurve) syncOverlayFromCurveLayers();
-                    ctx.markDirty();pushHistorySnapshot();
-                }
-                if(flipHit==1){
-                    bool anyCurve=false;
-                    for(int idx:selIndices){
-                        if(idx<0||idx>=(int)ctx.layers.size())continue;
-                        Layer* sl=ctx.layers[idx].get();
-                        if(sl->isCurveLayer){
-                            anyCurve=true;
-                            for(auto&curvePts:sl->curveAnchors){
-                                for(auto&pt:curvePts){pt.y=1.f-pt.y;}
-                            }
-                            editorGradPointsFlip(*sl,false);   // (#2820/#14018) 渐变控制点同步
-                        } else {
-                            for(int y=0;y<sl->h/2;y++){
-                                uint8_t*r1=sl->rowPtr(y),*r2=sl->rowPtr(sl->h-1-y);
-                                std::swap_ranges(r1,r1+sl->w*4,r2);
-                            }
-                            if(sl->hasEraseMask()){
-                                for(int y=0;y<sl->h/2;y++){
-                                    uint8_t*r1=sl->eraseMask.data()+(size_t)y*sl->w;
-                                    uint8_t*r2=sl->eraseMask.data()+(size_t)(sl->h-1-y)*sl->w;
-                                    std::swap_ranges(r1,r1+sl->w,r2);
-                                }
-                                sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
-                            }
-                            sl->texDirty=true;
-                            sl->markFullChange(); // undo增量: 翻转全图
-                        }
-                    }
-                    if(anyCurve) syncOverlayFromCurveLayers();
-                    ctx.markDirty();pushHistorySnapshot();
-                }
-            }
-            // (#3052 S1-继承核心) 继承下拉框: 单选图层时显示 — 物化继承同类型图层
-            // 内容(候选排除自身+继承链上游防环), 每帧对账跟随上游变化; 自身修改→
-            // 差异保留。选"不继承"=数据保留(塌实化)。
-            if (selIndices.size() == 1) {
-                const int li = selIndices[0];
-                Layer* il = (li >= 0 && li < (int)ctx.layers.size()) ? ctx.layers[li].get() : nullptr;
-                if (il) {
-                    // 类型键: normal=0 mask=1 curve(含矢量)=2 text=4 image=5(同类才候选)
-                    auto layerTypeKeyOf = [](const Layer* l) -> int {
-                        if (l->isTextLayer) return 4;
-                        if (l->isCurveLayer) return 2;
-                        if (l->isMaskLayer) return 1;
-                        if (l->pdfImage) return 5;
-                        return 0;
-                    };
-                    const int myType = layerTypeKeyOf(il);
-                    std::vector<std::string> items;
-                    std::vector<uint32_t> ids;
-                    items.push_back(_("不继承"));
-                    ids.push_back(0);
-                    {
-                        // 继承链上游histId集(防环: 不允许选回自己的上游)
-                        std::vector<uint32_t> upstream;
-                        for (uint32_t up = il->inheritId; up != 0 && upstream.size() < 64;) {
-                            upstream.push_back(up);
-                            Layer* ul = ctx.findLayerByHistId(up);
-                            if (!ul) break;
-                            up = ul->inheritId;
-                        }
-                        for (int k = 0; k < (int)ctx.layers.size(); k++) {
-                            Layer* cl = ctx.layers[k] ? ctx.layers[k].get() : nullptr;
-                            if (!cl || k == li) continue;
-                            if (layerTypeKeyOf(cl) != myType) continue;
-                            if (std::find(upstream.begin(), upstream.end(), cl->histId) != upstream.end())
-                                continue;
-                            if (cl->cryptoLocked) continue;   // 锁定态无内容可继承
-                            if (!cl->isTextLayer && !cl->isCurveLayer && cl->pixels.empty())
-                                continue;                     // 像素未载入(惰性层)
-                            items.push_back(cl->name);
-                            ids.push_back(cl->histId);
-                        }
-                        // 当前继承目标可解析但非候选(如类型变化) → 追加显示其名
-                        if (il->inheritId) {
-                            Layer* cur = ctx.findLayerByHistId(il->inheritId);
-                            if (cur && std::find(ids.begin(), ids.end(), il->inheritId) == ids.end()) {
-                                items.push_back(cur->name);
-                                ids.push_back(cur->histId);
-                            }
-                        }
-                    }
-                    int cur = 0;
-                    for (size_t k = 0; k < ids.size(); k++)
-                        if (ids[k] == il->inheritId) { cur = (int)k; break; }
-                    std::vector<const char*> itemPtrs;
-                    itemPtrs.reserve(items.size());
-                    for (auto& s : items) itemPtrs.push_back(s.c_str());
-                    int sel = cur;
-                    if (comboRow("##EdInherit", &sel, itemPtrs.data(), (int)itemPtrs.size(), _("继承"))) {
-                        if (sel <= 0 || (size_t)sel >= ids.size()) {
-                            // 不继承: 数据保留(塌实化), 快照对置0
-                            il->inheritId = 0;
-                            il->inheritSrcSig = il->inheritOwnSig = 0;
-                            il->inheritSrcLook = il->inheritOwnLook = 0;
-                            memset(il->inheritSrcXf, 0, sizeof(il->inheritSrcXf));
-                            memset(il->inheritOwnXf, 0, sizeof(il->inheritOwnXf));
-                            ctx.markDirty();
-                            pushHistorySnapshot();
-                        } else if (editorLayerSetInherit(ctx, li, ids[sel])) {
-                            ctx.markDirty();
-                            pushHistorySnapshot();
-                            // (#3318) 物化拷贝改层锚点: 须层=权威重建overlay,
-                            // 否则每帧overlay→层回写覆盖物化内容(#3052既有洞)
-                            syncOverlayFromCurveLayers();
-                        }
-                    }
-                }
-            }
-        }
-        renderLayerCryptoCategory();   // (#3038风主令) 渲染于水平/垂直翻转按钮下方, 默认折叠
+        renderLeftMoveProps(ctx);
         break;}
     case Tool::Curve:{
-        ImGui::Text("%s",_("线框"));
-        ImGui::SameLine(0,20); // 间隔20像素
-        ImGui::Checkbox(_("矩形线框 ( Ctrl )"),&ctx.curve.rectMode);
-        if(ImGui::IsItemHovered())uiTip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
-        // (#2820/#14009-3) "反相（Shift）"勾选框已删除(反相只通过右键菜单和快捷键切换),
-        // Shift键功能=矢量渐变填充; (#14009-4) 曲线精度滑条已删除(精度自动计算)
-        ImGui::Separator();
-        // (#2820/#14009-3) 矢量图模式开启时提示Shift+左键=渐变填充
-        bool anyVecSel=false;
-        for(int idx:ctx.getSelectedIndices()){
-            if(idx<0||idx>=(int)ctx.layers.size())continue;
-            Layer*cl=ctx.layers[idx].get();
-            if(cl&&cl->isCurveLayer&&cl->isVectorLayer){anyVecSel=true;break;}
-        }
-        ImGui::Text("%s",anyVecSel?_("左键画线框，Shift+左键 渐变填充"):_("左键画线框"));
-
-        // ── (#14079) 切换矢量图按钮(替代原"矢量图模式"折叠栏/开启勾选框) ──
-        ImGui::Separator();
-        {
-            std::vector<Layer*> tgt;   // 目标=选中且未锁定的线框图层(文字蒙版层不参与)
-            for(int idx:ctx.getSelectedIndices()){
-                if(idx<0||idx>=(int)ctx.layers.size())continue;
-                Layer* cl=ctx.layers[idx].get();
-                if(cl&&cl->isCurveLayer&&!cl->isTextMask&&!cl->locked)tgt.push_back(cl);
-            }
-            if(tgt.empty()){
-                ImGui::TextDisabled("%s",_("未选中线框图层"));
-            } else {
-                for(auto*cl:tgt)alignCurveMeta(*cl);
-                bool anyOn=false;for(auto*cl:tgt)if(cl->isVectorLayer){anyOn=true;break;}
-                // (#14072-7) 按钮名固定"切换矢量图"(不显示开/关状态字)
-                if(ImGui::Button(_("切换矢量图"))){
-                    for(auto*cl:tgt){
-                        // (#14078-5) 转矢量=标准名改"矢量图<id>"; (#14080-3) 切回普通=标准名
-                        // 改回"线框<id>"; 手动改过名的图层(非标准形式)绝不自动改名(#14083 i18n)
-                        if(!anyOn){
-                            if(!cl->isVectorLayer&&isStdLayerName(_("线框"),cl->name))
-                                cl->name=ctx.ensureUniqueName(layerPagePrefix(cl->page)+
-                                    nextVectorLayerName(ctx,true),-1);   // (#2944 保留页前缀)
-                            // (#14072-7) 转矢量且线框无边线数据(size<=0.01=纯蒙版线框)
-                            // → 用当前画笔参数初始化所有线框边线样式
-                            for(auto&st:cl->curveStyles)
-                                if(st.size<=0.01f)st=vectorStyleFromBrush(ctx);
-                        }else if(isStdLayerName(_("矢量图"),cl->name)){
-                            cl->name=ctx.ensureUniqueName(layerPagePrefix(cl->page)+
-                                nextVectorLayerName(ctx,false),-1);   // (#2944 保留页前缀)
-                        }
-                        cl->isVectorLayer=!anyOn;
-                    }
-                    // (#2921) 切换=隐式像素蒙版(矢量渲alpha)与线框光栅化的
-                    // 语义切换: 置脏立即重建蒙版与派生选区
-                    s_curveMaskDirty=true;
-                    ctx.markDirty();pushHistorySnapshot();g_viewer.needsUpdate=true;
-                }
-                if(ImGui::IsItemHovered())uiTip("%s",_("切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)"));
-                // (#14080) 渐变填充状态无提示: 渐变双色(前景/背景色)透明度都为0=清除渐变
-            }
-        }
+        renderLeftCurveProps(ctx);
         break;}
     case Tool::Hand:{
         ImGui::Text("%s",_("平移"));
         if(ImGui::IsItemHovered())uiTip("%s",_("左键拖动平移画布\n滚轮缩放画布"));
         ImGui::Separator();
-        // ── (#3038) 文件加密(#15379 原生全加密) + 只读模式(#15380): 可折叠类别, 默认折叠(风主令) ──
-        const std::string& fpath = ctx.sourceImagePath;
-        fcp::crypto::DocSecurity sec;
-        if (!fpath.empty()) fcp::crypto::loadDocSecurity(fpath, &sec);
-        const bool hasSec = !fpath.empty() && fcp::crypto::getDocSecurity(fpath, sec);
-        const bool unlocked = !fpath.empty() && fcp::crypto::isSlotUnlocked(fpath, 0);
-        std::string encHead = _("文件加密");   // 折叠标题带加密状态(收起时仍可见概况)
-        if (sec.fullEnc) encHead += sec.hasMaster() ? _("（全加密：已设定）") : _("（全加密：待保存）");
-        else if (sec.hasMaster()) encHead += _("（已设密码）");
-        else if (hasSec) encHead += _("（有图层密钥）");
-        if (ImGui::CollapsingHeader((encHead + "##encsec").c_str())) {
-            static char s_encPwd[256] = {};
-            static char s_encPwd2[256] = {};
-            static std::string s_encPwdPath;
-            if (s_encPwdPath != fpath) {
-                s_encPwdPath = fpath; s_encPwd[0] = 0; s_encPwd2[0] = 0;
-            }
-            ImGui::InputTextWithHint("##encpwd", _("密码"), s_encPwd, sizeof(s_encPwd),
-                                     ImGuiInputTextFlags_Password);
-            if (!sec.hasMaster()) {
-                ImGui::InputTextWithHint("##encpwd2", _("确认密码"), s_encPwd2, sizeof(s_encPwd2),
-                                         ImGuiInputTextFlags_Password);
-                if (ImGui::IsItemHovered()) uiTip("%s", _("两次输入须一致"));
-            }
-            // (#3070 F7) 同行三按钮(设定/修改密码 | 解锁 | 移除加密)自然宽链内在需求
-            psnap::noteDemand(std::max(uisl::btnIdealW(_("修改密码")),uisl::btnIdealW(_("设定加密")))
-                        +uisl::btnIdealW(_("解锁"))+uisl::btnIdealW(_("移除加密"))
-                        +2.f*ImGui::GetStyle().ItemSpacing.x
-                        +ImGui::GetStyle().WindowPadding.x*2.f);
-            const bool ro = editorReadOnlyActive();
-            ImGui::BeginDisabled(ro || fpath.empty());
-            if (ImGui::Button(sec.hasMaster() ? _("修改密码") : _("设定加密"))) {
-                std::string err;
-                if (!sec.hasMaster() && std::strcmp(s_encPwd, s_encPwd2) != 0) err = "两次输入的密码不一致";
-                if (err.empty() && s_encPwd[0] == '\0') err = "请输入密码";
-                if (err.empty() && fcp::crypto::setSlotPassword(fpath, 0, s_encPwd, err)) {
-                    fcp::crypto::getDocSecurity(fpath, sec);
-                    sec.fullEnc = true;                       // 原生全加密: 保存时全部条目入slot0
-                    fcp::crypto::setDocSecurity(fpath, sec);
-                    ctx.backupDirty = true;                   // 加密设定不受只读门控(此处已禁只读)
-                    s_encPwd[0] = 0; s_encPwd2[0] = 0;
-                    g_viewer.showToast(_("加密已设定，保存后生效"));
-                } else g_viewer.showToast(_(err.c_str()));
-            }
-            if (ImGui::IsItemHovered()) uiTip("%s", _("全部内容条目加密(AES-256-GCM, Argon2id派生主密钥)\n打开需密码; 保存后生效"));
-            ImGui::SameLine();
-            if (ImGui::Button(_("解锁"))) {
-                std::string err;
-                if (s_encPwd[0] == '\0') err = "请输入密码";
-                if (!sec.hasMaster()) err = "此文件没有加密信息";
-                if (err.empty() && fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err)) {
-                    s_encPwd[0] = 0;
-                    g_viewer.showToast(_("已解锁"));
-                } else g_viewer.showToast(_(err.c_str()));
-            }
-            ImGui::SameLine();
-            if (ImGui::Button(_("移除加密"))) {
-                std::string err;
-                if (!sec.hasMaster()) err = "此文件没有加密信息";
-                if (err.empty() && !unlocked) {
-                    if (s_encPwd[0] == '\0') err = "请输入密码";
-                    else if (!fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err)) g_viewer.showToast(_(err.c_str()));
-                }
-                if (err.empty() && (unlocked || fcp::crypto::isSlotUnlocked(fpath, 0))) {
-                    fcp::crypto::removeSlotPassword(fpath, 0);   // 主槽清除(fullEnc一并复位)
-                    fcp::crypto::getDocSecurity(fpath, sec);
-                    sec.fullEnc = false; sec.readOnly = false;
-                    fcp::crypto::setDocSecurity(fpath, sec);
-                    ctx.backupDirty = true;
-                    s_encPwd[0] = 0;
-                    g_viewer.showToast(_("加密已移除，保存后生效"));
-                } else if (!err.empty()) g_viewer.showToast(_(err.c_str()));
-            }
-            if (ImGui::IsItemHovered()) uiTip("%s", _("移除主密码与全加密标记(需当前密码)\n图层密钥槽须先全部移除"));
-            ImGui::EndDisabled();
-            // ── 只读模式(#15380): 勾选/取消都需主密码 ──
-            {
-                bool roChk = sec.readOnly;
-                ImGui::BeginDisabled(!sec.hasMaster());
-                if (ImGui::Checkbox(_("只读"), &roChk)) {
-                    std::string err;
-                    bool okKey = unlocked || (s_encPwd[0] != '\0' && fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err));
-                    if (!okKey) {
-                        if (err.empty()) err = "请输入密码";
-                        g_viewer.showToast(_(err.c_str()));
-                    } else {
-                        sec.readOnly = roChk;
-                        fcp::crypto::setDocSecurity(fpath, sec);
-                        std::vector<uint8_t> sb;
-                        fcp::crypto::buildSecurity(sec, sb);
-                        if (fcp::writeFcpSecurityEntry(fpath, sb)) {
-                            ctx.readOnlyMode = roChk;          // 只读只改安全头: 即时落盘免整档重写
-                            s_encPwd[0] = 0;
-                            g_viewer.showToast(roChk ? _("只读模式已开启") : _("只读模式已取消"));
-                        } else {
-                            g_viewer.showToast(_("写入失败"));
-                        }
-                    }
-                }
-                if (ImGui::IsItemHovered()) uiTip("%s", _("禁止一切修改(画布编辑/图层/元数据/保存)\n勾选与取消都需要输入密码"));
-                ImGui::EndDisabled();
-            }
-        }
+        renderLeftFileCryptoCat(ctx);
         break;}
 
     default:ImGui::Text("%s",_("无属性"));break;
@@ -9693,150 +9725,115 @@ static void renderRightTopOps(EditorContext& ctx, float bw){
     ImGui::PopID();
 }
 
-static void renderRightPanel(){
-    auto&ctx=editorCtx();
-    // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
-    // → 保证面板高亮(isLayerSelected)==实际选中集(getSelectedIndices),
-    // 任何未同步的结构变更路径(自动建层/删层/重排/导入)都在此被兜住。
-    ctx.sanitizeSelection();
-    // 行尺寸(自适应字号): 提前定出, 供面板宽度计算与行渲染共用同一口径(#13503)
-    float thumbSize=uiPx(36);      // 图层缩略图
-    float statusBtnSize=uiPx(24);  // 行内状态按钮(可见性/锁定/动画帧/链接)统一尺寸
-    float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
-    // (#2755/#13501,#13502) 顶部按钮行所需宽度纳入面板宽度下限: iconBtn是手动ItemSize
-    //   (无FramePadding), 行宽=n*bw+(n-1)*gap; AlwaysAutoResize对可滚动列表的宽度反馈
-    //   不可靠(按钮增多/长语言名时被裁掉) → 显式下限+安全余量保证按钮行完整显示。
-    //   余量必须>0: 恰好等于内容宽时最后一个按钮(ItemAdd边界)会被裁掉(#13502实测删除按钮消失)。
-    const float bw=uiPx(28);
-    const int kTopBtns=7; // 新建/复制/合并图层/上移/下移/动画模式/删除
-    pw=std::max(pw, kTopBtns*bw+(kTopBtns-1)*2.f+ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
-    // (#2757/#13503) 图层名称长度纳入宽度下限: 行宽=状态按钮(×2, 动画模式再+1)+缩略图
-    //   +最长显示名文字(截断后实宽)+右端链接图标位; 同样留安全余量。
-    // (#2989/#15200) 口径修正: ①量"行实际显示串"— 层名无页前缀时行会前置 "P{n} "
-    //   (#14960/#15074), 旧口径只量 layer->name 使前缀宽漏计; ②组内子层行缩进
-    //   (renderGroupChildren uiPx(20))把文字起点右移而链接图标仍在面板右缘, 旧口径
-    //   未含缩进 → 长名/缩进子层覆盖链条图标(风主实测)。
-    float nameW=0.f;
-    for(auto&l:ctx.layers){
-        if(!l)continue;
-        std::string show=(l->page>=0 && layerPageFromName(l->name)<0)
-                         ? layerPagePrefix(l->page)+l->name : l->name;
-        nameW=std::max(nameW,ImGui::CalcTextSize(layerNameDisplay(show).c_str()).x);
-    }
-    float rowCells=statusBtnSize+2+statusBtnSize+2+(ctx.animMode?statusBtnSize+2.f:0.f)
-                  +thumbSize+4;
-    const float childIndent=(ctx.hasPageStructure()||ctx.animMode)?uiPx(20):0.f;
-    pw=std::max(pw, rowCells+childIndent+nameW+statusBtnSize+uiPx(6)
-                  +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
-    // (#2989/#15200) 上限: 长名不再无限撑宽面板(字号放大时尤甚), 超上限的行名由
-    // layerNameFitWidth 按可用宽截断补省略号; 按钮行最小宽始终保留。
-    pw=std::min(pw, std::max(kTopBtns*bw+(kTopBtns-1)*2.f
-                             +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12),
-                             g_viewer.screenW*0.5f));
-
-    // (#15094-1/2) 高度策略: 默认对齐图片显示高度(不再按图层数量自适应);
-    // 用户用 grip/边缘拖拽改高后记忆(会话期保持, 不再跟随图片)。
-    // 宽度锁定 pw(按钮行+最长名实测, 随字号/语言变), 仅高度可拖。
-    float imgL,imgT,imgR,imgB; getImageRect(imgL,imgT,imgR,imgB);
-    const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
-    const float maxH=std::max(minH,g_viewer.screenH*0.9f);
-    const float gripH=std::max(8.f,uiPx(10));   // (#15094-2) 底部高度调节条高
-    // ImGui 每个条目在其后追加 ItemSpacing.y: child→调节条之间的间距同样要预留,
-    // 否则内容比窗口高出一个间距 → 外层多出一条滚动条(#15094 风主实测双滚动条)
-    const float gripGap=ImGui::GetStyle().ItemSpacing.y;
-    const float panelH=s_panelUserSized?std::clamp(s_panelUserH,minH,maxH)
-                                       :std::clamp(imgB-imgT,minH,maxH);
-    // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
-    const bool resizingPrev=s_rightPanel.snap.resizingLast;
-    // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603); 默认吸附侧由isLeftSide记忆
-    psnap::frame(s_rightPanel.snap, {/*snapX*/ s_rightPanel.isLeftSide?2:1, /*snapY*/ 3,
-                                     /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                                     /*estW*/ pw, /*estH*/ panelH,
-                                     /*name*/ "editor_right"});
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,minH),ImVec2(pw,maxH));
-    if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(pw,panelH),ImGuiCond_Always);
-    // AlwaysAutoResize 会让 imgui UpdateWindowManualResize 直接 return(不可拖拽
-    // 改尺寸), 故去除 — 尺寸改由本面板显式管理 + 原生 grip/边缘 resize (#15094-2)
-    // NoScrollbar/NoScrollWithMouse: 面板内容(按钮行+列表child+调节条)精确填满固定
-    // 高度, 外层不该有滚动条; 滚动只发生在 ##layerScroll 列表 child 内 (#15094)
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings
-                      |ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse;
-    if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){finishPanelSnap(s_rightPanel);ImGui::End();return;}
-    finishPanelSnap(s_rightPanel);
-    // 拖高收尾帧(resizingLast=真且已不在resize): 记录用户高度供后续帧保持
-    {
-        ImGuiWindow* rw=ImGui::GetCurrentWindowRead();
-        if(resizingPrev && !psnap::userResizingWindow(rw)){
-            s_panelUserSized=true;
-            s_panelUserH=rw->Size.y;
+// (#3340 refine3项19b) renderRightPanel续拆: 图层右键菜单域(窗口级popup, 在列表child外) — 纯搬运, 行为零变更
+// s_ctxMenuLayerIdx: 原主函数内static局部提升为文件级(renderRightLayerRow写/本函数读)
+static int s_ctxMenuLayerIdx=-1; // 右键菜单目标图层
+static void renderRightLayerCtxMenu(EditorContext& ctx, bool openLayerCtxMenu){
+    // ── 图层右键菜单 (需求#2734-7) ──
+    // 窗口级OpenPopup(与BeginPopup同ID作用域), 在列表child外执行
+    if(openLayerCtxMenu) ImGui::OpenPopup("##layerCtxMenu");
+    if(ImGui::BeginPopup("##layerCtxMenu")){
+        int mi=s_ctxMenuLayerIdx;
+        if(mi>=0&&mi<(int)ctx.layers.size()){
+            Layer*ml=ctx.layers[mi].get();
+            bool upOk=layerMoveOK(ctx,mi,mi+1);   // (#2755/#13498) 与顶部上移/下移按钮同一判定
+            bool dnOk=layerMoveOK(ctx,mi,mi-1);
+            // (#15080-2) 页面结构工程: 整页组块移动(边界判定由movePage+toast);
+            // 普通工程: 单层移动(原判定)
+            const int mp=ml?((ml->page>=0?ml->page:ctx.pdfEditPage)):-1;
+            const bool pageStruct=ctx.hasPageStructure()&&mp>=0;
+            ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层菜单修改项禁用
+            if(ImGui::MenuItem(_("上移"),nullptr,false,pageStruct||upOk)){
+                if(pageStruct){ if(!ctx.movePage(mp,true))g_viewer.showToast(_("页面已在最上层")); }
+                else ctx.moveLayer(mi,mi+1,ImGui::GetIO().KeyCtrl);
+                pushHistorySnapshot();
+            }
+            if(ImGui::MenuItem(_("下移"),nullptr,false,pageStruct||dnOk)){
+                if(pageStruct){ if(!ctx.movePage(mp,false))g_viewer.showToast(_("页面已在最下层")); }
+                else ctx.moveLayer(mi,mi-1,ImGui::GetIO().KeyCtrl);
+                pushHistorySnapshot();
+            }
+            ImGui::Separator();
+            // 新建蒙版(#2777): 在右键图层上方新建全透明蒙版图层, 命名"蒙版<id>"禁止同名
+            if(ImGui::MenuItem(_("新建蒙版"))){
+                Layer* nl=ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("蒙版")));
+                if(nl){
+                    nl->isMaskLayer=true;   // (#2750-1) 纯标记化蒙版层
+                    nl->isTextMask=false;
+                    nl->maskTexDirty=false; // 蒙版层不使用eraseMask纹理
+                }
+                pushHistorySnapshot();
+            }
+            if(ImGui::MenuItem(_("新建图层"))){
+                // (#2755/#13499) 自动命名"图层<id>", 禁止同名
+                ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("图层")));pushHistorySnapshot();
+            }
+            if(ImGui::MenuItem(_("复制图层"))){
+                editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
+                if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
+            }
+            // (#2791/#13681) 图层改名: 行内输入框改名, 重名自动追加数字后缀(严格禁重名)
+            if(ImGui::MenuItem(_("图层改名"))){
+                editorBeginLayerRename(mi);
+            }
+            ImGui::Separator();
+            // (#2755/#13496) 合并图层: 同类合并所有选中的图层(与顶部按钮同一入口)
+            if(ImGui::MenuItem(_("合并图层"))){ mergeSelectedLayersUI(ctx); }
+            ImGui::Separator();
+            // (#2757/#13502,#13505) 隐藏其他: 未选中图层全部隐藏(选中层可见性保持不变)
+            // (#13505) 全部可见: 所有图层设为可见; 两者状态已一致时置灰, 不静默无反应
+            if(ImGui::MenuItem(_("隐藏其他"),nullptr,false,hideOthersAvailable(ctx))){
+                editorHideOtherLayers();
+            }
+            if(ImGui::MenuItem(_("全部可见"),nullptr,false,showAllAvailable(ctx))){
+                editorShowAllLayers();
+            }
+            // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
+            // (#2750-1) 纯标记化: 蒙版层=完整RGBA像素图层+isMaskLayer标记,
+            // 像素原样保留(强度=alpha), 双向转换无损; 不再提取eraseMask
+            if(!ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为蒙版"))){
+                ml->isMaskLayer=true;
+                ml->isTextMask=false;
+                ml->maskTexDirty=false;             // 蒙版层不使用eraseMask纹理
+                ml->markDirtyRect(0,0,ml->w-1,ml->h-1);   // texDirty→pixels上传texHandle
+                ml->name=ctx.uniqueLayerName(_("蒙版"));   // (#2755/#13499) 改名"蒙版<id>"禁止同名
+                ctx.markDirty();
+                pushHistorySnapshot();
+            }
+            // ── 蒙版图层专属: 转换为图片 (需求#2750-2) ──
+            // 去除蒙版标记变回像素图层; 被调色(maskLinks)关联时拒绝转换
+            if(ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为图片"))){
+                const Layer* linker=nullptr;
+                for(auto&l2:ctx.layers){
+                    if(!l2||l2.get()==ml||l2->adjust.isDefault()||!l2->adjust.hasLinks())continue;
+                    for(uint32_t hid:l2->adjust.maskLinks){
+                        if(hid==ml->histId){linker=l2.get();break;}
+                    }
+                    if(linker)break;
+                }
+                if(linker){
+                    char tmsg[256];
+                    snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法转换"),
+                             linker->name.c_str());
+                    // (#2893) 图层名动态 → 稳定身份键
+                    g_viewer.showToast(tmsg, g_config.toastDuration,
+                                       kToastColDefault, "已关联图层，无法转换");
+                }else{
+                    ml->isMaskLayer=false;
+                    ml->markDirtyRect(0,0,ml->w-1,ml->h-1);
+                    ml->name=ctx.uniqueLayerName(_("图层"));  // (#2755/#13499) 改名"图层<id>"禁止同名
+                    ctx.markDirty();
+                    pushHistorySnapshot();
+                }
+            }
+            ImGui::EndDisabled();   // (#3038) 只读门控(图层菜单)
         }
-        // (#15094) 自动化快照: 面板高度/用户调高标记(手势状态在列表泵后记录)
-        s_panelDbg.panelH=rw->Size.y;
-        s_panelDbg.userSized=s_panelUserSized;
-        // 外层滚动条核对: outerScrollMax=内容溢出量, outerScrollBarY=是否画外层条(应恒false)
-        s_panelDbg.outerScrollMax=rw->ScrollMax.y;
-        s_panelDbg.outerScrollBarY=rw->ScrollbarY;
+        ImGui::EndPopup();
     }
-    // (#15094-6) 失焦一次性请求: 把显示序第一个(栈索引最大)选中图层滚动居中
-    {
-        const bool focused=ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        if(s_panelWasFocused&&!focused&&s_centerSelIdx<0){
-            for(int i=(int)ctx.layers.size()-1;i>=0;i--)
-                if(ctx.isLayerSelected(i)){ s_centerSelIdx=i; break; }
-        }
-        s_panelWasFocused=focused;
-    }
-    // (#15007-3/#2951/#2974风主令) 每帧幂等兜底重编号: 任何改变图层栈序/增删/组归属的入口
-    // (含未被覆盖的边角路径)在面板显示前一帧自愈 — 组号(页id/帧号)连续化与栈序一致;
-    // 幂等(无变化零写)。UI 行名每帧直读 layer->name。动画模式=帧号连续化(勿跑页重编号
-    // 给帧层加P前缀, #15172改名语义)。
-    if(ctx.animMode)ctx.renumberFrames();
-    else ctx.renumberPages();
-    // (#2791/#13681) 行内改名会话防御: 图层结构变化(删除/导入/undo)后目标索引
-    // 越界则放弃会话(输入框随行消失, 不悬挂)
-    if (s_renameLayerIdx >= (int)ctx.layers.size()) s_renameLayerIdx = -1;
+}
 
-    ImGui::Separator();
-
-    // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
-    renderRightTopOps(ctx, bw);
-    ImGui::Separator();
-
-    // ── (#2955) 页面结构数据(点击分发与渲染序列共用): 显示页+页列表 ──
-    // 在点击分发前计算: curPage=点击前显示页(Ctrl+Shift连续范围多选锚点);
-    // pages=层栈序首见页(文档序: renumberPages 连续化)∪无层真实页(按真实页序插位)
-    int curPage=-1;
-    std::vector<int> pages;
-    if(ctx.hasPageStructure()){
-        // 换文档: 页面分组展开状态复位(默认全折叠) + 显示页联动复位
-        static std::string s_pageDocPath;
-        if(s_pageDocPath!=ctx.sourceImagePath){
-            s_pageDocPath=ctx.sourceImagePath;
-            s_pageExpanded.clear();
-            s_lastAutoPage=-2;
-            ctx.groupHidden.clear();   // (#15184) 组级显示状态随文档复位
-            s_pendingPgLock.clear();   // (#15099-1) 页图标意图随文档复位
-        }
-        curPage=ctx.currentEditPage();
-        // (#15109/#15099-3) 行序=文档序唯一权威 ldDocPageOrder(与 range 连选共用同序,
-        // 懒加载到达先后不得打乱面板页序与页号)
-        pages=ldDocPageOrder(ctx);
-    }
-
-    // (#15094-1/2) 面板高度固定(默认=图片显示高度, 可拖拽改高), 列表区填满
-    // 剩余高度减去底部手柄条及其行间距并在内部滚动 — 顶部按钮行固定不滚(#15076-6)
-    ImGui::BeginChild("##layerScroll",ImVec2(0.f,std::max(uiPx(40),ImGui::GetContentRegionAvail().y-gripH-gripGap)));
-    ImGuiWindow*lw=ImGui::GetCurrentWindow(); // thumbSize/statusBtnSize 已在面板宽度处定出(=列表child窗口)
-    // ── 手势泵: 短按竖向位移=滚动跟手+惯性; 长按 armed 后再位移=图层拖动 ──
-    lstGesturePump(lw,ImGui::GetTime());
-    // (#15094) 自动化快照(本帧泵后即时值): 按下/跟手滚动/长按armed/拖动
-    s_panelDbg.pressed=s_lst.pressed;
-    s_panelDbg.scrollActive=s_lst.active;
-    s_panelDbg.dragMode=s_lst.dragMode;
-    s_panelDbg.armed=s_lstRowArmed;
-    s_panelDbg.dragFrom=s_lst.dragFrom;
-    s_panelDbg.pgDrag=s_lst.pgDrag;      // (#15099-3) 整页拖动
-    s_panelDbg.dragPg=s_lst.dragPg;
+// (#3340 refine3项19b) renderRightPanel续拆: 图层/整页拖动收尾域(帧归宿/页归宿/段移动) — 纯搬运, 行为零变更
+static void renderRightDragCommit(EditorContext& ctx){
     // (#15094-4) 图层拖动收尾: 按上一帧算出的目标栈索引移动(锁定层拒绝=toast)
     // (#15099-2) 页工程: 拖动落点始终按"真跨页重组"提交(归宿=目标页), 组行折算的
     // 显式目标页兜底(单层页/无层页邻居推导不出); moveLayer 内部 renumberPages 连续
@@ -9993,9 +9990,10 @@ static void renderRightPanel(){
             }
         }
     }
-    // 本帧图层行采集(拖动指示线槽位/失焦居中定位共用, 文档显示序 顶→底)
-    s_ldDisp.clear(); s_ldTop.clear(); s_ldBot.clear();
-    s_ldKind.clear(); s_ldRef.clear();
+}
+
+// (#3340 refine3项19b) renderRightPanel续拆: 手势释放帧延迟点击分发域(图层行5kind+页行4kind+页锁收割) — 纯搬运, 行为零变更
+static void renderRightClickDispatch(EditorContext& ctx){
     // 手势释放帧: 执行延迟的行点击(选中/可见性/锁定/动画帧)
     if(!s_lst.pressed&&s_lst.clickRow>=0){
         if(s_lst.suppressClick){
@@ -10275,14 +10273,488 @@ static void renderRightPanel(){
             g_viewer.needsUpdate=true;
         }
     }
-    // (#15106-1) 可见的非显示页缺背景层 → 补发惰性背景渲染(单飞串行)
-    ldEnsureVisiblePageBg(ctx);
-    static int s_ctxMenuLayerIdx=-1; // 右键菜单目标图层
-    bool openLayerCtxMenu=false;     // 本帧右键请求(循环后窗口级OpenPopup)
-    // (#15076-3) 自动展开集: 显示组(当前页/当前帧) ∪ 有可见层的组 ∪ 有选中层的组(必须展开);
-    // 其余组自动折叠(每帧重算 — 符合条件的组无法保持折叠)。
-    // (#15073) 显示组切换联动: 默认选中的组才显示(目标组层全可见, 其他组层全隐藏);
-    // Ctrl/Shift多组点击(s_suppressAutoExclusive)跳过本次独显保持多组同显。
+}
+// (#3340 refine3项19b) renderRightPanel续拆: 图层行渲染域(原renderLayerRow lambda提取) — 纯搬运, 行为零变更
+static void renderRightLayerRow(EditorContext& ctx, int i, float thumbSize, float statusBtnSize,
+                                ImGuiWindow* lw, bool& openLayerCtxMenu){
+    auto&layer=ctx.layers[i];ImGui::PushID(i);
+    bool isSel=ctx.isLayerSelected(i);
+    ImVec2 rowStart=ImGui::GetCursorScreenPos();
+    float contentW=ImGui::GetContentRegionAvail().x;
+    float rowH=thumbSize+4;
+
+    // 先放一个整行InvisibleButton用于点击/拖拽
+    ImGui::InvisibleButton("##row",ImVec2(contentW,rowH));
+    bool rowHover=ImGui::IsItemHovered();
+    bool rowActive=ImGui::IsItemActive();
+    bool rowClicked=ImGui::IsItemClicked();       // press frame
+    bool rowReleased=ImGui::IsMouseReleased(0)&&rowHover; // release over row
+    ImVec2 rowEnd=ImGui::GetItemRectMax();
+
+    // 提前计算可见性/锁定按钮区域，用于排除点击选中
+    // 动画模式: 锁定右侧再预留一个动画帧开关占位
+    // 链接图标(未锁定层): 行右端多选开关占位
+    float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
+    ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
+    ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
+    ImVec2 _propTL={_visBR.x+2.f, _visTL.y};
+    ImVec2 _propBR={_propTL.x+statusBtnSize, _visBR.y};
+    ImVec2 _afTL=_propBR, _afBR=_propBR; // 动画帧按钮区(空=非动画模式)
+    if(ctx.animMode){
+        _afTL={_propBR.x+2.f,_visTL.y};
+        _afBR={_afTL.x+statusBtnSize,_visBR.y};
+    }
+    ImVec2 _lnkTL={rowStart.x+contentW-statusBtnSize, rowStart.y+visBtnOffset2};
+    ImVec2 _lnkBR={rowStart.x+contentW, rowStart.y+visBtnOffset2+statusBtnSize};
+    const ImVec2& mp=ImGui::GetIO().MousePos;
+    bool _onVisBtn = mp.x>=_visTL.x&&mp.x<=_visBR.x&&mp.y>=_visTL.y&&mp.y<=_visBR.y;
+    bool _onPropBtn= mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
+    bool _onAfBtn  = ctx.animMode&&mp.x>=_afTL.x&&mp.x<=_afBR.x&&mp.y>=_afTL.y&&mp.y<=_afBR.y;
+    bool _onLnkBtn = mp.x>=_lnkTL.x&&mp.x<=_lnkBR.x&&mp.y>=_lnkTL.y&&mp.y<=_lnkBR.y;
+
+    // ── 触摸手势: 按下即锁存(短按拖动=滚动, 长按 armed 后位移=图层拖动) ──
+    if(rowClicked && !s_lst.pressed){
+        s_lst.pressed=true;
+        s_lst.active=false;
+        s_lst.pressX=mp.x; s_lst.pressY=mp.y;
+        s_lst.pressT=ImGui::GetTime();
+        s_lst.pressScroll=lw->Scroll.y;
+        s_lst.hist.clear();
+        s_lstRowArmed=false;
+        s_lst.dragFrom=-1;
+        s_lst.dragPg=-1;    // (#15099-3) 图层行非页拖动源
+        s_panelDbg.followCnt=0; s_panelDbg.lastTarget=-1.f;  // 诊断计数随新按下复位
+        s_lstFlingVel=0.f; // new press kills fling
+    }
+    // 点击延迟到释放执行(滚动手势会吞掉) — 记录意图
+    if(rowClicked && s_lst.clickRow<0){
+        s_lst.clickRow=i;
+        s_lst.clickKind=0;
+        if(_onVisBtn)       s_lst.clickKind=1;
+        else if(_onPropBtn) s_lst.clickKind=2;
+        else if(_onAfBtn)   s_lst.clickKind=3;
+        else if(_onLnkBtn)  s_lst.clickKind=4;
+        s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
+        s_lst.clickShift=ImGui::GetIO().KeyShift;
+        // (#15094-4) 拖动源: 仅行主体(非图标按钮)长按后可拖动重排序
+        s_lst.dragFrom=(s_lst.clickKind==0)?i:-1;
+        s_lst.dragPg=-1;   // (#15099-3) 图层行非页拖动源
+    }
+    // release 判定: 按下时的行释放时仍悬停 → 释放帧由上方统一执行/吞掉
+    (void)rowReleased;
+    // (#15094-4) 不再把图层行作为 ImGui 拖放目标: 长按拖动由自绘指示线定位。
+    // 采集行矩形(文档显示序 顶→底)供槽位/指示线计算与失焦居中定位。
+    // (#15099-2) 统一行: 图层行 kind=0/ref=栈索引(槽位跨页折算用)。
+    s_ldDisp.push_back(i);
+    s_ldTop.push_back(rowStart.y);
+    s_ldBot.push_back(rowStart.y+rowH);
+    s_ldKind.push_back(0);
+    s_ldRef.push_back(i);
+    if(s_ldDisp.empty()&&s_ldTop.empty())s_panelDbg.rowLeft=rowStart.x;  // 行起点X(图标按钮命中用)
+    // (#15094-6) 失焦居中: 把该行滚到列表可视区中央(一次性, 消费后清除)
+    if(s_centerSelIdx==i){
+        const float visH=std::max(1.f,lw->Size.y);
+        const float cY=rowStart.y-lw->Pos.y+lw->Scroll.y+rowH*0.5f;
+        ImGui::SetScrollY(lw,std::clamp(cY-visH*0.5f,0.f,lw->ScrollMax.y));
+        s_centerSelIdx=-1;
+    }
+    // 右键: 打开图层上下文菜单 (未选中则先选中该图层)
+    // 注意: 循环内处于PushID(i)作用域, OpenPopup的ID会混入行ID导致
+    // 与循环外窗口级BeginPopup("##layerCtxMenu")不匹配 → 只置标志,
+    // 循环结束后在窗口级统一OpenPopup
+    if(rowHover && !s_lst.pressed && s_lst.clickRow<0 &&
+       ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(1)){
+        if(!ctx.isLayerSelected(i)){ ctx.activeLayerIdx=i; ctx.multiSelectIndices.clear(); }
+        s_ctxMenuLayerIdx=i;
+        openLayerCtxMenu=true;
+    }
+
+    ImDrawList*wdl=ImGui::GetWindowDrawList();
+    // 选中高亮边框
+    if(isSel){
+        wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+            IM_COL32(80,150,255,200),3.f,2.f,0);
+    } else if(rowHover){
+        wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+            IM_COL32(60,60,70,120),3.f,1.f,0);
+    }
+    // (#15094-4) 长按行高亮: armed=蓝色呼吸(提示可拖), 拖动中=橙色框+淡底
+    if(s_lst.pressed&&s_lst.pressX>=rowStart.x&&s_lst.pressX<=rowStart.x+contentW
+       &&s_lst.pressY>=rowStart.y&&s_lst.pressY<=rowStart.y+rowH){
+        if(s_lst.dragMode&&s_lst.dragFrom==i){
+            wdl->AddRectFilled(rowStart,{rowStart.x+contentW,rowStart.y+rowH},
+                               IM_COL32(255,152,0,70),3.f);
+            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                         kDropIndCol,3.f,2.5f,0);
+        } else if(s_lstRowArmed){
+            float pulse=0.5f+0.5f*sinf((float)ImGui::GetTime()*6.f);
+            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                IM_COL32(80,150,255,(int)(120+100*pulse)),3.f,2.f,0);
+        }
+    }
+
+    // 可见性按钮 (检测鼠标是否在可见性按钮区域, 不触发选中)
+    float visBtnOffset=(thumbSize-statusBtnSize)*0.5f;
+    ImVec2 visBtnTL={rowStart.x, rowStart.y+visBtnOffset};
+    ImVec2 visBtnBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset+statusBtnSize};
+    bool visHover = rowHover && ImGui::GetIO().MousePos.x>=visBtnTL.x && ImGui::GetIO().MousePos.x<=visBtnBR.x
+                   && ImGui::GetIO().MousePos.y>=visBtnTL.y && ImGui::GetIO().MousePos.y<=visBtnBR.y;
+    // 绘制可见性图标 (#15184): 图标态=有效可见性(组显示&&层visible, 同渲染
+    // 口径所见即所得) — 组隐藏时子层眼睛灭(点击组行/点亮组眼睛即恢复);
+    // 层visible 用户单层状态由点击语义独立保留
+    const bool effVis=layer->visible&&groupOnDisplay(ctx,layer.get());
+    EdIcon visIcon=effVis?EDI_Visible:EDI_Hidden;
+    ImU32 visCol=visHover?eIcHi(255):eIc(255);
+    if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
+    drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
+    if(visHover)uiTip("%s",effVis?_("可见"):_("隐藏"));
+    // 可见性点击已由延迟点击机制统一处理 (见 release 分发, kind=1)
+
+    // 属性按钮: 可见性右侧第二个按钮
+    // 所有图层 → 锁定(lock)
+    // 原图层(0号)也显示锁定图标(默认不锁定, 可手动锁定保护)
+    {
+        float propBtnGap=2.f;
+        ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
+        ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
+        bool propHover = ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
+        // 锁定按钮 (所有图层统一)
+        bool isLocked=layer->locked;
+        ImU32 propCol = isLocked ? eLockYellow(255) :
+                        (propHover?eIcHi(255):eIc(255));
+        if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,eHov(180),3.f);
+        if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,mpFrameBg(180),3.f);
+        drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
+            {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
+            statusBtnSize*0.72f,propCol);
+        if(propHover)uiTip("%s",isLocked?_("锁定"):_("未锁定"));
+        // 锁定点击已由延迟点击机制统一处理 (见 release 分发, kind=2)
+    }
+    // 链接图标: 行右端, 点击=图层多选(同Ctrl点选; 锁定层同样显示/可点)
+    // 上方椭圆开口(未选中)/闭合(已选中)
+    bool lnkHover=ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR);
+    bool lnkSel=isSel;
+    ImU32 lnkCol=lnkSel?eInfoBlue(255):(lnkHover?eIcHi(255):eIc(255));
+    if(lnkHover)wdl->AddRectFilled(_lnkTL,_lnkBR,eHov(180),3.f);
+    if(lnkSel)wdl->AddRectFilled(_lnkTL,_lnkBR,eSel(180),3.f);
+    drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
+        {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
+        statusBtnSize*0.6f,lnkCol); 
+    if(lnkHover)uiTip("%s",_("点击多选图层 (同Ctrl点选)"));
+    // 链接点击已由延迟点击机制统一处理 (见 release 分发, kind=4)
+    // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
+    // 多选时统一切换所有选中图层
+    if(ctx.animMode){
+        bool afHover = ImGui::IsMouseHoveringRect(_afTL,_afBR);
+        bool isAF=layer->isAnimationFrame;
+        ImU32 afCol = isAF ? eInfoBlue(255) :
+                      (afHover?eIcHi(255):eIc(255));
+        if(afHover)wdl->AddRectFilled(_afTL,_afBR,eHov(180),3.f);
+        if(isAF)wdl->AddRectFilled(_afTL,_afBR,eSel(180),3.f);
+        drawIcon(wdl,EDI_AnimFrame,
+            {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
+            statusBtnSize*0.72f,afCol);
+        if(afHover)uiTip("%s",isAF?_("动画帧"):_("非动画帧"));
+        // 动画帧点击已由延迟点击机制统一处理 (见 release 分发, kind=3)
+    }
+    // (#14960 规则5·惰性资源) 非当前显示页图层不为其上传像素/光栅化画布矢量RT:
+    // 逐行缩略图若全层 ensure → 页数×画布纹理常驻(实测145层=292张/592MB),
+    // 该页成为显示页时按需幂等重建
+    const bool offPage = ctx.pageMode() && !layerOnDisplayPage(ctx, layer.get());
+    if(layer->texDirty&&!offPage)layer->uploadTexture();
+    // (#2750) 蒙版层缩略图=完整RGBA像素纹理; 仅线框图层用mask纹理
+    uint32_t thumbTex = offPage ? 0 : layer->texHandle;
+    // (#14078-8) 矢量图线框图层缩略图按矢量图渲染
+    if(!offPage && layer->isCurveLayer && layer->isVectorLayer)
+        thumbTex = ensureLayerVectorTexture(*layer, ctx.canvasW, ctx.canvasH);
+    if(!thumbTex && layer->isCurveLayer && !offPage)
+        thumbTex = layer->maskTexHandle;
+    ImTextureID tid=toImTex(thumbTex);
+    bool isDark=false;
+    if(i==0){
+        // 缓存isDark计算, 避免每帧扫描所有像素
+        static bool s_isDarkCached=false;
+        static bool s_isDarkValid=false;
+        if(layer->texDirty)s_isDarkValid=false;
+        if(!s_isDarkValid){
+            long long sum=0;long long cnt=0;
+            for(size_t pi=0;pi<layer->pixels.size();pi+=4){
+                if(layer->pixels[pi+3]>0){
+                    sum+=(layer->pixels[pi]+layer->pixels[pi+1]+layer->pixels[pi+2])/3;
+                    cnt++;
+                }
+            }
+            s_isDarkCached=(cnt>0&&sum/cnt<38);
+            s_isDarkValid=true;
+        }
+        isDark=s_isDarkCached;
+    }
+    // 缩略图位置: 跳过可见性按钮 + 属性按钮(所有图层含0号都预留, 否则缩略图会覆盖锁定图标)
+    float thumbStartX = rowStart.x+statusBtnSize+2;
+    thumbStartX += statusBtnSize+2; // 属性按钮占位
+    if(ctx.animMode) thumbStartX += statusBtnSize+2; // 动画帧按钮占位
+    ImVec2 thumbTL={thumbStartX,rowStart.y};
+    ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
+    // 棋盘格透明背景 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
+    drawColorCheckerUnder(wdl,thumbTL,thumbBR);
+    // (#2957) 缩略图跟随画布旋转/翻转(与主画面同显示链, 数据不动)
+    // (#2974) 保原图纵横比(风主令): 层纹理尺寸=层w/h
+    if(tid) edDrawThumbOrient(wdl, tid, thumbTL, thumbBR, ctx,
+                               (float)layer->w, (float)layer->h);
+    else if(offPage) {
+        // 非显示页占位: 无内容纹理(未光栅化), 标页号
+        // (#15074) 层名前缀=ordinal 口径(显示序), 与内部 page id 错位 —
+        // 优先层名前缀(ordinal), 无前缀才兜底 id 口径
+        int fn = layerPageFromName(layer->name);
+        std::string ph = fn >= 0 ? ("P" + std::to_string(fn + 1))
+                                 : layerPagePrefix(layer->page);
+        wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
+        wdl->AddText({thumbTL.x+4,thumbTL.y+thumbSize*0.5f-7},IM_COL32(205,205,215,190),
+                     ph.c_str());
+    }
+    if(isDark){
+        wdl->AddRect(thumbTL,thumbBR,IM_COL32(120,120,130,255),0,1.5f,0);
+    }
+    // 擦除mask: 简化为单个半透明矩形覆盖
+    if(layer->hasEraseMask()){
+        wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(180,130,220,60));
+    }
+
+    // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行内改名输入框(#15194删行tooltip)
+    // (#2989/#15200) 在此之上再按名区可用宽二次截断 → 永不覆盖行右端链接(多选)图标
+    // (#2791/#13681) 行内改名: 编辑中本行的名字文本直接变输入框(菜单/F2触发)
+    float textX=thumbBR.x+4;
+    bool renamingRow = (s_renameLayerIdx==i&&layer);
+    if(renamingRow){
+        ImVec2 cur=ImGui::GetCursorPos();   // 备份行布局光标(InputText手动定位)
+        float ih=ImGui::GetFrameHeight();
+        ImGui::SetCursorScreenPos({textX,rowStart.y+(thumbSize-ih)*0.5f});
+        // (#2989/#15200) 输入框宽=名区可用宽(链接图标左缘-文字起点-间隙):
+        // 旧口径 GetContentRegionAvail() 在整行 InvisibleButton 之后≈0 → 恒退化
+        // 到最小 60px，长名无法编辑；且不预留链接位时输入框同样盖住链条图标
+        ImGui::SetNextItemWidth(std::max(uiPx(60.f),_lnkTL.x-textX-uiPx(6)));
+        if(s_renameJustStarted)ImGui::SetKeyboardFocusHere(0); // 首帧自动聚焦
+        bool entered=ImGui::InputText("##layerRenameInline",s_renameBuf,
+            sizeof(s_renameBuf),
+            ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+        bool esc=ImGui::IsItemFocused()&&ImGui::IsKeyPressed(ImGuiKey_Escape,false);
+        // Enter=确定; Esc=取消; 失焦(点击别处)=确定
+        if(entered||esc||ImGui::IsItemDeactivated()){
+            if(!esc)layerRenameCommit(ctx,layer.get(),i);
+            s_renameLayerIdx=-1;
+        }
+        s_renameJustStarted=false;
+        ImGui::SetCursorPos(cur);           // 恢复行布局光标
+    }else{
+        // (#2944/#14960) 页归属显示: 层名未带页前缀时显示侧前置 "P{n+1} "
+        // (不改数据名 — 手动改名保持用户文本, 页 id 仍可见)
+        // (#15074) 判定改"带任意页前缀即不再前置": 层名前缀=ordinal(显示序,
+        // #15040), 与内部 page id 天然错位(插入页/大页数文档 fromName(page)
+        // 恒 false) — 旧判定会再前置 id 前缀造成双前缀显示"P56 P57 文本"
+        std::string showName = (layer->page >= 0 && layerPageFromName(layer->name) < 0)
+            ? layerPagePrefix(layer->page) + layer->name : layer->name;
+        std::string dispName=layerNameDisplay(showName);
+        // (#2989/#15200) 名区二次自适应截断: 可用宽=链接图标左缘-文字起点-间隙,
+        // 超宽按码点截断补省略号 → 长名(缩进子层/带页前缀/面板被上限压缩)不再
+        // 覆盖行右端链条(多选)图标
+        // (#3038) 加密锁定层(🔒无像素)前置"密"标记, 名字起点后移
+        float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
+        float nameX=textX;
+        if (layer->cryptoLocked) {
+            const char* mark=_("密");
+            wdl->AddText(nullptr,0,{textX,textY},IM_COL32(240,190,110,255),mark);
+            nameX=textX+ImGui::CalcTextSize(mark).x+uiPx(4);
+        }
+        dispName=layerNameFitWidth(dispName,_lnkTL.x-nameX-uiPx(6));
+        const char* nameBuf=dispName.c_str();
+        wdl->AddText(nullptr,0,{nameX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
+    }
+    // (#15194风主令) 图层行主体不再显示行级 hover 提示(完整层名 tooltip 已删);
+    // 保留行内图标按钮(眼睛/锁定/动画帧/链接)各自的 hover 提示
+
+    // 推进光标到下一行
+    ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
+    ImGui::PopID();
+}
+// (#3340 refine3项19b) renderRightPanel续拆: 组行(页/帧)渲染域(原renderGroupRow lambda提取) — 纯搬运, 行为零变更
+// GroupAgg: 原主函数内局部struct提升为文件级(组行聚合预计算, 主函数聚合/本函数查读)
+struct GroupAgg{bool anyLocked=false;int nLayers=0;int selCnt=0;};
+static void renderRightGroupRow(EditorContext& ctx, int pg, int ord, float thumbSize, float statusBtnSize,
+                                float pageRowH, ImGuiWindow* lw, int curPage, int grpKind,
+                                std::map<int,GroupAgg>& groupAgg,
+                                const std::map<int,std::string>& pageLabelAgg){
+    ImVec2 rowStart=ImGui::GetCursorScreenPos();
+    ImGui::PushID(pg*7919+(ctx.animMode?2000000:1000000));   // 组行独立ID空间(不与图层行冲突)
+    float contentW=ImGui::GetContentRegionAvail().x;
+    // (#15136) 视口内组行才登记缩略图需求(懒提取防后台几十秒队列)
+    ctx.animMode?ctx.frameThumbWant.insert(pg):ctx.pageThumbWant.insert(pg);
+    ImGui::InvisibleButton("##groupRow",ImVec2(contentW,pageRowH));
+    bool rowHover=ImGui::IsItemHovered();
+    bool rowClicked=ImGui::IsItemClicked();
+    // 按钮区域(图层行同款公式): [眼睛][锁定] [缩略图] [组名] ... [链接]
+    float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
+    ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
+    ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
+    ImVec2 _propTL={_visBR.x+2.f, _visTL.y};
+    ImVec2 _propBR={_propTL.x+statusBtnSize, _visBR.y};
+    ImVec2 _lnkTL={rowStart.x+contentW-statusBtnSize, rowStart.y+visBtnOffset2};
+    ImVec2 _lnkBR={rowStart.x+contentW, rowStart.y+visBtnOffset2+statusBtnSize};
+    const ImVec2&mp=ImGui::GetIO().MousePos;
+    bool onVis=mp.x>=_visTL.x&&mp.x<=_visBR.x&&mp.y>=_visTL.y&&mp.y<=_visBR.y;
+    bool onProp=mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
+    bool onLnk=mp.x>=_lnkTL.x&&mp.x<=_lnkBR.x&&mp.y>=_lnkTL.y&&mp.y<=_lnkBR.y;
+    // 触摸手势锁存(点击延迟到释放帧执行, 滚动手势吞掉)
+    if(rowClicked&&!s_lst.pressed){
+        s_lst.pressed=true;
+        s_lst.active=false;
+        s_lst.pressX=mp.x;s_lst.pressY=mp.y;
+        s_lst.pressT=ImGui::GetTime();
+        s_lst.pressScroll=lw->Scroll.y;
+        s_lst.hist.clear();
+        s_lstRowArmed=false;
+        s_lst.dragFrom=-1;   // (#15094-4) 组行不可作为图层拖动源
+        s_lst.dragPg=-1;     // 点击锁存时按 kind 决定组拖动源
+        s_lstFlingVel=0.f;
+    }
+    if(rowClicked&&s_lst.clickRow<0){
+        s_lst.clickRow=-2;   // 组行标记(页/帧统一, 分发共用块); kind同款(1眼/2锁/4链接/0主体)
+        s_lst.clickKind=onVis?1:(onProp?2:(onLnk?4:0));
+        s_lst.clickPage=pg;
+        s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
+        s_lst.clickShift=ImGui::GetIO().KeyShift;
+        // (#15099-3/#2974) 组行主体=整组拖动源(页组段交换=movePage, 帧组=moveFrame;
+        // 图标按钮不行; 空组无内容不可拖)
+        const int nGrp=groupAgg.count(pg)?groupAgg[pg].nLayers:0;
+        s_lst.dragPg=(s_lst.clickKind==0&&nGrp>0&&(ctx.animMode||ldPageIdxOf(ctx,pg,true)>=0))?pg:-1;
+        dbgPrint("[editor#15078] 组行点击锁存 g=%d kind=%d ctrl=%d shift=%d pressed=%d\n",
+                 pg,s_lst.clickKind,(int)s_lst.clickCtrl,(int)s_lst.clickShift,(int)s_lst.pressed);
+    }
+    // (#15099-2) 统一行: 组行 kind=grpKind/ref=组id(槽位折算/组拖动边界用)
+    s_ldTop.push_back(rowStart.y);
+    s_ldBot.push_back(rowStart.y+pageRowH);
+    s_ldKind.push_back(grpKind);
+    s_ldRef.push_back(pg);
+    if(s_ldTop.size()==1){s_panelDbg.rowLeft=rowStart.x;   // 行起点X(图标按钮命中用)
+                           s_panelDbg.rowRight=rowStart.x+contentW;}
+    ImDrawList*wdl=ImGui::GetWindowDrawList();
+    const auto aggIt=groupAgg.find(pg);
+    const bool anyLocked=aggIt!=groupAgg.end()&&aggIt->second.anyLocked;
+    const int nGroupLayers=aggIt!=groupAgg.end()?aggIt->second.nLayers:0;
+    const int selCnt=aggIt!=groupAgg.end()?aggIt->second.selCnt:0;
+    // (#15087风主令) 组行"选中态"=该组被整组选中(全部内部层都在选中集:
+    // 点组行递归全选/#15078, Ctrl多选组各自整组选, 先选组不被后选组吞掉)。
+    // 点击组内单个子图层→选中集只含该子层(selCnt<nGroupLayers)→组选中态
+    // 取消; 显示组由 isCur 高亮单独标识, 不占用选中态。淡蓝底。
+    const bool grpSel=(nGroupLayers>0&&selCnt==nGroupLayers);
+    const bool isCur=ctx.animMode?(pg==ctx.animFrameCur):(pg==curPage);
+    wdl->AddRectFilled(rowStart,{rowStart.x+contentW,rowStart.y+pageRowH},
+                       eInfoBlue(grpSel?46:(isCur?40:32)),3.f);
+    if(grpSel)
+        wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+pageRowH+1},
+            IM_COL32(80,150,255,200),3.f,2.f,0);
+    else if(isCur)
+        wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+pageRowH+1},
+            IM_COL32(120,190,255,170),3.f,1.f,0);
+    else if(rowHover)
+        wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+pageRowH+1},
+            IM_COL32(60,60,70,120),3.f,1.f,0);
+    // [眼睛] (#15184风主令) 组级可见标记: 图标态=组显示(groupHidden 外)而非
+    // 组内层 visible 聚合 — 点击只切组级集合, 子层 visible 独立不受影响
+    {
+        bool visHover=rowHover&&onVis;
+        ImU32 visCol=visHover?eIcHi(255):eIc(255);
+        if(visHover)wdl->AddRectFilled(_visTL,_visBR,eHov(180),3.f);
+        const bool grpShown=ctx.groupHidden.count(pg)==0;
+        drawIcon(wdl,grpShown?EDI_Visible:EDI_Hidden,
+            {(_visTL.x+_visBR.x)*0.5f,(_visTL.y+_visBR.y)*0.5f},statusBtnSize*0.72f,visCol);
+    }
+    // [锁定] 图层行同款属性按钮位 → 点击=整组锁定切换
+    {
+        bool propHover=rowHover&&onProp;
+        ImU32 propCol=anyLocked?eLockYellow(255):(propHover?eIcHi(255):eIc(255));
+        if(propHover)wdl->AddRectFilled(_propTL,_propBR,eHov(180),3.f);
+        if(anyLocked)wdl->AddRectFilled(_propTL,_propBR,mpFrameBg(180),3.f);
+        drawIcon(wdl,anyLocked?EDI_Lock:EDI_Unlock,
+            {(_propTL.x+_propBR.x)*0.5f,(_propTL.y+_propBR.y)*0.5f},
+            statusBtnSize*0.72f,propCol);
+    }
+    // 组缩略图(图层行同款缩略图位): 页=整页合成 / 帧=帧组画面合成(#2974);
+    // 未就绪 → 组内可见层tex实时兜底(页/帧同等, #15159-3: 普通工程页缩略图无
+    // PDF源提取管线, 兜底=页面图层缩略图不消失) → 编号占位。
+    // (#2957/#2974) 跟随画布旋转/翻转 + 保原图纵横比(风主令)。
+    {
+        float thumbStartX=rowStart.x+statusBtnSize+2;
+        thumbStartX+=statusBtnSize+2;   // 属性按钮占位(同图层行)
+        ImVec2 thumbTL={thumbStartX,rowStart.y};
+        ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
+        drawColorCheckerUnder(wdl,thumbTL,thumbBR);
+        uint32_t ptex=0; float tw=0.f,thh=0.f;   // 缩略图源尺寸(保纵横比)
+        if(ctx.animMode){
+            auto it=ctx.frameThumbs.find(pg);
+            if(it!=ctx.frameThumbs.end()){ptex=it->second.tex;tw=(float)it->second.w;thh=(float)it->second.h;}
+        } else {
+            auto it=ctx.pageThumbs.find(pg);
+            if(it!=ctx.pageThumbs.end()){ptex=it->second.tex;tw=(float)it->second.w;thh=(float)it->second.h;}
+        }
+        if(!ptex){   // 组缩略图未就绪=组内可见层tex(实时兜底, 页/帧同款)
+            for(int k=(int)ctx.layers.size()-1;k>=0;k--){
+                const Layer*pl=ctx.layers[k].get();
+                if(!pl||grpKeyOf(ctx,*pl)!=pg||!pl->visible||!pl->texHandle)continue;
+                ptex=pl->texHandle;tw=(float)pl->w;thh=(float)pl->h;break;
+            }
+        }
+        if(ptex){
+            edDrawThumbOrient(wdl,toImTex(ptex),thumbTL,thumbBR,ctx,tw,thh);
+        }else{
+            wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
+            char pbuf[16];
+            if(ctx.animMode) snprintf(pbuf,sizeof pbuf,"%d",pg+1);
+            else {
+                // (#15109) PDF 真实页兜底=真实页号(与层名前缀同口径, 不随显示序漂移)
+                const int lbl=(pg>=0&&pg<ctx.pdfSourcePages)?pg+1:ord;
+                snprintf(pbuf,sizeof pbuf,"P%d",lbl);
+            }
+            wdl->AddText({thumbTL.x+4,thumbTL.y+thumbSize*0.5f-7},
+                         IM_COL32(205,205,215,190),pbuf);
+        }
+    }
+    // 组名(图层行同款名区, 无折叠三角箭头): 页=层名P前缀口径(#15140查表, 兜底显示序),
+    // 帧="帧 N (n)" — 同一坐标/高亮规则(isCur), 仅文案随模式(#15172改名语义)
+    {
+        float textX=rowStart.x+statusBtnSize+2+statusBtnSize+2+thumbSize+4;
+        std::string label;
+        if(ctx.animMode){
+            label=_("帧 ")+std::to_string(pg+1);
+            if(nGroupLayers>0)label+=" ("+std::to_string(nGroupLayers)+")";
+        } else {
+            auto lblIt=pageLabelAgg.find(pg);
+            if(lblIt!=pageLabelAgg.end())label=lblIt->second;
+            // (#15109) 无层页兜底: PDF 真实页=真实页号; 其余(普通工程/插入页)=显示序
+            if(label.empty())label="P"+std::to_string((pg>=0&&pg<ctx.pdfSourcePages)?pg+1:ord);
+        }
+        // (#2989/#15200) 组名同款名区自适应截断: 可用宽=链接图标左缘-文字起点-间隙
+        label=layerNameFitWidth(label,_lnkTL.x-textX-uiPx(6));
+        float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
+        wdl->AddText(nullptr,0,{textX,textY},
+                     isCur?mpTextHi(255):mpText(255),label.c_str());
+    }
+    // [链接] 图层行同款右端按钮 → 点击=整组多选toggle(批量操作)
+    {
+        bool lnkHover=rowHover&&onLnk;
+        bool lnkSel=nGroupLayers>0&&selCnt==nGroupLayers;
+        ImU32 lnkCol=lnkSel?eInfoBlue(255):(lnkHover?eIcHi(255):eIc(255));
+        if(lnkHover)wdl->AddRectFilled(_lnkTL,_lnkBR,eHov(180),3.f);
+        if(lnkSel)wdl->AddRectFilled(_lnkTL,_lnkBR,eSel(180),3.f);
+        drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
+            {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
+            statusBtnSize*0.6f,lnkCol);
+    }
+    // (#15194风主令) 组行(页/帧)主体同样不再有行级 hover 提示(与图层行一致)
+    ImGui::Dummy(ImVec2(0,0));   // 净效果: 组行后再追加一行间距(ItemSize)
+    ImGui::PopID();
+}
+// (#3340 refine3项19b) renderRightPanel续拆: 组模式数据域(待切换页收割+自动展开集+组头联动独显) — 纯搬运, 行为零变更
+static void renderRightGroupAutoExpand(EditorContext& ctx, int curPage){
     // (#2974风主令#15170/#15171) 帧图层与页面图层同等处理: 展开集/自动独显共用
     // 一条代码路径, 组键=grpKeyOf(动画模式=帧号, 页工程=页号)。
     const bool grpMode = ctx.animMode ? (ctx.animFrameCount() > 0) : ctx.hasPageStructure();
@@ -10344,317 +10816,175 @@ static void renderRightPanel(){
             }
         }
     }
+}
+
+static void renderRightPanel(){
+    auto&ctx=editorCtx();
+    // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
+    // → 保证面板高亮(isLayerSelected)==实际选中集(getSelectedIndices),
+    // 任何未同步的结构变更路径(自动建层/删层/重排/导入)都在此被兜住。
+    ctx.sanitizeSelection();
+    // 行尺寸(自适应字号): 提前定出, 供面板宽度计算与行渲染共用同一口径(#13503)
+    float thumbSize=uiPx(36);      // 图层缩略图
+    float statusBtnSize=uiPx(24);  // 行内状态按钮(可见性/锁定/动画帧/链接)统一尺寸
+    float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
+    // (#2755/#13501,#13502) 顶部按钮行所需宽度纳入面板宽度下限: iconBtn是手动ItemSize
+    //   (无FramePadding), 行宽=n*bw+(n-1)*gap; AlwaysAutoResize对可滚动列表的宽度反馈
+    //   不可靠(按钮增多/长语言名时被裁掉) → 显式下限+安全余量保证按钮行完整显示。
+    //   余量必须>0: 恰好等于内容宽时最后一个按钮(ItemAdd边界)会被裁掉(#13502实测删除按钮消失)。
+    const float bw=uiPx(28);
+    const int kTopBtns=7; // 新建/复制/合并图层/上移/下移/动画模式/删除
+    pw=std::max(pw, kTopBtns*bw+(kTopBtns-1)*2.f+ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
+    // (#2757/#13503) 图层名称长度纳入宽度下限: 行宽=状态按钮(×2, 动画模式再+1)+缩略图
+    //   +最长显示名文字(截断后实宽)+右端链接图标位; 同样留安全余量。
+    // (#2989/#15200) 口径修正: ①量"行实际显示串"— 层名无页前缀时行会前置 "P{n} "
+    //   (#14960/#15074), 旧口径只量 layer->name 使前缀宽漏计; ②组内子层行缩进
+    //   (renderGroupChildren uiPx(20))把文字起点右移而链接图标仍在面板右缘, 旧口径
+    //   未含缩进 → 长名/缩进子层覆盖链条图标(风主实测)。
+    float nameW=0.f;
+    for(auto&l:ctx.layers){
+        if(!l)continue;
+        std::string show=(l->page>=0 && layerPageFromName(l->name)<0)
+                         ? layerPagePrefix(l->page)+l->name : l->name;
+        nameW=std::max(nameW,ImGui::CalcTextSize(layerNameDisplay(show).c_str()).x);
+    }
+    float rowCells=statusBtnSize+2+statusBtnSize+2+(ctx.animMode?statusBtnSize+2.f:0.f)
+                  +thumbSize+4;
+    const float childIndent=(ctx.hasPageStructure()||ctx.animMode)?uiPx(20):0.f;
+    pw=std::max(pw, rowCells+childIndent+nameW+statusBtnSize+uiPx(6)
+                  +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
+    // (#2989/#15200) 上限: 长名不再无限撑宽面板(字号放大时尤甚), 超上限的行名由
+    // layerNameFitWidth 按可用宽截断补省略号; 按钮行最小宽始终保留。
+    pw=std::min(pw, std::max(kTopBtns*bw+(kTopBtns-1)*2.f
+                             +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12),
+                             g_viewer.screenW*0.5f));
+
+    // (#15094-1/2) 高度策略: 默认对齐图片显示高度(不再按图层数量自适应);
+    // 用户用 grip/边缘拖拽改高后记忆(会话期保持, 不再跟随图片)。
+    // 宽度锁定 pw(按钮行+最长名实测, 随字号/语言变), 仅高度可拖。
+    float imgL,imgT,imgR,imgB; getImageRect(imgL,imgT,imgR,imgB);
+    const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
+    const float maxH=std::max(minH,g_viewer.screenH*0.9f);
+    const float gripH=std::max(8.f,uiPx(10));   // (#15094-2) 底部高度调节条高
+    // ImGui 每个条目在其后追加 ItemSpacing.y: child→调节条之间的间距同样要预留,
+    // 否则内容比窗口高出一个间距 → 外层多出一条滚动条(#15094 风主实测双滚动条)
+    const float gripGap=ImGui::GetStyle().ItemSpacing.y;
+    const float panelH=s_panelUserSized?std::clamp(s_panelUserH,minH,maxH)
+                                       :std::clamp(imgB-imgT,minH,maxH);
+    // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
+    const bool resizingPrev=s_rightPanel.snap.resizingLast;
+    // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603); 默认吸附侧由isLeftSide记忆
+    psnap::frame(s_rightPanel.snap, {/*snapX*/ s_rightPanel.isLeftSide?2:1, /*snapY*/ 3,
+                                     /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                                     /*estW*/ pw, /*estH*/ panelH,
+                                     /*name*/ "editor_right"});
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,minH),ImVec2(pw,maxH));
+    if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(pw,panelH),ImGuiCond_Always);
+    // AlwaysAutoResize 会让 imgui UpdateWindowManualResize 直接 return(不可拖拽
+    // 改尺寸), 故去除 — 尺寸改由本面板显式管理 + 原生 grip/边缘 resize (#15094-2)
+    // NoScrollbar/NoScrollWithMouse: 面板内容(按钮行+列表child+调节条)精确填满固定
+    // 高度, 外层不该有滚动条; 滚动只发生在 ##layerScroll 列表 child 内 (#15094)
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings
+                      |ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse;
+    if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){finishPanelSnap(s_rightPanel);ImGui::End();return;}
+    finishPanelSnap(s_rightPanel);
+    // 拖高收尾帧(resizingLast=真且已不在resize): 记录用户高度供后续帧保持
+    {
+        ImGuiWindow* rw=ImGui::GetCurrentWindowRead();
+        if(resizingPrev && !psnap::userResizingWindow(rw)){
+            s_panelUserSized=true;
+            s_panelUserH=rw->Size.y;
+        }
+        // (#15094) 自动化快照: 面板高度/用户调高标记(手势状态在列表泵后记录)
+        s_panelDbg.panelH=rw->Size.y;
+        s_panelDbg.userSized=s_panelUserSized;
+        // 外层滚动条核对: outerScrollMax=内容溢出量, outerScrollBarY=是否画外层条(应恒false)
+        s_panelDbg.outerScrollMax=rw->ScrollMax.y;
+        s_panelDbg.outerScrollBarY=rw->ScrollbarY;
+    }
+    // (#15094-6) 失焦一次性请求: 把显示序第一个(栈索引最大)选中图层滚动居中
+    {
+        const bool focused=ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if(s_panelWasFocused&&!focused&&s_centerSelIdx<0){
+            for(int i=(int)ctx.layers.size()-1;i>=0;i--)
+                if(ctx.isLayerSelected(i)){ s_centerSelIdx=i; break; }
+        }
+        s_panelWasFocused=focused;
+    }
+    // (#15007-3/#2951/#2974风主令) 每帧幂等兜底重编号: 任何改变图层栈序/增删/组归属的入口
+    // (含未被覆盖的边角路径)在面板显示前一帧自愈 — 组号(页id/帧号)连续化与栈序一致;
+    // 幂等(无变化零写)。UI 行名每帧直读 layer->name。动画模式=帧号连续化(勿跑页重编号
+    // 给帧层加P前缀, #15172改名语义)。
+    if(ctx.animMode)ctx.renumberFrames();
+    else ctx.renumberPages();
+    // (#2791/#13681) 行内改名会话防御: 图层结构变化(删除/导入/undo)后目标索引
+    // 越界则放弃会话(输入框随行消失, 不悬挂)
+    if (s_renameLayerIdx >= (int)ctx.layers.size()) s_renameLayerIdx = -1;
+
+    ImGui::Separator();
+
+    // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
+    renderRightTopOps(ctx, bw);
+    ImGui::Separator();
+
+    // ── (#2955) 页面结构数据(点击分发与渲染序列共用): 显示页+页列表 ──
+    // 在点击分发前计算: curPage=点击前显示页(Ctrl+Shift连续范围多选锚点);
+    // pages=层栈序首见页(文档序: renumberPages 连续化)∪无层真实页(按真实页序插位)
+    int curPage=-1;
+    std::vector<int> pages;
+    if(ctx.hasPageStructure()){
+        // 换文档: 页面分组展开状态复位(默认全折叠) + 显示页联动复位
+        static std::string s_pageDocPath;
+        if(s_pageDocPath!=ctx.sourceImagePath){
+            s_pageDocPath=ctx.sourceImagePath;
+            s_pageExpanded.clear();
+            s_lastAutoPage=-2;
+            ctx.groupHidden.clear();   // (#15184) 组级显示状态随文档复位
+            s_pendingPgLock.clear();   // (#15099-1) 页图标意图随文档复位
+        }
+        curPage=ctx.currentEditPage();
+        // (#15109/#15099-3) 行序=文档序唯一权威 ldDocPageOrder(与 range 连选共用同序,
+        // 懒加载到达先后不得打乱面板页序与页号)
+        pages=ldDocPageOrder(ctx);
+    }
+
+    // (#15094-1/2) 面板高度固定(默认=图片显示高度, 可拖拽改高), 列表区填满
+    // 剩余高度减去底部手柄条及其行间距并在内部滚动 — 顶部按钮行固定不滚(#15076-6)
+    ImGui::BeginChild("##layerScroll",ImVec2(0.f,std::max(uiPx(40),ImGui::GetContentRegionAvail().y-gripH-gripGap)));
+    ImGuiWindow*lw=ImGui::GetCurrentWindow(); // thumbSize/statusBtnSize 已在面板宽度处定出(=列表child窗口)
+    // ── 手势泵: 短按竖向位移=滚动跟手+惯性; 长按 armed 后再位移=图层拖动 ──
+    lstGesturePump(lw,ImGui::GetTime());
+    // (#15094) 自动化快照(本帧泵后即时值): 按下/跟手滚动/长按armed/拖动
+    s_panelDbg.pressed=s_lst.pressed;
+    s_panelDbg.scrollActive=s_lst.active;
+    s_panelDbg.dragMode=s_lst.dragMode;
+    s_panelDbg.armed=s_lstRowArmed;
+    s_panelDbg.dragFrom=s_lst.dragFrom;
+    s_panelDbg.pgDrag=s_lst.pgDrag;      // (#15099-3) 整页拖动
+    s_panelDbg.dragPg=s_lst.dragPg;
+    renderRightDragCommit(ctx);
+    // 本帧图层行采集(拖动指示线槽位/失焦居中定位共用, 文档显示序 顶→底)
+    s_ldDisp.clear(); s_ldTop.clear(); s_ldBot.clear();
+    s_ldKind.clear(); s_ldRef.clear();
+    renderRightClickDispatch(ctx);
+    // (#15106-1) 可见的非显示页缺背景层 → 补发惰性背景渲染(单飞串行)
+    ldEnsureVisiblePageBg(ctx);
+    bool openLayerCtxMenu=false;     // 本帧右键请求(循环后窗口级OpenPopup)
+    // (#15076-3) 自动展开集: 显示组(当前页/当前帧) ∪ 有可见层的组 ∪ 有选中层的组(必须展开);
+    // 其余组自动折叠(每帧重算 — 符合条件的组无法保持折叠)。
+    // (#15073) 显示组切换联动: 默认选中的组才显示(目标组层全可见, 其他组层全隐藏);
+    // Ctrl/Shift多组点击(s_suppressAutoExclusive)跳过本次独显保持多组同显。
+    renderRightGroupAutoExpand(ctx, curPage);
     const float pageRowH=thumbSize+4;
     int pageOrd=0;   // (#15074) 页显示序(1-based): 页行兜底与层名 ordinal 前缀同口径(旧=内部id, 大页数文档插入页显示"P56"实际在显示位2)
     // (#15076-2) 层行渲染体(独立函数体): 页面结构工程=页行下方穿插渲染(页循环
     // 内调用), 普通工程=全层循环; 缩进由调用方 SetCursorPosX 预置(页组子层级20px)
-    auto renderLayerRow=[&](int i){
-        auto&layer=ctx.layers[i];ImGui::PushID(i);
-        bool isSel=ctx.isLayerSelected(i);
-        ImVec2 rowStart=ImGui::GetCursorScreenPos();
-        float contentW=ImGui::GetContentRegionAvail().x;
-        float rowH=thumbSize+4;
-
-        // 先放一个整行InvisibleButton用于点击/拖拽
-        ImGui::InvisibleButton("##row",ImVec2(contentW,rowH));
-        bool rowHover=ImGui::IsItemHovered();
-        bool rowActive=ImGui::IsItemActive();
-        bool rowClicked=ImGui::IsItemClicked();       // press frame
-        bool rowReleased=ImGui::IsMouseReleased(0)&&rowHover; // release over row
-        ImVec2 rowEnd=ImGui::GetItemRectMax();
-
-        // 提前计算可见性/锁定按钮区域，用于排除点击选中
-        // 动画模式: 锁定右侧再预留一个动画帧开关占位
-        // 链接图标(未锁定层): 行右端多选开关占位
-        float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
-        ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
-        ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
-        ImVec2 _propTL={_visBR.x+2.f, _visTL.y};
-        ImVec2 _propBR={_propTL.x+statusBtnSize, _visBR.y};
-        ImVec2 _afTL=_propBR, _afBR=_propBR; // 动画帧按钮区(空=非动画模式)
-        if(ctx.animMode){
-            _afTL={_propBR.x+2.f,_visTL.y};
-            _afBR={_afTL.x+statusBtnSize,_visBR.y};
-        }
-        ImVec2 _lnkTL={rowStart.x+contentW-statusBtnSize, rowStart.y+visBtnOffset2};
-        ImVec2 _lnkBR={rowStart.x+contentW, rowStart.y+visBtnOffset2+statusBtnSize};
-        const ImVec2& mp=ImGui::GetIO().MousePos;
-        bool _onVisBtn = mp.x>=_visTL.x&&mp.x<=_visBR.x&&mp.y>=_visTL.y&&mp.y<=_visBR.y;
-        bool _onPropBtn= mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
-        bool _onAfBtn  = ctx.animMode&&mp.x>=_afTL.x&&mp.x<=_afBR.x&&mp.y>=_afTL.y&&mp.y<=_afBR.y;
-        bool _onLnkBtn = mp.x>=_lnkTL.x&&mp.x<=_lnkBR.x&&mp.y>=_lnkTL.y&&mp.y<=_lnkBR.y;
-
-        // ── 触摸手势: 按下即锁存(短按拖动=滚动, 长按 armed 后位移=图层拖动) ──
-        if(rowClicked && !s_lst.pressed){
-            s_lst.pressed=true;
-            s_lst.active=false;
-            s_lst.pressX=mp.x; s_lst.pressY=mp.y;
-            s_lst.pressT=ImGui::GetTime();
-            s_lst.pressScroll=lw->Scroll.y;
-            s_lst.hist.clear();
-            s_lstRowArmed=false;
-            s_lst.dragFrom=-1;
-            s_lst.dragPg=-1;    // (#15099-3) 图层行非页拖动源
-            s_panelDbg.followCnt=0; s_panelDbg.lastTarget=-1.f;  // 诊断计数随新按下复位
-            s_lstFlingVel=0.f; // new press kills fling
-        }
-        // 点击延迟到释放执行(滚动手势会吞掉) — 记录意图
-        if(rowClicked && s_lst.clickRow<0){
-            s_lst.clickRow=i;
-            s_lst.clickKind=0;
-            if(_onVisBtn)       s_lst.clickKind=1;
-            else if(_onPropBtn) s_lst.clickKind=2;
-            else if(_onAfBtn)   s_lst.clickKind=3;
-            else if(_onLnkBtn)  s_lst.clickKind=4;
-            s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
-            s_lst.clickShift=ImGui::GetIO().KeyShift;
-            // (#15094-4) 拖动源: 仅行主体(非图标按钮)长按后可拖动重排序
-            s_lst.dragFrom=(s_lst.clickKind==0)?i:-1;
-            s_lst.dragPg=-1;   // (#15099-3) 图层行非页拖动源
-        }
-        // release 判定: 按下时的行释放时仍悬停 → 释放帧由上方统一执行/吞掉
-        (void)rowReleased;
-        // (#15094-4) 不再把图层行作为 ImGui 拖放目标: 长按拖动由自绘指示线定位。
-        // 采集行矩形(文档显示序 顶→底)供槽位/指示线计算与失焦居中定位。
-        // (#15099-2) 统一行: 图层行 kind=0/ref=栈索引(槽位跨页折算用)。
-        s_ldDisp.push_back(i);
-        s_ldTop.push_back(rowStart.y);
-        s_ldBot.push_back(rowStart.y+rowH);
-        s_ldKind.push_back(0);
-        s_ldRef.push_back(i);
-        if(s_ldDisp.empty()&&s_ldTop.empty())s_panelDbg.rowLeft=rowStart.x;  // 行起点X(图标按钮命中用)
-        // (#15094-6) 失焦居中: 把该行滚到列表可视区中央(一次性, 消费后清除)
-        if(s_centerSelIdx==i){
-            const float visH=std::max(1.f,lw->Size.y);
-            const float cY=rowStart.y-lw->Pos.y+lw->Scroll.y+rowH*0.5f;
-            ImGui::SetScrollY(lw,std::clamp(cY-visH*0.5f,0.f,lw->ScrollMax.y));
-            s_centerSelIdx=-1;
-        }
-        // 右键: 打开图层上下文菜单 (未选中则先选中该图层)
-        // 注意: 循环内处于PushID(i)作用域, OpenPopup的ID会混入行ID导致
-        // 与循环外窗口级BeginPopup("##layerCtxMenu")不匹配 → 只置标志,
-        // 循环结束后在窗口级统一OpenPopup
-        if(rowHover && !s_lst.pressed && s_lst.clickRow<0 &&
-           ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(1)){
-            if(!ctx.isLayerSelected(i)){ ctx.activeLayerIdx=i; ctx.multiSelectIndices.clear(); }
-            s_ctxMenuLayerIdx=i;
-            openLayerCtxMenu=true;
-        }
-
-        ImDrawList*wdl=ImGui::GetWindowDrawList();
-        // 选中高亮边框
-        if(isSel){
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
-                IM_COL32(80,150,255,200),3.f,2.f,0);
-        } else if(rowHover){
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
-                IM_COL32(60,60,70,120),3.f,1.f,0);
-        }
-        // (#15094-4) 长按行高亮: armed=蓝色呼吸(提示可拖), 拖动中=橙色框+淡底
-        if(s_lst.pressed&&s_lst.pressX>=rowStart.x&&s_lst.pressX<=rowStart.x+contentW
-           &&s_lst.pressY>=rowStart.y&&s_lst.pressY<=rowStart.y+rowH){
-            if(s_lst.dragMode&&s_lst.dragFrom==i){
-                wdl->AddRectFilled(rowStart,{rowStart.x+contentW,rowStart.y+rowH},
-                                   IM_COL32(255,152,0,70),3.f);
-                wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
-                             kDropIndCol,3.f,2.5f,0);
-            } else if(s_lstRowArmed){
-                float pulse=0.5f+0.5f*sinf((float)ImGui::GetTime()*6.f);
-                wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
-                    IM_COL32(80,150,255,(int)(120+100*pulse)),3.f,2.f,0);
-            }
-        }
-
-        // 可见性按钮 (检测鼠标是否在可见性按钮区域, 不触发选中)
-        float visBtnOffset=(thumbSize-statusBtnSize)*0.5f;
-        ImVec2 visBtnTL={rowStart.x, rowStart.y+visBtnOffset};
-        ImVec2 visBtnBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset+statusBtnSize};
-        bool visHover = rowHover && ImGui::GetIO().MousePos.x>=visBtnTL.x && ImGui::GetIO().MousePos.x<=visBtnBR.x
-                       && ImGui::GetIO().MousePos.y>=visBtnTL.y && ImGui::GetIO().MousePos.y<=visBtnBR.y;
-        // 绘制可见性图标 (#15184): 图标态=有效可见性(组显示&&层visible, 同渲染
-        // 口径所见即所得) — 组隐藏时子层眼睛灭(点击组行/点亮组眼睛即恢复);
-        // 层visible 用户单层状态由点击语义独立保留
-        const bool effVis=layer->visible&&groupOnDisplay(ctx,layer.get());
-        EdIcon visIcon=effVis?EDI_Visible:EDI_Hidden;
-        ImU32 visCol=visHover?eIcHi(255):eIc(255);
-        if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
-        drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
-        if(visHover)uiTip("%s",effVis?_("可见"):_("隐藏"));
-        // 可见性点击已由延迟点击机制统一处理 (见 release 分发, kind=1)
-
-        // 属性按钮: 可见性右侧第二个按钮
-        // 所有图层 → 锁定(lock)
-        // 原图层(0号)也显示锁定图标(默认不锁定, 可手动锁定保护)
-        {
-            float propBtnGap=2.f;
-            ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
-            ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
-            bool propHover = ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
-            // 锁定按钮 (所有图层统一)
-            bool isLocked=layer->locked;
-            ImU32 propCol = isLocked ? eLockYellow(255) :
-                            (propHover?eIcHi(255):eIc(255));
-            if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,eHov(180),3.f);
-            if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,mpFrameBg(180),3.f);
-            drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
-                {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
-                statusBtnSize*0.72f,propCol);
-            if(propHover)uiTip("%s",isLocked?_("锁定"):_("未锁定"));
-            // 锁定点击已由延迟点击机制统一处理 (见 release 分发, kind=2)
-        }
-        // 链接图标: 行右端, 点击=图层多选(同Ctrl点选; 锁定层同样显示/可点)
-        // 上方椭圆开口(未选中)/闭合(已选中)
-        bool lnkHover=ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR);
-        bool lnkSel=isSel;
-        ImU32 lnkCol=lnkSel?eInfoBlue(255):(lnkHover?eIcHi(255):eIc(255));
-        if(lnkHover)wdl->AddRectFilled(_lnkTL,_lnkBR,eHov(180),3.f);
-        if(lnkSel)wdl->AddRectFilled(_lnkTL,_lnkBR,eSel(180),3.f);
-        drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
-            {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
-            statusBtnSize*0.6f,lnkCol); 
-        if(lnkHover)uiTip("%s",_("点击多选图层 (同Ctrl点选)"));
-        // 链接点击已由延迟点击机制统一处理 (见 release 分发, kind=4)
-        // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
-        // 多选时统一切换所有选中图层
-        if(ctx.animMode){
-            bool afHover = ImGui::IsMouseHoveringRect(_afTL,_afBR);
-            bool isAF=layer->isAnimationFrame;
-            ImU32 afCol = isAF ? eInfoBlue(255) :
-                          (afHover?eIcHi(255):eIc(255));
-            if(afHover)wdl->AddRectFilled(_afTL,_afBR,eHov(180),3.f);
-            if(isAF)wdl->AddRectFilled(_afTL,_afBR,eSel(180),3.f);
-            drawIcon(wdl,EDI_AnimFrame,
-                {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
-                statusBtnSize*0.72f,afCol);
-            if(afHover)uiTip("%s",isAF?_("动画帧"):_("非动画帧"));
-            // 动画帧点击已由延迟点击机制统一处理 (见 release 分发, kind=3)
-        }
-        // (#14960 规则5·惰性资源) 非当前显示页图层不为其上传像素/光栅化画布矢量RT:
-        // 逐行缩略图若全层 ensure → 页数×画布纹理常驻(实测145层=292张/592MB),
-        // 该页成为显示页时按需幂等重建
-        const bool offPage = ctx.pageMode() && !layerOnDisplayPage(ctx, layer.get());
-        if(layer->texDirty&&!offPage)layer->uploadTexture();
-        // (#2750) 蒙版层缩略图=完整RGBA像素纹理; 仅线框图层用mask纹理
-        uint32_t thumbTex = offPage ? 0 : layer->texHandle;
-        // (#14078-8) 矢量图线框图层缩略图按矢量图渲染
-        if(!offPage && layer->isCurveLayer && layer->isVectorLayer)
-            thumbTex = ensureLayerVectorTexture(*layer, ctx.canvasW, ctx.canvasH);
-        if(!thumbTex && layer->isCurveLayer && !offPage)
-            thumbTex = layer->maskTexHandle;
-        ImTextureID tid=toImTex(thumbTex);
-        bool isDark=false;
-        if(i==0){
-            // 缓存isDark计算, 避免每帧扫描所有像素
-            static bool s_isDarkCached=false;
-            static bool s_isDarkValid=false;
-            if(layer->texDirty)s_isDarkValid=false;
-            if(!s_isDarkValid){
-                long long sum=0;long long cnt=0;
-                for(size_t pi=0;pi<layer->pixels.size();pi+=4){
-                    if(layer->pixels[pi+3]>0){
-                        sum+=(layer->pixels[pi]+layer->pixels[pi+1]+layer->pixels[pi+2])/3;
-                        cnt++;
-                    }
-                }
-                s_isDarkCached=(cnt>0&&sum/cnt<38);
-                s_isDarkValid=true;
-            }
-            isDark=s_isDarkCached;
-        }
-        // 缩略图位置: 跳过可见性按钮 + 属性按钮(所有图层含0号都预留, 否则缩略图会覆盖锁定图标)
-        float thumbStartX = rowStart.x+statusBtnSize+2;
-        thumbStartX += statusBtnSize+2; // 属性按钮占位
-        if(ctx.animMode) thumbStartX += statusBtnSize+2; // 动画帧按钮占位
-        ImVec2 thumbTL={thumbStartX,rowStart.y};
-        ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
-        // 棋盘格透明背景 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
-        drawColorCheckerUnder(wdl,thumbTL,thumbBR);
-        // (#2957) 缩略图跟随画布旋转/翻转(与主画面同显示链, 数据不动)
-        // (#2974) 保原图纵横比(风主令): 层纹理尺寸=层w/h
-        if(tid) edDrawThumbOrient(wdl, tid, thumbTL, thumbBR, ctx,
-                                   (float)layer->w, (float)layer->h);
-        else if(offPage) {
-            // 非显示页占位: 无内容纹理(未光栅化), 标页号
-            // (#15074) 层名前缀=ordinal 口径(显示序), 与内部 page id 错位 —
-            // 优先层名前缀(ordinal), 无前缀才兜底 id 口径
-            int fn = layerPageFromName(layer->name);
-            std::string ph = fn >= 0 ? ("P" + std::to_string(fn + 1))
-                                     : layerPagePrefix(layer->page);
-            wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
-            wdl->AddText({thumbTL.x+4,thumbTL.y+thumbSize*0.5f-7},IM_COL32(205,205,215,190),
-                         ph.c_str());
-        }
-        if(isDark){
-            wdl->AddRect(thumbTL,thumbBR,IM_COL32(120,120,130,255),0,1.5f,0);
-        }
-        // 擦除mask: 简化为单个半透明矩形覆盖
-        if(layer->hasEraseMask()){
-            wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(180,130,220,60));
-        }
-
-        // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行内改名输入框(#15194删行tooltip)
-        // (#2989/#15200) 在此之上再按名区可用宽二次截断 → 永不覆盖行右端链接(多选)图标
-        // (#2791/#13681) 行内改名: 编辑中本行的名字文本直接变输入框(菜单/F2触发)
-        float textX=thumbBR.x+4;
-        bool renamingRow = (s_renameLayerIdx==i&&layer);
-        if(renamingRow){
-            ImVec2 cur=ImGui::GetCursorPos();   // 备份行布局光标(InputText手动定位)
-            float ih=ImGui::GetFrameHeight();
-            ImGui::SetCursorScreenPos({textX,rowStart.y+(thumbSize-ih)*0.5f});
-            // (#2989/#15200) 输入框宽=名区可用宽(链接图标左缘-文字起点-间隙):
-            // 旧口径 GetContentRegionAvail() 在整行 InvisibleButton 之后≈0 → 恒退化
-            // 到最小 60px，长名无法编辑；且不预留链接位时输入框同样盖住链条图标
-            ImGui::SetNextItemWidth(std::max(uiPx(60.f),_lnkTL.x-textX-uiPx(6)));
-            if(s_renameJustStarted)ImGui::SetKeyboardFocusHere(0); // 首帧自动聚焦
-            bool entered=ImGui::InputText("##layerRenameInline",s_renameBuf,
-                sizeof(s_renameBuf),
-                ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
-            bool esc=ImGui::IsItemFocused()&&ImGui::IsKeyPressed(ImGuiKey_Escape,false);
-            // Enter=确定; Esc=取消; 失焦(点击别处)=确定
-            if(entered||esc||ImGui::IsItemDeactivated()){
-                if(!esc)layerRenameCommit(ctx,layer.get(),i);
-                s_renameLayerIdx=-1;
-            }
-            s_renameJustStarted=false;
-            ImGui::SetCursorPos(cur);           // 恢复行布局光标
-        }else{
-            // (#2944/#14960) 页归属显示: 层名未带页前缀时显示侧前置 "P{n+1} "
-            // (不改数据名 — 手动改名保持用户文本, 页 id 仍可见)
-            // (#15074) 判定改"带任意页前缀即不再前置": 层名前缀=ordinal(显示序,
-            // #15040), 与内部 page id 天然错位(插入页/大页数文档 fromName(page)
-            // 恒 false) — 旧判定会再前置 id 前缀造成双前缀显示"P56 P57 文本"
-            std::string showName = (layer->page >= 0 && layerPageFromName(layer->name) < 0)
-                ? layerPagePrefix(layer->page) + layer->name : layer->name;
-            std::string dispName=layerNameDisplay(showName);
-            // (#2989/#15200) 名区二次自适应截断: 可用宽=链接图标左缘-文字起点-间隙,
-            // 超宽按码点截断补省略号 → 长名(缩进子层/带页前缀/面板被上限压缩)不再
-            // 覆盖行右端链条(多选)图标
-            // (#3038) 加密锁定层(🔒无像素)前置"密"标记, 名字起点后移
-            float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-            float nameX=textX;
-            if (layer->cryptoLocked) {
-                const char* mark=_("密");
-                wdl->AddText(nullptr,0,{textX,textY},IM_COL32(240,190,110,255),mark);
-                nameX=textX+ImGui::CalcTextSize(mark).x+uiPx(4);
-            }
-            dispName=layerNameFitWidth(dispName,_lnkTL.x-nameX-uiPx(6));
-            const char* nameBuf=dispName.c_str();
-            wdl->AddText(nullptr,0,{nameX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
-        }
-        // (#15194风主令) 图层行主体不再显示行级 hover 提示(完整层名 tooltip 已删);
-        // 保留行内图标按钮(眼睛/锁定/动画帧/链接)各自的 hover 提示
-
-        // 推进光标到下一行
-        ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
-        ImGui::PopID();
-    };
     // (#15076-2) 渲染序列: 页面结构工程=页行+展开页层行穿插(页组从顶到底);
     // 普通工程=全层循环(从顶到底)。展开集=数据计算(2)每帧重算(可见/选中/显示页)
     ctx.pageThumbWant.clear();   // (#15136) 页缩略图需求集每帧重建(视口内页行登记)
     ctx.frameThumbWant.clear();  // (#2974) 帧缩略图需求集同(组行渲染统一共用登记)
     // (#15140) 组行聚合预计算(页/帧共用, O(1)查读): 一次遍历按组键(grpKeyOf)聚合。
     // (#15184) 组可见=组级 groupHidden(不再聚合层 visible); anyVis 已删
-    struct GroupAgg{bool anyLocked=false;int nLayers=0;int selCnt=0;};
     std::map<int,GroupAgg> groupAgg;
     for(int k=0;k<(int)ctx.layers.size();k++){
         Layer*pl=ctx.layers[k]?ctx.layers[k].get():nullptr;
@@ -10681,183 +11011,12 @@ static void renderRightPanel(){
     // 页工程组行与动画帧组行共用同一渲染体(原页行机制), 差异仅组键语义(grpKeyOf)、
     // 缩略图源(pageThumbs/frameThumbs)、标题文案(P n/帧 N)、kind登记值、拖动目标。
     // 点击锁存→统一-2分发; 展开集s_pageExpanded; 自动独显联动同块。
-    auto renderGroupRow=[&](int pg,int ord){
-        ImVec2 rowStart=ImGui::GetCursorScreenPos();
-        ImGui::PushID(pg*7919+(ctx.animMode?2000000:1000000));   // 组行独立ID空间(不与图层行冲突)
-        float contentW=ImGui::GetContentRegionAvail().x;
-        // (#15136) 视口内组行才登记缩略图需求(懒提取防后台几十秒队列)
-        ctx.animMode?ctx.frameThumbWant.insert(pg):ctx.pageThumbWant.insert(pg);
-        ImGui::InvisibleButton("##groupRow",ImVec2(contentW,pageRowH));
-        bool rowHover=ImGui::IsItemHovered();
-        bool rowClicked=ImGui::IsItemClicked();
-        // 按钮区域(图层行同款公式): [眼睛][锁定] [缩略图] [组名] ... [链接]
-        float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
-        ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
-        ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
-        ImVec2 _propTL={_visBR.x+2.f, _visTL.y};
-        ImVec2 _propBR={_propTL.x+statusBtnSize, _visBR.y};
-        ImVec2 _lnkTL={rowStart.x+contentW-statusBtnSize, rowStart.y+visBtnOffset2};
-        ImVec2 _lnkBR={rowStart.x+contentW, rowStart.y+visBtnOffset2+statusBtnSize};
-        const ImVec2&mp=ImGui::GetIO().MousePos;
-        bool onVis=mp.x>=_visTL.x&&mp.x<=_visBR.x&&mp.y>=_visTL.y&&mp.y<=_visBR.y;
-        bool onProp=mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
-        bool onLnk=mp.x>=_lnkTL.x&&mp.x<=_lnkBR.x&&mp.y>=_lnkTL.y&&mp.y<=_lnkBR.y;
-        // 触摸手势锁存(点击延迟到释放帧执行, 滚动手势吞掉)
-        if(rowClicked&&!s_lst.pressed){
-            s_lst.pressed=true;
-            s_lst.active=false;
-            s_lst.pressX=mp.x;s_lst.pressY=mp.y;
-            s_lst.pressT=ImGui::GetTime();
-            s_lst.pressScroll=lw->Scroll.y;
-            s_lst.hist.clear();
-            s_lstRowArmed=false;
-            s_lst.dragFrom=-1;   // (#15094-4) 组行不可作为图层拖动源
-            s_lst.dragPg=-1;     // 点击锁存时按 kind 决定组拖动源
-            s_lstFlingVel=0.f;
-        }
-        if(rowClicked&&s_lst.clickRow<0){
-            s_lst.clickRow=-2;   // 组行标记(页/帧统一, 分发共用块); kind同款(1眼/2锁/4链接/0主体)
-            s_lst.clickKind=onVis?1:(onProp?2:(onLnk?4:0));
-            s_lst.clickPage=pg;
-            s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
-            s_lst.clickShift=ImGui::GetIO().KeyShift;
-            // (#15099-3/#2974) 组行主体=整组拖动源(页组段交换=movePage, 帧组=moveFrame;
-            // 图标按钮不行; 空组无内容不可拖)
-            const int nGrp=groupAgg.count(pg)?groupAgg[pg].nLayers:0;
-            s_lst.dragPg=(s_lst.clickKind==0&&nGrp>0&&(ctx.animMode||ldPageIdxOf(ctx,pg,true)>=0))?pg:-1;
-            dbgPrint("[editor#15078] 组行点击锁存 g=%d kind=%d ctrl=%d shift=%d pressed=%d\n",
-                     pg,s_lst.clickKind,(int)s_lst.clickCtrl,(int)s_lst.clickShift,(int)s_lst.pressed);
-        }
-        // (#15099-2) 统一行: 组行 kind=grpKind/ref=组id(槽位折算/组拖动边界用)
-        s_ldTop.push_back(rowStart.y);
-        s_ldBot.push_back(rowStart.y+pageRowH);
-        s_ldKind.push_back(grpKind);
-        s_ldRef.push_back(pg);
-        if(s_ldTop.size()==1){s_panelDbg.rowLeft=rowStart.x;   // 行起点X(图标按钮命中用)
-                               s_panelDbg.rowRight=rowStart.x+contentW;}
-        ImDrawList*wdl=ImGui::GetWindowDrawList();
-        const auto aggIt=groupAgg.find(pg);
-        const bool anyLocked=aggIt!=groupAgg.end()&&aggIt->second.anyLocked;
-        const int nGroupLayers=aggIt!=groupAgg.end()?aggIt->second.nLayers:0;
-        const int selCnt=aggIt!=groupAgg.end()?aggIt->second.selCnt:0;
-        // (#15087风主令) 组行"选中态"=该组被整组选中(全部内部层都在选中集:
-        // 点组行递归全选/#15078, Ctrl多选组各自整组选, 先选组不被后选组吞掉)。
-        // 点击组内单个子图层→选中集只含该子层(selCnt<nGroupLayers)→组选中态
-        // 取消; 显示组由 isCur 高亮单独标识, 不占用选中态。淡蓝底。
-        const bool grpSel=(nGroupLayers>0&&selCnt==nGroupLayers);
-        const bool isCur=ctx.animMode?(pg==ctx.animFrameCur):(pg==curPage);
-        wdl->AddRectFilled(rowStart,{rowStart.x+contentW,rowStart.y+pageRowH},
-                           eInfoBlue(grpSel?46:(isCur?40:32)),3.f);
-        if(grpSel)
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+pageRowH+1},
-                IM_COL32(80,150,255,200),3.f,2.f,0);
-        else if(isCur)
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+pageRowH+1},
-                IM_COL32(120,190,255,170),3.f,1.f,0);
-        else if(rowHover)
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+pageRowH+1},
-                IM_COL32(60,60,70,120),3.f,1.f,0);
-        // [眼睛] (#15184风主令) 组级可见标记: 图标态=组显示(groupHidden 外)而非
-        // 组内层 visible 聚合 — 点击只切组级集合, 子层 visible 独立不受影响
-        {
-            bool visHover=rowHover&&onVis;
-            ImU32 visCol=visHover?eIcHi(255):eIc(255);
-            if(visHover)wdl->AddRectFilled(_visTL,_visBR,eHov(180),3.f);
-            const bool grpShown=ctx.groupHidden.count(pg)==0;
-            drawIcon(wdl,grpShown?EDI_Visible:EDI_Hidden,
-                {(_visTL.x+_visBR.x)*0.5f,(_visTL.y+_visBR.y)*0.5f},statusBtnSize*0.72f,visCol);
-        }
-        // [锁定] 图层行同款属性按钮位 → 点击=整组锁定切换
-        {
-            bool propHover=rowHover&&onProp;
-            ImU32 propCol=anyLocked?eLockYellow(255):(propHover?eIcHi(255):eIc(255));
-            if(propHover)wdl->AddRectFilled(_propTL,_propBR,eHov(180),3.f);
-            if(anyLocked)wdl->AddRectFilled(_propTL,_propBR,mpFrameBg(180),3.f);
-            drawIcon(wdl,anyLocked?EDI_Lock:EDI_Unlock,
-                {(_propTL.x+_propBR.x)*0.5f,(_propTL.y+_propBR.y)*0.5f},
-                statusBtnSize*0.72f,propCol);
-        }
-        // 组缩略图(图层行同款缩略图位): 页=整页合成 / 帧=帧组画面合成(#2974);
-        // 未就绪 → 组内可见层tex实时兜底(页/帧同等, #15159-3: 普通工程页缩略图无
-        // PDF源提取管线, 兜底=页面图层缩略图不消失) → 编号占位。
-        // (#2957/#2974) 跟随画布旋转/翻转 + 保原图纵横比(风主令)。
-        {
-            float thumbStartX=rowStart.x+statusBtnSize+2;
-            thumbStartX+=statusBtnSize+2;   // 属性按钮占位(同图层行)
-            ImVec2 thumbTL={thumbStartX,rowStart.y};
-            ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
-            drawColorCheckerUnder(wdl,thumbTL,thumbBR);
-            uint32_t ptex=0; float tw=0.f,thh=0.f;   // 缩略图源尺寸(保纵横比)
-            if(ctx.animMode){
-                auto it=ctx.frameThumbs.find(pg);
-                if(it!=ctx.frameThumbs.end()){ptex=it->second.tex;tw=(float)it->second.w;thh=(float)it->second.h;}
-            } else {
-                auto it=ctx.pageThumbs.find(pg);
-                if(it!=ctx.pageThumbs.end()){ptex=it->second.tex;tw=(float)it->second.w;thh=(float)it->second.h;}
-            }
-            if(!ptex){   // 组缩略图未就绪=组内可见层tex(实时兜底, 页/帧同款)
-                for(int k=(int)ctx.layers.size()-1;k>=0;k--){
-                    const Layer*pl=ctx.layers[k].get();
-                    if(!pl||grpKeyOf(ctx,*pl)!=pg||!pl->visible||!pl->texHandle)continue;
-                    ptex=pl->texHandle;tw=(float)pl->w;thh=(float)pl->h;break;
-                }
-            }
-            if(ptex){
-                edDrawThumbOrient(wdl,toImTex(ptex),thumbTL,thumbBR,ctx,tw,thh);
-            }else{
-                wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
-                char pbuf[16];
-                if(ctx.animMode) snprintf(pbuf,sizeof pbuf,"%d",pg+1);
-                else {
-                    // (#15109) PDF 真实页兜底=真实页号(与层名前缀同口径, 不随显示序漂移)
-                    const int lbl=(pg>=0&&pg<ctx.pdfSourcePages)?pg+1:ord;
-                    snprintf(pbuf,sizeof pbuf,"P%d",lbl);
-                }
-                wdl->AddText({thumbTL.x+4,thumbTL.y+thumbSize*0.5f-7},
-                             IM_COL32(205,205,215,190),pbuf);
-            }
-        }
-        // 组名(图层行同款名区, 无折叠三角箭头): 页=层名P前缀口径(#15140查表, 兜底显示序),
-        // 帧="帧 N (n)" — 同一坐标/高亮规则(isCur), 仅文案随模式(#15172改名语义)
-        {
-            float textX=rowStart.x+statusBtnSize+2+statusBtnSize+2+thumbSize+4;
-            std::string label;
-            if(ctx.animMode){
-                label=_("帧 ")+std::to_string(pg+1);
-                if(nGroupLayers>0)label+=" ("+std::to_string(nGroupLayers)+")";
-            } else {
-                auto lblIt=pageLabelAgg.find(pg);
-                if(lblIt!=pageLabelAgg.end())label=lblIt->second;
-                // (#15109) 无层页兜底: PDF 真实页=真实页号; 其余(普通工程/插入页)=显示序
-                if(label.empty())label="P"+std::to_string((pg>=0&&pg<ctx.pdfSourcePages)?pg+1:ord);
-            }
-            // (#2989/#15200) 组名同款名区自适应截断: 可用宽=链接图标左缘-文字起点-间隙
-            label=layerNameFitWidth(label,_lnkTL.x-textX-uiPx(6));
-            float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-            wdl->AddText(nullptr,0,{textX,textY},
-                         isCur?mpTextHi(255):mpText(255),label.c_str());
-        }
-        // [链接] 图层行同款右端按钮 → 点击=整组多选toggle(批量操作)
-        {
-            bool lnkHover=rowHover&&onLnk;
-            bool lnkSel=nGroupLayers>0&&selCnt==nGroupLayers;
-            ImU32 lnkCol=lnkSel?eInfoBlue(255):(lnkHover?eIcHi(255):eIc(255));
-            if(lnkHover)wdl->AddRectFilled(_lnkTL,_lnkBR,eHov(180),3.f);
-            if(lnkSel)wdl->AddRectFilled(_lnkTL,_lnkBR,eSel(180),3.f);
-            drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
-                {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
-                statusBtnSize*0.6f,lnkCol);
-        }
-        // (#15194风主令) 组行(页/帧)主体同样不再有行级 hover 提示(与图层行一致)
-        ImGui::Dummy(ImVec2(0,0));   // 净效果: 组行后再追加一行间距(ItemSize)
-        ImGui::PopID();
-    };
     // (#15140/#2973) 视口外组行跳过构建/绘制(槽位仍登记供拖动命中/失焦居中,
     // 光标快进量=InvisibleButton+Dummy净推进=pageRowH+2*ItemSpacing.y; 页/帧共用)
     auto emitGroupRow=[&](int g,int ord){
         ImVec2 rowStart=ImGui::GetCursorScreenPos();
         if(ImGui::IsRectVisible(rowStart,{rowStart.x+8.f,rowStart.y+pageRowH})){
-            renderGroupRow(g,ord);
+            renderRightGroupRow(ctx,g,ord,thumbSize,statusBtnSize,pageRowH,lw,curPage,grpKind,groupAgg,pageLabelAgg);
             return;
         }
         s_ldKind.push_back(grpKind);
@@ -10883,7 +11042,7 @@ static void renderRightPanel(){
                 continue;
             }
             ImGui::SetCursorPosX(ImGui::GetCursorPosX()+rowIndent);
-            renderLayerRow(i);
+            renderRightLayerRow(ctx,i,thumbSize,statusBtnSize,lw,openLayerCtxMenu);
         }
     };
     if(ctx.hasPageStructure()){
@@ -10899,7 +11058,7 @@ static void renderRightPanel(){
         for(int i=(int)ctx.layers.size()-1;i>=0;i--){
             Layer*fl=ctx.layers[i]?ctx.layers[i].get():nullptr;
             if(!fl)continue;
-            if(fl->frame<0){ renderLayerRow(i); continue; }
+            if(fl->frame<0){ renderRightLayerRow(ctx,i,thumbSize,statusBtnSize,lw,openLayerCtxMenu); continue; }
             if(frameEmitted.count(fl->frame))continue;
             frameEmitted.insert(fl->frame);
             ++pageOrd;
@@ -10907,7 +11066,7 @@ static void renderRightPanel(){
             renderGroupChildren(fl->frame);
         }
     } else {
-        for(int i=(int)ctx.layers.size()-1;i>=0;i--)renderLayerRow(i);
+        for(int i=(int)ctx.layers.size()-1;i>=0;i--)renderRightLayerRow(ctx,i,thumbSize,statusBtnSize,lw,openLayerCtxMenu);
     }
 
     // (#15094-6/#15109) 居中请求: 目标层行本帧未渲染(页折叠/懒加载无行)→退化居中到
@@ -11131,107 +11290,7 @@ static void renderRightPanel(){
         if(gHov)uiTip("%s",_("拖动改变高度"));
     }
 
-    // ── 图层右键菜单 (需求#2734-7) ──
-    // 窗口级OpenPopup(与BeginPopup同ID作用域), 在列表child外执行
-    if(openLayerCtxMenu) ImGui::OpenPopup("##layerCtxMenu");
-    if(ImGui::BeginPopup("##layerCtxMenu")){
-        int mi=s_ctxMenuLayerIdx;
-        if(mi>=0&&mi<(int)ctx.layers.size()){
-            Layer*ml=ctx.layers[mi].get();
-            bool upOk=layerMoveOK(ctx,mi,mi+1);   // (#2755/#13498) 与顶部上移/下移按钮同一判定
-            bool dnOk=layerMoveOK(ctx,mi,mi-1);
-            // (#15080-2) 页面结构工程: 整页组块移动(边界判定由movePage+toast);
-            // 普通工程: 单层移动(原判定)
-            const int mp=ml?((ml->page>=0?ml->page:ctx.pdfEditPage)):-1;
-            const bool pageStruct=ctx.hasPageStructure()&&mp>=0;
-            ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层菜单修改项禁用
-            if(ImGui::MenuItem(_("上移"),nullptr,false,pageStruct||upOk)){
-                if(pageStruct){ if(!ctx.movePage(mp,true))g_viewer.showToast(_("页面已在最上层")); }
-                else ctx.moveLayer(mi,mi+1,ImGui::GetIO().KeyCtrl);
-                pushHistorySnapshot();
-            }
-            if(ImGui::MenuItem(_("下移"),nullptr,false,pageStruct||dnOk)){
-                if(pageStruct){ if(!ctx.movePage(mp,false))g_viewer.showToast(_("页面已在最下层")); }
-                else ctx.moveLayer(mi,mi-1,ImGui::GetIO().KeyCtrl);
-                pushHistorySnapshot();
-            }
-            ImGui::Separator();
-            // 新建蒙版(#2777): 在右键图层上方新建全透明蒙版图层, 命名"蒙版<id>"禁止同名
-            if(ImGui::MenuItem(_("新建蒙版"))){
-                Layer* nl=ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("蒙版")));
-                if(nl){
-                    nl->isMaskLayer=true;   // (#2750-1) 纯标记化蒙版层
-                    nl->isTextMask=false;
-                    nl->maskTexDirty=false; // 蒙版层不使用eraseMask纹理
-                }
-                pushHistorySnapshot();
-            }
-            if(ImGui::MenuItem(_("新建图层"))){
-                // (#2755/#13499) 自动命名"图层<id>", 禁止同名
-                ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("图层")));pushHistorySnapshot();
-            }
-            if(ImGui::MenuItem(_("复制图层"))){
-                editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
-                if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
-            }
-            // (#2791/#13681) 图层改名: 行内输入框改名, 重名自动追加数字后缀(严格禁重名)
-            if(ImGui::MenuItem(_("图层改名"))){
-                editorBeginLayerRename(mi);
-            }
-            ImGui::Separator();
-            // (#2755/#13496) 合并图层: 同类合并所有选中的图层(与顶部按钮同一入口)
-            if(ImGui::MenuItem(_("合并图层"))){ mergeSelectedLayersUI(ctx); }
-            ImGui::Separator();
-            // (#2757/#13502,#13505) 隐藏其他: 未选中图层全部隐藏(选中层可见性保持不变)
-            // (#13505) 全部可见: 所有图层设为可见; 两者状态已一致时置灰, 不静默无反应
-            if(ImGui::MenuItem(_("隐藏其他"),nullptr,false,hideOthersAvailable(ctx))){
-                editorHideOtherLayers();
-            }
-            if(ImGui::MenuItem(_("全部可见"),nullptr,false,showAllAvailable(ctx))){
-                editorShowAllLayers();
-            }
-            // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
-            // (#2750-1) 纯标记化: 蒙版层=完整RGBA像素图层+isMaskLayer标记,
-            // 像素原样保留(强度=alpha), 双向转换无损; 不再提取eraseMask
-            if(!ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为蒙版"))){
-                ml->isMaskLayer=true;
-                ml->isTextMask=false;
-                ml->maskTexDirty=false;             // 蒙版层不使用eraseMask纹理
-                ml->markDirtyRect(0,0,ml->w-1,ml->h-1);   // texDirty→pixels上传texHandle
-                ml->name=ctx.uniqueLayerName(_("蒙版"));   // (#2755/#13499) 改名"蒙版<id>"禁止同名
-                ctx.markDirty();
-                pushHistorySnapshot();
-            }
-            // ── 蒙版图层专属: 转换为图片 (需求#2750-2) ──
-            // 去除蒙版标记变回像素图层; 被调色(maskLinks)关联时拒绝转换
-            if(ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为图片"))){
-                const Layer* linker=nullptr;
-                for(auto&l2:ctx.layers){
-                    if(!l2||l2.get()==ml||l2->adjust.isDefault()||!l2->adjust.hasLinks())continue;
-                    for(uint32_t hid:l2->adjust.maskLinks){
-                        if(hid==ml->histId){linker=l2.get();break;}
-                    }
-                    if(linker)break;
-                }
-                if(linker){
-                    char tmsg[256];
-                    snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法转换"),
-                             linker->name.c_str());
-                    // (#2893) 图层名动态 → 稳定身份键
-                    g_viewer.showToast(tmsg, g_config.toastDuration,
-                                       kToastColDefault, "已关联图层，无法转换");
-                }else{
-                    ml->isMaskLayer=false;
-                    ml->markDirtyRect(0,0,ml->w-1,ml->h-1);
-                    ml->name=ctx.uniqueLayerName(_("图层"));  // (#2755/#13499) 改名"图层<id>"禁止同名
-                    ctx.markDirty();
-                    pushHistorySnapshot();
-                }
-            }
-            ImGui::EndDisabled();   // (#3038) 只读门控(图层菜单)
-        }
-        ImGui::EndPopup();
-    }
+    renderRightLayerCtxMenu(ctx, openLayerCtxMenu);
     ImGui::End();
 }
 
@@ -11316,6 +11375,10 @@ static bool isEditTool(Tool t){
 // 右键拖动选区状态
 static bool s_rmbDrag=false; static float s_rmbSx=0,s_rmbSy=0;
 static bool s_rmbMoved=false;
+// 右键功能映射状态: 主交互/画笔case/文本优先消费共用 → 文件级
+static Tool s_rmbActiveTool=Tool::None; // 右键激活的工具(Tool::None=未激活)
+// (#14072-9) 右键画笔=背景色笔迹(含alpha通道: 右键笔迹透明度=背景色alpha)
+static bool s_rmbPaint=false;
 
 // 左键拖动持续追踪: 一旦鼠标按下在图片上开始拖动, 即使鼠标移出图片区域也继续追踪
 // 移到文件作用域, 以便在inPanel检查前也能重置释放状态
@@ -11399,112 +11462,75 @@ static void drawPixelZoomCursor(EditorContext& ctx, ImDrawList* dl,
     dl->AddRect({cX,cY},{cX+zoom,cY+zoom},invCol,0,1.f,0);
 }
 
-// 画布交互: 在图片显示区域处理鼠标
-// ============================================================================
-static void handleCanvasInteraction(){
-    // 每帧默认隐藏光标, 仅在鼠标位于图片区域内且工具为画笔/橡皮时才激活
-    // 放在最前面确保所有提前return路径都隐藏光标
-    g_cursorState.active=false;
-    g_cursorState.arrowWanted=false;   // (#14072-5) 同理: 提前return路径不强制箭头
-    g_cursorState.canvasHover=false;   // (#2972) 画布悬停标记: 环未上屏处必须有系统箭头
-    auto&ctx=editorCtx();auto&v=g_viewer;
-    s_txToolAfterFrame=-1;   // (#2952 R7) 帧初清除覆盖请求(tick 在本帧内登记)
-    if(!v.dimsLoaded||ctx.canvasW<=0)return;
-
-    // ── 预览模式: 看图模式语义, 禁用一切画布编辑交互 ──
-    // 点击图片区域(v键等效)退出预览
-    if(ctx.previewMode){
-        float mx0=ImGui::GetIO().MousePos.x,my0=ImGui::GetIO().MousePos.y;
-        bool onImg0=isMouseOnImage(mx0,my0);
-        g_cursorState.canvasHover=onImg0;   // (#2972) 预览模式无环 → 画布区须有系统箭头
-        if(onImg0&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
-            editorPreviewHandleClick();
-            return;
-        }
-        // 滚轮仍允许缩放(看图模式体验), 平移交给看图模式行为: 此处直接返回跳过编辑工具
-        return;
+// 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,
+// 将右键映射为左键操作, 使工具(画笔/橡皮/填充等)通过右键执行编辑功能
+// 不改变ctx.currentTool(面板始终显示当前工具属性), 工具操作用s_rmbActiveTool决定
+// 返回vecRmb(Curve右键+矢量图模式+画笔, 供Ctrl+右键矩形选区分支判定)
+static bool canvasRmbToolMap(EditorContext& ctx, bool& lDown, bool& lClick, bool& lRel,
+                             bool rDown, bool rClick, bool rRel, bool ctrl,
+                             bool onImage, float mx, float my){
+    auto&v=g_viewer;
+    static bool s_rmbPendingRestore=false;
+    // 上一帧的延迟恢复
+    if(s_rmbPendingRestore){
+        s_rmbPendingRestore=false;
+        s_rmbActiveTool=Tool::None;
+        s_rmbPaint=false;
     }
-
-    float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
-    bool onImage=isMouseOnImage(mx,my);
-    g_cursorState.canvasHover=onImage;   // (#2972) 环未真正上屏的帧(提前return/门控/族缺席)据此强制箭头
-    // (#3038) 只读模式(#15380): 画布修改性输入(笔迹/橡皮/填充/渐变/选区/线框/图层
-    // 移动与缩放)全部拦截并提示; 平移(Hand)、取色(Eyedropper)、滚轮看图缩放不受限。
-    const bool roEdit = ctx.readOnlyMode && ctx.currentTool != Tool::Hand &&
-                        ctx.currentTool != Tool::Eyedropper;
-    // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
-    // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
-    // 进入即时即可画（不受后台补齐影响）。
-    if (ctx.baseFullPending && onImage && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
-        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
-        waitForEditorFullBase();
+    // 右键按下: 记录要执行的工具, 映射为左键按下/点击
+    // (#2878统一链) 矢量图模式+画笔工具: 右键=背景色矢量笔画(与左键**同一
+    // 条渲染链**, 仅色/透明度=背景色) — 旧径走input_handler overlay贝塞尔
+    // 线框链(锚点拟合丢失喷枪停留浓度)=右键笔迹与左键完全不同根因(风主令
+    // #14489清理); 像素/非画笔工具的Curve右键功能保持原overlay线框语义
+    // (#2895/#14683风主令) Curve右键功能的矢量笔画收尾按线框口径终化=闭合
+    // 线框(Alt起笔=非闭合曲线/Ctrl起笔=矩形#14685), 见s_vecStroke.closeMode
+    // (#2895/#14684风主令) 右键按下命中线框控制点=input_handler旋转/控制点菜单
+    // 接管(与上方左键onBezierAnchor同findNearestAnchor口径): latch到释放 —
+    // 旋转时只旋转, 不再同时画出新线框
+    static bool s_rmbAnchorPress=false;
+    bool onAnchorRmb=false;
+    if(g_overlay.visible&&(rDown||rClick)){
+        float dispW2=v.baseW*v.scale,dispH2=v.baseH*v.scale;
+        float ccx2=v.screenW*0.5f+v.offsetX,ccy2=v.screenH*0.5f+v.offsetY;
+        int ci2,ai2;
+        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,
+                             editor::editorOverlayRotDeg(),
+                             g_config.bezierHandleRadius,ci2,ai2,
+                             editor::editorOverlayFlipH()))
+            onAnchorRmb=true;
     }
-    // (#2678) CPU像素类工具(填充/魔术棒/取色/渐变/选区/线框)读l->pixels —
-    // 在飞笔画异步回读先落地(通常已完成零等待; 画笔/橡皮GPU路径不冲刷保持零阻塞)
-    if (!s_pendingStrokes.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
-        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
-        editorFlushPendingStrokeReadbacks();
-    }
-    auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
-
-    // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
-    bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-
-    // ★ 关键修复: 当ImGui正在拖动窗口(面板)时, 完全跳过画布交互
-    // 防止面板拖动(MouseDelta改offset)和Hand拖动(绝对delta改offset)同时执行导致位置混乱
-    // 注意: MovingWindow检测比inBlockedPanel更可靠, 因为面板位置是上一帧的, 
-    // 而MovingWindow反映当前帧的真实拖动状态
-    if(GImGui->MovingWindow!=nullptr){
-        if(mouseLRel0){
-            s_dragActive=false;
-            s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
-            s_sel.sel=false;
-            s_grad.drag=false;
-            s_lmbAnchorPress=false;   // (#2972) 锁存须随释放解除: 否则环被长期抑制(光标不显示)
-            editorVectorGradientCancel();   // (#2820/#14009-3) 面板拖动中断渐变填充
-        }
-        if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)){ s_rmbDrag=false; s_rmbMoved=false; }
-        return;
-    }
-
-    // 检测鼠标是否在任何有焦点的ImGui窗口内(编辑器面板/选择器/对话框等)
-    // 非画布交互窗口都应阻止鼠标消息透传给画布
-    bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
-    // 遍历所有活跃的ImGui窗口, 检测鼠标是否在其中
-    {
-        ImGuiContext*g=ImGui::GetCurrentContext();
-        for(ImGuiWindow*win:g->Windows){
-            if(!win->WasActive)continue;
-            // 跳过无尺寸的宿主窗口(如保存对话框的宿主)
-            if(win->Size.x<2||win->Size.y<2)continue;
-            // 跳过隐藏窗口
-            if(win->Hidden)continue;
-            // 跳过全屏宿主窗口(##fcc覆盖整个屏幕, 不应阻挡画布交互)
-            if(win->Flags & ImGuiWindowFlags_NoBackground)continue;
-            if(strcmp(win->Name,"##fcc")==0)continue;
-            if(strcmp(win->Name,"##EdSaveDlgHost")==0)continue;
-            ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
-            if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
+    if(rClick) s_rmbAnchorPress=onAnchorRmb;
+    if(rRel) s_rmbAnchorPress=false;
+    bool vecRmb=(s_rightClickTool==Tool::Curve)&&ctx.brush.vectorMode&&
+                (ctx.currentTool==Tool::Brush);
+    if(rClick&&onImage&&!ImGui::GetIO().KeyShift&&!s_rmbAnchorPress&&
+       (!ctrl||vecRmb)&&s_rmbActiveTool==Tool::None){
+        if(s_rightClickTool!=Tool::Curve||vecRmb){
+            s_rmbActiveTool=vecRmb?Tool::Brush:s_rightClickTool;
+            s_rmbPaint=(s_rmbActiveTool==Tool::Brush);   // (#14072-9) 背景色笔迹
+            // 右键按下映射为左键按下/点击
+            lDown=true;
+            lClick=true;
+            s_dragActive=true;
+            s_dragTool=s_rmbActiveTool;
         }
     }
-    // 面板内释放: 清除所有拖拽状态, 不提交历史快照
-    if(mouseLRel0&&inBlockedPanel){
+    // 右键按住期间: 持续映射为左键按住
+    if(s_rmbActiveTool!=Tool::None&&rDown){
+        lDown=true;
+    }
+    // 右键释放: 映射为左键释放, 下一帧清除
+    if(rRel&&s_rmbActiveTool!=Tool::None){
+        lRel=true;
         s_dragActive=false;
-        s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
-        s_sel.sel=false;
-        s_grad.drag=false;
-        s_lmbAnchorPress=false;   // (#2972) 面板内释放同样解锁存: 残留会长期抑制画笔环
-        editorVectorGradientCancel();   // (#2820/#14009-3) 面板内释放取消渐变填充
+        s_rmbPendingRestore=true;
     }
-    if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)&&inBlockedPanel){ s_rmbDrag=false; s_rmbMoved=false; }
+    return vecRmb;
+}
 
-    if(inBlockedPanel)return;
-
-    // 画布上释放: 清除拖拽追踪 (后续的tool释放逻辑会处理状态/历史)
-    if(mouseLRel0) s_dragActive=false;
-
+// 滚轮缩放域: Move工具滚轮缩放选中图层(朝鼠标), 其他工具滚轮缩放画布视图
+static void canvasWheelZoom(EditorContext& ctx, bool onImage, bool roEdit, float mx, float my){
+    auto&v=g_viewer;
     // 滚轮缩放: 编辑器激活时 (拖拽曲线时滚轮用于缩放曲线, 不缩放画布/图层)
     // (#2620) 悬停控制点时滚轮缩放线框(input_handler统一处理), 画布/图层不缩放
     float wheel=ImGui::GetIO().MouseWheel;
@@ -11634,6 +11660,1455 @@ static void handleCanvasInteraction(){
             v.needsUpdate=true;
         }
     }
+}
+
+// 面板交互门控: ImGui窗口拖动中或鼠标位于有焦点面板/窗口内 → 阻断画布交互
+// (返回true=阻断; 拖动期/面板内释放清除拖拽追踪状态, 不提交历史快照)
+static bool canvasPanelBlocked(float mx, float my, bool mouseLRel0){
+    auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
+
+    // ★ 关键修复: 当ImGui正在拖动窗口(面板)时, 完全跳过画布交互
+    // 防止面板拖动(MouseDelta改offset)和Hand拖动(绝对delta改offset)同时执行导致位置混乱
+    // 注意: MovingWindow检测比inBlockedPanel更可靠, 因为面板位置是上一帧的, 
+    // 而MovingWindow反映当前帧的真实拖动状态
+    if(GImGui->MovingWindow!=nullptr){
+        if(mouseLRel0){
+            s_dragActive=false;
+            s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            s_sel.sel=false;
+            s_grad.drag=false;
+            s_lmbAnchorPress=false;   // (#2972) 锁存须随释放解除: 否则环被长期抑制(光标不显示)
+            editorVectorGradientCancel();   // (#2820/#14009-3) 面板拖动中断渐变填充
+        }
+        if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)){ s_rmbDrag=false; s_rmbMoved=false; }
+        return true;
+    }
+
+    // 检测鼠标是否在任何有焦点的ImGui窗口内(编辑器面板/选择器/对话框等)
+    // 非画布交互窗口都应阻止鼠标消息透传给画布
+    bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
+    // 遍历所有活跃的ImGui窗口, 检测鼠标是否在其中
+    {
+        ImGuiContext*g=ImGui::GetCurrentContext();
+        for(ImGuiWindow*win:g->Windows){
+            if(!win->WasActive)continue;
+            // 跳过无尺寸的宿主窗口(如保存对话框的宿主)
+            if(win->Size.x<2||win->Size.y<2)continue;
+            // 跳过隐藏窗口
+            if(win->Hidden)continue;
+            // 跳过全屏宿主窗口(##fcc覆盖整个屏幕, 不应阻挡画布交互)
+            if(win->Flags & ImGuiWindowFlags_NoBackground)continue;
+            if(strcmp(win->Name,"##fcc")==0)continue;
+            if(strcmp(win->Name,"##EdSaveDlgHost")==0)continue;
+            ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
+            if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
+        }
+    }
+    // 面板内释放: 清除所有拖拽状态, 不提交历史快照
+    if(mouseLRel0&&inBlockedPanel){
+        s_dragActive=false;
+        s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+        s_sel.sel=false;
+        s_grad.drag=false;
+        s_lmbAnchorPress=false;   // (#2972) 面板内释放同样解锁存: 残留会长期抑制画笔环
+        editorVectorGradientCancel();   // (#2820/#14009-3) 面板内释放取消渐变填充
+    }
+    if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)&&inBlockedPanel){ s_rmbDrag=false; s_rmbMoved=false; }
+
+    return inBlockedPanel;
+}
+
+// 曲线结构对账域: overlay曲线↔curve图层 结构同步(建层/删层/基线刷新),
+// 输出mapTrusted(锚点回写可信标志)与刷新后的part/curCount/curveLayers
+static bool canvasCurveStructReconcile(EditorContext& ctx, bool ctrl, CurvePartInfo& part, int& curCount, std::vector<int>& curveLayers){
+    // 统计当前curve图层(持索引: 参与谓词需图层索引判定选中)
+    for(int li=0;li<(int)ctx.layers.size();li++)
+        if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
+
+    // overlay显示 = 有任何参与(visible||选中)curve图层 (或无curve图层时允许新建) (#2756)
+    bool anyVis=false;
+    for(int li:curveLayers) if(curveLayerActive(ctx,li)){anyVis=true;break;}
+    // 无curve图层时保持overlay可见, 允许右键绘制新曲线
+    g_overlay.visible=anyVis||curveLayers.empty();
+
+    // (#2759) 参与层结构(口径=curveParticipationInfo: visible||选中, 锚点>=3)
+    part=curveParticipationInfo(ctx);
+
+    // (#2756风主令#13500) 选中的线框层集合变化即重建蒙版/选区: 新选中的线框/蒙版层(含隐藏)
+    // 立刻构成编辑范围, 取消选中的线框层不再构成范围; 纯像素图层选中变化不触发(像素选区保持)
+    static uint64_t s_lastSelSig=0;
+    uint64_t selSig=0;
+    for(int li:curveLayers)
+        if(ctx.isLayerSelected(li)) selSig=selSig*1000003ull+(uint64_t)(li+1);
+    if(selSig!=s_lastSelSig){
+        s_lastSelSig=selSig;
+        s_curveMaskDirty=true;
+    }
+
+    curCount=(int)g_overlay.currentCurves().size();
+    auto&curves=g_overlay.currentCurves();
+
+    // (#2759) undo/redo恢复标志一次性读取(原实现warp与对账两处各自调用
+    // isHistoryJustRestored(), 标志读后即清 — 按住Ctrl时第一处消费掉,
+    // 第二处误判为非恢复帧 → 恢复态误入增删分支=错乱根源之一)
+    bool justRestored=isHistoryJustRestored();
+
+    // (#2735 需求4) 像素变形会话终结: 松开Ctrl即结束(风主令: 无0.9s等待,
+    // 松开=编辑结束立即合并+回读+历史) / undo恢复=丢弃不合并
+    if(s_warp.active){
+        if(!ctrl||justRestored)
+            curveWarpSessionEnd(!justRestored);
+    }
+
+    // ── (#2759/#13506) overlay曲线 ↔ curve图层 结构对账 ──
+    // 层=权威数据源, overlay=交互缓冲。合法变更: overlay尾部追加新曲线(绘制/
+    // 粘贴/魔术棒/Ctrl+A)→逐条建层; overlay删除曲线(删曲线/剪切/Ctrl+D清除)
+    // →按锚点内容精确匹配移除对应层内曲线。参与集被外部改变(面板选中/眼睛/
+    // 图层增删重排/复制/导入)→强制重建overlay对齐。旧实现仅按总数比较: 面板
+    // 改选中/可见性后overlay未重建, 总数与逐层映射双错位 → 错位回写锚点(莫名
+    // 复制别的线框)+误建新层+误删顶部线框层。
+    bool dragging=g_overlay.isDraggingPoint||g_overlay.isDraggingCurve;
+    bool mapTrusted=true;   // overlay↔层映射可信(锚点回写安全)
+    if(justRestored){
+        // undo/redo已按同一快照恢复层+overlay(结构一致), 仅更新基线
+        s_prevPartSig=part.sig;
+        s_prevPartTotal=curCount;
+        s_lastTotalCurves=curCount;
+        s_curveMaskDirty=true;
+    } else if(!g_overlay.isDrawing&&!dragging){
+        if(part.sig!=s_prevPartSig){
+            // 参与集外部变化且overlay未随之重建 → 层=权威, 强制重建对齐
+            syncOverlayFromCurveLayers();
+            part=curveParticipationInfo(ctx);
+            curCount=(int)curves.size();
+            s_prevPartSig=part.sig;
+            s_prevPartTotal=part.totalCurves;
+            s_lastTotalCurves=part.totalCurves;
+        } else if(curCount>part.totalCurves){
+        // (#2759) 尾部无效曲线(<3锚点无法构成mask): 直接从overlay移除,
+        // 否则计数永差 → 每帧重复进入本分支(历史快照刷屏)
+        for(int ci=(int)curves.size()-1;ci>=part.totalCurves;ci--){
+            if(!overlayCurveValid(curves[ci]))curves.erase(curves.begin()+ci);
+        }
+        curCount=(int)curves.size();
+        // (#2735) 新建线框图层=增选: 保留既有选中(索引随插入平移), 追加新图层
+        std::vector<int> prevSel=ctx.getSelectedIndices();
+        int prevActive=ctx.activeLayerIdx;
+        // (#2820/#14015-2) 选中图层中有矢量图线框图层 → 新画的线框默认矢量图模式
+        // (建层循环前一次性快照判定: 插入会平移索引, 循环内逐条读取会错位)
+        bool inheritVector=false;
+        for(int idx:prevSel){
+            if(idx<0||idx>=(int)ctx.layers.size())continue;
+            Layer*pl=ctx.layers[idx].get();
+            if(pl&&pl->isCurveLayer&&pl->isVectorLayer){inheritVector=true;break;}
+        }
+        // (#14072-2/#14072-3) 画笔勾选矢量图: 新画线框(右键功能=线框画的
+        // 线框/Curve工具)自动成为矢量图线框 — 边线用当前画笔参数,
+        // 命名"矢量图<id>"; 右键画的用背景色(左键=前景色), 均不自动绑定
+        bool asVector=ctx.brush.vectorMode;
+        // (#2920) 矢量层判定统一口径: 勾选矢量图或选中集含矢量线框层(继承
+        // #14015-2) → 命名"矢量图<id>"/最上层插入/isVectorLayer/边线样式
+        // 四处同源(旧实现命名按asVector、标志按asVector||inheritVector
+        // → 继承层叫"线框01"却是矢量层, 面板名实不符)
+        bool vecLayer=asVector||inheritVector;
+        // (#14332风主令) 新画的矢量图线框/曲线=最上层插入(非矢量线框
+        // 保持活动层上方不动); 末尾插入既有层索引不变(多选恢复见下)
+        bool topMost=vecLayer;
+        int inserted=0;
+        int baseIdx=-1;   // 首个新层索引(END插入路径)
+        for(int ci=part.totalCurves;ci<curCount;ci++){
+            if(!overlayCurveValid(curves[ci]))continue;
+            // (#2820/#14009-3) 反相只保留曲线自身inverted标志(右键菜单/快捷键设置),
+            // invertMode/Shift绘制反相已删除
+            bool invertThis=curves[ci].inverted;
+            Layer* nL = topMost
+                ? ctx.addLayerAt((int)ctx.layers.size(),
+                                 vecLayer?nextVectorLayerName(ctx,true)
+                                         :ctx.uniqueLayerName(_("线框")))
+                : ctx.addLayer(vecLayer?nextVectorLayerName(ctx,true)
+                                       :ctx.uniqueLayerName(_("线框")));
+            if(baseIdx<0)baseIdx=(int)ctx.layers.size()-1;
+            inserted++;
+            nL->isCurveLayer=true;
+            nL->initEraseMask();
+            nL->isVectorLayer=vecLayer;   // (#2820/#14015-2/#2920) 默认矢量图模式继承(与命名同源)
+            // 保存锚点到图层: 单条曲线
+            nL->curveAnchors.clear();
+            nL->curveIsRect.clear();
+            nL->curveInverted.clear();
+            nL->curveOpen.clear();
+            nL->curveStyles.clear();
+            std::vector<Layer::CurvePt> singleCurve;
+            for(const auto&a:curves[ci].anchors){
+                singleCurve.push_back({a.x,a.y});
+            }
+            nL->curveAnchors.push_back(std::move(singleCurve));
+            nL->curveIsRect.push_back(curves[ci].isRect); // 矩形线框标志
+            nL->curveInverted.push_back(invertThis); // 反相线框标志
+            nL->curveOpen.push_back(curves[ci].open?1:0);  // (#2820) 非闭合曲线
+            Layer::VectorStyle vst{};   // (#2820) 默认样式(后续面板调节)
+            if(vecLayer){   // (#14072-2/#2920) 边线=当前画笔参数(矢量层必初始化, 无边线数据=纯蒙版不可见); 右键画=背景色(左键=前景色)
+                vst=vectorStyleFromBrush(ctx);
+                if(editorCurveDrawnWithRmb){
+                    memcpy(vst.color,ctx.gradient.c2,4);
+                    vst.opacity=ctx.gradient.c2[3]/255.f;
+                }
+            }
+            // (#2862) 绑定线框勾选时: 左键新画的线框、曲线默认绑定当前画笔
+            // (右键画的不自动绑定, #14332风主令)
+            if(vecLayer && ctx.brush.bindFrame && !editorCurveDrawnWithRmb)
+                vst.brushBound=true;
+            nL->curveStyles.push_back(vst);
+            // 同步inverted到曲线overlay (用于绘制颜色)
+            curves[ci].inverted=invertThis;
+        }
+        // (#2735) 重建多选 = 原选中 ∪ 新建图层
+        // addLayer内部会清多选并设activeLayerIdx=最后插入的图层(保留)
+        if(inserted>0){
+            ctx.multiSelectIndices.clear();
+            if(topMost){
+                // (#14332) 末尾插入: 既有层索引不变, 多选=原选中∪新层, 活动层=最后新建
+                for(int idx:prevSel){
+                    if(idx>=0&&idx<(int)ctx.layers.size())
+                        ctx.multiSelectIndices.insert(idx);
+                }
+                for(int k=0;k<inserted;k++)
+                    ctx.multiSelectIndices.insert(baseIdx+k);
+                ctx.activeLayerIdx=baseIdx+inserted-1;
+            }else{
+                for(int idx:prevSel){
+                    int shifted=idx+(idx>prevActive?inserted:0);
+                    if(shifted>=0&&shifted<(int)ctx.layers.size())
+                        ctx.multiSelectIndices.insert(shifted);
+                }
+                for(int k=1;k<=inserted;k++)
+                    ctx.multiSelectIndices.insert(prevActive+k);
+                ctx.activeLayerIdx=prevActive+inserted; // 活动层=最后新建的线框层(必在集合内)
+            }
+            ctx.sanitizeSelection();                // (#2745) 插入后自愈(索引平移后的一致性)
+        }
+        // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
+        s_pendingCurveHistory=true;
+        // (#2920) 建层后按层序重建overlay: 新层插入位置(非矢量线框=活动层
+        // 上方, 矢量图线框=末尾)与overlay尾部追加序不一致时(非topMost插入
+        // 必错位, topMost末尾插入巧合一致), overlay曲线序≠层序展开序 →
+        // 下一帧锚点回写按层序映射张冠李戴: 新层锚点被既有曲线覆盖, 原矢量
+        // 图线框层锚点被新曲线覆盖(右键画出矢量图线框+原矢量线框降级为
+        // 非矢量)。层=权威, 走唯一重建入口(基线/蒙版内部同步, 与分离/
+        // 截断/合并改层路径同模式)
+        syncOverlayFromCurveLayers();
+        part=curveParticipationInfo(ctx);
+        curCount=(int)curves.size();
+        } else if(curCount<part.totalCurves){
+        // (#2759/#13506) 曲线减少(overlay删除了曲线): 按"锚点内容精确匹配"
+        // 定位被删曲线并移除。编辑器内删除路径(删曲线/剪切/Ctrl+D清除选区)不改动
+        // 其余曲线位置 → 匹配失败(锚点对不上=结构异常)时回退重建, 拒绝盲删。
+        // (旧实现从顶部盲删 — 删除中间曲线时错删其他层)
+        int oi=0;
+        std::vector<std::pair<int,int>> removed;   // (层索引, 曲线索引)待移除
+        bool cleanMatch=true;
+        for(int li=0;li<(int)ctx.layers.size()&&cleanMatch;li++){
+            const Layer*cl=ctx.layers[li].get();
+            if(!cl||!cl->isCurveLayer||!curveLayerActive(ctx,li))continue;
+            for(int ci=0;ci<(int)cl->curveAnchors.size();ci++){
+                const auto&lc=cl->curveAnchors[ci];
+                if(!layerCurveValid(cl,ci)){removed.push_back({li,ci});continue;} // 无效曲线一并清理
+                if(oi>=curCount){removed.push_back({li,ci});continue;}     // 层多出的=被删
+                const auto&oc=curves[oi];
+                bool match=(int)oc.anchors.size()==(int)lc.size();
+                if(match){
+                    for(int ai=0;ai<(int)lc.size();ai++){
+                        if(std::abs(lc[ai].x-oc.anchors[ai].x)>0.001f||
+                           std::abs(lc[ai].y-oc.anchors[ai].y)>0.001f){match=false;break;}
+                    }
+                }
+                if(match)oi++;
+                else removed.push_back({li,ci});
+            }
+        }
+        if(oi!=curCount)cleanMatch=false;   // overlay有无法配对的曲线=结构异常
+        if(!cleanMatch){
+            // 层=权威, 重建overlay(拒绝盲删)
+            syncOverlayFromCurveLayers();
+        } else {
+            bool aborted=false;
+            // 逆序移除(索引不位移): 单有效曲线层删层(统一入口+删除保护),
+            // 多曲线层删对应曲线; removed按(层,曲线)升序构建, 逆序安全
+            for(int k=(int)removed.size()-1;k>=0;k--){
+                int rli=removed[k].first,rci=removed[k].second;
+                Layer*cl=ctx.layers[rli].get();
+                if(!cl){aborted=true;break;}
+                int validCurves=0;
+                for(size_t ci=0;ci<cl->curveAnchors.size();ci++)if(layerCurveValid(cl,ci))validCurves++;  // (#2820) open口径
+                if(validCurves<=1){
+                    // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
+                    // (#2749) 被未应用调色范围链接的线框图层拒绝删除: toast + overlay曲线复原
+                    // (合并吸收场景由editorApplyCurveMergeResult直接落地并转移关联)
+                    bool linked=ctx.layerLinkedByAdjust(rli);
+                    if(!ctx.deleteLayer(rli)){
+                        char tmsg[256];
+                        snprintf(tmsg,sizeof tmsg,
+                            linked?_("已关联图层%s，无法删除"):_("该图层已锁定，无法删除"),
+                            cl->name.c_str());
+                        // (#2893) 图层名动态 → 稳定身份键
+                        g_viewer.showToast(tmsg, g_config.toastDuration,
+                            kToastColDefault, linked ? "已关联图层，无法删除"
+                                                      : "该图层已锁定，无法删除");
+                        aborted=true;break;
+                    }
+                } else {
+                    cl->curveAnchors.erase(cl->curveAnchors.begin()+rci);
+                    if(rci<(int)cl->curveIsRect.size())cl->curveIsRect.erase(cl->curveIsRect.begin()+rci);
+                    if(rci<(int)cl->curveInverted.size())cl->curveInverted.erase(cl->curveInverted.begin()+rci);
+                    // (#2820) 非闭合标记/样式随曲线一起移除(保持与锚点一一对应)
+                    if(rci<(int)cl->curveOpen.size())cl->curveOpen.erase(cl->curveOpen.begin()+rci);
+                    if(rci<(int)cl->curveStyles.size())cl->curveStyles.erase(cl->curveStyles.begin()+rci);
+                }
+            }
+            if(aborted){
+                syncOverlayFromCurveLayers();   // 删除被拒: 曲线写回overlay, 数量重新一致
+            } else {
+                ctx.markDirty();
+                s_curveMaskDirty=true; // 曲线删除 → mask需要重建
+                // push延迟到本函数末尾mask重建后(pending机制), 保证快照一致
+                s_pendingCurveHistory=true;
+            }
+        }
+        // (#2759) 删除/回退后结构基线更新
+        part=curveParticipationInfo(ctx);
+        s_prevPartSig=part.sig;
+        s_prevPartTotal=part.totalCurves;
+        s_lastTotalCurves=part.totalCurves;
+        curCount=(int)curves.size();
+        } else {
+            // 数量一致: 基线刷新
+            s_prevPartSig=part.sig;
+            s_prevPartTotal=part.totalCurves;
+            s_lastTotalCurves=part.totalCurves;
+        }
+    } else if(dragging&&part.sig!=s_prevPartSig){
+        // 拖拽中参与集被外部改变(罕见): 映射不可信, 本帧跳过锚点回写,
+        // 拖拽结束后下一帧由上方结构对账强制重建
+        mapTrusted=false;
+    }
+
+    // (#2759) 对账可能增删/重建/恢复了图层 → 刷新curve层索引表
+    // (锚点回写与曲线清空检测使用; 旧索引在删层后会越界)
+    curveLayers.clear();
+    for(int li=0;li<(int)ctx.layers.size();li++)
+        if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
+
+    return mapTrusted;
+}
+
+// 曲线锚点回写域: overlay曲线→curve图层锚点同步(检测拖拽编辑), Ctrl按下走
+// GPU warp变形管线; mapTrusted=false(结构对账映射不可信)时整段跳过
+static void canvasCurveAnchorSync(EditorContext& ctx, bool ctrl, bool mapTrusted, int curCount, const std::vector<int>& curveLayers){
+    auto&curves=g_overlay.currentCurves();
+    // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
+    // overlay曲线与图层曲线的映射: 按参与层(visible||选中)顺序展开 (#2756)
+    // (#2759) mapTrusted=结构对账确认映射可信(参与集外部变化未重建时跳过回写)
+    if(!g_overlay.isDrawing&&mapTrusted){
+        int overlayIdx=0;
+        for(int li:curveLayers){
+            if(!curveLayerActive(ctx,li))continue;
+            Layer* cl=ctx.layers[li].get();
+            for(int ci=0;ci<(int)cl->curveAnchors.size()&&overlayIdx<curCount;ci++){
+                // (#2759) <3锚点的层曲线不占overlay位(与展开口径一致, 防映射错位)
+                if(!layerCurveValid(cl,ci))continue;   // (#2820) open口径
+                const auto&overlayCurve=curves[overlayIdx];
+                auto&layerCurve=cl->curveAnchors[ci];
+                overlayIdx++;
+                // 检测锚点变化
+                bool changed=(int)layerCurve.size()!=(int)overlayCurve.anchors.size();
+                if(!changed){
+                    for(int ai=0;ai<(int)overlayCurve.anchors.size();ai++){
+                        if(std::abs(layerCurve[ai].x-overlayCurve.anchors[ai].x)>0.0001f||
+                           std::abs(layerCurve[ai].y-overlayCurve.anchors[ai].y)>0.0001f){
+                            changed=true;break;
+                        }
+                    }
+                }
+                if(changed){
+                    // (#3039 X13) SVG旁路置_dirty: 锚点被编辑(拖拽/变形/
+                    // D删点/A加点经overlay回写) → D token原文失效
+                    cl->svgBypassDirty(ci);
+                    // (#2735任务4) Ctrl按下: 锚点变形纯GPU同步变换所有选中
+                    // 非锁定像素图层的线框范围内像素内容(拖控制点=逐像素MLS,
+                    // 线框移动/旋转/缩放=全锚点相似快路径; 单pass shader)
+                    if(ctrl){
+                        bool sameBase=s_warp.active&&s_warp.curveLayer==cl&&
+                            s_warp.curveIdx==ci&&
+                            s_warp.anchorCount==overlayCurve.anchors.size();
+                        if(!sameBase){
+                            // 新会话/换曲线/锚点数变化: 基线=变化前的图层锚点
+                            std::vector<Layer::CurvePt> src;
+                            src.reserve(layerCurve.size());
+                            for(const auto&pt:layerCurve)src.push_back({pt.x,pt.y});
+                            curveWarpSessionBegin(cl,ci,src,overlayCurve.isRect,platformGetTime());
+                        }
+                        if(s_warp.active&&s_warp.anchorCount==overlayCurve.anchors.size()){
+                            int cw=ctx.canvasW,ch=ctx.canvasH;
+                            size_t n=s_warp.anchorCount;
+                            static thread_local std::vector<float> dstA,polyNew;
+                            dstA.clear();polyNew.clear();
+                            dstA.reserve(n*2);polyNew.reserve(n*16);
+                            for(const auto&a:overlayCurve.anchors){
+                                dstA.push_back(a.x*cw);dstA.push_back(a.y*ch);
+                            }
+                            // 复数式Procrustes相似拟合(与shader warpInv语义一致):
+                            // 全锚点一致刚体(移动/旋转/缩放)=精确快路径, 否则MLS
+                            float cSx=0,cSy=0,cDx=0,cDy=0;
+                            for(size_t i=0;i<n;i++){
+                                cSx+=s_warp.srcAnchors[i*2];cSy+=s_warp.srcAnchors[i*2+1];
+                                cDx+=dstA[i*2];cDy+=dstA[i*2+1];
+                            }
+                            float invN=1.f/(float)n;
+                            cSx*=invN;cSy*=invN;cDx*=invN;cDy*=invN;
+                            float zr=0,zi=0,ss=0;
+                            for(size_t i=0;i<n;i++){
+                                float sxp=s_warp.srcAnchors[i*2]-cSx,syp=s_warp.srcAnchors[i*2+1]-cSy;
+                                float dxp=dstA[i*2]-cDx,dyp=dstA[i*2+1]-cDy;
+                                zr+=sxp*dxp+syp*dyp; zi+=syp*dxp-sxp*dyp; ss+=sxp*sxp+syp*syp;
+                            }
+                            float simK=0,simC=1,simS=0;bool useSim=false;
+                            if(ss>1e-6f){
+                                simK=std::sqrt(zr*zr+zi*zi)/ss;
+                                if(simK>1e-3f&&simK<1e3f){
+                                    float ang=std::atan2(-zi,zr);
+                                    simC=std::cos(ang);simS=std::sin(ang);
+                                    useSim=true;
+                                    float worst=0;
+                                    for(size_t i=0;i<n;i++){
+                                        float sxp=s_warp.srcAnchors[i*2]-cSx,syp=s_warp.srcAnchors[i*2+1]-cSy;
+                                        float px=cDx+simK*(simC*sxp-simS*syp);
+                                        float py=cDy+simK*(simS*sxp+simC*syp);
+                                        worst=std::max(worst,std::max(std::abs(px-dstA[i*2]),std::abs(py-dstA[i*2+1])));
+                                    }
+                                    if(worst>=0.5f)useSim=false;
+                                }
+                            }
+                            std::vector<ImVec2> newA;
+                            newA.reserve(n);
+                            for(const auto&a:overlayCurve.anchors)newA.push_back({a.x,a.y});
+                            std::vector<ImVec2> sampled=sampleClosedCurve(newA,8,overlayCurve.isRect);
+                            for(auto&q:sampled){polyNew.push_back(q.x*cw);polyNew.push_back(q.y*ch);}
+                            // 浮动副本bbox=新多边形采样点范围(scissor=副本RT写入区)
+                            float minX=1e30f,minY=1e30f,maxX=-1e30f,maxY=-1e30f;
+                            for(size_t i=0;i+1<polyNew.size();i+=2){
+                                minX=std::min(minX,polyNew[i]);maxX=std::max(maxX,polyNew[i]);
+                                minY=std::min(minY,polyNew[i+1]);maxY=std::max(maxY,polyNew[i+1]);
+                            }
+                            // 合并/回读union bbox=新旧多边形并集(旧区空洞+落位区)
+                            float uMinX=minX,uMinY=minY,uMaxX=maxX,uMaxY=maxY;
+                            for(size_t i=0;i+1<s_warp.polyOld.size();i+=2){
+                                uMinX=std::min(uMinX,s_warp.polyOld[i]);uMaxX=std::max(uMaxX,s_warp.polyOld[i]);
+                                uMinY=std::min(uMinY,s_warp.polyOld[i+1]);uMaxY=std::max(uMaxY,s_warp.polyOld[i+1]);
+                            }
+                            float margin=4.f+ctx.selectionFeather;
+                            int bx0=std::max(0,(int)std::floor(uMinX-margin));
+                            int by0=std::max(0,(int)std::floor(uMinY-margin));
+                            int bx1=std::min(cw-1,(int)std::ceil(uMaxX+margin));
+                            int by1=std::min(ch-1,(int)std::ceil(uMaxY+margin));
+                            int fx0c=std::max(0,(int)std::floor(minX-margin));
+                            int fy0c=std::max(0,(int)std::floor(minY-margin));
+                            int fx1c=std::min(cw-1,(int)std::ceil(maxX+margin));
+                            int fy1c=std::min(ch-1,(int)std::ceil(maxY+margin));
+                            // 副本scissor/脏区=新旧位置并集: 旧位置必须被覆盖写
+                            // 透明(清上一帧副本), 否则编辑期间旧位置显示残留
+                            int d0x=fx0c,d0y=fy0c,d1x=fx1c,d1y=fy1c;
+                            if(s_warp.fbx1>=s_warp.fbx0){
+                                d0x=std::min(d0x,s_warp.fbx0);d0y=std::min(d0y,s_warp.fby0);
+                                d1x=std::max(d1x,s_warp.fbx1);d1y=std::max(d1y,s_warp.fby1);
+                            }
+                            render::Backend::WarpParams wp;
+                            wp.srcAnchors=s_warp.srcAnchors.data();
+                            wp.dstAnchors=dstA.data();
+                            wp.polyOld=s_warp.polyOld.data();
+                            wp.polyNew=polyNew.data();
+                            wp.anchorCount=(int)n;
+                            wp.polyCount=(int)sampled.size();
+                            wp.feather=ctx.selectionFeather;
+                            wp.useSim=useSim?1:0;
+                            wp.simCSx=cSx;wp.simCSy=cSy;wp.simCDx=cDx;wp.simCDy=cDy;
+                            wp.simK=simK;wp.simCosA=simC;wp.simSinA=simS;
+                            wp.mode=0;   // 浮动副本: 只放变形内容, 原图层零写入
+                            bool any=false;
+                            for(size_t t=0;t<s_warp.targets.size()&&t<s_warp.snapTex.size()&&t<s_warp.floatTex.size();t++){
+                                Layer* L=s_warp.targets[t];
+                                if(!L||L->texHandle==0)continue;
+                                memcpy(wp.l2c,s_warp.l2c[t].data(),sizeof(wp.l2c));
+                                memcpy(wp.c2l,s_warp.c2l[t].data(),sizeof(wp.c2l));
+                                wp.texW=L->w;wp.texH=L->h;
+                                // scissor=新旧位置并集bbox→图层本地包络
+                                float lx0,ly0,lx1,ly1;
+                                canvasToLayerLocal(L,(float)d0x,(float)d0y,lx0,ly0);
+                                canvasToLayerLocal(L,(float)d1x,(float)d1y,lx1,ly1);
+                                wp.sx=(int)std::floor(std::min(lx0,lx1))-1;
+                                wp.sy=(int)std::floor(std::min(ly0,ly1))-1;
+                                wp.sw=(int)std::ceil(std::max(lx0,lx1))-wp.sx+2;
+                                wp.sh=(int)std::ceil(std::max(ly0,ly1))-wp.sy+2;
+                                if(render::g_backend->paintWarp(s_warp.floatTex[t],s_warp.snapTex[t],wp)){
+                                    any=true;
+                                }
+                            }
+                            if(any){
+                                // 缓存最后变形帧参数(松开Ctrl时mode1合并复用)
+                                s_warp.dstA=dstA;
+                                s_warp.polyNew=polyNew;
+                                s_warp.useSimFlag=wp.useSim;
+                                s_warp.simCSx=cSx;s_warp.simCSy=cSy;
+                                s_warp.simCDx=cDx;s_warp.simCDy=cDy;
+                                s_warp.simK=simK;s_warp.simC=simC;s_warp.simS=simS;
+                                s_warp.featherPx=ctx.selectionFeather;
+                                s_warp.warped=true;
+                                if(s_warp.bx1<s_warp.bx0){s_warp.bx0=bx0;s_warp.by0=by0;s_warp.bx1=bx1;s_warp.by1=by1;}
+                                else{
+                                    s_warp.bx0=std::min(s_warp.bx0,bx0);s_warp.by0=std::min(s_warp.by0,by0);
+                                    s_warp.bx1=std::max(s_warp.bx1,bx1);s_warp.by1=std::max(s_warp.by1,by1);
+                                }
+                                // 显示脏区=新旧位置并集(旧位置清残留+新位置上屏)
+                                ctx.markSceneDirtyCanvasRect(d0x,d0y,d1x,d1y);
+                                s_warp.fbx0=fx0c;s_warp.fby0=fy0c;s_warp.fbx1=fx1c;s_warp.fby1=fy1c;
+                            }
+                            s_warp.lastWarpT=platformGetTime();
+                        }
+                    }
+                     // (#14702) overlay锚点无压力字段(BezierCurve::anchors=ImVec2,
+                     // curve.h:57), 回写须保留图层原压力(喷枪浓度当量/压感),
+                     // 否则点击选中/拖拽/滚轮缩放一次即全部归1=浓度严重丢失变浅
+                     // (#14733) X去重/布尔重构场景锚点重排/增删: 索引对位
+                     // 错位(压力张冠李戴/新交点全1)→先按位置容差匹配原锚
+                     // 压力(保留锚浓度不丢), 失配(拖拽位置变化)退索引对位
+                     std::vector<float> oldPx,oldPy,oldPr;
+                     oldPx.reserve(layerCurve.size());
+                     oldPy.reserve(layerCurve.size());
+                     oldPr.reserve(layerCurve.size());
+                     for(const auto&pt:layerCurve){
+                         oldPx.push_back(pt.x);oldPy.push_back(pt.y);
+                         oldPr.push_back(pt.pressure);
+                     }
+                     layerCurve.clear();
+                     for(size_t ai=0;ai<overlayCurve.anchors.size();ai++){
+                         float x=overlayCurve.anchors[ai].x,
+                               y=overlayCurve.anchors[ai].y;
+                         float pr=-1.f;
+                         for(size_t oi=0;oi<oldPr.size();oi++){
+                             if(std::abs(oldPx[oi]-x)<=0.001f&&
+                                std::abs(oldPy[oi]-y)<=0.001f){
+                                 pr=oldPr[oi];break;
+                             }
+                         }
+                         if(pr<0.f)pr=(ai<oldPr.size())?oldPr[ai]:1.f;
+                         layerCurve.push_back({x,y,pr});
+                     }
+                    s_curveMaskDirty=true; // 锚点变化 → mask需要重建
+                    ctx.markDirty();       // (#14072-5) 锚点变化须标脏: 退出编辑提示保存
+                }
+                // 同步矩形线框标志(undo/redo后或曲线类型变化)
+                bool layerIsRect=(ci<(int)cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
+                if(layerIsRect!=overlayCurve.isRect){
+                    if(ci<(int)cl->curveIsRect.size())cl->curveIsRect[ci]=overlayCurve.isRect;
+                    else cl->curveIsRect.push_back(overlayCurve.isRect);
+                    s_curveMaskDirty=true;
+                    ctx.markDirty();       // (#14072-5) 线框属性变化标脏
+                }
+                // 同步反相线框标志
+                bool layerIsInverted=(ci<(int)cl->curveInverted.size())?cl->curveInverted[ci]:false;
+                if(layerIsInverted!=overlayCurve.inverted){
+                    if(ci<(int)cl->curveInverted.size())cl->curveInverted[ci]=overlayCurve.inverted;
+                    else cl->curveInverted.push_back(overlayCurve.inverted);
+                    s_curveMaskDirty=true;
+                    ctx.markDirty();       // (#14072-5) 线框属性变化标脏
+                }
+                // (#2820/#13997) 同步非闭合标志(影响限制范围与矢量绘制形态)
+                bool layerIsOpen=(ci<(int)cl->curveOpen.size())?(cl->curveOpen[ci]!=0):false;
+                if(layerIsOpen!=overlayCurve.open){
+                    if(ci<(int)cl->curveOpen.size())cl->curveOpen[ci]=overlayCurve.open?1:0;
+                    else cl->curveOpen.push_back(overlayCurve.open?1:0);
+                    s_curveMaskDirty=true;
+                    ctx.markDirty();       // (#14072-5) 线框属性变化标脏
+                }
+            }
+        }
+    }
+}
+
+// 曲线蒙版/历史域: 矢量蒙版签名对账置脏→mask重建, 曲线清空过渡清选区,
+// 待push曲线历史消费, 进入编辑dirty标记清除
+static void canvasCurveMaskPending(EditorContext& ctx, const CurvePartInfo& part, int curCount, const std::vector<int>& curveLayers){
+    // (#2921) 矢量图图层隐式蒙版对账: 渲染输入签名(锚点/样式/渐变/反相等)
+    // 与蒙版生成签名不等 → 置脏走rebuildCurveMasksFromAnchors重建
+    // (样式编辑等未显式置脏的路径由此兜底; 笔迹live期间锚点未终化不比对)
+    if(!g_overlay.isDrawing){
+        for(auto&lyr:ctx.layers){
+            if(!lyr||!lyr->isCurveLayer||!lyr->isVectorLayer||lyr->isTextMask)continue;
+            if(!layerOnDisplayPage(ctx,lyr.get()))continue;   // (#14960) 非显示层已释放, 不参与对账
+            if(!groupOnDisplay(ctx,lyr.get()))continue;       // (#15184) 组隐藏层同已释放口径
+            uint64_t vsig=layerVectorSignature(*lyr);
+            uint64_t fsig=(uint64_t)(int)std::lround(ctx.selectionFeather*64.f);
+            if(lyr->maskVecSig!=(vsig^(fsig*0x9E3779B97F4A7C15ull))){
+                s_curveMaskDirty=true;
+                break;
+            }
+        }
+    }
+    // 只在mask脏时才重新生成 (锚点→eraseMask+编辑选区, 实现见
+    // rebuildCurveMasksFromAnchors; 画布锚点拖动路径经此消费)
+    if(s_curveMaskDirty&&!g_overlay.isDrawing){
+        s_curveMaskDirty=false;
+        rebuildCurveMasksFromAnchors();
+    }
+
+    // 曲线全部清空的过渡帧(上帧还有曲线): 清除曲线派生选区一次。
+    // 常驻每帧清除会误删像素选区(魔术棒/Ctrl+右键矩形/rpc select —
+    // 无曲线时选区与曲线无关, 选区复制/剪切依赖其存活);
+    // 可见性切换/曲线删除路径由上方s_curveMaskDirty重建块即时更新选区。
+    if(curCount==0&&curveLayers.empty()&&s_lastTotalCurves>0){
+        if(ctx.selection.hasSelection())ctx.selection.clear();
+    }
+    // (#2759) 仅刷新计数; s_prevPartSig基线不动(拖拽中延迟的参与集变化
+    // 需保留到拖拽结束后由结构对账强制重建, 此处不可覆盖吞掉)
+    s_lastTotalCurves=part.totalCurves;
+
+    // ── 待push曲线历史消费 ──
+    // 控制点拖拽释放/菜单增删控制点/曲线增删/菜单曲线操作后:
+    // 此处锚点已回写图层、mask已重建, 数据完全一致 → push到统一历史
+    // (undo/redo同时恢复图层+overlay曲线)
+    // 拖拽进行中(还没释放)不push; 正在绘制新曲线不push(等finalize)
+    // (#2735任务4) Ctrl变形的GPU结果回读未落地前不push(快照须含变形像素),
+    // s_pendingStrokes在飞期间保持pending, 落地帧(editorPollPendingStrokes)后放行
+    if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing&&s_pendingStrokes.empty()){
+        s_pendingCurveHistory=false;
+        ctx.markDirty();      // (#14072-5风主令) 曲线/线框结构变化(画/删/剪切/粘贴/层级)标脏
+        pushHistorySnapshot();
+    }
+    // (#2830第九批风主令) 进入编辑模式清除dirty标记: 布防后加载完成的
+    // 前几帧统一清(加载期对账/蒙版重建/锚点回写等置脏=初始化不算修改)
+    if(s_enterDirtyClearArmed>0&&ctx.canvasW>0&&!ctx.layers.empty()&&
+       !g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing){
+        ctx.backupDirty=false;
+        ctx.dirtyCount=0;
+        s_enterDirtyClearArmed--;
+    }
+}
+
+// 移动工具交互域: 左键拖动移动选中图层(curve层移锚点/普通层移offset)
+static void canvasMoveToolDrag(EditorContext& ctx, bool lDown, float cx, float cy){
+    // 移动工具: 左键拖动移动选中图层, 滚轮缩放图层(在滚轮处理中)
+    // 锁定图层禁止变换
+    if(ctx.anySelectedLocked()) return;
+    // lDown已包含dragTrack(按下在图片上后, 移出图片仍继续追踪), 不再额外检查onImage
+    if(lDown){
+        if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
+        else{
+            float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
+            // 移动所有选中图层: curve图层移动锚点(归一化坐标), 普通图层移动offset
+            auto selIndices=ctx.getSelectedIndices();
+            bool anyCurve=false;
+            for(int idx:selIndices){
+                if(idx<0||idx>=(int)ctx.layers.size())continue;
+                Layer* sl=ctx.layers[idx].get();
+                if(sl->isCurveLayer){
+                    anyCurve=true;
+                    float dxN=dx/ctx.canvasW, dyN=dy/ctx.canvasH;
+                    for(auto&curvePts:sl->curveAnchors){
+                        for(auto&pt:curvePts){pt.x+=dxN;pt.y+=dyN;}
+                    }
+                } else {
+                    sl->offsetX+=dx;sl->offsetY+=dy;
+                }
+            }
+            if(anyCurve){
+                // 拖拽时直接更新overlay锚点, 不重建mask(性能: mask重建是O(W*H))
+                // 释放鼠标时由s_curveMaskDirty的per-frame逻辑重建
+                // (#2756) overlay映射按参与层(visible||选中)顺序, 与sync谓词一致
+                auto&curves=g_overlay.currentCurves();
+                int ci=0;
+                for(int li=0;li<(int)ctx.layers.size();li++){
+                    if(!curveLayerActive(ctx,li))continue;
+                    for(auto&layerCurve:ctx.layers[li]->curveAnchors){
+                        if(ci<(int)curves.size()&&layerCurve.size()==curves[ci].anchors.size()){
+                            for(size_t ai=0;ai<layerCurve.size();ai++){
+                                curves[ci].anchors[ai].x=layerCurve[ai].x;
+                                curves[ci].anchors[ai].y=layerCurve[ai].y;
+                            }
+                        }
+                        ci++;
+                    }
+                }
+                s_curveMaskDirty=false; // 拖拽中不重建mask
+            }
+            ctx.markDirty();
+        } // close else
+    } // close if(lDown)
+}
+
+// 橡皮交互域: 多图层直接擦除(减alpha语义), 压感调制大小+透明度
+static void canvasEraserStroke(EditorContext& ctx, bool lDown, bool lRel, bool inCanvas, float cx, float cy){
+    float radius=ctx.eraser.size*0.5f;
+    float paintOpacity=ctx.eraser.opacity;
+    float hardness=ctx.eraser.hardness;
+    int brushShape=(int)ctx.eraser.shape;
+    // 压感笔: 压力调制大小+透明度(#14524硬度线性插值; 喷枪形状不受压感)
+    {
+        float press = editorPenPressure();
+        if (brushShape != 2) {
+            float h = std::clamp(hardness, 0.f, 1.f);
+            radius *= std::max(0.05f, std::pow(press, 0.75f * (1.f - h)));
+            paintOpacity *= std::max(0.02f, std::pow(press, h));
+        }
+    }
+    // (#14072-5) Shift+左键=矢量渐变填充(固定功能): 不起新擦除
+    if(!s_paint.painting&&ImGui::GetIO().KeyShift)
+        return;
+    // 多图层直接擦除(需求#2734-5): 直接作用于选中且未锁定的所有像素图层
+    // (#2750-4) 无选中未锁定像素图层时回退到蒙版图层(橡皮减其alpha=减强度);
+    // 蒙版为编辑目标时范围限制仅来自选中线框图层
+    if(lDown&&inCanvas){
+        if(!s_paint.painting){
+            s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
+            s_paint.gpuLayers=ctx.collectBrushTargets();
+            for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
+            bool maskMode=!s_paint.gpuLayers.empty()&&s_paint.gpuLayers[0]->isMaskLayer;
+            s_paint.clipTex=getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版
+            s_paint.group=++s_strokeGroupCtr;
+            s_paint.gpuActive=!s_paint.gpuLayers.empty();
+            s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
+            s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+            s_remDist = 0.f;
+            s_accumDabs = 0.f;
+            strokeBoundsBegin();
+            uint8_t ec[4]={0,0,0,0};
+            gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness,
+                                 paintOpacity, ec, true, 1.f, brushShape, s_paint.clipTex);
+            strokeBoundsAdd(cx, cy, radius);
+        } else if(s_paint.gpuActive) {
+            uint8_t ec[4]={0,0,0,0};
+            gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy,
+                                 radius, hardness, paintOpacity, ec, true, 1.f,
+                                 brushShape, s_paint.clipTex);
+            strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
+            strokeBoundsAdd(cx, cy, radius);
+            s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+            s_paint.lx=cx; s_paint.ly=cy;
+        }
+    }
+    if(lRel&&s_paint.painting){
+        s_paint.painting=false;
+        if(s_paint.gpuActive){
+            for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, true, s_paint.group);
+        }
+        s_paint.gpuActive=false; s_paint.gpuLayer=nullptr; s_paint.gpuLayers.clear();
+        ctx.markDirty();
+        // (#2678) pushHistorySnapshot延迟到异步回读完成帧
+    }
+}
+
+// 文本工具交互域: 点击聚焦/光标定位, 空白新建文本框, Alt拖动整体移动,
+// 拖边缩放/拖角等比, 键入直通重烘焙, 红叉删除, 边框句柄光标绘制
+static void canvasTextInteract(EditorContext& ctx, bool lClick, bool lDown, bool lRel, bool inCanvas, float cx, float cy, float mx, float my, ImDrawList* dl){
+    // (#2947/#2952) 文本图层交互: 点击文本框→聚焦并把光标定位到鼠标处文字
+    // 之后(R2); 空白点击→新建文本框(必要时新建文本层); Alt 拖动整体移动,
+    // 拖边缩放宽/高, 拖角等比缩放(含字号; 右上角让位红叉删除按钮 R6);
+    // 键入直通改 TextItem.text 并重烘焙(R8 历史=文字+参数增量栈);
+    // Esc=未修改新项删除 / 已有项切回平移工具(R7)。
+    struct TxDrag{int mode=0;int layer=-1,item=-1,edges=0;
+                  float sx=0,sy=0,bx=0,by=0,bw=0,bh=0,bfs=0;bool moved=false;
+                  fccedit::TextItem base;};   // (#2952 R8) 拖动前项态(增量入栈基准)
+    static TxDrag s_txd;
+    const float tolC=std::max(2.f,8.f/std::max(0.05f,g_viewer.scale));
+
+    // ── (#2951) 键入直通(拖拽进行中不响应, 与鼠标操作互斥; 含 R7 Esc) ──
+    if(!s_txd.mode) editorTextInputTick(ctx);
+
+    // ── (#2952 R6) 焦点项右上角红叉命中(优先于句柄拖拽/体内聚焦) → 删除该项 ──
+    bool xHit=false;
+    if(lClick&&inCanvas){
+        int fl=ctx.textParams.focusLayer, fi=ctx.textParams.focusItem;
+        if(fl>=0&&fi>=0&&fl<(int)ctx.layers.size()){
+            Layer* fL=ctx.layers[fl].get();
+            if(fL&&fL->isTextLayer&&!fL->locked&&fi<(int)fL->textItems.size()&&
+               (!ctx.pageMode()||fL->page==ctx.currentEditPage())){
+                float x,y,w,h;textItemRectPx(ctx,fL->textItems[fi],x,y,w,h);
+                float sx_=0,sy_=0;ctx.canvasToScreen(x+w,y,sx_,sy_);
+                const float bx=sx_+uiPx(10.f),by=sy_-uiPx(10.f),br=uiPx(9.f);   // 与绘制口径一致(#15195 uiPx化)
+                if(std::abs(mx-bx)<=br&&std::abs(my-by)<=br){
+                    TextOpRec op; op.layerHistId=fL->histId; op.item=fi;
+                    op.isDelete=true; op.newState=fL->textItems[fi];
+                    fL->textItems.erase(fL->textItems.begin()+fi);
+                    ctx.textParams.focusLayer=-1; ctx.textParams.focusItem=-1;
+                    s_txc.layer=s_txc.item=-1; s_txc.posValid=false; s_txOpOpen=false;
+                    rebakeTextLayer(fL);
+                    pushTextHistory(op);      // (#2952 R8) 删除=增量步(无像素快照)
+                    ctx.markDirty(); g_viewer.needsUpdate=true;
+                    xHit=true;
+                }
+            }
+        }
+    }
+
+    // ── (#2952 D5) 按下只记录候选: 位移>4px→拖动(项移动/缩放|空白平移画布),
+    // 原地释放→点击(焦点+光标定位|空白新建)。拖动文本框=移动, 拖空白=平移
+    // (不再"按下即新建/按下即focus"误触; 平移收尾不入历史) ──
+    struct TxPress{bool active=false;float sx=0,sy=0,mSx=0,mSy=0;
+                   int layer=-1,item=-1,edges=0;};
+    static TxPress s_txp;
+    // (#2952 D5) 空白平移基准(Hand 绝对delta语义, 独立状态不与笔迹 s_paint 纠缠)
+    static bool s_txPan=false;
+    static float s_txPanLx=0,s_txPanLy=0,s_txPanOffX=0,s_txPanOffY=0;
+    if(lClick&&!xHit&&inCanvas){
+        int hl=-1,hi=-1;
+        const bool onText=textHitAny(ctx,cx,cy,tolC,hl,hi);
+        s_txp.active=true;
+        s_txp.sx=cx;s_txp.sy=cy;s_txp.mSx=mx;s_txp.mSy=my;
+        s_txp.layer=onText?hl:-1;s_txp.item=onText?hi:-1;s_txp.edges=0;
+        if(onText){
+            Layer* tl=ctx.layers[hl].get();
+            if(tl&&hi<(int)tl->textItems.size())
+                s_txp.edges=textItemHitTest(ctx,tl->textItems[hi],cx,cy,tolC).edges;
+        }
+        dbgPrint("[D5diag] CAND c=(%.1f,%.1f) m=(%.1f,%.1f) onText=%d\n",
+                 cx,cy,mx,my,onText);   // (#2952 D5diag) 候选建立帧
+    }
+    // 候选期位移>4px → 确定拖动会话(项: Alt/角/边/体内=1移动; 空白: 平移)
+    if(s_txp.active&&lDown&&!s_txd.mode){
+        // (#2952 D5) 候选期持续出帧: 静止帧泵(#2678)无焦点光标时休眠,
+        // 拖动 move 消息积压到释放帧同帧合并(lClick→lRel 跳过拖动判定)。
+        // 真实物理拖动消息密集帧率高不受影响; 注入/低速拖动须逐帧消费。
+        g_viewer.needsUpdate=true;
+        const float ddx=mx-s_txp.mSx,ddy=my-s_txp.mSy;
+        if(std::abs(ddx)>4.f||std::abs(ddy)>4.f){
+            dbgPrint("[D5diag] DRAG ddx=%.1f ddy=%.1f lay=%d itm=%d edges=%d\n",
+                     ddx,ddy,s_txp.layer,s_txp.item,s_txp.edges);   // (#2952 D5diag)
+            bool began=false;
+            if(s_txp.layer>=0&&s_txp.layer<(int)ctx.layers.size()){
+                Layer* tl=ctx.layers[s_txp.layer].get();
+                if(tl&&tl->isTextLayer&&!tl->locked&&
+                   s_txp.item<(int)tl->textItems.size()){
+                    fccedit::TextItem& t=tl->textItems[s_txp.item];
+                    const bool corner=(s_txp.edges&3)&&(s_txp.edges&12);
+                    const bool topRight=(s_txp.edges&2)&&(s_txp.edges&4);   // (#2952 R6) 红叉区让位
+                    if(ImGui::GetIO().KeyAlt)s_txd.mode=1;
+                    else if(corner&&!topRight)s_txd.mode=3;
+                    else if(s_txp.edges&&!topRight)s_txd.mode=2;
+                    else s_txd.mode=1;   // 体内拖动=移动文本框(D5)
+                    s_txd.layer=s_txp.layer;s_txd.item=s_txp.item;s_txd.edges=s_txp.edges;
+                    s_txd.sx=cx;s_txd.sy=cy;s_txd.bx=t.x;s_txd.by=t.y;
+                    s_txd.bw=t.w;s_txd.bh=t.h;s_txd.bfs=t.fontSizePx;s_txd.moved=true;
+                    s_txd.base=t;   // (#2952 R8) 变换前项态
+                    // 拖动会话建立焦点(参数面板同步+光标可见)
+                    textParamsFromItem(ctx,t);
+                    ctx.textParams.focusLayer=s_txp.layer;ctx.textParams.focusItem=s_txp.item;
+                    s_txc.layer=s_txp.layer;s_txc.item=s_txp.item;
+                    s_txc.bytePos=(int)t.text.size();
+                    s_txOpBase=t;s_txOpOpen=false;
+                    began=true;
+                }
+            } else if(inCanvas){
+                // 空白拖动=平移画布(不新建; 绝对delta防丢帧跳变)
+                s_txPan=true;s_txPanLx=mx;s_txPanLy=my;
+                s_txPanOffX=g_viewer.offsetX;s_txPanOffY=g_viewer.offsetY;
+                began=true;
+            }
+            if(began)s_txp.active=false;   // 进入拖动/平移会话
+        }
+    }
+    // 空白平移逐帧跟随(收尾无历史记录)
+    if(s_txPan&&lDown){
+        g_viewer.needsUpdate=true;   // (#2952 D5) 平移期持续出帧(跟手)
+        g_viewer.offsetX=s_txPanOffX+(mx-s_txPanLx);
+        g_viewer.offsetY=s_txPanOffY+(my-s_txPanLy);
+        g_viewer.targetOffsetX=g_viewer.offsetX;g_viewer.targetOffsetY=g_viewer.offsetY;
+    }
+    if(!lDown&&s_txPan)s_txPan=false;
+
+    // ── (#2952 D5) 原地释放=点击: 命中项→焦点+光标定位; 空白→新建 ──
+    if(lRel&&s_txp.active){
+        dbgPrint("[D5diag] REL点击 c=(%.1f,%.1f) lay=%d itm=%d\n",
+                 cx,cy,s_txp.layer,s_txp.item);   // (#2952 D5diag)
+        s_txp.active=false;
+        if(!xHit&&inCanvas){
+            int hl=s_txp.layer,hi=s_txp.item;
+            if(hl>=0&&hl<(int)ctx.layers.size()){
+                Layer* tl=ctx.layers[hl].get();
+                if(tl&&tl->isTextLayer&&hi<(int)tl->textItems.size()){
+                    fccedit::TextItem& t=tl->textItems[hi];
+                    textParamsFromItem(ctx,t);
+                    ctx.textParams.focusLayer=hl; ctx.textParams.focusItem=hi;
+                    // (#2952 R2 风主断言) 光标落在鼠标处文字后面(非文本末尾):
+                    // 锚定 caret 会话到新焦点项, 防 tick"焦点切换重置到末尾"覆盖
+                    s_txc.layer=hl; s_txc.item=hi; s_txOpBase=t; s_txOpOpen=false;
+                    txCaretFromClick(ctx,t,cx,cy);
+                    // (#2951 风主断言) 命中已有文本框: 图层选中集/活动层不动
+                    // (编辑目标=textParams.focus, 与图层选择解耦)
+                    // (#2952 D1) 聚焦预取: 该项被编辑后的背景 PNG 后台预渲染
+                    // (首个键击 #bgrm 命中缓存→收割即时, 瞬态双叠窗口≈0)
+                    std::vector<int> pf;
+                    for(const auto& r:t.srcRuns)
+                        if(r.objIndex>=0)pf.push_back(r.objIndex);
+                    if(!pf.empty())
+                        editor::editorTextBgPrefetch(
+                            tl->page>=0?tl->page:ctx.pdfEditPage,pf);
+                    g_viewer.needsUpdate=true;
+                }
+            } else if(inCanvas){
+                // 空白点击: 已选中文本层→鼠标处新建文本框; 否则新建文本图层并选中
+                Layer* tl=nullptr;int tli=-1;
+                for(int idx:ctx.getSelectedIndices()){
+                    if(idx<0||idx>=(int)ctx.layers.size())continue;
+                    Layer* sl=ctx.layers[idx].get();
+                    if(sl&&sl->isTextLayer&&!sl->locked){tl=sl;tli=idx;break;}
+                }
+                bool newLayer=false; std::string layerName; int layerPage=-1;
+                if(!tl){
+                    tl=newTextLayer(ctx);
+                    if(!tl)goto txClickDone;
+                    // 按指针定位新层真实索引(addLayerAt 页组内插入语义 + renumber
+                    // 交互下 size()-1/active 均不可靠, #2950实测focus错位根因)
+                    tli=-1;
+                    for(int k=0;k<(int)ctx.layers.size();k++)
+                        if(ctx.layers[k].get()==tl){tli=k;break;}
+                    if(tli<0)goto txClickDone;
+                    ctx.multiSelectIndices.clear();
+                    newLayer=true;
+                    layerName=layerNameStripPage(tl->name);
+                    layerPage=tl->page;
+                }
+                {
+                    int ii=newTextItem(ctx,tl,cx,cy);
+                    rebakeTextLayer(tl);
+                    ctx.textParams.focusLayer=tli;ctx.textParams.focusItem=ii;
+                    s_txc.layer=tli;s_txc.item=ii;
+                    s_txc.bytePos=(int)tl->textItems[ii].text.size();
+                    s_txOpBase=tl->textItems[ii]; s_txOpOpen=false;
+                    // (#2952 R8) 结构步入栈(新建文本层+首项 / 已有层新增项),
+                    // 取代旧 pushHistorySnapshot 全层像素快照
+                    TextOpRec op; op.layerHistId=tl->histId; op.item=ii;
+                    op.newState=tl->textItems[ii];
+                    if(newLayer){ op.newLayer=true; op.layerName=layerName; op.layerPage=layerPage; }
+                    else op.isNew=true;
+                    pushTextHistory(op);
+                    ctx.markDirty();g_viewer.needsUpdate=true;
+                }
+                txClickDone:;
+            }
+        }
+    }
+
+    // ── 拖动: Alt 整体移动 / 边缩放 / 角等比缩放(含字号) ──
+    if(s_txd.mode&&lDown&&s_txd.layer>=0&&s_txd.layer<(int)ctx.layers.size()){
+        Layer* tl=ctx.layers[s_txd.layer].get();
+        if(tl&&tl->isTextLayer&&s_txd.item<(int)tl->textItems.size()){
+            fccedit::TextItem& t=tl->textItems[s_txd.item];
+            float dx=cx-s_txd.sx,dy=cy-s_txd.sy;
+            float cwF=(float)ctx.canvasW,chF=(float)ctx.canvasH;
+            if(s_txd.mode==1){ t.x=s_txd.bx+dx/cwF; t.y=s_txd.by+dy/chF; }
+            else{
+                // (#16191) 角/边拖动=改框大小(w/h), 不缩放字号
+                float nx=s_txd.bx,ny=s_txd.by,nw=s_txd.bw,nh=s_txd.bh;
+                const float minPx=8.f;
+                if(s_txd.edges&1){ nx=s_txd.bx+dx/cwF; nw=s_txd.bw-dx/cwF; }
+                if(s_txd.edges&2){ nw=s_txd.bw+dx/cwF; }
+                if(s_txd.edges&4){ ny=s_txd.by+dy/chF; nh=s_txd.bh-dy/chF; }
+                if(s_txd.edges&8){ nh=s_txd.bh+dy/chF; }
+                if(nw*cwF<minPx){ if(s_txd.edges&1)nx=s_txd.bx+s_txd.bw-minPx/cwF; nw=minPx/cwF; }
+                if(nh*chF<minPx){ if(s_txd.edges&4)ny=s_txd.by+s_txd.bh-minPx/cwF; nh=minPx/cwF; }
+                t.x=nx;t.y=ny;t.w=nw;t.h=nh;
+            }
+            if(dx||dy)s_txd.moved=true;
+            fccedit::layoutTextItem(t,ctx.canvasW,ctx.canvasH);
+            rebakeTextLayer(tl);
+            ctx.markDirty();g_viewer.needsUpdate=true;
+        }
+    }
+    if(lRel&&s_txd.mode){
+        // (#2952 R8) 变换收尾=参数增量步(一次拖动一步 undo, 无像素快照)
+        if(s_txd.moved&&s_txd.layer>=0&&s_txd.layer<(int)ctx.layers.size()){
+            Layer* tl=ctx.layers[s_txd.layer].get();
+            if(tl&&tl->isTextLayer&&s_txd.item<(int)tl->textItems.size())
+                txPushEditOp(s_txd.layer,s_txd.item,s_txd.base,tl->textItems[s_txd.item]);
+        }
+        s_txd.mode=0;
+    }
+
+    // ── (#15195风主令) 文本框边框+操作指示重做(文本工具激活; 只显示当前
+    // 归宿页)。三重操作指示, 尺寸全部 uiPx(DPI/字号自适应):
+    // ① 边框: 非聚焦=灰框(悬停提亮=可点击编辑); 聚焦=高亮蓝粗框+外发光;
+    // ② 句柄形状语义: 角=等比缩放(含字号)方块, 边中=单向缩放短杠(杠方向=
+    //    缩放轴), 右上角让位红叉删除按钮; 句柄悬停高亮;
+    // ③ 光标: 悬停/拖动按操作域切换(ResizeEW/NS/NESW/NWSE/ResizeAll/
+    //    TextInput) — 拖动语义与 D5 按下判定(edges/Alt/体内)逐一同构。 ──
+    int hovL=-1,hovI=-1,hovE=0;
+    if(!s_txd.mode&&inCanvas){
+        if(textHitAny(ctx,cx,cy,tolC,hovL,hovI)){
+            Layer* hovLl=ctx.layers[hovL].get();
+            if(hovLl&&hovI>=0&&hovI<(int)hovLl->textItems.size())
+                hovE=textItemHitTest(ctx,hovLl->textItems[hovI],cx,cy,tolC).edges;
+        }
+    }
+    // ③ 光标指示(每帧: 拖动会话 > 悬停项)
+    if(s_txd.mode==1)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);      // 移动会话(体内/Alt)
+    else if(s_txd.mode){
+        const int e=s_txd.edges;
+        if((e&3)&&(e&12)){
+            const bool tlBr=(e&1&&e&4)||(e&2&&e&8);             // 左上↔右下角
+            ImGui::SetMouseCursor(tlBr?ImGuiMouseCursor_ResizeNWSE
+                                     :ImGuiMouseCursor_ResizeNESW);
+        } else if(e&3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        else           ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    } else if(hovL>=0){
+        if(ImGui::GetIO().KeyAlt)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);  // Alt 悬停=整体移动
+        else if(hovE){
+            if((hovE&3)&&(hovE&12)){
+                const bool tlBr=(hovE&1&&hovE&4)||(hovE&2&&hovE&8);
+                ImGui::SetMouseCursor(tlBr?ImGuiMouseCursor_ResizeNWSE
+                                         :ImGuiMouseCursor_ResizeNESW);
+            } else if(hovE&3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            else              ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        } else ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput); // 框体=点击编辑
+    }
+    // ①② 边框+句柄绘制
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        Layer* l=ctx.layers[li].get();
+        if(!l||!l->isTextLayer)continue;
+        if(ctx.pageMode()&&l->page!=ctx.currentEditPage())continue;
+        for(int ii=0;ii<(int)l->textItems.size();ii++){
+            float x,y,w,h;textItemRectPx(ctx,l->textItems[ii],x,y,w,h);
+            ImVec2 c4[4];float sx_,sy_;
+            ctx.canvasToScreen(x,y,sx_,sy_);         c4[0]={sx_,sy_};   // 左上(L|T=5)
+            ctx.canvasToScreen(x+w,y,sx_,sy_);       c4[1]={sx_,sy_};   // 右上(R|T=6, 让位红叉)
+            ctx.canvasToScreen(x+w,y+h,sx_,sy_);     c4[2]={sx_,sy_};   // 右下(R|B=10)
+            ctx.canvasToScreen(x,y+h,sx_,sy_);       c4[3]={sx_,sy_};   // 左下(L|B=9)
+            const bool focusItem=(li==ctx.textParams.focusLayer&&ii==ctx.textParams.focusItem);
+            const bool hovItem=(li==hovL&&ii==hovI&&!focusItem);
+            // (#16187) 边框/指示器反色渲染(白色+invertBlend回调, result=1-dst)
+            dl->AddCallback(invertBlendOnCb,nullptr);
+            const ImDrawListFlags prevF=dl->Flags;   // (#16191) 关AA=精确单像素硬边
+            dl->Flags&=~(ImDrawListFlags_AntiAliasedLines|ImDrawListFlags_AntiAliasedLinesUseTex);
+            if(focusItem){
+                dl->AddPolyline(c4,4,IM_COL32_WHITE,1.0f,ImDrawFlags_Closed); // 主框(单像素)
+            } else {
+                dl->AddPolyline(c4,4,hovItem?IM_COL32_WHITE:IM_COL32(255,255,255,160),
+                                1.0f,ImDrawFlags_Closed);
+            }
+            dl->Flags=prevF;   // 恢复AA旗标(句柄填充不受影响)
+            if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
+            // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
+            const float hs=uiPx(3.25f);   // (#16192) 方块大小减半
+            // (#16195) 方块外移hs: 不与框线重叠(重叠区双重反色失效)
+            const ImVec2 hpos[3]={c4[0]-ImVec2(hs,hs), c4[2]+ImVec2(hs,hs),
+                                 ImVec2(c4[3].x-hs,c4[3].y+hs)};
+            const ImVec2* cpos[3]={&hpos[0],&hpos[1],&hpos[2]};
+            for(int k=0;k<3;k++){
+                // (#16195) 反色实心方块(无描边)
+                dl->AddRectFilled(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
+                                  IM_COL32_WHITE,uiPx(2.f));
+            }
+            dl->AddCallback(invertBlendOffCb,nullptr);   // (#16187) 红叉不反色
+            if(focusItem){
+                // 红叉删除按钮(框外右上; 尺寸与 R6 命中口径共用 uiPx)
+                const float bx=c4[1].x+uiPx(10.f),by=c4[1].y-uiPx(10.f);
+                const float br=uiPx(9.f),xw=uiPx(4.5f);
+                dl->AddRectFilled({bx-br,by-br},{bx+br,by+br},IM_COL32(46,46,54,235),uiPx(3.f));
+                dl->AddLine({bx-xw,by-xw},{bx+xw,by+xw},IM_COL32(235,72,72,255),uiPx(2.f));
+                dl->AddLine({bx-xw,by+xw},{bx+xw,by-xw},IM_COL32(235,72,72,255),uiPx(2.f));
+            }
+        }
+    }
+    // ── (#2951) 焦点框光标(唯一新增绘制: 画布闪烁竖线, 无 imgui 窗口) ──
+    editorTextDrawCaret(ctx, dl);
+}
+
+// 画笔矢量图模式交互域: 绘画阶段矢量图渲染(组序列+editorRenderLiveStroke),
+// 释放=editorFinishVectorStroke控制点合并+向下合并; Ctrl右键=矩形笔画
+static void canvasBrushVecStroke(EditorContext& ctx, bool lDown, bool lRel, bool inCanvas, float cx, float cy){
+    float radius=ctx.brush.size*0.5f;
+    int brushShape=(int)ctx.brush.shape;
+    auto dirtyStroke=[&](){   // 笔画bbox脏区(渲染内容上屏)
+        if(s_strokeBoundsValid)
+            ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
+                                         (int)std::floor(s_strokeMinY),
+                                         (int)std::ceil(s_strokeMaxX),
+                                         (int)std::ceil(s_strokeMaxY));
+    };
+    if(lDown&&inCanvas){
+        if(!s_paint.painting){
+            Layer* nl=editorBeginVectorStrokeLayer();
+            if(!nl)return;
+            s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
+            s_paint.gpuLayers={nl};              // 新图层承载笔迹(画完合并)
+            s_paint.clipTex=render::INVALID_TEX; // 新层不受范围蒙版限制
+            s_paint.group=++s_strokeGroupCtr;
+            s_paint.gpuActive=true; s_paint.gpuLayer=nl;
+            s_paint.gpuErase=false; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+            strokeBoundsBegin();
+            s_vecStroke.active=true;
+            s_vecStroke.layer=nl;
+            s_vecStroke.rmb=s_rmbPaint;   // (#14072-2) 右键→收尾自动绑定
+            // (#2895/#14683风主令) 右键功能=线框的矢量笔画: 收尾按线框
+            // 口径终化(闭合+圆/椭圆识别, 压力仍承载); Ctrl起笔=矩形线框
+            // (#14685), Alt起笔=非闭合曲线; 左键/RPC=首尾相接自动判定
+            s_vecStroke.closeMode=(s_rmbPaint&&s_rightClickTool==Tool::Curve)
+                                  ?(ImGui::GetIO().KeyCtrl?3:(ImGui::GetIO().KeyAlt?2:1)):0;
+            s_vecStroke.startT=ImGui::GetTime();
+            s_vecStroke.rx0=s_vecStroke.rx1=cx;   // (#2895) 矩形起笔点
+            s_vecStroke.ry0=s_vecStroke.ry1=cy;
+            s_vecStroke.pts.clear();
+            s_vecStroke.pts.push_back({cx,cy,editorPenPressure()});
+            s_vecStroke.idleT=0.f;
+            // (#14591/#14597) 组序列初始化+实时渲染样式(起笔定色)
+            s_vecStroke.grps.clear();
+            s_vecStroke.liveSt=vectorStyleFromBrush(ctx);
+            if(s_rmbPaint){
+                memcpy(s_vecStroke.liveSt.color,ctx.gradient.c2,4);
+                s_vecStroke.liveSt.opacity=ctx.gradient.c2[3]/255.f;
+            }
+            // (#14591) 首组→实时渲染(单组退化, 起笔即矢量渲染,
+            // 全程唯一组序列渲染链; 喷枪起笔停留浓度实时渐浓可见)
+            vecStrokeAddGrp(s_vecStroke.grps,cx,cy,editorPenPressure());
+            strokeBoundsAdd(cx,cy,radius);
+            editorRenderLiveStroke();
+            dirtyStroke();
+        } else if(s_paint.gpuActive){
+            // 笔迹点采样: ≥2px屏幕像素(同画线框sampleDrawPoint口径)
+            bool addedPt=false;
+            float thr=2.0f/g_viewer.scale; thr*=thr;
+            const auto& last=s_vecStroke.pts.back();
+            float dx=cx-last.x,dy=cy-last.y;
+            if(dx*dx+dy*dy>=thr){
+                float press=editorPenPressure();
+                s_vecStroke.pts.push_back({cx,cy,press});
+                vecStrokeAddGrp(s_vecStroke.grps,cx,cy,press);
+                // (#14591) 实时矢量渲染(在线锚点单调延伸)
+                editorRenderLiveStroke();
+                dirtyStroke();
+                strokeBoundsAdd(last.x,last.y,radius);
+                strokeBoundsAdd(cx,cy,radius);
+                addedPt=true;
+            }
+            // (#14519) 喷枪定时控制点: 静止(无新采样点)时按1/30s在
+            // 当前位置添加重复控制点=叠加单元(组压力=叠加次数,
+            // 实时渲染浓度渐变可见); 压感笔静止点压力=当前笔压
+            if(brushShape==2){
+                if(addedPt)s_vecStroke.idleT=0.f;
+                else{
+                    s_vecStroke.idleT+=ImGui::GetIO().DeltaTime;
+                    const float kIdle=1.f/30.f;
+                    float mx2,my2;
+                    screenToCanvas(ImGui::GetIO().MousePos.x,
+                                   ImGui::GetIO().MousePos.y,mx2,my2);
+                    int nIdle=0;
+                    while(s_vecStroke.idleT>=kIdle&&nIdle<10){
+                        s_vecStroke.idleT-=kIdle;
+                        nIdle++;
+                        float press=editorPenPressure();
+                        s_vecStroke.pts.push_back({mx2,my2,press});
+                        vecStrokeAddGrp(s_vecStroke.grps,mx2,my2,press);
+                        strokeBoundsAdd(mx2,my2,radius);
+                    }
+                    if(nIdle>0){
+                        editorRenderLiveStroke();
+                        dirtyStroke();
+                    }
+                }
+            }
+            // (#2895/#14687风主令) Ctrl矩形线框: 拖动过程实时渲染=起笔点
+            // 到当前点的矩形(大小随拖动改变, 不受2px采样阈值限制)
+            if(s_vecStroke.closeMode==3){
+                s_vecStroke.rx1=cx; s_vecStroke.ry1=cy;
+                strokeBoundsAdd(cx,cy,radius);
+                strokeBoundsAdd(s_vecStroke.rx0,s_vecStroke.ry0,radius);
+                editorRenderLiveStroke();
+                dirtyStroke();
+            }
+            s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+            s_paint.lx=cx; s_paint.ly=cy;
+        }
+    }
+    if(lRel&&s_paint.painting){
+        s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+        Layer* sl=s_vecStroke.layer;
+        s_vecStroke.active=false;
+        // 释放点=精确尾锚点(同画线框#14009-7口径); 与最后采样点
+        // 同位置=松手不叠加(#14578: 释放点无条件计入=终点浓度多
+        // 计1基=起终点莫名加亮), 不计入笔迹
+        float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,
+                                     ImGui::GetIO().MousePos.y,ex2,ey2);
+        // (#2895/#14687风主令) 矩形线框: 释放点=矩形对角点(与实时渲染同输入)
+        if(s_vecStroke.closeMode==3){ s_vecStroke.rx1=ex2; s_vecStroke.ry1=ey2; }
+        const auto& lastPt=s_vecStroke.pts.back();
+        float rdx=ex2-lastPt.x, rdy=ey2-lastPt.y;
+        if(rdx*rdx+rdy*rdy>1e-6f){
+            s_vecStroke.pts.push_back({ex2,ey2,editorPenPressure()});
+            vecStrokeAddGrp(s_vecStroke.grps,ex2,ey2,editorPenPressure());
+            strokeBoundsAdd(ex2,ey2,radius);
+        }
+        // (#14591) 最终实时矢量渲染(全部组=最终渲染输入; vs.layer此时
+        // 仍持有, 渲染后才置空=最终渲染必执行); 收尾按这份采样执行
+        // 控制点合并(editorFinishVectorStroke→vecStrokeMergeAnchors)
+        editorRenderLiveStroke();
+        dirtyStroke();
+        s_vecStroke.layer=nullptr;
+        std::vector<std::pair<float,float>> pts;
+        std::vector<float> pressures;
+        pts.reserve(s_vecStroke.pts.size());
+        pressures.reserve(s_vecStroke.pts.size());
+        for(const auto&p:s_vecStroke.pts){pts.push_back({p.x,p.y});pressures.push_back(p.p);}
+        s_vecStroke.pts.clear();
+        bool useBg=s_vecStroke.rmb;   // (#14072-2) 右键笔画=背景色边线
+        s_vecStroke.rmb=false;
+        int closeMode=s_vecStroke.closeMode;   // (#2895) 线框终化形态
+        double durS=ImGui::GetTime()-s_vecStroke.startT;
+        s_vecStroke.closeMode=0;
+        s_paint.gpuLayers.clear();
+        // (#2896风主令) 收尾: 通用控制点合并(密集采样→稀疏贝塞尔锚点,
+        // 所有画笔共用) + 闭合终化/向下合并; 样式沿用起笔定liveSt
+        // (#2862) 绑定线框勾选时: 左键新画的矢量笔画默认绑定当前画笔
+        // (右键=背景色笔画不自动绑定, #14332风主令)
+        editorFinishVectorStroke(sl,pts,pressures,ctx.brush.bindFrame&&!useBg,
+                                 useBg,closeMode,durS);
+        editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照
+    }
+}
+
+// 画笔像素模式交互域: Ctrl擦除/正常画参数分离, 承载层矢量实时渲染+收尾烧录,
+// 右键=背景色笔迹; 释放=editorFinishPixelStroke或gpuPaintEnd直画
+static void canvasBrushPixelStroke(EditorContext& ctx, bool ctrl, bool lDown, bool lRel, bool inCanvas, float cx, float cy){
+    bool eraser=ctrl;
+    // 画笔/橡皮参数分离: Ctrl擦除用eraser参数, 正常画用brush参数
+    float paintOpacity = eraser ? ctx.eraser.opacity : ctx.brush.opacity;
+    float radius = (eraser ? ctx.eraser.size : ctx.brush.size) * 0.5f;
+    float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
+    int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
+    // 压感笔: 压力调制大小+透明度(#14524硬度线性插值; 触摸/鼠标=满压
+    // 不受影响; 喷枪完全不受压感)
+    // (#2878统一链) 调制值供擦除直画链/gpuPaintEnd回读bbox; 统一链
+    // (非擦除)压感承载于组压力(渲染端调制=与矢量模式同式)
+    {
+        float press = editorPenPressure();
+        if (brushShape != 2) {
+            float h = std::clamp(hardness, 0.f, 1.f);
+            radius *= std::max(0.05f, std::pow(press, 0.75f * (1.f - h)));
+            paintOpacity *= std::max(0.02f, std::pow(press, h));
+        }
+    }
+    // (#14072-9) 右键=背景色笔迹(透明度=背景色alpha通道); 左键=前景色
+    // (透明度=画笔透明度, 与前景色alpha经#14072-8双向同步)
+    const uint8_t* strokeColor = eraser ? nullptr
+                            : (s_rmbPaint ? ctx.gradient.c2 : ctx.brush.color);
+    if (!eraser && s_rmbPaint)
+        paintOpacity = ctx.gradient.c2[3] / 255.f;
+    // (#14080) 画笔(非擦除)=新图层绘制+画完合并: dab实时画在透明承载层
+    // (画布恒等精确对齐, 透明度有效), 释放时合并回各目标层; 擦除保持直画
+    // (减alpha语义)。(#2750-4) 无选中像素层回退蒙版层; 范围限制同旧语义
+    if(lDown&&inCanvas){
+        if(!s_paint.painting){
+            s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
+            s_paint.origTargets=ctx.collectBrushTargets();
+            for(Layer*tl:s_paint.origTargets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
+            // 蒙版层编辑模式: 范围限制仅线框图层(目标蒙版自身不参与限制)
+            bool maskMode=!s_paint.origTargets.empty()&&s_paint.origTargets[0]->isMaskLayer;
+            s_paint.clipTex=getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版
+            s_paint.group=++s_strokeGroupCtr;
+            s_paint.gpuActive=!s_paint.origTargets.empty();   // 无目标=空笔画(不做任何事)
+            s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+            s_remDist = 0.f;
+            s_accumDabs = 0.f;
+            strokeBoundsBegin();
+            uint8_t ec[4]={0,0,0,0};
+            if(s_paint.gpuActive&&!eraser){
+                // (#2878/#14591统一链) 像素模式承载层=**矢量实时渲染**(与矢量
+                // 模式同一渲染链: 组序列+editorRenderLiveGrp直渲vectorTex;
+                // 像素链区别=clipTex/通道掩码生效+收尾烧录像素层), 位置=目标
+                // 层上方, 释放合并
+                s_paint.preCarrierActive=ctx.activeLayerIdx;
+                s_paint.preCarrierSel=ctx.multiSelectIndices;
+                s_paint.strokeLayer=editorBeginVectorStrokeLayer(
+                    std::clamp(ctx.activeLayerIdx+1,0,(int)ctx.layers.size()),
+                    "pxStroke");
+                s_paint.gpuLayers=s_paint.strokeLayer?std::vector<Layer*>{s_paint.strokeLayer}
+                                                      :s_paint.origTargets;
+            }else{
+                s_paint.strokeLayer=nullptr;
+                s_paint.gpuLayers=s_paint.origTargets;   // 擦除/无新层兜底直画
+            }
+            s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
+            if(s_paint.strokeLayer&&!eraser){
+                // (#14591) 组序列初始化+实时渲染样式(起笔定; 与矢量模式同款,
+                // clip/cmask=像素链语义)+首组渲染(起笔即矢量渲染)
+                // (#2878) 右键=背景色笔迹: 色与透明度均取背景色(含alpha,
+                // 与矢量模式liveSt同式 — 旧漏同步opacity=两模式右键浓度
+                // 不同根因)
+                s_paint.pxGrps.clear();
+                s_paint.pxLiveSt=vectorStyleFromBrush(ctx);
+                if(strokeColor){
+                    memcpy(s_paint.pxLiveSt.color,strokeColor,4);
+                    if(s_rmbPaint)
+                        s_paint.pxLiveSt.opacity=ctx.gradient.c2[3]/255.f;
+                }
+                s_paint.idleT=0.f;
+                vecStrokeAddGrp(s_paint.pxGrps,cx,cy,editorPenPressure());
+                editorRenderLiveGrp(s_paint.strokeLayer,s_paint.pxGrps,
+                                    s_paint.pxLiveSt,s_paint.clipTex,
+                                    ctx.channelMask());
+            }else{
+                gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness, paintOpacity,
+                                     eraser?ec:strokeColor, eraser, 1.f, brushShape, s_paint.clipTex);
+            }
+            strokeBoundsAdd(cx, cy, radius);
+        } else if(s_paint.gpuActive) {
+            uint8_t ec[4]={0,0,0,0};
+            if(s_paint.strokeLayer&&!eraser){
+                // (#2878/#14591统一链) 续段=矢量模式同款流程: ≥2px采样组
+                // 追加+editorRenderLiveGrp全量重渲承载层vectorTex(与矢量
+                // 模式editorRenderLiveStroke同一条渲染链, 间距/透明度/
+                // 喷枪语义逐位一致)
+                bool addedGrp=false;
+                float thr=2.0f/g_viewer.scale; thr*=thr;
+                const VecGrp& lastG=s_paint.pxGrps.back();
+                float dx=cx-lastG.x,dy=cy-lastG.y;
+                if(dx*dx+dy*dy>=thr){
+                    vecStrokeAddGrp(s_paint.pxGrps,cx,cy,editorPenPressure());
+                    addedGrp=true;
+                }
+                // (#14519/#2878) 喷枪静止累积(矢量模式同款): 1/30s同位置
+                // 组压力累加(渲染时展开为N枚单位dab ADD, 浓度∝停留时间)
+                if(brushShape==2){
+                    if(addedGrp)s_paint.idleT=0.f;
+                    else{
+                        s_paint.idleT+=ImGui::GetIO().DeltaTime;
+                        const float kIdle=1.f/30.f;
+                        float mx2,my2;
+                        screenToCanvas(ImGui::GetIO().MousePos.x,
+                                       ImGui::GetIO().MousePos.y,mx2,my2);
+                        int nIdle=0;
+                        while(s_paint.idleT>=kIdle&&nIdle<10){
+                            s_paint.idleT-=kIdle;
+                            nIdle++;
+                            vecStrokeAddGrp(s_paint.pxGrps,mx2,my2,editorPenPressure());
+                            strokeBoundsAdd(mx2,my2,radius);
+                        }
+                        addedGrp=addedGrp||nIdle>0;
+                    }
+                }
+                if(addedGrp){
+                    editorRenderLiveGrp(s_paint.strokeLayer,s_paint.pxGrps,
+                                        s_paint.pxLiveSt,s_paint.clipTex,
+                                        ctx.channelMask());
+                    if(s_strokeBoundsValid)   // 脏区上屏(笔画bbox)
+                        ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
+                                                     (int)std::floor(s_strokeMinY),
+                                                     (int)std::ceil(s_strokeMaxX),
+                                                     (int)std::ceil(s_strokeMaxY));
+                }
+            }else{
+                gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
+                                     hardness, paintOpacity,
+                                     eraser?ec:strokeColor, eraser, 1.f, brushShape, s_paint.clipTex);
+            }
+            strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
+            strokeBoundsAdd(cx, cy, radius);
+            s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+            s_paint.lx=cx; s_paint.ly=cy;
+        }
+    }
+    if(lRel&&s_paint.painting){
+        s_paint.painting=false;
+        if(!eraser)editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照(实际绘画, 橡皮不入)
+        if(s_paint.gpuActive){
+            if(s_paint.strokeLayer){
+                // (#2878统一链) 释放=精确尾锚点(矢量模式同款#14578)+最终
+                // 渲染→editorFinishPixelStroke烧录(vectorTex全量内容=
+                // 绘画中内容, 零重算零替换)
+                float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,
+                                             ImGui::GetIO().MousePos.y,ex2,ey2);
+                const VecGrp& lastG=s_paint.pxGrps.back();
+                float rdx=ex2-lastG.x, rdy=ey2-lastG.y;
+                if(rdx*rdx+rdy*rdy>1e-6f){
+                    vecStrokeAddGrp(s_paint.pxGrps,ex2,ey2,editorPenPressure());
+                    strokeBoundsAdd(ex2,ey2,radius);
+                }
+                editorRenderLiveGrp(s_paint.strokeLayer,s_paint.pxGrps,
+                                    s_paint.pxLiveSt,s_paint.clipTex,
+                                    ctx.channelMask());
+                if(s_strokeBoundsValid)
+                    ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
+                                                 (int)std::floor(s_strokeMinY),
+                                                 (int)std::ceil(s_strokeMaxX),
+                                                 (int)std::ceil(s_strokeMaxY));
+                editorFinishPixelStroke();
+            }else{
+                for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, s_paint.gpuErase, s_paint.group);
+            }
+        }
+        s_paint.gpuActive=false; s_paint.gpuLayer=nullptr; s_paint.gpuLayers.clear();
+        ctx.markDirty();
+        // (#2678) pushHistorySnapshot延迟到异步回读完成帧
+        // (editorPollPendingStrokes内) — 释放瞬间零冻结
+    }
+}
+
+// 画布交互: 在图片显示区域处理鼠标
+// ============================================================================
+static void handleCanvasInteraction(){
+    // 每帧默认隐藏光标, 仅在鼠标位于图片区域内且工具为画笔/橡皮时才激活
+    // 放在最前面确保所有提前return路径都隐藏光标
+    g_cursorState.active=false;
+    g_cursorState.arrowWanted=false;   // (#14072-5) 同理: 提前return路径不强制箭头
+    g_cursorState.canvasHover=false;   // (#2972) 画布悬停标记: 环未上屏处必须有系统箭头
+    auto&ctx=editorCtx();auto&v=g_viewer;
+    s_txToolAfterFrame=-1;   // (#2952 R7) 帧初清除覆盖请求(tick 在本帧内登记)
+    if(!v.dimsLoaded||ctx.canvasW<=0)return;
+
+    // ── 预览模式: 看图模式语义, 禁用一切画布编辑交互 ──
+    // 点击图片区域(v键等效)退出预览
+    if(ctx.previewMode){
+        float mx0=ImGui::GetIO().MousePos.x,my0=ImGui::GetIO().MousePos.y;
+        bool onImg0=isMouseOnImage(mx0,my0);
+        g_cursorState.canvasHover=onImg0;   // (#2972) 预览模式无环 → 画布区须有系统箭头
+        if(onImg0&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
+            editorPreviewHandleClick();
+            return;
+        }
+        // 滚轮仍允许缩放(看图模式体验), 平移交给看图模式行为: 此处直接返回跳过编辑工具
+        return;
+    }
+
+    float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
+    bool onImage=isMouseOnImage(mx,my);
+    g_cursorState.canvasHover=onImage;   // (#2972) 环未真正上屏的帧(提前return/门控/族缺席)据此强制箭头
+    // (#3038) 只读模式(#15380): 画布修改性输入(笔迹/橡皮/填充/渐变/选区/线框/图层
+    // 移动与缩放)全部拦截并提示; 平移(Hand)、取色(Eyedropper)、滚轮看图缩放不受限。
+    const bool roEdit = ctx.readOnlyMode && ctx.currentTool != Tool::Hand &&
+                        ctx.currentTool != Tool::Eyedropper;
+    // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
+    // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
+    // 进入即时即可画（不受后台补齐影响）。
+    if (ctx.baseFullPending && onImage && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
+        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
+        waitForEditorFullBase();
+    }
+    // (#2678) CPU像素类工具(填充/魔术棒/取色/渐变/选区/线框)读l->pixels —
+    // 在飞笔画异步回读先落地(通常已完成零等待; 画笔/橡皮GPU路径不冲刷保持零阻塞)
+    if (!s_pendingStrokes.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
+        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
+        editorFlushPendingStrokeReadbacks();
+    }
+    // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
+    bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+
+    bool inBlockedPanel=canvasPanelBlocked(mx,my,mouseLRel0);
+    if(inBlockedPanel)return;
+
+    // 画布上释放: 清除拖拽追踪 (后续的tool释放逻辑会处理状态/历史)
+    if(mouseLRel0) s_dragActive=false;
+
+    canvasWheelZoom(ctx,onImage,roEdit,mx,my);
 
     float cx,cy;screenToCanvas(mx,my,cx,cy);
     bool inCanvas=(cx>=0&&cx<ctx.canvasW&&cy>=0&&cy<ctx.canvasH);
@@ -11672,67 +13147,7 @@ static void handleCanvasInteraction(){
     if (roEdit) { lDown=false; lClick=false; rDown=false; rClick=false; }
     bool ctrl=ImGui::GetIO().KeyCtrl;
 
-    // 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,
-    // 将右键映射为左键操作, 使工具(画笔/橡皮/填充等)通过右键执行编辑功能
-    // 不改变ctx.currentTool(面板始终显示当前工具属性), 工具操作用s_rmbActiveTool决定
-    static Tool s_rmbActiveTool=Tool::None; // 右键激活的工具(Tool::None=未激活)
-    static bool s_rmbPendingRestore=false;
-    // (#14072-9) 右键画笔=背景色笔迹(含alpha通道: 右键笔迹透明度=背景色alpha)
-    static bool s_rmbPaint=false;
-    // 上一帧的延迟恢复
-    if(s_rmbPendingRestore){
-        s_rmbPendingRestore=false;
-        s_rmbActiveTool=Tool::None;
-        s_rmbPaint=false;
-    }
-    // 右键按下: 记录要执行的工具, 映射为左键按下/点击
-    // (#2878统一链) 矢量图模式+画笔工具: 右键=背景色矢量笔画(与左键**同一
-    // 条渲染链**, 仅色/透明度=背景色) — 旧径走input_handler overlay贝塞尔
-    // 线框链(锚点拟合丢失喷枪停留浓度)=右键笔迹与左键完全不同根因(风主令
-    // #14489清理); 像素/非画笔工具的Curve右键功能保持原overlay线框语义
-    // (#2895/#14683风主令) Curve右键功能的矢量笔画收尾按线框口径终化=闭合
-    // 线框(Alt起笔=非闭合曲线/Ctrl起笔=矩形#14685), 见s_vecStroke.closeMode
-    // (#2895/#14684风主令) 右键按下命中线框控制点=input_handler旋转/控制点菜单
-    // 接管(与上方左键onBezierAnchor同findNearestAnchor口径): latch到释放 —
-    // 旋转时只旋转, 不再同时画出新线框
-    static bool s_rmbAnchorPress=false;
-    bool onAnchorRmb=false;
-    if(g_overlay.visible&&(rDown||rClick)){
-        float dispW2=v.baseW*v.scale,dispH2=v.baseH*v.scale;
-        float ccx2=v.screenW*0.5f+v.offsetX,ccy2=v.screenH*0.5f+v.offsetY;
-        int ci2,ai2;
-        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,
-                             editor::editorOverlayRotDeg(),
-                             g_config.bezierHandleRadius,ci2,ai2,
-                             editor::editorOverlayFlipH()))
-            onAnchorRmb=true;
-    }
-    if(rClick) s_rmbAnchorPress=onAnchorRmb;
-    if(rRel) s_rmbAnchorPress=false;
-    bool vecRmb=(s_rightClickTool==Tool::Curve)&&ctx.brush.vectorMode&&
-                (ctx.currentTool==Tool::Brush);
-    if(rClick&&onImage&&!ImGui::GetIO().KeyShift&&!s_rmbAnchorPress&&
-       (!ctrl||vecRmb)&&s_rmbActiveTool==Tool::None){
-        if(s_rightClickTool!=Tool::Curve||vecRmb){
-            s_rmbActiveTool=vecRmb?Tool::Brush:s_rightClickTool;
-            s_rmbPaint=(s_rmbActiveTool==Tool::Brush);   // (#14072-9) 背景色笔迹
-            // 右键按下映射为左键按下/点击
-            lDown=true;
-            lClick=true;
-            s_dragActive=true;
-            s_dragTool=s_rmbActiveTool;
-        }
-    }
-    // 右键按住期间: 持续映射为左键按住
-    if(s_rmbActiveTool!=Tool::None&&rDown){
-        lDown=true;
-    }
-    // 右键释放: 映射为左键释放, 下一帧清除
-    if(rRel&&s_rmbActiveTool!=Tool::None){
-        lRel=true;
-        s_dragActive=false;
-        s_rmbPendingRestore=true;
-    }
+    bool vecRmb=canvasRmbToolMap(ctx,lDown,lClick,lRel,rDown,rClick,rRel,ctrl,onImage,mx,my);
 
     // 当右键激活时, 临时覆盖currentTool用于switch分发 (不改变实际currentTool)
     Tool actualTool=ctx.currentTool;
@@ -11749,567 +13164,12 @@ static void handleCanvasInteraction(){
     // 性能优化: mask只在锚点变化时重新生成, 选区只在mask变化时重建
     {
         // s_lastTotalCurves 和 s_curveMaskDirty 已在文件作用域声明
-
-        // 统计当前curve图层(持索引: 参与谓词需图层索引判定选中)
         std::vector<int> curveLayers;
-        for(int li=0;li<(int)ctx.layers.size();li++)
-            if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
-
-        // overlay显示 = 有任何参与(visible||选中)curve图层 (或无curve图层时允许新建) (#2756)
-        bool anyVis=false;
-        for(int li:curveLayers) if(curveLayerActive(ctx,li)){anyVis=true;break;}
-        // 无curve图层时保持overlay可见, 允许右键绘制新曲线
-        g_overlay.visible=anyVis||curveLayers.empty();
-
-        // (#2759) 参与层结构(口径=curveParticipationInfo: visible||选中, 锚点>=3)
-        CurvePartInfo part=curveParticipationInfo(ctx);
-
-        // (#2756风主令#13500) 选中的线框层集合变化即重建蒙版/选区: 新选中的线框/蒙版层(含隐藏)
-        // 立刻构成编辑范围, 取消选中的线框层不再构成范围; 纯像素图层选中变化不触发(像素选区保持)
-        static uint64_t s_lastSelSig=0;
-        uint64_t selSig=0;
-        for(int li:curveLayers)
-            if(ctx.isLayerSelected(li)) selSig=selSig*1000003ull+(uint64_t)(li+1);
-        if(selSig!=s_lastSelSig){
-            s_lastSelSig=selSig;
-            s_curveMaskDirty=true;
-        }
-
-        int curCount=(int)g_overlay.currentCurves().size();
-        auto&curves=g_overlay.currentCurves();
-
-        // (#2759) undo/redo恢复标志一次性读取(原实现warp与对账两处各自调用
-        // isHistoryJustRestored(), 标志读后即清 — 按住Ctrl时第一处消费掉,
-        // 第二处误判为非恢复帧 → 恢复态误入增删分支=错乱根源之一)
-        bool justRestored=isHistoryJustRestored();
-
-        // (#2735 需求4) 像素变形会话终结: 松开Ctrl即结束(风主令: 无0.9s等待,
-        // 松开=编辑结束立即合并+回读+历史) / undo恢复=丢弃不合并
-        if(s_warp.active){
-            if(!ctrl||justRestored)
-                curveWarpSessionEnd(!justRestored);
-        }
-
-        // ── (#2759/#13506) overlay曲线 ↔ curve图层 结构对账 ──
-        // 层=权威数据源, overlay=交互缓冲。合法变更: overlay尾部追加新曲线(绘制/
-        // 粘贴/魔术棒/Ctrl+A)→逐条建层; overlay删除曲线(删曲线/剪切/Ctrl+D清除)
-        // →按锚点内容精确匹配移除对应层内曲线。参与集被外部改变(面板选中/眼睛/
-        // 图层增删重排/复制/导入)→强制重建overlay对齐。旧实现仅按总数比较: 面板
-        // 改选中/可见性后overlay未重建, 总数与逐层映射双错位 → 错位回写锚点(莫名
-        // 复制别的线框)+误建新层+误删顶部线框层。
-        bool dragging=g_overlay.isDraggingPoint||g_overlay.isDraggingCurve;
-        bool mapTrusted=true;   // overlay↔层映射可信(锚点回写安全)
-        if(justRestored){
-            // undo/redo已按同一快照恢复层+overlay(结构一致), 仅更新基线
-            s_prevPartSig=part.sig;
-            s_prevPartTotal=curCount;
-            s_lastTotalCurves=curCount;
-            s_curveMaskDirty=true;
-        } else if(!g_overlay.isDrawing&&!dragging){
-            if(part.sig!=s_prevPartSig){
-                // 参与集外部变化且overlay未随之重建 → 层=权威, 强制重建对齐
-                syncOverlayFromCurveLayers();
-                part=curveParticipationInfo(ctx);
-                curCount=(int)curves.size();
-                s_prevPartSig=part.sig;
-                s_prevPartTotal=part.totalCurves;
-                s_lastTotalCurves=part.totalCurves;
-            } else if(curCount>part.totalCurves){
-            // (#2759) 尾部无效曲线(<3锚点无法构成mask): 直接从overlay移除,
-            // 否则计数永差 → 每帧重复进入本分支(历史快照刷屏)
-            for(int ci=(int)curves.size()-1;ci>=part.totalCurves;ci--){
-                if(!overlayCurveValid(curves[ci]))curves.erase(curves.begin()+ci);
-            }
-            curCount=(int)curves.size();
-            // (#2735) 新建线框图层=增选: 保留既有选中(索引随插入平移), 追加新图层
-            std::vector<int> prevSel=ctx.getSelectedIndices();
-            int prevActive=ctx.activeLayerIdx;
-            // (#2820/#14015-2) 选中图层中有矢量图线框图层 → 新画的线框默认矢量图模式
-            // (建层循环前一次性快照判定: 插入会平移索引, 循环内逐条读取会错位)
-            bool inheritVector=false;
-            for(int idx:prevSel){
-                if(idx<0||idx>=(int)ctx.layers.size())continue;
-                Layer*pl=ctx.layers[idx].get();
-                if(pl&&pl->isCurveLayer&&pl->isVectorLayer){inheritVector=true;break;}
-            }
-            // (#14072-2/#14072-3) 画笔勾选矢量图: 新画线框(右键功能=线框画的
-            // 线框/Curve工具)自动成为矢量图线框 — 边线用当前画笔参数,
-            // 命名"矢量图<id>"; 右键画的用背景色(左键=前景色), 均不自动绑定
-            bool asVector=ctx.brush.vectorMode;
-            // (#2920) 矢量层判定统一口径: 勾选矢量图或选中集含矢量线框层(继承
-            // #14015-2) → 命名"矢量图<id>"/最上层插入/isVectorLayer/边线样式
-            // 四处同源(旧实现命名按asVector、标志按asVector||inheritVector
-            // → 继承层叫"线框01"却是矢量层, 面板名实不符)
-            bool vecLayer=asVector||inheritVector;
-            // (#14332风主令) 新画的矢量图线框/曲线=最上层插入(非矢量线框
-            // 保持活动层上方不动); 末尾插入既有层索引不变(多选恢复见下)
-            bool topMost=vecLayer;
-            int inserted=0;
-            int baseIdx=-1;   // 首个新层索引(END插入路径)
-            for(int ci=part.totalCurves;ci<curCount;ci++){
-                if(!overlayCurveValid(curves[ci]))continue;
-                // (#2820/#14009-3) 反相只保留曲线自身inverted标志(右键菜单/快捷键设置),
-                // invertMode/Shift绘制反相已删除
-                bool invertThis=curves[ci].inverted;
-                Layer* nL = topMost
-                    ? ctx.addLayerAt((int)ctx.layers.size(),
-                                     vecLayer?nextVectorLayerName(ctx,true)
-                                             :ctx.uniqueLayerName(_("线框")))
-                    : ctx.addLayer(vecLayer?nextVectorLayerName(ctx,true)
-                                           :ctx.uniqueLayerName(_("线框")));
-                if(baseIdx<0)baseIdx=(int)ctx.layers.size()-1;
-                inserted++;
-                nL->isCurveLayer=true;
-                nL->initEraseMask();
-                nL->isVectorLayer=vecLayer;   // (#2820/#14015-2/#2920) 默认矢量图模式继承(与命名同源)
-                // 保存锚点到图层: 单条曲线
-                nL->curveAnchors.clear();
-                nL->curveIsRect.clear();
-                nL->curveInverted.clear();
-                nL->curveOpen.clear();
-                nL->curveStyles.clear();
-                std::vector<Layer::CurvePt> singleCurve;
-                for(const auto&a:curves[ci].anchors){
-                    singleCurve.push_back({a.x,a.y});
-                }
-                nL->curveAnchors.push_back(std::move(singleCurve));
-                nL->curveIsRect.push_back(curves[ci].isRect); // 矩形线框标志
-                nL->curveInverted.push_back(invertThis); // 反相线框标志
-                nL->curveOpen.push_back(curves[ci].open?1:0);  // (#2820) 非闭合曲线
-                Layer::VectorStyle vst{};   // (#2820) 默认样式(后续面板调节)
-                if(vecLayer){   // (#14072-2/#2920) 边线=当前画笔参数(矢量层必初始化, 无边线数据=纯蒙版不可见); 右键画=背景色(左键=前景色)
-                    vst=vectorStyleFromBrush(ctx);
-                    if(editorCurveDrawnWithRmb){
-                        memcpy(vst.color,ctx.gradient.c2,4);
-                        vst.opacity=ctx.gradient.c2[3]/255.f;
-                    }
-                }
-                // (#2862) 绑定线框勾选时: 左键新画的线框、曲线默认绑定当前画笔
-                // (右键画的不自动绑定, #14332风主令)
-                if(vecLayer && ctx.brush.bindFrame && !editorCurveDrawnWithRmb)
-                    vst.brushBound=true;
-                nL->curveStyles.push_back(vst);
-                // 同步inverted到曲线overlay (用于绘制颜色)
-                curves[ci].inverted=invertThis;
-            }
-            // (#2735) 重建多选 = 原选中 ∪ 新建图层
-            // addLayer内部会清多选并设activeLayerIdx=最后插入的图层(保留)
-            if(inserted>0){
-                ctx.multiSelectIndices.clear();
-                if(topMost){
-                    // (#14332) 末尾插入: 既有层索引不变, 多选=原选中∪新层, 活动层=最后新建
-                    for(int idx:prevSel){
-                        if(idx>=0&&idx<(int)ctx.layers.size())
-                            ctx.multiSelectIndices.insert(idx);
-                    }
-                    for(int k=0;k<inserted;k++)
-                        ctx.multiSelectIndices.insert(baseIdx+k);
-                    ctx.activeLayerIdx=baseIdx+inserted-1;
-                }else{
-                    for(int idx:prevSel){
-                        int shifted=idx+(idx>prevActive?inserted:0);
-                        if(shifted>=0&&shifted<(int)ctx.layers.size())
-                            ctx.multiSelectIndices.insert(shifted);
-                    }
-                    for(int k=1;k<=inserted;k++)
-                        ctx.multiSelectIndices.insert(prevActive+k);
-                    ctx.activeLayerIdx=prevActive+inserted; // 活动层=最后新建的线框层(必在集合内)
-                }
-                ctx.sanitizeSelection();                // (#2745) 插入后自愈(索引平移后的一致性)
-            }
-            // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
-            s_pendingCurveHistory=true;
-            // (#2920) 建层后按层序重建overlay: 新层插入位置(非矢量线框=活动层
-            // 上方, 矢量图线框=末尾)与overlay尾部追加序不一致时(非topMost插入
-            // 必错位, topMost末尾插入巧合一致), overlay曲线序≠层序展开序 →
-            // 下一帧锚点回写按层序映射张冠李戴: 新层锚点被既有曲线覆盖, 原矢量
-            // 图线框层锚点被新曲线覆盖(右键画出矢量图线框+原矢量线框降级为
-            // 非矢量)。层=权威, 走唯一重建入口(基线/蒙版内部同步, 与分离/
-            // 截断/合并改层路径同模式)
-            syncOverlayFromCurveLayers();
-            part=curveParticipationInfo(ctx);
-            curCount=(int)curves.size();
-            } else if(curCount<part.totalCurves){
-            // (#2759/#13506) 曲线减少(overlay删除了曲线): 按"锚点内容精确匹配"
-            // 定位被删曲线并移除。编辑器内删除路径(删曲线/剪切/Ctrl+D清除选区)不改动
-            // 其余曲线位置 → 匹配失败(锚点对不上=结构异常)时回退重建, 拒绝盲删。
-            // (旧实现从顶部盲删 — 删除中间曲线时错删其他层)
-            int oi=0;
-            std::vector<std::pair<int,int>> removed;   // (层索引, 曲线索引)待移除
-            bool cleanMatch=true;
-            for(int li=0;li<(int)ctx.layers.size()&&cleanMatch;li++){
-                const Layer*cl=ctx.layers[li].get();
-                if(!cl||!cl->isCurveLayer||!curveLayerActive(ctx,li))continue;
-                for(int ci=0;ci<(int)cl->curveAnchors.size();ci++){
-                    const auto&lc=cl->curveAnchors[ci];
-                    if(!layerCurveValid(cl,ci)){removed.push_back({li,ci});continue;} // 无效曲线一并清理
-                    if(oi>=curCount){removed.push_back({li,ci});continue;}     // 层多出的=被删
-                    const auto&oc=curves[oi];
-                    bool match=(int)oc.anchors.size()==(int)lc.size();
-                    if(match){
-                        for(int ai=0;ai<(int)lc.size();ai++){
-                            if(std::abs(lc[ai].x-oc.anchors[ai].x)>0.001f||
-                               std::abs(lc[ai].y-oc.anchors[ai].y)>0.001f){match=false;break;}
-                        }
-                    }
-                    if(match)oi++;
-                    else removed.push_back({li,ci});
-                }
-            }
-            if(oi!=curCount)cleanMatch=false;   // overlay有无法配对的曲线=结构异常
-            if(!cleanMatch){
-                // 层=权威, 重建overlay(拒绝盲删)
-                syncOverlayFromCurveLayers();
-            } else {
-                bool aborted=false;
-                // 逆序移除(索引不位移): 单有效曲线层删层(统一入口+删除保护),
-                // 多曲线层删对应曲线; removed按(层,曲线)升序构建, 逆序安全
-                for(int k=(int)removed.size()-1;k>=0;k--){
-                    int rli=removed[k].first,rci=removed[k].second;
-                    Layer*cl=ctx.layers[rli].get();
-                    if(!cl){aborted=true;break;}
-                    int validCurves=0;
-                    for(size_t ci=0;ci<cl->curveAnchors.size();ci++)if(layerCurveValid(cl,ci))validCurves++;  // (#2820) open口径
-                    if(validCurves<=1){
-                        // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
-                        // (#2749) 被未应用调色范围链接的线框图层拒绝删除: toast + overlay曲线复原
-                        // (合并吸收场景由editorApplyCurveMergeResult直接落地并转移关联)
-                        bool linked=ctx.layerLinkedByAdjust(rli);
-                        if(!ctx.deleteLayer(rli)){
-                            char tmsg[256];
-                            snprintf(tmsg,sizeof tmsg,
-                                linked?_("已关联图层%s，无法删除"):_("该图层已锁定，无法删除"),
-                                cl->name.c_str());
-                            // (#2893) 图层名动态 → 稳定身份键
-                            g_viewer.showToast(tmsg, g_config.toastDuration,
-                                kToastColDefault, linked ? "已关联图层，无法删除"
-                                                          : "该图层已锁定，无法删除");
-                            aborted=true;break;
-                        }
-                    } else {
-                        cl->curveAnchors.erase(cl->curveAnchors.begin()+rci);
-                        if(rci<(int)cl->curveIsRect.size())cl->curveIsRect.erase(cl->curveIsRect.begin()+rci);
-                        if(rci<(int)cl->curveInverted.size())cl->curveInverted.erase(cl->curveInverted.begin()+rci);
-                        // (#2820) 非闭合标记/样式随曲线一起移除(保持与锚点一一对应)
-                        if(rci<(int)cl->curveOpen.size())cl->curveOpen.erase(cl->curveOpen.begin()+rci);
-                        if(rci<(int)cl->curveStyles.size())cl->curveStyles.erase(cl->curveStyles.begin()+rci);
-                    }
-                }
-                if(aborted){
-                    syncOverlayFromCurveLayers();   // 删除被拒: 曲线写回overlay, 数量重新一致
-                } else {
-                    ctx.markDirty();
-                    s_curveMaskDirty=true; // 曲线删除 → mask需要重建
-                    // push延迟到本函数末尾mask重建后(pending机制), 保证快照一致
-                    s_pendingCurveHistory=true;
-                }
-            }
-            // (#2759) 删除/回退后结构基线更新
-            part=curveParticipationInfo(ctx);
-            s_prevPartSig=part.sig;
-            s_prevPartTotal=part.totalCurves;
-            s_lastTotalCurves=part.totalCurves;
-            curCount=(int)curves.size();
-            } else {
-                // 数量一致: 基线刷新
-                s_prevPartSig=part.sig;
-                s_prevPartTotal=part.totalCurves;
-                s_lastTotalCurves=part.totalCurves;
-            }
-        } else if(dragging&&part.sig!=s_prevPartSig){
-            // 拖拽中参与集被外部改变(罕见): 映射不可信, 本帧跳过锚点回写,
-            // 拖拽结束后下一帧由上方结构对账强制重建
-            mapTrusted=false;
-        }
-
-        // (#2759) 对账可能增删/重建/恢复了图层 → 刷新curve层索引表
-        // (锚点回写与曲线清空检测使用; 旧索引在删层后会越界)
-        curveLayers.clear();
-        for(int li=0;li<(int)ctx.layers.size();li++)
-            if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
-
-        // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
-        // overlay曲线与图层曲线的映射: 按参与层(visible||选中)顺序展开 (#2756)
-        // (#2759) mapTrusted=结构对账确认映射可信(参与集外部变化未重建时跳过回写)
-        if(!g_overlay.isDrawing&&mapTrusted){
-            int overlayIdx=0;
-            for(int li:curveLayers){
-                if(!curveLayerActive(ctx,li))continue;
-                Layer* cl=ctx.layers[li].get();
-                for(int ci=0;ci<(int)cl->curveAnchors.size()&&overlayIdx<curCount;ci++){
-                    // (#2759) <3锚点的层曲线不占overlay位(与展开口径一致, 防映射错位)
-                    if(!layerCurveValid(cl,ci))continue;   // (#2820) open口径
-                    const auto&overlayCurve=curves[overlayIdx];
-                    auto&layerCurve=cl->curveAnchors[ci];
-                    overlayIdx++;
-                    // 检测锚点变化
-                    bool changed=(int)layerCurve.size()!=(int)overlayCurve.anchors.size();
-                    if(!changed){
-                        for(int ai=0;ai<(int)overlayCurve.anchors.size();ai++){
-                            if(std::abs(layerCurve[ai].x-overlayCurve.anchors[ai].x)>0.0001f||
-                               std::abs(layerCurve[ai].y-overlayCurve.anchors[ai].y)>0.0001f){
-                                changed=true;break;
-                            }
-                        }
-                    }
-                    if(changed){
-                        // (#3039 X13) SVG旁路置_dirty: 锚点被编辑(拖拽/变形/
-                        // D删点/A加点经overlay回写) → D token原文失效
-                        cl->svgBypassDirty(ci);
-                        // (#2735任务4) Ctrl按下: 锚点变形纯GPU同步变换所有选中
-                        // 非锁定像素图层的线框范围内像素内容(拖控制点=逐像素MLS,
-                        // 线框移动/旋转/缩放=全锚点相似快路径; 单pass shader)
-                        if(ctrl){
-                            bool sameBase=s_warp.active&&s_warp.curveLayer==cl&&
-                                s_warp.curveIdx==ci&&
-                                s_warp.anchorCount==overlayCurve.anchors.size();
-                            if(!sameBase){
-                                // 新会话/换曲线/锚点数变化: 基线=变化前的图层锚点
-                                std::vector<Layer::CurvePt> src;
-                                src.reserve(layerCurve.size());
-                                for(const auto&pt:layerCurve)src.push_back({pt.x,pt.y});
-                                curveWarpSessionBegin(cl,ci,src,overlayCurve.isRect,platformGetTime());
-                            }
-                            if(s_warp.active&&s_warp.anchorCount==overlayCurve.anchors.size()){
-                                int cw=ctx.canvasW,ch=ctx.canvasH;
-                                size_t n=s_warp.anchorCount;
-                                static thread_local std::vector<float> dstA,polyNew;
-                                dstA.clear();polyNew.clear();
-                                dstA.reserve(n*2);polyNew.reserve(n*16);
-                                for(const auto&a:overlayCurve.anchors){
-                                    dstA.push_back(a.x*cw);dstA.push_back(a.y*ch);
-                                }
-                                // 复数式Procrustes相似拟合(与shader warpInv语义一致):
-                                // 全锚点一致刚体(移动/旋转/缩放)=精确快路径, 否则MLS
-                                float cSx=0,cSy=0,cDx=0,cDy=0;
-                                for(size_t i=0;i<n;i++){
-                                    cSx+=s_warp.srcAnchors[i*2];cSy+=s_warp.srcAnchors[i*2+1];
-                                    cDx+=dstA[i*2];cDy+=dstA[i*2+1];
-                                }
-                                float invN=1.f/(float)n;
-                                cSx*=invN;cSy*=invN;cDx*=invN;cDy*=invN;
-                                float zr=0,zi=0,ss=0;
-                                for(size_t i=0;i<n;i++){
-                                    float sxp=s_warp.srcAnchors[i*2]-cSx,syp=s_warp.srcAnchors[i*2+1]-cSy;
-                                    float dxp=dstA[i*2]-cDx,dyp=dstA[i*2+1]-cDy;
-                                    zr+=sxp*dxp+syp*dyp; zi+=syp*dxp-sxp*dyp; ss+=sxp*sxp+syp*syp;
-                                }
-                                float simK=0,simC=1,simS=0;bool useSim=false;
-                                if(ss>1e-6f){
-                                    simK=std::sqrt(zr*zr+zi*zi)/ss;
-                                    if(simK>1e-3f&&simK<1e3f){
-                                        float ang=std::atan2(-zi,zr);
-                                        simC=std::cos(ang);simS=std::sin(ang);
-                                        useSim=true;
-                                        float worst=0;
-                                        for(size_t i=0;i<n;i++){
-                                            float sxp=s_warp.srcAnchors[i*2]-cSx,syp=s_warp.srcAnchors[i*2+1]-cSy;
-                                            float px=cDx+simK*(simC*sxp-simS*syp);
-                                            float py=cDy+simK*(simS*sxp+simC*syp);
-                                            worst=std::max(worst,std::max(std::abs(px-dstA[i*2]),std::abs(py-dstA[i*2+1])));
-                                        }
-                                        if(worst>=0.5f)useSim=false;
-                                    }
-                                }
-                                std::vector<ImVec2> newA;
-                                newA.reserve(n);
-                                for(const auto&a:overlayCurve.anchors)newA.push_back({a.x,a.y});
-                                std::vector<ImVec2> sampled=sampleClosedCurve(newA,8,overlayCurve.isRect);
-                                for(auto&q:sampled){polyNew.push_back(q.x*cw);polyNew.push_back(q.y*ch);}
-                                // 浮动副本bbox=新多边形采样点范围(scissor=副本RT写入区)
-                                float minX=1e30f,minY=1e30f,maxX=-1e30f,maxY=-1e30f;
-                                for(size_t i=0;i+1<polyNew.size();i+=2){
-                                    minX=std::min(minX,polyNew[i]);maxX=std::max(maxX,polyNew[i]);
-                                    minY=std::min(minY,polyNew[i+1]);maxY=std::max(maxY,polyNew[i+1]);
-                                }
-                                // 合并/回读union bbox=新旧多边形并集(旧区空洞+落位区)
-                                float uMinX=minX,uMinY=minY,uMaxX=maxX,uMaxY=maxY;
-                                for(size_t i=0;i+1<s_warp.polyOld.size();i+=2){
-                                    uMinX=std::min(uMinX,s_warp.polyOld[i]);uMaxX=std::max(uMaxX,s_warp.polyOld[i]);
-                                    uMinY=std::min(uMinY,s_warp.polyOld[i+1]);uMaxY=std::max(uMaxY,s_warp.polyOld[i+1]);
-                                }
-                                float margin=4.f+ctx.selectionFeather;
-                                int bx0=std::max(0,(int)std::floor(uMinX-margin));
-                                int by0=std::max(0,(int)std::floor(uMinY-margin));
-                                int bx1=std::min(cw-1,(int)std::ceil(uMaxX+margin));
-                                int by1=std::min(ch-1,(int)std::ceil(uMaxY+margin));
-                                int fx0c=std::max(0,(int)std::floor(minX-margin));
-                                int fy0c=std::max(0,(int)std::floor(minY-margin));
-                                int fx1c=std::min(cw-1,(int)std::ceil(maxX+margin));
-                                int fy1c=std::min(ch-1,(int)std::ceil(maxY+margin));
-                                // 副本scissor/脏区=新旧位置并集: 旧位置必须被覆盖写
-                                // 透明(清上一帧副本), 否则编辑期间旧位置显示残留
-                                int d0x=fx0c,d0y=fy0c,d1x=fx1c,d1y=fy1c;
-                                if(s_warp.fbx1>=s_warp.fbx0){
-                                    d0x=std::min(d0x,s_warp.fbx0);d0y=std::min(d0y,s_warp.fby0);
-                                    d1x=std::max(d1x,s_warp.fbx1);d1y=std::max(d1y,s_warp.fby1);
-                                }
-                                render::Backend::WarpParams wp;
-                                wp.srcAnchors=s_warp.srcAnchors.data();
-                                wp.dstAnchors=dstA.data();
-                                wp.polyOld=s_warp.polyOld.data();
-                                wp.polyNew=polyNew.data();
-                                wp.anchorCount=(int)n;
-                                wp.polyCount=(int)sampled.size();
-                                wp.feather=ctx.selectionFeather;
-                                wp.useSim=useSim?1:0;
-                                wp.simCSx=cSx;wp.simCSy=cSy;wp.simCDx=cDx;wp.simCDy=cDy;
-                                wp.simK=simK;wp.simCosA=simC;wp.simSinA=simS;
-                                wp.mode=0;   // 浮动副本: 只放变形内容, 原图层零写入
-                                bool any=false;
-                                for(size_t t=0;t<s_warp.targets.size()&&t<s_warp.snapTex.size()&&t<s_warp.floatTex.size();t++){
-                                    Layer* L=s_warp.targets[t];
-                                    if(!L||L->texHandle==0)continue;
-                                    memcpy(wp.l2c,s_warp.l2c[t].data(),sizeof(wp.l2c));
-                                    memcpy(wp.c2l,s_warp.c2l[t].data(),sizeof(wp.c2l));
-                                    wp.texW=L->w;wp.texH=L->h;
-                                    // scissor=新旧位置并集bbox→图层本地包络
-                                    float lx0,ly0,lx1,ly1;
-                                    canvasToLayerLocal(L,(float)d0x,(float)d0y,lx0,ly0);
-                                    canvasToLayerLocal(L,(float)d1x,(float)d1y,lx1,ly1);
-                                    wp.sx=(int)std::floor(std::min(lx0,lx1))-1;
-                                    wp.sy=(int)std::floor(std::min(ly0,ly1))-1;
-                                    wp.sw=(int)std::ceil(std::max(lx0,lx1))-wp.sx+2;
-                                    wp.sh=(int)std::ceil(std::max(ly0,ly1))-wp.sy+2;
-                                    if(render::g_backend->paintWarp(s_warp.floatTex[t],s_warp.snapTex[t],wp)){
-                                        any=true;
-                                    }
-                                }
-                                if(any){
-                                    // 缓存最后变形帧参数(松开Ctrl时mode1合并复用)
-                                    s_warp.dstA=dstA;
-                                    s_warp.polyNew=polyNew;
-                                    s_warp.useSimFlag=wp.useSim;
-                                    s_warp.simCSx=cSx;s_warp.simCSy=cSy;
-                                    s_warp.simCDx=cDx;s_warp.simCDy=cDy;
-                                    s_warp.simK=simK;s_warp.simC=simC;s_warp.simS=simS;
-                                    s_warp.featherPx=ctx.selectionFeather;
-                                    s_warp.warped=true;
-                                    if(s_warp.bx1<s_warp.bx0){s_warp.bx0=bx0;s_warp.by0=by0;s_warp.bx1=bx1;s_warp.by1=by1;}
-                                    else{
-                                        s_warp.bx0=std::min(s_warp.bx0,bx0);s_warp.by0=std::min(s_warp.by0,by0);
-                                        s_warp.bx1=std::max(s_warp.bx1,bx1);s_warp.by1=std::max(s_warp.by1,by1);
-                                    }
-                                    // 显示脏区=新旧位置并集(旧位置清残留+新位置上屏)
-                                    ctx.markSceneDirtyCanvasRect(d0x,d0y,d1x,d1y);
-                                    s_warp.fbx0=fx0c;s_warp.fby0=fy0c;s_warp.fbx1=fx1c;s_warp.fby1=fy1c;
-                                }
-                                s_warp.lastWarpT=platformGetTime();
-                            }
-                        }
-                         // (#14702) overlay锚点无压力字段(BezierCurve::anchors=ImVec2,
-                         // curve.h:57), 回写须保留图层原压力(喷枪浓度当量/压感),
-                         // 否则点击选中/拖拽/滚轮缩放一次即全部归1=浓度严重丢失变浅
-                         // (#14733) X去重/布尔重构场景锚点重排/增删: 索引对位
-                         // 错位(压力张冠李戴/新交点全1)→先按位置容差匹配原锚
-                         // 压力(保留锚浓度不丢), 失配(拖拽位置变化)退索引对位
-                         std::vector<float> oldPx,oldPy,oldPr;
-                         oldPx.reserve(layerCurve.size());
-                         oldPy.reserve(layerCurve.size());
-                         oldPr.reserve(layerCurve.size());
-                         for(const auto&pt:layerCurve){
-                             oldPx.push_back(pt.x);oldPy.push_back(pt.y);
-                             oldPr.push_back(pt.pressure);
-                         }
-                         layerCurve.clear();
-                         for(size_t ai=0;ai<overlayCurve.anchors.size();ai++){
-                             float x=overlayCurve.anchors[ai].x,
-                                   y=overlayCurve.anchors[ai].y;
-                             float pr=-1.f;
-                             for(size_t oi=0;oi<oldPr.size();oi++){
-                                 if(std::abs(oldPx[oi]-x)<=0.001f&&
-                                    std::abs(oldPy[oi]-y)<=0.001f){
-                                     pr=oldPr[oi];break;
-                                 }
-                             }
-                             if(pr<0.f)pr=(ai<oldPr.size())?oldPr[ai]:1.f;
-                             layerCurve.push_back({x,y,pr});
-                         }
-                        s_curveMaskDirty=true; // 锚点变化 → mask需要重建
-                        ctx.markDirty();       // (#14072-5) 锚点变化须标脏: 退出编辑提示保存
-                    }
-                    // 同步矩形线框标志(undo/redo后或曲线类型变化)
-                    bool layerIsRect=(ci<(int)cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
-                    if(layerIsRect!=overlayCurve.isRect){
-                        if(ci<(int)cl->curveIsRect.size())cl->curveIsRect[ci]=overlayCurve.isRect;
-                        else cl->curveIsRect.push_back(overlayCurve.isRect);
-                        s_curveMaskDirty=true;
-                        ctx.markDirty();       // (#14072-5) 线框属性变化标脏
-                    }
-                    // 同步反相线框标志
-                    bool layerIsInverted=(ci<(int)cl->curveInverted.size())?cl->curveInverted[ci]:false;
-                    if(layerIsInverted!=overlayCurve.inverted){
-                        if(ci<(int)cl->curveInverted.size())cl->curveInverted[ci]=overlayCurve.inverted;
-                        else cl->curveInverted.push_back(overlayCurve.inverted);
-                        s_curveMaskDirty=true;
-                        ctx.markDirty();       // (#14072-5) 线框属性变化标脏
-                    }
-                    // (#2820/#13997) 同步非闭合标志(影响限制范围与矢量绘制形态)
-                    bool layerIsOpen=(ci<(int)cl->curveOpen.size())?(cl->curveOpen[ci]!=0):false;
-                    if(layerIsOpen!=overlayCurve.open){
-                        if(ci<(int)cl->curveOpen.size())cl->curveOpen[ci]=overlayCurve.open?1:0;
-                        else cl->curveOpen.push_back(overlayCurve.open?1:0);
-                        s_curveMaskDirty=true;
-                        ctx.markDirty();       // (#14072-5) 线框属性变化标脏
-                    }
-                }
-            }
-        }
-        
-        // (#2921) 矢量图图层隐式蒙版对账: 渲染输入签名(锚点/样式/渐变/反相等)
-        // 与蒙版生成签名不等 → 置脏走rebuildCurveMasksFromAnchors重建
-        // (样式编辑等未显式置脏的路径由此兜底; 笔迹live期间锚点未终化不比对)
-        if(!g_overlay.isDrawing){
-            for(auto&lyr:ctx.layers){
-                if(!lyr||!lyr->isCurveLayer||!lyr->isVectorLayer||lyr->isTextMask)continue;
-                if(!layerOnDisplayPage(ctx,lyr.get()))continue;   // (#14960) 非显示层已释放, 不参与对账
-                if(!groupOnDisplay(ctx,lyr.get()))continue;       // (#15184) 组隐藏层同已释放口径
-                uint64_t vsig=layerVectorSignature(*lyr);
-                uint64_t fsig=(uint64_t)(int)std::lround(ctx.selectionFeather*64.f);
-                if(lyr->maskVecSig!=(vsig^(fsig*0x9E3779B97F4A7C15ull))){
-                    s_curveMaskDirty=true;
-                    break;
-                }
-            }
-        }
-        // 只在mask脏时才重新生成 (锚点→eraseMask+编辑选区, 实现见
-        // rebuildCurveMasksFromAnchors; 画布锚点拖动路径经此消费)
-        if(s_curveMaskDirty&&!g_overlay.isDrawing){
-            s_curveMaskDirty=false;
-            rebuildCurveMasksFromAnchors();
-        }
-        
-        // 曲线全部清空的过渡帧(上帧还有曲线): 清除曲线派生选区一次。
-        // 常驻每帧清除会误删像素选区(魔术棒/Ctrl+右键矩形/rpc select —
-        // 无曲线时选区与曲线无关, 选区复制/剪切依赖其存活);
-        // 可见性切换/曲线删除路径由上方s_curveMaskDirty重建块即时更新选区。
-        if(curCount==0&&curveLayers.empty()&&s_lastTotalCurves>0){
-            if(ctx.selection.hasSelection())ctx.selection.clear();
-        }
-        // (#2759) 仅刷新计数; s_prevPartSig基线不动(拖拽中延迟的参与集变化
-        // 需保留到拖拽结束后由结构对账强制重建, 此处不可覆盖吞掉)
-        s_lastTotalCurves=part.totalCurves;
-
-        // ── 待push曲线历史消费 ──
-        // 控制点拖拽释放/菜单增删控制点/曲线增删/菜单曲线操作后:
-        // 此处锚点已回写图层、mask已重建, 数据完全一致 → push到统一历史
-        // (undo/redo同时恢复图层+overlay曲线)
-        // 拖拽进行中(还没释放)不push; 正在绘制新曲线不push(等finalize)
-        // (#2735任务4) Ctrl变形的GPU结果回读未落地前不push(快照须含变形像素),
-        // s_pendingStrokes在飞期间保持pending, 落地帧(editorPollPendingStrokes)后放行
-        if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing&&s_pendingStrokes.empty()){
-            s_pendingCurveHistory=false;
-            ctx.markDirty();      // (#14072-5风主令) 曲线/线框结构变化(画/删/剪切/粘贴/层级)标脏
-            pushHistorySnapshot();
-        }
-        // (#2830第九批风主令) 进入编辑模式清除dirty标记: 布防后加载完成的
-        // 前几帧统一清(加载期对账/蒙版重建/锚点回写等置脏=初始化不算修改)
-        if(s_enterDirtyClearArmed>0&&ctx.canvasW>0&&!ctx.layers.empty()&&
-           !g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing){
-            ctx.backupDirty=false;
-            ctx.dirtyCount=0;
-            s_enterDirtyClearArmed--;
-        }
+        CurvePartInfo part;
+        int curCount=0;
+        bool mapTrusted=canvasCurveStructReconcile(ctx,ctrl,part,curCount,curveLayers);
+        canvasCurveAnchorSync(ctx,ctrl,mapTrusted,curCount,curveLayers);
+        canvasCurveMaskPending(ctx,part,curCount,curveLayers);
     }
 
     // Ctrl+右键 = 矩形选区 (编辑器自己的功能)
@@ -12432,386 +13292,13 @@ static void handleCanvasInteraction(){
         // 擦除分支, 仍走矢量实时渲染链(笔迹=当前画笔参数)
         bool rmbWireStroke=(s_rmbPaint&&s_rightClickTool==Tool::Curve);
         if(ctx.brush.vectorMode&&(!ctrl||rmbWireStroke)){
-            float radius=ctx.brush.size*0.5f;
-            int brushShape=(int)ctx.brush.shape;
-            auto dirtyStroke=[&](){   // 笔画bbox脏区(渲染内容上屏)
-                if(s_strokeBoundsValid)
-                    ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
-                                                 (int)std::floor(s_strokeMinY),
-                                                 (int)std::ceil(s_strokeMaxX),
-                                                 (int)std::ceil(s_strokeMaxY));
-            };
-            if(lDown&&inCanvas){
-                if(!s_paint.painting){
-                    Layer* nl=editorBeginVectorStrokeLayer();
-                    if(!nl)break;
-                    s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                    s_paint.gpuLayers={nl};              // 新图层承载笔迹(画完合并)
-                    s_paint.clipTex=render::INVALID_TEX; // 新层不受范围蒙版限制
-                    s_paint.group=++s_strokeGroupCtr;
-                    s_paint.gpuActive=true; s_paint.gpuLayer=nl;
-                    s_paint.gpuErase=false; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                    strokeBoundsBegin();
-                    s_vecStroke.active=true;
-                    s_vecStroke.layer=nl;
-                    s_vecStroke.rmb=s_rmbPaint;   // (#14072-2) 右键→收尾自动绑定
-                    // (#2895/#14683风主令) 右键功能=线框的矢量笔画: 收尾按线框
-                    // 口径终化(闭合+圆/椭圆识别, 压力仍承载); Ctrl起笔=矩形线框
-                    // (#14685), Alt起笔=非闭合曲线; 左键/RPC=首尾相接自动判定
-                    s_vecStroke.closeMode=(s_rmbPaint&&s_rightClickTool==Tool::Curve)
-                                          ?(ImGui::GetIO().KeyCtrl?3:(ImGui::GetIO().KeyAlt?2:1)):0;
-                    s_vecStroke.startT=ImGui::GetTime();
-                    s_vecStroke.rx0=s_vecStroke.rx1=cx;   // (#2895) 矩形起笔点
-                    s_vecStroke.ry0=s_vecStroke.ry1=cy;
-                    s_vecStroke.pts.clear();
-                    s_vecStroke.pts.push_back({cx,cy,editorPenPressure()});
-                    s_vecStroke.idleT=0.f;
-                    // (#14591/#14597) 组序列初始化+实时渲染样式(起笔定色)
-                    s_vecStroke.grps.clear();
-                    s_vecStroke.liveSt=vectorStyleFromBrush(ctx);
-                    if(s_rmbPaint){
-                        memcpy(s_vecStroke.liveSt.color,ctx.gradient.c2,4);
-                        s_vecStroke.liveSt.opacity=ctx.gradient.c2[3]/255.f;
-                    }
-                    // (#14591) 首组→实时渲染(单组退化, 起笔即矢量渲染,
-                    // 全程唯一组序列渲染链; 喷枪起笔停留浓度实时渐浓可见)
-                    vecStrokeAddGrp(s_vecStroke.grps,cx,cy,editorPenPressure());
-                    strokeBoundsAdd(cx,cy,radius);
-                    editorRenderLiveStroke();
-                    dirtyStroke();
-                } else if(s_paint.gpuActive){
-                    // 笔迹点采样: ≥2px屏幕像素(同画线框sampleDrawPoint口径)
-                    bool addedPt=false;
-                    float thr=2.0f/g_viewer.scale; thr*=thr;
-                    const auto& last=s_vecStroke.pts.back();
-                    float dx=cx-last.x,dy=cy-last.y;
-                    if(dx*dx+dy*dy>=thr){
-                        float press=editorPenPressure();
-                        s_vecStroke.pts.push_back({cx,cy,press});
-                        vecStrokeAddGrp(s_vecStroke.grps,cx,cy,press);
-                        // (#14591) 实时矢量渲染(在线锚点单调延伸)
-                        editorRenderLiveStroke();
-                        dirtyStroke();
-                        strokeBoundsAdd(last.x,last.y,radius);
-                        strokeBoundsAdd(cx,cy,radius);
-                        addedPt=true;
-                    }
-                    // (#14519) 喷枪定时控制点: 静止(无新采样点)时按1/30s在
-                    // 当前位置添加重复控制点=叠加单元(组压力=叠加次数,
-                    // 实时渲染浓度渐变可见); 压感笔静止点压力=当前笔压
-                    if(brushShape==2){
-                        if(addedPt)s_vecStroke.idleT=0.f;
-                        else{
-                            s_vecStroke.idleT+=ImGui::GetIO().DeltaTime;
-                            const float kIdle=1.f/30.f;
-                            float mx2,my2;
-                            screenToCanvas(ImGui::GetIO().MousePos.x,
-                                           ImGui::GetIO().MousePos.y,mx2,my2);
-                            int nIdle=0;
-                            while(s_vecStroke.idleT>=kIdle&&nIdle<10){
-                                s_vecStroke.idleT-=kIdle;
-                                nIdle++;
-                                float press=editorPenPressure();
-                                s_vecStroke.pts.push_back({mx2,my2,press});
-                                vecStrokeAddGrp(s_vecStroke.grps,mx2,my2,press);
-                                strokeBoundsAdd(mx2,my2,radius);
-                            }
-                            if(nIdle>0){
-                                editorRenderLiveStroke();
-                                dirtyStroke();
-                            }
-                        }
-                    }
-                    // (#2895/#14687风主令) Ctrl矩形线框: 拖动过程实时渲染=起笔点
-                    // 到当前点的矩形(大小随拖动改变, 不受2px采样阈值限制)
-                    if(s_vecStroke.closeMode==3){
-                        s_vecStroke.rx1=cx; s_vecStroke.ry1=cy;
-                        strokeBoundsAdd(cx,cy,radius);
-                        strokeBoundsAdd(s_vecStroke.rx0,s_vecStroke.ry0,radius);
-                        editorRenderLiveStroke();
-                        dirtyStroke();
-                    }
-                    s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                    s_paint.lx=cx; s_paint.ly=cy;
-                }
-            }
-            if(lRel&&s_paint.painting){
-                s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
-                Layer* sl=s_vecStroke.layer;
-                s_vecStroke.active=false;
-                // 释放点=精确尾锚点(同画线框#14009-7口径); 与最后采样点
-                // 同位置=松手不叠加(#14578: 释放点无条件计入=终点浓度多
-                // 计1基=起终点莫名加亮), 不计入笔迹
-                float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,
-                                             ImGui::GetIO().MousePos.y,ex2,ey2);
-                // (#2895/#14687风主令) 矩形线框: 释放点=矩形对角点(与实时渲染同输入)
-                if(s_vecStroke.closeMode==3){ s_vecStroke.rx1=ex2; s_vecStroke.ry1=ey2; }
-                const auto& lastPt=s_vecStroke.pts.back();
-                float rdx=ex2-lastPt.x, rdy=ey2-lastPt.y;
-                if(rdx*rdx+rdy*rdy>1e-6f){
-                    s_vecStroke.pts.push_back({ex2,ey2,editorPenPressure()});
-                    vecStrokeAddGrp(s_vecStroke.grps,ex2,ey2,editorPenPressure());
-                    strokeBoundsAdd(ex2,ey2,radius);
-                }
-                // (#14591) 最终实时矢量渲染(全部组=最终渲染输入; vs.layer此时
-                // 仍持有, 渲染后才置空=最终渲染必执行); 收尾按这份采样执行
-                // 控制点合并(editorFinishVectorStroke→vecStrokeMergeAnchors)
-                editorRenderLiveStroke();
-                dirtyStroke();
-                s_vecStroke.layer=nullptr;
-                std::vector<std::pair<float,float>> pts;
-                std::vector<float> pressures;
-                pts.reserve(s_vecStroke.pts.size());
-                pressures.reserve(s_vecStroke.pts.size());
-                for(const auto&p:s_vecStroke.pts){pts.push_back({p.x,p.y});pressures.push_back(p.p);}
-                s_vecStroke.pts.clear();
-                bool useBg=s_vecStroke.rmb;   // (#14072-2) 右键笔画=背景色边线
-                s_vecStroke.rmb=false;
-                int closeMode=s_vecStroke.closeMode;   // (#2895) 线框终化形态
-                double durS=ImGui::GetTime()-s_vecStroke.startT;
-                s_vecStroke.closeMode=0;
-                s_paint.gpuLayers.clear();
-                // (#2896风主令) 收尾: 通用控制点合并(密集采样→稀疏贝塞尔锚点,
-                // 所有画笔共用) + 闭合终化/向下合并; 样式沿用起笔定liveSt
-                // (#2862) 绑定线框勾选时: 左键新画的矢量笔画默认绑定当前画笔
-                // (右键=背景色笔画不自动绑定, #14332风主令)
-                editorFinishVectorStroke(sl,pts,pressures,ctx.brush.bindFrame&&!useBg,
-                                         useBg,closeMode,durS);
-                editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照
-            }
+            canvasBrushVecStroke(ctx,lDown,lRel,inCanvas,cx,cy);
             break;
         }
-        bool eraser=ctrl;
-        // 画笔/橡皮参数分离: Ctrl擦除用eraser参数, 正常画用brush参数
-        float paintOpacity = eraser ? ctx.eraser.opacity : ctx.brush.opacity;
-        float radius = (eraser ? ctx.eraser.size : ctx.brush.size) * 0.5f;
-        float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
-        int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
-        // 压感笔: 压力调制大小+透明度(#14524硬度线性插值; 触摸/鼠标=满压
-        // 不受影响; 喷枪完全不受压感)
-        // (#2878统一链) 调制值供擦除直画链/gpuPaintEnd回读bbox; 统一链
-        // (非擦除)压感承载于组压力(渲染端调制=与矢量模式同式)
-        {
-            float press = editorPenPressure();
-            if (brushShape != 2) {
-                float h = std::clamp(hardness, 0.f, 1.f);
-                radius *= std::max(0.05f, std::pow(press, 0.75f * (1.f - h)));
-                paintOpacity *= std::max(0.02f, std::pow(press, h));
-            }
-        }
-        // (#14072-9) 右键=背景色笔迹(透明度=背景色alpha通道); 左键=前景色
-        // (透明度=画笔透明度, 与前景色alpha经#14072-8双向同步)
-        const uint8_t* strokeColor = eraser ? nullptr
-                                : (s_rmbPaint ? ctx.gradient.c2 : ctx.brush.color);
-        if (!eraser && s_rmbPaint)
-            paintOpacity = ctx.gradient.c2[3] / 255.f;
-        // (#14080) 画笔(非擦除)=新图层绘制+画完合并: dab实时画在透明承载层
-        // (画布恒等精确对齐, 透明度有效), 释放时合并回各目标层; 擦除保持直画
-        // (减alpha语义)。(#2750-4) 无选中像素层回退蒙版层; 范围限制同旧语义
-        if(lDown&&inCanvas){
-            if(!s_paint.painting){
-                s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                s_paint.origTargets=ctx.collectBrushTargets();
-                for(Layer*tl:s_paint.origTargets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                // 蒙版层编辑模式: 范围限制仅线框图层(目标蒙版自身不参与限制)
-                bool maskMode=!s_paint.origTargets.empty()&&s_paint.origTargets[0]->isMaskLayer;
-                s_paint.clipTex=getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版
-                s_paint.group=++s_strokeGroupCtr;
-                s_paint.gpuActive=!s_paint.origTargets.empty();   // 无目标=空笔画(不做任何事)
-                s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                s_remDist = 0.f;
-                s_accumDabs = 0.f;
-                strokeBoundsBegin();
-                uint8_t ec[4]={0,0,0,0};
-                if(s_paint.gpuActive&&!eraser){
-                    // (#2878/#14591统一链) 像素模式承载层=**矢量实时渲染**(与矢量
-                    // 模式同一渲染链: 组序列+editorRenderLiveGrp直渲vectorTex;
-                    // 像素链区别=clipTex/通道掩码生效+收尾烧录像素层), 位置=目标
-                    // 层上方, 释放合并
-                    s_paint.preCarrierActive=ctx.activeLayerIdx;
-                    s_paint.preCarrierSel=ctx.multiSelectIndices;
-                    s_paint.strokeLayer=editorBeginVectorStrokeLayer(
-                        std::clamp(ctx.activeLayerIdx+1,0,(int)ctx.layers.size()),
-                        "pxStroke");
-                    s_paint.gpuLayers=s_paint.strokeLayer?std::vector<Layer*>{s_paint.strokeLayer}
-                                                          :s_paint.origTargets;
-                }else{
-                    s_paint.strokeLayer=nullptr;
-                    s_paint.gpuLayers=s_paint.origTargets;   // 擦除/无新层兜底直画
-                }
-                s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
-                if(s_paint.strokeLayer&&!eraser){
-                    // (#14591) 组序列初始化+实时渲染样式(起笔定; 与矢量模式同款,
-                    // clip/cmask=像素链语义)+首组渲染(起笔即矢量渲染)
-                    // (#2878) 右键=背景色笔迹: 色与透明度均取背景色(含alpha,
-                    // 与矢量模式liveSt同式 — 旧漏同步opacity=两模式右键浓度
-                    // 不同根因)
-                    s_paint.pxGrps.clear();
-                    s_paint.pxLiveSt=vectorStyleFromBrush(ctx);
-                    if(strokeColor){
-                        memcpy(s_paint.pxLiveSt.color,strokeColor,4);
-                        if(s_rmbPaint)
-                            s_paint.pxLiveSt.opacity=ctx.gradient.c2[3]/255.f;
-                    }
-                    s_paint.idleT=0.f;
-                    vecStrokeAddGrp(s_paint.pxGrps,cx,cy,editorPenPressure());
-                    editorRenderLiveGrp(s_paint.strokeLayer,s_paint.pxGrps,
-                                        s_paint.pxLiveSt,s_paint.clipTex,
-                                        ctx.channelMask());
-                }else{
-                    gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness, paintOpacity,
-                                         eraser?ec:strokeColor, eraser, 1.f, brushShape, s_paint.clipTex);
-                }
-                strokeBoundsAdd(cx, cy, radius);
-            } else if(s_paint.gpuActive) {
-                uint8_t ec[4]={0,0,0,0};
-                if(s_paint.strokeLayer&&!eraser){
-                    // (#2878/#14591统一链) 续段=矢量模式同款流程: ≥2px采样组
-                    // 追加+editorRenderLiveGrp全量重渲承载层vectorTex(与矢量
-                    // 模式editorRenderLiveStroke同一条渲染链, 间距/透明度/
-                    // 喷枪语义逐位一致)
-                    bool addedGrp=false;
-                    float thr=2.0f/g_viewer.scale; thr*=thr;
-                    const VecGrp& lastG=s_paint.pxGrps.back();
-                    float dx=cx-lastG.x,dy=cy-lastG.y;
-                    if(dx*dx+dy*dy>=thr){
-                        vecStrokeAddGrp(s_paint.pxGrps,cx,cy,editorPenPressure());
-                        addedGrp=true;
-                    }
-                    // (#14519/#2878) 喷枪静止累积(矢量模式同款): 1/30s同位置
-                    // 组压力累加(渲染时展开为N枚单位dab ADD, 浓度∝停留时间)
-                    if(brushShape==2){
-                        if(addedGrp)s_paint.idleT=0.f;
-                        else{
-                            s_paint.idleT+=ImGui::GetIO().DeltaTime;
-                            const float kIdle=1.f/30.f;
-                            float mx2,my2;
-                            screenToCanvas(ImGui::GetIO().MousePos.x,
-                                           ImGui::GetIO().MousePos.y,mx2,my2);
-                            int nIdle=0;
-                            while(s_paint.idleT>=kIdle&&nIdle<10){
-                                s_paint.idleT-=kIdle;
-                                nIdle++;
-                                vecStrokeAddGrp(s_paint.pxGrps,mx2,my2,editorPenPressure());
-                                strokeBoundsAdd(mx2,my2,radius);
-                            }
-                            addedGrp=addedGrp||nIdle>0;
-                        }
-                    }
-                    if(addedGrp){
-                        editorRenderLiveGrp(s_paint.strokeLayer,s_paint.pxGrps,
-                                            s_paint.pxLiveSt,s_paint.clipTex,
-                                            ctx.channelMask());
-                        if(s_strokeBoundsValid)   // 脏区上屏(笔画bbox)
-                            ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
-                                                         (int)std::floor(s_strokeMinY),
-                                                         (int)std::ceil(s_strokeMaxX),
-                                                         (int)std::ceil(s_strokeMaxY));
-                    }
-                }else{
-                    gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                                         hardness, paintOpacity,
-                                         eraser?ec:strokeColor, eraser, 1.f, brushShape, s_paint.clipTex);
-                }
-                strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
-                strokeBoundsAdd(cx, cy, radius);
-                s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                s_paint.lx=cx; s_paint.ly=cy;
-            }
-        }
-        if(lRel&&s_paint.painting){
-            s_paint.painting=false;
-            if(!eraser)editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照(实际绘画, 橡皮不入)
-            if(s_paint.gpuActive){
-                if(s_paint.strokeLayer){
-                    // (#2878统一链) 释放=精确尾锚点(矢量模式同款#14578)+最终
-                    // 渲染→editorFinishPixelStroke烧录(vectorTex全量内容=
-                    // 绘画中内容, 零重算零替换)
-                    float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,
-                                                 ImGui::GetIO().MousePos.y,ex2,ey2);
-                    const VecGrp& lastG=s_paint.pxGrps.back();
-                    float rdx=ex2-lastG.x, rdy=ey2-lastG.y;
-                    if(rdx*rdx+rdy*rdy>1e-6f){
-                        vecStrokeAddGrp(s_paint.pxGrps,ex2,ey2,editorPenPressure());
-                        strokeBoundsAdd(ex2,ey2,radius);
-                    }
-                    editorRenderLiveGrp(s_paint.strokeLayer,s_paint.pxGrps,
-                                        s_paint.pxLiveSt,s_paint.clipTex,
-                                        ctx.channelMask());
-                    if(s_strokeBoundsValid)
-                        ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
-                                                     (int)std::floor(s_strokeMinY),
-                                                     (int)std::ceil(s_strokeMaxX),
-                                                     (int)std::ceil(s_strokeMaxY));
-                    editorFinishPixelStroke();
-                }else{
-                    for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, s_paint.gpuErase, s_paint.group);
-                }
-            }
-            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr; s_paint.gpuLayers.clear();
-            ctx.markDirty();
-            // (#2678) pushHistorySnapshot延迟到异步回读完成帧
-            // (editorPollPendingStrokes内) — 释放瞬间零冻结
-        }
+        canvasBrushPixelStroke(ctx,ctrl,lDown,lRel,inCanvas,cx,cy);
         break;}
     case Tool::Eraser:{
-        float radius=ctx.eraser.size*0.5f;
-        float paintOpacity=ctx.eraser.opacity;
-        float hardness=ctx.eraser.hardness;
-        int brushShape=(int)ctx.eraser.shape;
-        // 压感笔: 压力调制大小+透明度(#14524硬度线性插值; 喷枪形状不受压感)
-        {
-            float press = editorPenPressure();
-            if (brushShape != 2) {
-                float h = std::clamp(hardness, 0.f, 1.f);
-                radius *= std::max(0.05f, std::pow(press, 0.75f * (1.f - h)));
-                paintOpacity *= std::max(0.02f, std::pow(press, h));
-            }
-        }
-        // (#14072-5) Shift+左键=矢量渐变填充(固定功能): 不起新擦除
-        if(!s_paint.painting&&ImGui::GetIO().KeyShift)
-            break;
-        // 多图层直接擦除(需求#2734-5): 直接作用于选中且未锁定的所有像素图层
-        // (#2750-4) 无选中未锁定像素图层时回退到蒙版图层(橡皮减其alpha=减强度);
-        // 蒙版为编辑目标时范围限制仅来自选中线框图层
-        if(lDown&&inCanvas){
-            if(!s_paint.painting){
-                s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                s_paint.gpuLayers=ctx.collectBrushTargets();
-                for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                bool maskMode=!s_paint.gpuLayers.empty()&&s_paint.gpuLayers[0]->isMaskLayer;
-                s_paint.clipTex=getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版
-                s_paint.group=++s_strokeGroupCtr;
-                s_paint.gpuActive=!s_paint.gpuLayers.empty();
-                s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
-                s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                s_remDist = 0.f;
-                s_accumDabs = 0.f;
-                strokeBoundsBegin();
-                uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness,
-                                     paintOpacity, ec, true, 1.f, brushShape, s_paint.clipTex);
-                strokeBoundsAdd(cx, cy, radius);
-            } else if(s_paint.gpuActive) {
-                uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy,
-                                     radius, hardness, paintOpacity, ec, true, 1.f,
-                                     brushShape, s_paint.clipTex);
-                strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
-                strokeBoundsAdd(cx, cy, radius);
-                s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                s_paint.lx=cx; s_paint.ly=cy;
-            }
-        }
-        if(lRel&&s_paint.painting){
-            s_paint.painting=false;
-            if(s_paint.gpuActive){
-                for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, true, s_paint.group);
-            }
-            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr; s_paint.gpuLayers.clear();
-            ctx.markDirty();
-            // (#2678) pushHistorySnapshot延迟到异步回读完成帧
-        }
+        canvasEraserStroke(ctx,lDown,lRel,inCanvas,cx,cy);
         break;}
     case Tool::Fill:
         // 多图层直接填充(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
@@ -12931,368 +13418,11 @@ static void handleCanvasInteraction(){
         }
         break;
     case Tool::Text: {
-        // (#2947/#2952) 文本图层交互: 点击文本框→聚焦并把光标定位到鼠标处文字
-        // 之后(R2); 空白点击→新建文本框(必要时新建文本层); Alt 拖动整体移动,
-        // 拖边缩放宽/高, 拖角等比缩放(含字号; 右上角让位红叉删除按钮 R6);
-        // 键入直通改 TextItem.text 并重烘焙(R8 历史=文字+参数增量栈);
-        // Esc=未修改新项删除 / 已有项切回平移工具(R7)。
-        struct TxDrag{int mode=0;int layer=-1,item=-1,edges=0;
-                      float sx=0,sy=0,bx=0,by=0,bw=0,bh=0,bfs=0;bool moved=false;
-                      fccedit::TextItem base;};   // (#2952 R8) 拖动前项态(增量入栈基准)
-        static TxDrag s_txd;
-        const float tolC=std::max(2.f,8.f/std::max(0.05f,g_viewer.scale));
-
-        // ── (#2951) 键入直通(拖拽进行中不响应, 与鼠标操作互斥; 含 R7 Esc) ──
-        if(!s_txd.mode) editorTextInputTick(ctx);
-
-        // ── (#2952 R6) 焦点项右上角红叉命中(优先于句柄拖拽/体内聚焦) → 删除该项 ──
-        bool xHit=false;
-        if(lClick&&inCanvas){
-            int fl=ctx.textParams.focusLayer, fi=ctx.textParams.focusItem;
-            if(fl>=0&&fi>=0&&fl<(int)ctx.layers.size()){
-                Layer* fL=ctx.layers[fl].get();
-                if(fL&&fL->isTextLayer&&!fL->locked&&fi<(int)fL->textItems.size()&&
-                   (!ctx.pageMode()||fL->page==ctx.currentEditPage())){
-                    float x,y,w,h;textItemRectPx(ctx,fL->textItems[fi],x,y,w,h);
-                    float sx_=0,sy_=0;ctx.canvasToScreen(x+w,y,sx_,sy_);
-                    const float bx=sx_+uiPx(10.f),by=sy_-uiPx(10.f),br=uiPx(9.f);   // 与绘制口径一致(#15195 uiPx化)
-                    if(std::abs(mx-bx)<=br&&std::abs(my-by)<=br){
-                        TextOpRec op; op.layerHistId=fL->histId; op.item=fi;
-                        op.isDelete=true; op.newState=fL->textItems[fi];
-                        fL->textItems.erase(fL->textItems.begin()+fi);
-                        ctx.textParams.focusLayer=-1; ctx.textParams.focusItem=-1;
-                        s_txc.layer=s_txc.item=-1; s_txc.posValid=false; s_txOpOpen=false;
-                        rebakeTextLayer(fL);
-                        pushTextHistory(op);      // (#2952 R8) 删除=增量步(无像素快照)
-                        ctx.markDirty(); g_viewer.needsUpdate=true;
-                        xHit=true;
-                    }
-                }
-            }
-        }
-
-        // ── (#2952 D5) 按下只记录候选: 位移>4px→拖动(项移动/缩放|空白平移画布),
-        // 原地释放→点击(焦点+光标定位|空白新建)。拖动文本框=移动, 拖空白=平移
-        // (不再"按下即新建/按下即focus"误触; 平移收尾不入历史) ──
-        struct TxPress{bool active=false;float sx=0,sy=0,mSx=0,mSy=0;
-                       int layer=-1,item=-1,edges=0;};
-        static TxPress s_txp;
-        // (#2952 D5) 空白平移基准(Hand 绝对delta语义, 独立状态不与笔迹 s_paint 纠缠)
-        static bool s_txPan=false;
-        static float s_txPanLx=0,s_txPanLy=0,s_txPanOffX=0,s_txPanOffY=0;
-        if(lClick&&!xHit&&inCanvas){
-            int hl=-1,hi=-1;
-            const bool onText=textHitAny(ctx,cx,cy,tolC,hl,hi);
-            s_txp.active=true;
-            s_txp.sx=cx;s_txp.sy=cy;s_txp.mSx=mx;s_txp.mSy=my;
-            s_txp.layer=onText?hl:-1;s_txp.item=onText?hi:-1;s_txp.edges=0;
-            if(onText){
-                Layer* tl=ctx.layers[hl].get();
-                if(tl&&hi<(int)tl->textItems.size())
-                    s_txp.edges=textItemHitTest(ctx,tl->textItems[hi],cx,cy,tolC).edges;
-            }
-            dbgPrint("[D5diag] CAND c=(%.1f,%.1f) m=(%.1f,%.1f) onText=%d\n",
-                     cx,cy,mx,my,onText);   // (#2952 D5diag) 候选建立帧
-        }
-        // 候选期位移>4px → 确定拖动会话(项: Alt/角/边/体内=1移动; 空白: 平移)
-        if(s_txp.active&&lDown&&!s_txd.mode){
-            // (#2952 D5) 候选期持续出帧: 静止帧泵(#2678)无焦点光标时休眠,
-            // 拖动 move 消息积压到释放帧同帧合并(lClick→lRel 跳过拖动判定)。
-            // 真实物理拖动消息密集帧率高不受影响; 注入/低速拖动须逐帧消费。
-            g_viewer.needsUpdate=true;
-            const float ddx=mx-s_txp.mSx,ddy=my-s_txp.mSy;
-            if(std::abs(ddx)>4.f||std::abs(ddy)>4.f){
-                dbgPrint("[D5diag] DRAG ddx=%.1f ddy=%.1f lay=%d itm=%d edges=%d\n",
-                         ddx,ddy,s_txp.layer,s_txp.item,s_txp.edges);   // (#2952 D5diag)
-                bool began=false;
-                if(s_txp.layer>=0&&s_txp.layer<(int)ctx.layers.size()){
-                    Layer* tl=ctx.layers[s_txp.layer].get();
-                    if(tl&&tl->isTextLayer&&!tl->locked&&
-                       s_txp.item<(int)tl->textItems.size()){
-                        fccedit::TextItem& t=tl->textItems[s_txp.item];
-                        const bool corner=(s_txp.edges&3)&&(s_txp.edges&12);
-                        const bool topRight=(s_txp.edges&2)&&(s_txp.edges&4);   // (#2952 R6) 红叉区让位
-                        if(ImGui::GetIO().KeyAlt)s_txd.mode=1;
-                        else if(corner&&!topRight)s_txd.mode=3;
-                        else if(s_txp.edges&&!topRight)s_txd.mode=2;
-                        else s_txd.mode=1;   // 体内拖动=移动文本框(D5)
-                        s_txd.layer=s_txp.layer;s_txd.item=s_txp.item;s_txd.edges=s_txp.edges;
-                        s_txd.sx=cx;s_txd.sy=cy;s_txd.bx=t.x;s_txd.by=t.y;
-                        s_txd.bw=t.w;s_txd.bh=t.h;s_txd.bfs=t.fontSizePx;s_txd.moved=true;
-                        s_txd.base=t;   // (#2952 R8) 变换前项态
-                        // 拖动会话建立焦点(参数面板同步+光标可见)
-                        textParamsFromItem(ctx,t);
-                        ctx.textParams.focusLayer=s_txp.layer;ctx.textParams.focusItem=s_txp.item;
-                        s_txc.layer=s_txp.layer;s_txc.item=s_txp.item;
-                        s_txc.bytePos=(int)t.text.size();
-                        s_txOpBase=t;s_txOpOpen=false;
-                        began=true;
-                    }
-                } else if(inCanvas){
-                    // 空白拖动=平移画布(不新建; 绝对delta防丢帧跳变)
-                    s_txPan=true;s_txPanLx=mx;s_txPanLy=my;
-                    s_txPanOffX=g_viewer.offsetX;s_txPanOffY=g_viewer.offsetY;
-                    began=true;
-                }
-                if(began)s_txp.active=false;   // 进入拖动/平移会话
-            }
-        }
-        // 空白平移逐帧跟随(收尾无历史记录)
-        if(s_txPan&&lDown){
-            g_viewer.needsUpdate=true;   // (#2952 D5) 平移期持续出帧(跟手)
-            g_viewer.offsetX=s_txPanOffX+(mx-s_txPanLx);
-            g_viewer.offsetY=s_txPanOffY+(my-s_txPanLy);
-            g_viewer.targetOffsetX=g_viewer.offsetX;g_viewer.targetOffsetY=g_viewer.offsetY;
-        }
-        if(!lDown&&s_txPan)s_txPan=false;
-
-        // ── (#2952 D5) 原地释放=点击: 命中项→焦点+光标定位; 空白→新建 ──
-        if(lRel&&s_txp.active){
-            dbgPrint("[D5diag] REL点击 c=(%.1f,%.1f) lay=%d itm=%d\n",
-                     cx,cy,s_txp.layer,s_txp.item);   // (#2952 D5diag)
-            s_txp.active=false;
-            if(!xHit&&inCanvas){
-                int hl=s_txp.layer,hi=s_txp.item;
-                if(hl>=0&&hl<(int)ctx.layers.size()){
-                    Layer* tl=ctx.layers[hl].get();
-                    if(tl&&tl->isTextLayer&&hi<(int)tl->textItems.size()){
-                        fccedit::TextItem& t=tl->textItems[hi];
-                        textParamsFromItem(ctx,t);
-                        ctx.textParams.focusLayer=hl; ctx.textParams.focusItem=hi;
-                        // (#2952 R2 风主断言) 光标落在鼠标处文字后面(非文本末尾):
-                        // 锚定 caret 会话到新焦点项, 防 tick"焦点切换重置到末尾"覆盖
-                        s_txc.layer=hl; s_txc.item=hi; s_txOpBase=t; s_txOpOpen=false;
-                        txCaretFromClick(ctx,t,cx,cy);
-                        // (#2951 风主断言) 命中已有文本框: 图层选中集/活动层不动
-                        // (编辑目标=textParams.focus, 与图层选择解耦)
-                        // (#2952 D1) 聚焦预取: 该项被编辑后的背景 PNG 后台预渲染
-                        // (首个键击 #bgrm 命中缓存→收割即时, 瞬态双叠窗口≈0)
-                        std::vector<int> pf;
-                        for(const auto& r:t.srcRuns)
-                            if(r.objIndex>=0)pf.push_back(r.objIndex);
-                        if(!pf.empty())
-                            editor::editorTextBgPrefetch(
-                                tl->page>=0?tl->page:ctx.pdfEditPage,pf);
-                        g_viewer.needsUpdate=true;
-                    }
-                } else if(inCanvas){
-                    // 空白点击: 已选中文本层→鼠标处新建文本框; 否则新建文本图层并选中
-                    Layer* tl=nullptr;int tli=-1;
-                    for(int idx:ctx.getSelectedIndices()){
-                        if(idx<0||idx>=(int)ctx.layers.size())continue;
-                        Layer* sl=ctx.layers[idx].get();
-                        if(sl&&sl->isTextLayer&&!sl->locked){tl=sl;tli=idx;break;}
-                    }
-                    bool newLayer=false; std::string layerName; int layerPage=-1;
-                    if(!tl){
-                        tl=newTextLayer(ctx);
-                        if(!tl)goto txClickDone;
-                        // 按指针定位新层真实索引(addLayerAt 页组内插入语义 + renumber
-                        // 交互下 size()-1/active 均不可靠, #2950实测focus错位根因)
-                        tli=-1;
-                        for(int k=0;k<(int)ctx.layers.size();k++)
-                            if(ctx.layers[k].get()==tl){tli=k;break;}
-                        if(tli<0)goto txClickDone;
-                        ctx.multiSelectIndices.clear();
-                        newLayer=true;
-                        layerName=layerNameStripPage(tl->name);
-                        layerPage=tl->page;
-                    }
-                    {
-                        int ii=newTextItem(ctx,tl,cx,cy);
-                        rebakeTextLayer(tl);
-                        ctx.textParams.focusLayer=tli;ctx.textParams.focusItem=ii;
-                        s_txc.layer=tli;s_txc.item=ii;
-                        s_txc.bytePos=(int)tl->textItems[ii].text.size();
-                        s_txOpBase=tl->textItems[ii]; s_txOpOpen=false;
-                        // (#2952 R8) 结构步入栈(新建文本层+首项 / 已有层新增项),
-                        // 取代旧 pushHistorySnapshot 全层像素快照
-                        TextOpRec op; op.layerHistId=tl->histId; op.item=ii;
-                        op.newState=tl->textItems[ii];
-                        if(newLayer){ op.newLayer=true; op.layerName=layerName; op.layerPage=layerPage; }
-                        else op.isNew=true;
-                        pushTextHistory(op);
-                        ctx.markDirty();g_viewer.needsUpdate=true;
-                    }
-                    txClickDone:;
-                }
-            }
-        }
-
-        // ── 拖动: Alt 整体移动 / 边缩放 / 角等比缩放(含字号) ──
-        if(s_txd.mode&&lDown&&s_txd.layer>=0&&s_txd.layer<(int)ctx.layers.size()){
-            Layer* tl=ctx.layers[s_txd.layer].get();
-            if(tl&&tl->isTextLayer&&s_txd.item<(int)tl->textItems.size()){
-                fccedit::TextItem& t=tl->textItems[s_txd.item];
-                float dx=cx-s_txd.sx,dy=cy-s_txd.sy;
-                float cwF=(float)ctx.canvasW,chF=(float)ctx.canvasH;
-                if(s_txd.mode==1){ t.x=s_txd.bx+dx/cwF; t.y=s_txd.by+dy/chF; }
-                else{
-                    // (#16191) 角/边拖动=改框大小(w/h), 不缩放字号
-                    float nx=s_txd.bx,ny=s_txd.by,nw=s_txd.bw,nh=s_txd.bh;
-                    const float minPx=8.f;
-                    if(s_txd.edges&1){ nx=s_txd.bx+dx/cwF; nw=s_txd.bw-dx/cwF; }
-                    if(s_txd.edges&2){ nw=s_txd.bw+dx/cwF; }
-                    if(s_txd.edges&4){ ny=s_txd.by+dy/chF; nh=s_txd.bh-dy/chF; }
-                    if(s_txd.edges&8){ nh=s_txd.bh+dy/chF; }
-                    if(nw*cwF<minPx){ if(s_txd.edges&1)nx=s_txd.bx+s_txd.bw-minPx/cwF; nw=minPx/cwF; }
-                    if(nh*chF<minPx){ if(s_txd.edges&4)ny=s_txd.by+s_txd.bh-minPx/cwF; nh=minPx/cwF; }
-                    t.x=nx;t.y=ny;t.w=nw;t.h=nh;
-                }
-                if(dx||dy)s_txd.moved=true;
-                fccedit::layoutTextItem(t,ctx.canvasW,ctx.canvasH);
-                rebakeTextLayer(tl);
-                ctx.markDirty();g_viewer.needsUpdate=true;
-            }
-        }
-        if(lRel&&s_txd.mode){
-            // (#2952 R8) 变换收尾=参数增量步(一次拖动一步 undo, 无像素快照)
-            if(s_txd.moved&&s_txd.layer>=0&&s_txd.layer<(int)ctx.layers.size()){
-                Layer* tl=ctx.layers[s_txd.layer].get();
-                if(tl&&tl->isTextLayer&&s_txd.item<(int)tl->textItems.size())
-                    txPushEditOp(s_txd.layer,s_txd.item,s_txd.base,tl->textItems[s_txd.item]);
-            }
-            s_txd.mode=0;
-        }
-
-        // ── (#15195风主令) 文本框边框+操作指示重做(文本工具激活; 只显示当前
-        // 归宿页)。三重操作指示, 尺寸全部 uiPx(DPI/字号自适应):
-        // ① 边框: 非聚焦=灰框(悬停提亮=可点击编辑); 聚焦=高亮蓝粗框+外发光;
-        // ② 句柄形状语义: 角=等比缩放(含字号)方块, 边中=单向缩放短杠(杠方向=
-        //    缩放轴), 右上角让位红叉删除按钮; 句柄悬停高亮;
-        // ③ 光标: 悬停/拖动按操作域切换(ResizeEW/NS/NESW/NWSE/ResizeAll/
-        //    TextInput) — 拖动语义与 D5 按下判定(edges/Alt/体内)逐一同构。 ──
-        int hovL=-1,hovI=-1,hovE=0;
-        if(!s_txd.mode&&inCanvas){
-            if(textHitAny(ctx,cx,cy,tolC,hovL,hovI)){
-                Layer* hovLl=ctx.layers[hovL].get();
-                if(hovLl&&hovI>=0&&hovI<(int)hovLl->textItems.size())
-                    hovE=textItemHitTest(ctx,hovLl->textItems[hovI],cx,cy,tolC).edges;
-            }
-        }
-        // ③ 光标指示(每帧: 拖动会话 > 悬停项)
-        if(s_txd.mode==1)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);      // 移动会话(体内/Alt)
-        else if(s_txd.mode){
-            const int e=s_txd.edges;
-            if((e&3)&&(e&12)){
-                const bool tlBr=(e&1&&e&4)||(e&2&&e&8);             // 左上↔右下角
-                ImGui::SetMouseCursor(tlBr?ImGuiMouseCursor_ResizeNWSE
-                                         :ImGuiMouseCursor_ResizeNESW);
-            } else if(e&3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-            else           ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-        } else if(hovL>=0){
-            if(ImGui::GetIO().KeyAlt)
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);  // Alt 悬停=整体移动
-            else if(hovE){
-                if((hovE&3)&&(hovE&12)){
-                    const bool tlBr=(hovE&1&&hovE&4)||(hovE&2&&hovE&8);
-                    ImGui::SetMouseCursor(tlBr?ImGuiMouseCursor_ResizeNWSE
-                                             :ImGuiMouseCursor_ResizeNESW);
-                } else if(hovE&3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                else              ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-            } else ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput); // 框体=点击编辑
-        }
-        // ①② 边框+句柄绘制
-        for(int li=0;li<(int)ctx.layers.size();li++){
-            Layer* l=ctx.layers[li].get();
-            if(!l||!l->isTextLayer)continue;
-            if(ctx.pageMode()&&l->page!=ctx.currentEditPage())continue;
-            for(int ii=0;ii<(int)l->textItems.size();ii++){
-                float x,y,w,h;textItemRectPx(ctx,l->textItems[ii],x,y,w,h);
-                ImVec2 c4[4];float sx_,sy_;
-                ctx.canvasToScreen(x,y,sx_,sy_);         c4[0]={sx_,sy_};   // 左上(L|T=5)
-                ctx.canvasToScreen(x+w,y,sx_,sy_);       c4[1]={sx_,sy_};   // 右上(R|T=6, 让位红叉)
-                ctx.canvasToScreen(x+w,y+h,sx_,sy_);     c4[2]={sx_,sy_};   // 右下(R|B=10)
-                ctx.canvasToScreen(x,y+h,sx_,sy_);       c4[3]={sx_,sy_};   // 左下(L|B=9)
-                const bool focusItem=(li==ctx.textParams.focusLayer&&ii==ctx.textParams.focusItem);
-                const bool hovItem=(li==hovL&&ii==hovI&&!focusItem);
-                // (#16187) 边框/指示器反色渲染(白色+invertBlend回调, result=1-dst)
-                dl->AddCallback(invertBlendOnCb,nullptr);
-                const ImDrawListFlags prevF=dl->Flags;   // (#16191) 关AA=精确单像素硬边
-                dl->Flags&=~(ImDrawListFlags_AntiAliasedLines|ImDrawListFlags_AntiAliasedLinesUseTex);
-                if(focusItem){
-                    dl->AddPolyline(c4,4,IM_COL32_WHITE,1.0f,ImDrawFlags_Closed); // 主框(单像素)
-                } else {
-                    dl->AddPolyline(c4,4,hovItem?IM_COL32_WHITE:IM_COL32(255,255,255,160),
-                                    1.0f,ImDrawFlags_Closed);
-                }
-                dl->Flags=prevF;   // 恢复AA旗标(句柄填充不受影响)
-                if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
-                // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
-                const float hs=uiPx(3.25f);   // (#16192) 方块大小减半
-                // (#16195) 方块外移hs: 不与框线重叠(重叠区双重反色失效)
-                const ImVec2 hpos[3]={c4[0]-ImVec2(hs,hs), c4[2]+ImVec2(hs,hs),
-                                     ImVec2(c4[3].x-hs,c4[3].y+hs)};
-                const ImVec2* cpos[3]={&hpos[0],&hpos[1],&hpos[2]};
-                for(int k=0;k<3;k++){
-                    // (#16195) 反色实心方块(无描边)
-                    dl->AddRectFilled(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
-                                      IM_COL32_WHITE,uiPx(2.f));
-                }
-                dl->AddCallback(invertBlendOffCb,nullptr);   // (#16187) 红叉不反色
-                if(focusItem){
-                    // 红叉删除按钮(框外右上; 尺寸与 R6 命中口径共用 uiPx)
-                    const float bx=c4[1].x+uiPx(10.f),by=c4[1].y-uiPx(10.f);
-                    const float br=uiPx(9.f),xw=uiPx(4.5f);
-                    dl->AddRectFilled({bx-br,by-br},{bx+br,by+br},IM_COL32(46,46,54,235),uiPx(3.f));
-                    dl->AddLine({bx-xw,by-xw},{bx+xw,by+xw},IM_COL32(235,72,72,255),uiPx(2.f));
-                    dl->AddLine({bx-xw,by+xw},{bx+xw,by-xw},IM_COL32(235,72,72,255),uiPx(2.f));
-                }
-            }
-        }
-        // ── (#2951) 焦点框光标(唯一新增绘制: 画布闪烁竖线, 无 imgui 窗口) ──
-        editorTextDrawCaret(ctx, dl);
+        canvasTextInteract(ctx,lClick,lDown,lRel,inCanvas,cx,cy,mx,my,dl);
         break;
     }
     case Tool::Move:
-        // 移动工具: 左键拖动移动选中图层, 滚轮缩放图层(在滚轮处理中)
-        // 锁定图层禁止变换
-        if(ctx.anySelectedLocked()) break;
-        // lDown已包含dragTrack(按下在图片上后, 移出图片仍继续追踪), 不再额外检查onImage
-        if(lDown){
-            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
-            else{
-                float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
-                // 移动所有选中图层: curve图层移动锚点(归一化坐标), 普通图层移动offset
-                auto selIndices=ctx.getSelectedIndices();
-                bool anyCurve=false;
-                for(int idx:selIndices){
-                    if(idx<0||idx>=(int)ctx.layers.size())continue;
-                    Layer* sl=ctx.layers[idx].get();
-                    if(sl->isCurveLayer){
-                        anyCurve=true;
-                        float dxN=dx/ctx.canvasW, dyN=dy/ctx.canvasH;
-                        for(auto&curvePts:sl->curveAnchors){
-                            for(auto&pt:curvePts){pt.x+=dxN;pt.y+=dyN;}
-                        }
-                    } else {
-                        sl->offsetX+=dx;sl->offsetY+=dy;
-                    }
-                }
-                if(anyCurve){
-                    // 拖拽时直接更新overlay锚点, 不重建mask(性能: mask重建是O(W*H))
-                    // 释放鼠标时由s_curveMaskDirty的per-frame逻辑重建
-                    // (#2756) overlay映射按参与层(visible||选中)顺序, 与sync谓词一致
-                    auto&curves=g_overlay.currentCurves();
-                    int ci=0;
-                    for(int li=0;li<(int)ctx.layers.size();li++){
-                        if(!curveLayerActive(ctx,li))continue;
-                        for(auto&layerCurve:ctx.layers[li]->curveAnchors){
-                            if(ci<(int)curves.size()&&layerCurve.size()==curves[ci].anchors.size()){
-                                for(size_t ai=0;ai<layerCurve.size();ai++){
-                                    curves[ci].anchors[ai].x=layerCurve[ai].x;
-                                    curves[ci].anchors[ai].y=layerCurve[ai].y;
-                                }
-                            }
-                            ci++;
-                        }
-                    }
-                    s_curveMaskDirty=false; // 拖拽中不重建mask
-                }
-                ctx.markDirty();
-            } // close else
-        } // close if(lDown)
+        canvasMoveToolDrag(ctx,lDown,cx,cy);
         break;
     case Tool::Hand:
         // 左键拖动 = 平移视图 (操作 g_viewer 的 offset)
