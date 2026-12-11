@@ -1485,6 +1485,9 @@ std::string toolCmd(const json& args) {
     HANDLE rPipe = nullptr, wPipe = nullptr;
     if (!CreatePipe(&rPipe, &wPipe, &sa, 1024 * 1024))   // 1MB防写满死锁
         return json{{"error", "cmd: CreatePipe failed"}}.dump();
+    // 非阻塞读模式: 等待循环内排空管道, 防子进程输出>1MB写满阻塞(假死至超时)
+    DWORD pipeMode = PIPE_NOWAIT;
+    SetNamedPipeHandleState(rPipe, &pipeMode, nullptr, nullptr);
     SetHandleInformation(rPipe, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -1506,17 +1509,23 @@ std::string toolCmd(const json& args) {
     }
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeoutS * 1000;
     bool timedOut = false;
+    std::string out;
+    char buf[8192];
     while (true) {
         DWORD wr = WaitForSingleObject(pi.hProcess, 200);
         if (wr == WAIT_OBJECT_0) break;
+        // 等待间隙排空管道(非阻塞), 防输出超缓冲写满假死
+        DWORD n2 = 0;
+        while (ReadFile(rPipe, buf, sizeof(buf), &n2, nullptr) && n2 > 0) {
+            out.append(buf, n2);
+            if (out.size() > 256 * 1024) break;
+        }
         if (g_s.cancel.load() || GetTickCount64() > deadline) {
             TerminateProcess(pi.hProcess, 1);
             timedOut = true;
             break;
         }
     }
-    std::string out;
-    char buf[8192];
     DWORD n = 0;
     while (ReadFile(rPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
         out.append(buf, n);
@@ -1867,7 +1876,11 @@ nlohmann::json configJson() {
     json j;
     j["url"] = g_config.llmApiUrl;
     j["model"] = g_config.llmModel;
-    j["api_key"] = g_config.llmApiKey;
+    // api_key 掩码输出(仅末4位) — 防 RPC 回显泄漏完整 key
+    {
+        const std::string& k = g_config.llmApiKey;
+        j["api_key"] = k.size() > 4 ? "****" + k.substr(k.size() - 4) : k;
+    }
     j["vision"] = g_config.llmVision;
     j["reasoning"] = g_config.llmReasoning;
     j["temperature"] = g_config.llmTemperature;

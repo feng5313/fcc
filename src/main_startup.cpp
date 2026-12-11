@@ -2128,6 +2128,8 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // + 世界树root桥注册。在debug-server启动前——/env 即可见 node.* 字段。
     engine::engineBootstrap();
     if (s_dbgSrvPort > 0) {
+        // --host 显式指定 → 绑定全部接口(跨机); 默认仅回环 127.0.0.1
+        if (!s_hostAddr.empty()) debugServerSetBindAll(true);
         Env::instance().debugServerPort = s_dbgSrvPort;
         int got = debugServerStart(s_dbgSrvPort);
         bootMark("debug-server accept线程已kick");  // (#2345) 上屏路径归因

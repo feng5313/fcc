@@ -744,6 +744,7 @@ static bool rpcEditor_tool(const char* op, const json& args, json& out) {
                 return json{{"ok", true}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -789,6 +790,7 @@ static bool rpcEditor_curve_add(const char* op, const json& args, json& out) {
                 return json{{"ok", true}, {"index", (int)curves.size() - 1}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -821,6 +823,7 @@ static bool rpcEditor_sim_rmb_draw(const char* op, const json& args, json& out) 
                 return json{{"ok", true}, {"note", "next frames reconcile layers"}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -867,6 +870,7 @@ static bool rpcEditor_curve_merge_curve_dedup(const char* op, const json& args, 
                 return json{{"ok", true}, {"affected", n}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; if (r.contains("code")) out["code"]=r["code"]; return true; }
         out = std::move(r);
         return true;
@@ -913,6 +917,7 @@ static bool rpcEditor_text_list(const char* op, const json& args, json& out) {
                         {"focusLayer", ctx.textParams.focusLayer},
                         {"focusItem", ctx.textParams.focusItem}};
         }, json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r); return true;
 }
@@ -998,6 +1003,7 @@ static bool rpcEditor_text_edit(const char* op, const json& args, json& out) {
                             {"text", it.text}, {"fontSizePx", it.fontSizePx},
                             {"unedited", fccedit::textItemUnedited(it)}};
             }, json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r); return true;
 }
@@ -1009,6 +1015,7 @@ static bool rpcEditor_text_create(const char* op, const json& args, json& out) {
             if (!editor::editorTextCreateItem(cx, cy, ol, oi)) return json{{"error", "text_create: failed"}};
             return json{{"ok", true}, {"layer", ol}, {"item", oi}};
         }, json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r); return true;
 }
@@ -1034,6 +1041,7 @@ static bool rpcEditor_curve_separate(const char* op, const json& args, json& out
                         {"selected", ectx.getSelectedIndices()},
                         {"layers", (int)ectx.layers.size()}};
         }, json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1073,6 +1081,7 @@ static bool rpcEditor_curve_anchors(const char* op, const json& args, json& out)
                 return json{{"ok", true}, {"count", (int)(pts.size() / 2)}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1141,6 +1150,7 @@ static bool rpcEditor_curve_transform(const char* op, const json& args, json& ou
                 return json{{"ok", true}, {"layers", n}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1220,6 +1230,7 @@ static bool rpcEditor_brush(const char* op, const json& args, json& out) {
                               {"opacity", ctx.eraser.opacity}}}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1349,6 +1360,7 @@ static bool rpcEditor_stroke(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1495,6 +1507,7 @@ static bool rpcEditor_draw(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1550,6 +1563,7 @@ static bool rpcEditor_fill(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1604,6 +1618,7 @@ static bool rpcEditor_gradient(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1683,6 +1698,7 @@ static bool rpcEditor_text(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -1814,6 +1830,7 @@ static bool rpcEditor_copy_cut(const char* op, const json& args, json& out) {
                 return json{{"ok", true}, {"has_clip", true}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         out["ok"] = true;
@@ -1842,6 +1859,7 @@ static bool rpcEditor_paste(const char* op, const json& args, json& out) {
                             {"offsetY", (int)l->offsetY}};
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -2317,6 +2335,7 @@ static bool rpcEditor_filter(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -2467,6 +2486,7 @@ static bool rpcEditor_vector_set(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -2525,6 +2545,7 @@ static bool rpcEditor_vector_bind(const char* op, const json& args, json& out) {
                 return res;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -2615,6 +2636,7 @@ static bool rpcEditor_get_pixels(const char* op, const json& args, json& out) {
                 return j;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -2682,6 +2704,7 @@ static bool rpcEditor_set_pixels(const char* op, const json& args, json& out) {
                 return j;
             },
             json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -3210,6 +3233,7 @@ static bool rpcEditor_prefix_meta(const char* op, const json& args, json& out) {
                 return json{{"error", "meta: unknown sub-op '" + lop + "'"}};
             },
             json(), 60000);
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
@@ -3231,6 +3255,7 @@ static bool rpcEditor_save(const char* op, const json& args, json& out) {
             },
             json(),
             60000);   // (#2944) 忙帧(切页/大工程)时仍可等到投递(默认5s误报busy)
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         r["note"] = "async; poll editor.info {saving, saveProgress}";
         out = std::move(r);
