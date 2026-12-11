@@ -96,9 +96,7 @@ struct ShaderBuild {
                                    // blit PS(内联源,可选: 失败中低档
                                    // 全分辨率路径不回归)
     ID3DBlob* psTrail = nullptr;  // #2663 云轨迹场更新PS(文件源,可选:
-                                     // 失败保留旧, 交互停用)
-    ID3DBlob* psTrailGen = nullptr;  // (#2870) 生成链场更新PS(78aed96 式)
-    ID3DBlob* psTrailRad = nullptr;  // (#2870) 半径记录场更新PS(78aed96 式)
+                                      // 失败保留旧, 交互停用)
     void release();
 };
 /// 任意线程: 收集全族源码快照后**并行编译**产 blob(#2349; 源码经

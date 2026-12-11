@@ -37,15 +37,12 @@
 Texture3D cloudNoiseT : register(t7);
 SamplerState sampCN : register(s3);
 
-// #2663 云层轨迹交互场 — (#2870 风主令#14435/#14436) 双链分离:
-// 生成链 (78aed96 恢复): t8=生成场 (世界XZ 平面交点域, R=生成幅/B=年龄,
-//   stamp=层中交点圆盘) + t9=半径记录场 (R=沉积时半径 — 管剖面消费);
-// 驱散链 (9dc0 保持): t10=驱散场 (视线域, G=驱散幅/A=年龄, 整条视线清零
-//   #14283)。两场各自风平流 (r11.w/r12.w=驱散域补偿, r14=生成域补偿)。
-Texture2D trailT : register(t8);      // 生成场 (78aed96 语义)
+// #2663 云层轨迹交互场 — (#2870 双链分离 → #3341 收尾): 生成链写-only 场
+// (t8 生成场/t9 半径记录场) 已整体移除 — 全 shader 侧无采样点, 生成圆棍粗细
+// 由 r14.z tanδ (生成 stamp 锁存, #2873⑦) 直接承担; 驱散链 (9dc0 保持):
+// t10=驱散场 (视线域, G=驱散幅/A=年龄, 整条视线清零 #14283, r11.w/r12.w
+// 活场风补偿)。
 SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
-Texture2D trailRadT : register(t9);   // (#2870) 半径记录场 (米) — 粗细随
-                                      // 沉积时滑条, 不随当前滑条/Shift (#2730)
 Texture2D trailDisT : register(t10);  // (#2870) 驱散场 (9dc0 视线域)
 
 cbuffer CB : register(b0) {
@@ -68,15 +65,14 @@ cbuffer CB : register(b0) {
                  // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
                  // #2663 z=brushK=|滑条| 0-1 (二十二轮: 竖窗厚度∝滑条)
     float4 r13;  // #13762 trail场世界xz AABB (xmin,xmax,zmin,zmax) — brush域剔除
-    float4 r14;  // (#2870) 生成场世界域风补偿 xy=off (78aed96 平面交点域)
-    float4 r15;  // (#2870) 生成场世界xz AABB — 生成段brush域剔除
-    float4 r16;  // (#2873) x=lightPack: 1=本 pass 只把云重光照常量打包写入
+    float4 r14;  // (#2873⑦) z=生成笔刷角半径 tanδ (生成stamp锁存 → Shift/驱散
+                 //   不改已生成材质 #2730); xy=0 (#3341 原生成场xy风补偿已移除)
+    float4 r15;  // (#2873) x=lightPack: 1=本 pass 只把云重光照常量打包写入
                  //   2×2 RT (march/形态采样整段跳过), 0=dome march 块; yzw=保留
 };
 
 #define trailAabb r13
-#define trailGenOff r14
-#define trailGenAabb r15
+#define trailTanD r14.z
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
 #define cosSin        r1.xy
@@ -116,9 +112,9 @@ cbuffer CB : register(b0) {
 #define cflashI       r10.y
 #define cflashX       r10.z
 #define cflashY       r10.w
-#define lightPack     r16.x   // (#2873) 1=重光照常量打包 pass (见 cloudLightTerms)
-#define weatherPack   r16.y   // (#3082 W) 1=天气场烘焙 pass (march/形态链整段跳过)
-#define weatherQ      r16.z   // (#3082 W) 天气场半幅 (wq 单位=6000m): uv = xz/6000/(2Q)+0.5
+#define lightPack     r15.x   // (#2873) 1=重光照常量打包 pass (见 cloudLightTerms)
+#define weatherPack   r15.y   // (#3082 W) 1=天气场烘焙 pass (march/形态链整段跳过)
+#define weatherQ      r15.z   // (#3082 W) 天气场半幅 (wq 单位=6000m): uv = xz/6000/(2Q)+0.5
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 // (#3082 W) 天气场烘焙纹理 (RG16F: r=cloudType g=wb) — 域 = xz/6000 ∈ [-Q,Q],
 // 每快照周期 bake 一次; march 每视步的 ~6次 fbm 改单次采样 (语义同源: weatherCore
@@ -276,7 +272,7 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
     float halfSpan = 0.5 * (t1 - t0);
     if (halfSpan <= 0.0) return;
     float midSlant = (cloudBase + cloudThick * 0.5) / max(rdY, 1e-4f);   // 中面交点斜距
-    rW = clamp(0.5 * (t0 + t1) * trailGenOff.z, kTrailRodMinM,
+    rW = clamp(0.5 * (t0 + t1) * trailTanD, kTrailRodMinM,
                min(kTrailRodMaxM, cloudThick * 0.6));
     dC = (halfSpan <= 2.0 * rW) ? 0.5 * (t0 + t1)
                                 : clamp(midSlant, t0 + rW, t1 - rW);
