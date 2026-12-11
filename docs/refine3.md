@@ -63,7 +63,7 @@
 
 ## 5. P3 — 巨型函数拆分（#3114 规矩，按域/段拆+分发表）
 
-19. **剩余 >1000 行榜**（各 1~2d）⌛：renderUI 2328、update 1630、renderLeftPanel 1738@editor_ui.cpp:6783、renderRightPanel 1706@:9329（由 refine2 项7 合并消化，未合并前仍在榜）、render 1620、renderFrame 1546、frame(sky) 1545（避让 sky 活跃域）、renderMusicControlPanel 1591、ensureEditorInitialized 1369、renderVideoControlPanel 1065、renderThreadFunc(video_player) 1028、rpcParticle_model_to_particle ~720@registry:2628、mainImpl 6272@main_dx11:1565+mainImplStartup 1820@main_startup:522（承接 refine2 项20）、f2_waypoint_school.hlsl 1466。验收：纯搬运+冒烟。
+19. **剩余 >1000 行榜**（各 1~2d）⌛：renderUI 2328、render 1620、renderFrame 1546、frame(sky) 1545（避让 sky 活跃域）、renderMusicControlPanel 1591、ensureEditorInitialized 1369、renderVideoControlPanel 1065、renderThreadFunc(video_player) 1028、rpcParticle_model_to_particle ~720@registry:2628、f2_waypoint_school.hlsl 1466；update 1630/mainImplStartup 1820/renderLeftPanel+RightPanel 已由 #3320 拆分(见§10,左/右面板主体仍>1000行)。验收：纯搬运+冒烟。
 20. **editor_ui.cpp 合并热区**（承接 refine2 项7）⌛：handleCanvasInteraction 约 2000 行@:11202（#3277 实测 1999，#3207 并发编辑漂移，实施时重锚定）拆分就绪待合并——**当前被事务#3207 并发编辑（renderRightPanel/vector stroke 热区），合并前 rebase**。验收：同 refine2。
 
 ## 6. P4 — 内存/显存与现代化（渐进）
@@ -91,8 +91,23 @@
 | 10~12 | b64/风状态机/重复家族去重 | P1 | 2~3d | — | ✅ #3301(7b37bb462)/#3300(00e15cf53)/#3307(7eac07109)；遗留：octUV(sky域)/LayerSnap/EQ弹窗/六格式动画/播放器骨架/rebuild三胞胎 |
 | 13~18 | ornament/softbody/field/shader ALU/i18n/IO | P2 | 渐进 | perf基线✅ | ✅ #3300(29.7×)/#3298(05e7511)/#3304(aa886cf3f)/#3305(8commits)/#3323(f56b9e34a项18ab编辑器继承脏门+上传脏区传播、项18c粒子UAV清零合并、WebM端到端AV1硬编+44.1k→48k重采样FFT验证440/880Hz保真)；遗留：项16b/e/f经#3323复核跳过仍成立(f0_wp_lib事件门控/warp_ps已scissor bbox/flood_fill一次性操作) |
 | 19~20 | 巨型函数续拆+editor_ui合并 | P3 | 各1~2d | 项20需#3207提交后rebase | ✅ #3306(219f4d6a1)/#3308(e0650356e+0a957c0d9)/#3309(697b2aa37+0ec6803c6)/#3310(dd023c1ef+844c4f4a6)/#3312(6e6372e55)/#3313(10commits)/#3314(beaa76824)；遗留：update@particle_system_dx11.cpp/mainImplStartup 1820/renderLeftPanel/RightPanel/frame(sky) |
-| 21~22 | 内存组(需批准)/现代化组 | P4 | 渐进 | — | ⌛ 待办（项21两项需风主批准；项22渐进） |
+| 21~22 | 内存组(需批准)/现代化组 | P4 | 渐进 | — | ✅ #3319(2f0033762 项22: strict-aliasing修复/rand→mt19937(新src/rand_util.h,8文件)/exp→LUT(fx_cpu beautySmooth)/steady_clock/from_chars/SOURCE_DATE_EPOCH可复现构建; sRGB SRV与错误码评估跳过—16F无sRGB视图既定结论/bool+string错误面广收益有限)；#3322(8d681fcf1 项21: 帧组GPU合成editorGpuCompositeFrameGroup+undo 512MB预算物化(m_baseOff绝对号+滞回逐出+hist.bytes观测)+sky trail 2048²→1024²写-only场降分辨率-100MB+ripples RG32F→R16G16F -134MB(4K 1:1档268→134MB)+g_pixelBuffer 66MB懒分配(ensurePixelBuffer)；/perf idle无回归(单核0.82%)+截图对照+undo/redo冒烟) |
 
 状态图例：⌛ 待办 / 🔄 进行中 / ✅ 完成（完成后本表更新并记录提交链）。
+
+## 10. 第二批（遗留事项，5子事务 #3319~#3323）合并记录
+
+worktree fcc-wtU~Y（分支 refine3/p4a~p4e，基于 4f91d0186），全部 --no-ff 合并入 main：
+- U#3319 p4a-modernize → 项22 现代化组（提交链见 §9 行 21~22）
+- V#3320 p4b-mega-split4 → 项19/20 剩余拆分（656b8425 update 1630→435 行拆 9 Pass 函数+4dc11b7d mainImplStartup 1820→1180 拆 4 函数+df04ecba editor_ui 左右面板拆 3 函数，纯搬运增删均衡）
+- W#3321 p4c-dedup-big → 项12 剩余大件（d92ecf8 LayerSnap↔Layer 49 字段 EDITOR_LAYER_MIRROR_FIELDS 单源宏+mirrorLayerFields 模板双向+static_assert 计数断言，顺带补齐 restore 侧历史漏拷 pageBgStratum(#2951/#2952 同型防御生效)；EQ 弹窗 200×2→renderEqPopup 公共化；六格式动画/播放器骨架/rebuild 三胞胎评估跳过——各格式 API 互异+§7 不做清单+当轮 grep 重锚不到）
+- X#3322 p4d-memory → 项21 内存组（见 §9）
+- Y#3323 p4e-misc → 项18ab/c+项16 复核+WebM 端到端（f56b9e34+484c7f55；inheritSync contentGen 脏门+200ms 节流(静止期零哈希/编辑期≥12×降低)+纹理上传脏区传播(局部笔刷重画≈1.7%像素)+粒子帧首 UAV 清零合并(kCSClearRangesSrc≤4 段单dispatch,3+N→1)+项16 三跳过复核维持+AV1 硬编端到端 44.1k→48k 重采样 FFT 440/880Hz 精确保真(旧 bug 客观证伪)）
+
+合并冲突 2 文件手工语义合并（59e340f18）：editor.cpp editorInheritSync 融合 #3318 bool+synced 返回(overlay 重建依赖) 与 #3323 contentGen 门控+200ms 节流；particle_system_dx11.cpp physDefragPass 拆分形态与清零合并融合(anyFishBio 判定提前帧首+带参传递)。
+
+合并后验收（#3291 主工作区）：install.bat exit0 零新警告(仅存量 getenv×3)+CTest 10/10+安装器 0.50.442 生成签名；冒烟纯色图 --exit-sec 5 exit0+粒子链路(active 423/kill_type/面板)+编辑器进出+new_canvas→layer.inherit→set_pixels 物化跟随 3600/3600 红px+undo 反向跟随归零+redo+perf idle 单核 0.92% 无回归。
+
+遗留：renderLeftPanel/renderRightPanel 主体仍>1000 行(工具 switch/图层列表深度耦合块,可继续按域细化)；sky trail gen/rad 两场写-only 无采样点——若批准可整体移除再省~134MB+2 全屏 pass/帧；animMode 帧组 GPU 合成路径未 RPC 端到端触发(无 RPC 暴露,代码为已验证路径直接镜像)。
 
 工时口径注记（#3283 二轮）：分组预估值与行内细项加总存在 0.3~0.5d 级舍入偏差（「2~6 ~2d」细项定量 ~1.6d；「7~9 2~3d」细项定量 1.5~2.5d+项 9 渐进），冲突时以细项为准；#3284 补收条目并入对应细项，本表预估值不变。
