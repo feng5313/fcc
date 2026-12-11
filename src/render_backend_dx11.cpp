@@ -2190,6 +2190,9 @@ public:
         // 更新constant buffer
         struct AdjCB {
             float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4];
+            float scrA[84][4]; // sa.xy, (sb-sa).xy
+            float scrB[84][4]; // bright, pad
+            float spotA[5][4]; // cx, cy, rad, ct
         };
         AdjCB cbData = {};
         cbData.p0[0]=params.hdrExposure; cbData.p0[1]=params.hdrHighlight; cbData.p0[2]=params.hdrShadow; cbData.p0[3]=params.bcBrightness;
@@ -2198,6 +2201,38 @@ public:
         cbData.p3[0]=params.cbTint; cbData.p3[1]=params.sharpenAmount; cbData.p3[2]=params.noiseAmount; cbData.p3[3]=params.vignetteAmount;
         cbData.p4[0]=params.vignetteSize; cbData.p4[1]=(float)w; cbData.p4[2]=(float)h; cbData.p4[3]=params.filmAmount;
         cbData.p5[0]=params.vintageAmount; cbData.p5[1]=params.scratchSeed;
+        // refine3 项16c: 复古损伤 uniform 哈希 CPU 预计算(与 adjust_ps.hlsl iqhash 逐位一致)
+        if (params.vintageAmount > 0.001f && params.scratchSeed > 0.0f) {
+            auto iq = [](float x, float y) {
+                float px = std::fmod(x, 1024.f), py = std::fmod(y, 1024.f);
+                float s = std::sin(px * 127.1f + py * 311.7f) +
+                          std::sin(py * 269.5f + px * 183.3f) * 0.5f;
+                float v = s * 43758.5453f;
+                return v - std::floor(v);
+            };
+            float imgW = (float)w, imgH = (float)h;
+            float amt = std::min(std::max(params.vintageAmount, 0.f), 1.f);
+            for (int i = 0; i < 84; i++) {
+                float fi = (float)i;
+                float hx = iq(params.scratchSeed + fi * 17.31f, 3.7f);
+                float hy = iq(params.scratchSeed + fi * 29.7f, 8.1f);
+                float hl = iq(params.scratchSeed + fi * 41.9f, 5.3f);
+                float ha = iq(params.scratchSeed + fi * 57.1f, 9.7f);
+                float hb = iq(params.scratchSeed + fi * 73.3f, 2.9f);
+                float ang = ha * 6.2832f;
+                float len = (0.03f + 0.15f * hl) * imgH * amt;
+                cbData.scrA[i][0] = hx * imgW; cbData.scrA[i][1] = hy * imgH;
+                cbData.scrA[i][2] = std::cos(ang) * len; cbData.scrA[i][3] = std::sin(ang) * len;
+                cbData.scrB[i][0] = 0.06f + 0.16f * hb;
+            }
+            for (int j = 0; j < 5; j++) {
+                float fj = (float)j;
+                cbData.spotA[j][0] = iq(params.scratchSeed * 1.13f + fj * 23.7f, 41.3f) * imgW;
+                cbData.spotA[j][1] = iq(params.scratchSeed * 1.13f + fj * 37.9f, 47.1f) * imgH;
+                cbData.spotA[j][2] = 1.5f + 4.5f * iq(params.scratchSeed * 1.13f + fj * 51.1f, 13.9f);
+                cbData.spotA[j][3] = iq(params.scratchSeed * 1.13f + fj * 67.3f, 19.3f);
+            }
+        }
 
         if (!m_adjustCB) {
             D3D11_BUFFER_DESC cbd = {};

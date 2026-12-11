@@ -95,6 +95,11 @@ private:
     // All languages: code → LanguageData (mutable: 懒加载按需填充)
     mutable std::unordered_map<std::string, LanguageData> m_languages;
 
+    // refine3 项17: 当前语言扁平 key 缓存(单次哈希查找替代双层 find)。
+    // COW: 切换语言/注册译文时重建; tr() 只读。调用者持 m_rwMtx。
+    mutable std::unordered_map<std::string, std::string> m_flatCache;
+    void rebuildFlatCacheLocked() const;
+
     // Available languages list (code, name)
     std::vector<std::pair<std::string, std::string>> m_availableList;
 };

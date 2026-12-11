@@ -116,18 +116,29 @@ void blurPassDir(const uint8_t* src, uint8_t* dst, int w, int h, float radius, i
 }
 
 // halationGlow (adjust_ps.hlsl): 24点黄金角螺旋采样亮部
+// refine3 项16d: 24×sin/cos/sqrt 预计算表(每像素省三角函数)
 void halationGlow(const uint8_t* src, int w, int h, float u, float v, float out[3]) {
-    const float GA = 2.39996323f;
+    static float s_dx[24], s_dy[24];
+    static bool s_init = false;
+    if (!s_init) {
+        const float GA = 2.39996323f, R = 0.030f;
+        for (int i = 0; i < 24; i++) {
+            float fi = (float)i;
+            float r = R * std::sqrt((fi + 0.5f) / 24.f);
+            float ang = GA * fi;
+            s_dx[i] = std::cos(ang) * r;
+            s_dy[i] = std::sin(ang) * r;
+        }
+        s_init = true;
+    }
     const float R = 0.030f;
     float acc[3] = {0.f, 0.f, 0.f};
     for (int i = 0; i < 24; i++) {
-        float fi = (float)i;
-        float r = R * std::sqrt((fi + 0.5f) / 24.f);
-        float ang = GA * fi;
         float sc[3];
-        sampleLinear(src, w, h, u + std::cos(ang) * r, v + std::sin(ang) * r, sc);
+        sampleLinear(src, w, h, u + s_dx[i], v + s_dy[i], sc);
         float lum = sc[0] * 0.299f + sc[1] * 0.587f + sc[2] * 0.114f;
         float bp = sat((lum - 0.60f) / 0.40f);
+        float r = R * std::sqrt(((float)i + 0.5f) / 24.f);
         float k = bp * bp * (1.f - 0.6f * r / R);
         acc[0] += sc[0] * k; acc[1] += sc[1] * k; acc[2] += sc[2] * k;
     }

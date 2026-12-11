@@ -244,6 +244,8 @@ void I18n::ensureLangLoadedLocked(const std::string &code) const {
   } catch (const std::exception &e) {
     dbgPrint("[i18n] 加载 %s 失败: %s\n", path.c_str(), e.what());
   }
+  if (code == m_currentCode)
+    rebuildFlatCacheLocked(); // refine3 项17: 首载当前语言后建扁平缓存
 }
 
 void I18n::init() {
@@ -320,10 +322,19 @@ bool I18n::dumpAll(const std::string &path) const {
   }
 }
 
+// refine3 项17: 重建当前语言扁平缓存(调用者持m_rwMtx)。
+void I18n::rebuildFlatCacheLocked() const {
+  m_flatCache.clear();
+  auto it = m_languages.find(m_currentCode);
+  if (it != m_languages.end())
+    m_flatCache = it->second.translations; // COW 拷贝, tr() 单次查找
+}
+
 void I18n::setLanguage(const std::string &code) {
   std::lock_guard<std::mutex> lk(m_rwMtx);
   if (m_languages.count(code)) {
     m_currentCode = code;
+    rebuildFlatCacheLocked();
   }
 }
 
@@ -350,8 +361,8 @@ void I18n::setLanguage(Language lang) {
     break;
   default:
     m_currentCode = "en_US";
-    break;
   }
+  rebuildFlatCacheLocked();
 }
 
 std::string I18n::currentLanguageName() const {
@@ -378,13 +389,10 @@ const char *I18n::tr(const char *key) const {
   std::lock_guard<std::mutex> lk(m_rwMtx);
   // #2233 懒加载: 首次查询时读入当前语言json
   ensureLangLoadedLocked(m_currentCode);
-  // Current language lookup
-  auto it = m_languages.find(m_currentCode);
-  if (it != m_languages.end()) {
-    auto tit = it->second.translations.find(key);
-    if (tit != it->second.translations.end())
-      return tit->second.c_str();
-  }
+  // refine3 项17: 扁平缓存单次查找(未命中回退中文key)
+  auto fit = m_flatCache.find(key);
+  if (fit != m_flatCache.end())
+    return fit->second.c_str();
 
   // Fallback: key itself is Chinese text, serves as final fallback
   return key;
@@ -407,6 +415,8 @@ void I18n::setTranslation(const std::string &langCode, const std::string &key,
     ld.code = langCode;
   ld.translations[key] = value;
   ld.runtimeKeys.insert(key);
+  if (langCode == m_currentCode)
+    rebuildFlatCacheLocked(); // refine3 项17: 当前语言译文变更同步扁平缓存
   // 新语种自动登记进可选列表(name空→UI显示code)
   bool known = false;
   for (auto &p : m_availableList)
@@ -461,6 +471,7 @@ bool I18n::loadLanguageFile(const std::string &path,
     for (auto &[code, e] : j["languages"].items())
       if (langCode.empty() || code == langCode)
         mergeEntry(code, e);
+    rebuildFlatCacheLocked(); // refine3 项17: 合并后同步扁平缓存
     return merged > 0;
   }
   if (j.contains("translations")) { // 单语种形态
@@ -473,6 +484,7 @@ bool I18n::loadLanguageFile(const std::string &path,
       return false;
     }
     mergeEntry(code, j);
+    rebuildFlatCacheLocked(); // refine3 项17: 合并后同步扁平缓存
     return merged > 0;
   }
   for (auto &[code, e] : j.items()) // dumpAll形态 {code:{name,translations}}

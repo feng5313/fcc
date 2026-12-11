@@ -50,6 +50,12 @@ float fbm3(float3 p){
     for(int i=0;i<4;i++){v+=a*perlin3D(p);p*=2.0;a*=0.5;}
     return v;
 }
+// fbm3o3: 3-octave变体 (refine3 项16a: b3_forces 湍流降 octave 省 perlin, 第4层振幅0.0625视觉微弱)
+float fbm3o3(float3 p){
+    float v=0.0,a=0.5;
+    for(int i=0;i<3;i++){v+=a*perlin3D(p);p*=2.0;a*=0.5;}
+    return v;
+}
 // fbm3Rot: 旋转偏移变体 (fs_particle历史版: p*2.11+offset 去轴向伪影;
 // 与fbm3数学不同 — 勿混用! fs_particle 渲染路径专用)
 float fbm3Rot(float3 p){

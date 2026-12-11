@@ -6,6 +6,10 @@
         float4 p3;  // cbTint, sharpenAmount, noiseAmount, vignetteAmount
         float4 p4;  // vignetteSize, imgW, imgH, filmAmount
         float4 p5;  // vintageAmount, scratchSeed, pad, pad
+        // refine3 项16c: 复古损伤 uniform 哈希 CPU 预计算(免每像素 iqhash)
+        float4 scrA[84]; // sa.xy, (sb-sa).xy
+        float4 scrB[84]; // bright, pad
+        float4 spotA[5]; // cx, cy, rad, ct
     };
     Texture2D srcTex : register(t0);
     SamplerState srcSamp : register(s0);
@@ -245,34 +249,24 @@
             int nScr = (int)floor(saturate(vintageAmt) * 84.0 + 0.001);
             [loop] for (int i = 0; i < 84; i++) {
                 if (i >= nScr) break;
-                float fi = (float)i;
-                float hx = iqhash(float2(scratchSeed + fi * 17.31, 3.7));
-                float hy = iqhash(float2(scratchSeed + fi * 29.7, 8.1));
-                float hl = iqhash(float2(scratchSeed + fi * 41.9, 5.3));
-                float ha = iqhash(float2(scratchSeed + fi * 57.1, 9.7));
-                float hb = iqhash(float2(scratchSeed + fi * 73.3, 2.9));
-                float2 sa = float2(hx * imgW, hy * imgH);
-                float ang = ha * 6.2832;
-                float2 sb = sa + float2(cos(ang), sin(ang)) *
-                    ((0.03 + 0.15 * hl) * imgH * saturate(vintageAmt)); // 长度∝amt(按强度递减)
+                float2 sa = scrA[i].xy;
+                float2 sb = sa + scrA[i].zw;
                 float2 pa = ppx - sa, ba = sb - sa;
                 float t = saturate(dot(pa, ba) / max(dot(ba, ba), 1.0));
                 float d = length(pa - ba * t);
                 float w = 0.5;                       // 半宽0.5px = 1px细线
                 if (d < w) {
-                    rgb += (0.06 + 0.16 * hb) * (1.0 - d / w) * vintageAmt; // 亮度0.06~0.22
+                    rgb += scrB[i].x * (1.0 - d / w) * vintageAmt; // 亮度0.06~0.22
                 }
             }
             // -- 小霉斑: 最多5个, 可见数=floor(amt*5); 半径1.5~6px, 边缘不规则, 深褐/浅白两型
             int nSpot = (int)floor(saturate(vintageAmt) * 5.0 + 0.001);
             [loop] for (int j = 0; j < 5; j++) {
                 if (j >= nSpot) break;
-                float fj = (float)j;
-                float cx = iqhash(float2(scratchSeed * 1.13 + fj * 23.7, 41.3)) * imgW;
-                float cy = iqhash(float2(scratchSeed * 1.13 + fj * 37.9, 47.1)) * imgH;
-                float cr = iqhash(float2(scratchSeed * 1.13 + fj * 51.1, 13.9));
-                float ct = iqhash(float2(scratchSeed * 1.13 + fj * 67.3, 19.3));
-                float rad = 1.5 + 4.5 * cr;
+                float cx = spotA[j].x;
+                float cy = spotA[j].y;
+                float rad = spotA[j].z;
+                float ct = spotA[j].w;
                 // 边缘不规则: 像素级hash扰动半径
                 float ir = 0.8 + 0.5 * iqhash(ppx * 0.9 + scratchSeed);
                 float d = length(ppx - float2(cx, cy)) / (rad * ir);
