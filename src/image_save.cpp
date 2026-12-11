@@ -613,17 +613,42 @@ static const int kBayer4[4][4] = {
 };
 
 // ---- GIF LZW 编码（max_code=12bit, 变长码, clear/end码） ----
+// 字典: key=(prefix_code<<8)|next_pixel → code; prefix<4096, 像素<256,
+// 用 4096×256 直接寻址数组 O(1) 查表(旧 std::map 平衡树每像素 O(log n))。
+// gen 代数戳: clear 码重置 O(1) 失效全表(免 4MB fill)。
+namespace {
+struct LzwDict {
+    std::vector<int32_t> code;       // 表项: -1=无效
+    std::vector<uint32_t> gen;       // 代数戳
+    uint32_t curGen = 0;
+    void ensure() {
+        if (code.empty()) {
+            code.assign((size_t)4096 << 8, -1);
+            gen.assign((size_t)4096 << 8, 0);
+        }
+    }
+    void reset() { ++curGen; }       // O(1) clear 重置
+    int find(int prefix, int px) const {
+        size_t i = ((size_t)prefix << 8) | (uint8_t)px;
+        return gen[i] == curGen ? code[i] : -1;
+    }
+    void insert(int prefix, int px, int c) {
+        size_t i = ((size_t)prefix << 8) | (uint8_t)px;
+        code[i] = (int32_t)c;
+        gen[i] = curGen;
+    }
+};
+}  // namespace
+
 static void lzwEncode(const std::vector<uint8_t>& indices, int paletteBits,
                       std::vector<uint8_t>& out) {
     int clearCode = 1 << paletteBits;
     int endCode = clearCode + 1;
-    // 字典: key = (prefix_code << 8) | next_pixel → code
-    // 用 unordered_map 足够（帧级规模 ≤ 数百万像素，编码为CPU瓶颈可接受）
-    std::map<std::pair<int, int>, int> dict;
+    LzwDict dict;
+    dict.ensure();
+    // 注: 旧实现的 {-1,i}→i 单像素串条目从未被查询(cur 恒为有效码≥0), 不再建立
     auto resetDict = [&](int& codeSize, int& nextCode) {
-        dict.clear();
-        for (int i = 0; i < clearCode; i++)
-            dict[{ -1, i }] = i;  // 单像素串
+        dict.reset();
         codeSize = paletteBits + 1;
         nextCode = endCode + 1;
     };
@@ -659,9 +684,9 @@ static void lzwEncode(const std::vector<uint8_t>& indices, int paletteBits,
     int cur = indices[0];
     for (size_t i = 1; i < indices.size(); i++) {
         int k = indices[i];
-        auto it = dict.find({ cur, k });
-        if (it != dict.end()) {
-            cur = it->second;
+        int found = dict.find(cur, k);
+        if (found >= 0) {
+            cur = found;
         } else {
             bw.put(cur, codeSize);
             // 扩码
@@ -672,7 +697,7 @@ static void lzwEncode(const std::vector<uint8_t>& indices, int paletteBits,
                 bw.put(clearCode, codeSize);
                 resetDict(codeSize, nextCode);
             } else {
-                dict[{ cur, k }] = nextCode++;
+                dict.insert(cur, k, nextCode++);
             }
             cur = k;
         }

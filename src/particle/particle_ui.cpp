@@ -7299,10 +7299,8 @@ void ParticleUI::syncViewerImageToScene() {
   // 像素缓存未命中时现场解码 — 否则 uHasScene=0, 暗部过滤永远无效
   if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
     pd = decodeFileDownsampled(curSrc, g_maxTextureSize);
-    if (pd.pixels && pd.w > 0 && pd.h > 0) {
-      std::lock_guard<std::mutex> lk(g_pixelMutex);
-      g_pixelCache[curSrc] = pd;
-    }
+    if (pd.pixels && pd.w > 0 && pd.h > 0)
+      pixelCachePut(curSrc, pd);   // 自带锁+字节记账(项18c)
   }
   if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
     sceneImageSource_ = curSrc;

@@ -88,10 +88,10 @@ static void preloaderWorker() {
 
         PixelData pd = decodeFileQuick(path, quickDim);
         if (pd.pixels) {
-            std::lock_guard<std::mutex> lk(g_pixelMutex);
-            g_pixelCache[path] = pd;
+            int w = pd.w, h = pd.h, ow = pd.origW, oh = pd.origH;
+            pixelCachePut(path, std::move(pd));   // 自带锁+字节记账(项18c)
             dbgPrint("[预加载] 解码完成: %s %dx%d (orig %dx%d)\n",
-                     path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
+                     path.c_str(), w, h, ow, oh);
         } else {
             dbgPrint("[预加载] 解码失败: %s\n", path.c_str());
         }
@@ -133,40 +133,21 @@ void stopPreloader() {
 void enqueuePreload(const std::string& path) {
     // 像素缓存已用满内存预算时不再堆积预读，避免预览滚动时解码队列无限涨。
     // 预算基于实际系统空闲内存（不再硬编码 512MB）。
-    // 字节总量 100ms 节流快照 — 滚动连发时(一次导航可触发多个邻居
-    // enqueue)避免高频锁内 O(n) 遍历求总字节。准入判断是启发式
-    // (还有 48 条上限 + evict 兜底), 无需逐次精确。
-    auto bytesNow = [] {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-    };
-    static std::mutex s_snapMutex;
-    static size_t s_cachedBytes = 0;
-    static int64_t s_cachedAt = 0;
-    const int64_t nowMs = bytesNow();
-    {
-        std::lock_guard<std::mutex> slk(s_snapMutex);
-        if (nowMs - s_cachedAt >= 100) {
-            std::lock_guard<std::mutex> lk(g_pixelMutex);
-            size_t b = 0;
-            for (auto& [k, pd] : g_pixelCache)
-                if (pd.pixels) b += pd.pixels->size();
-            s_cachedBytes = b;
-            s_cachedAt = nowMs;
-        }
+    // (refine3 项18c) 字节总量改增量记账 O(1) 读(pixelCacheBytesApprox),
+    // 替代旧 100ms 节流快照的全表 O(n) 求和 — 滚动连发时每准入一次
+    // 即为一次全表遍历; 记账值无快照陈旧性。
+    // 注: pixelCacheBytesApprox 自带锁, 不得在 g_pixelMutex 持锁域内调用。
+    const size_t bytesNow = pixelCacheBytesApprox();
+    if (bytesNow >= getMemoryBudget()) {
+        dbgPrint("[预加载] 拒绝入队(预算满): %s bytes=%.1fMB budget=%.1fMB\n",
+                 path.c_str(), (double)bytesNow/(1024*1024),
+                 (double)getMemoryBudget()/(1024*1024));
+        return;
     }
     {
         std::lock_guard<std::mutex> lk(g_pixelMutex);
         if (g_pixelCache.find(path) != g_pixelCache.end()) {
             dbgPrint("[预加载] 跳过(已在像素缓存): %s\n", path.c_str());
-            return;
-        }
-        // (#2606#12285) 废除48条人为上限 — 字节预算(启动空闲×2/3)是唯一约束,
-        // 大内存机器满负荷利用(快照≤100ms陈旧, 可容忍)。
-        if (s_cachedBytes >= getMemoryBudget()) {
-            dbgPrint("[预加载] 拒绝入队(预算满): %s bytes=%.1fMB budget=%.1fMB\n",
-                     path.c_str(), (double)s_cachedBytes/(1024*1024),
-                     (double)getMemoryBudget()/(1024*1024));
             return;
         }
     }

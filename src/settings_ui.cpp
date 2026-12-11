@@ -71,6 +71,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include <fstream>
 #include <map>
 #include <set>
+#include <chrono>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -212,10 +213,8 @@ static int s_ac_openAutoFitWindow(int curveIdx, bool withWindow = true) {
         if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
             watchdog::selfBudget(30000);  // 同步解码不可分片, 预算窗口
             pd = decodeFileDownsampled(v.currentSource, g_maxTextureSize);
-            if (pd.pixels && pd.w > 8 && pd.h > 8) {
-                std::lock_guard<std::mutex> lk(g_pixelMutex);
-                g_pixelCache[v.currentSource] = pd;
-            }
+            if (pd.pixels && pd.w > 8 && pd.h > 8)
+                pixelCachePut(v.currentSource, pd);   // 自带锁+字节记账(项18c)
         }
         if (!pd.pixels || pd.w <= 8 || pd.h <= 8) return 0;
         s_afPixels.assign(pd.pixels->begin(), pd.pixels->end());
@@ -8494,10 +8493,52 @@ void renderCurvePhysicsWindow() {
 // 参照 renderSettingsWindow 的独立窗口机制（非 modal popup）
 // ============================================================================
 
+// ---- 文件关联状态 TTL 快照（refine3 项18g）----
+// 设置页可见期/首启提示窗每帧逐扩展名 isExtAssociatedWithFcc = 每帧
+// COM QueryCurrentDefault+注册表 IO ×扩展数（设置页+shouldShowAssocPrompt
+// 双路每帧调用）→ 1s TTL 缓存。本进程写操作即时写穿/失效; 外部变化
+// 最长 1s 延迟可见（设置页场景可容忍）。
+namespace assocsnap {
+struct Snap {
+    std::unordered_map<std::string, bool> map;
+    double at = -1e18;
+};
+static Snap s_snap;
+static constexpr double kTtlSec = 1.0;
+static double nowSteadySec() {
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace assocsnap
+
+// 查询（TTL 内复用快照; 过期整体重建, 单条惰性填充）
+static bool assocStateCached(const std::string& ext) {
+    using namespace assocsnap;
+    const double now = nowSteadySec();
+    if (now - s_snap.at >= kTtlSec) {
+        s_snap.map.clear();
+        s_snap.at = now;
+    }
+    auto it = s_snap.map.find(ext);
+    if (it != s_snap.map.end()) return it->second;
+    const bool on = isExtAssociatedWithFcc(ext);
+    s_snap.map.emplace(ext, on);
+    return on;
+}
+// 本进程单扩展写操作后写穿（立即反映）
+static void assocStateWrite(const std::string& ext, bool on) {
+    assocsnap::s_snap.map[ext] = on;
+}
+// 批量注册/取消后整体失效（下帧重建; 异步批量完成由 TTL 兜底）
+static void assocStateInvalidateAll() {
+    assocsnap::s_snap.map.clear();
+    assocsnap::s_snap.at = -1e18;
+}
+
 // 检查是否完全没有文件关联（所有扩展名都未关联到 fcc）
 static bool hasNoAssociations() {
   for (auto& ext : getAllSupportedExts())
-    if (isExtAssociatedWithFcc(ext))
+    if (assocStateCached(ext))
       return false;
   return true;
 }
@@ -8626,7 +8667,7 @@ static void renderExtCheckboxFlow(const std::vector<std::string>& exts,
     if (sameLinePending)
       ImGui::SameLine();
 
-    bool on = isExtAssociatedWithFcc(ext);
+    bool on = assocStateCached(ext);
     ImGui::PushID(ext.c_str());
     if (ImGui::Checkbox(ext.c_str(), &on)) {
       if (on) {
@@ -8636,6 +8677,7 @@ static void renderExtCheckboxFlow(const std::vector<std::string>& exts,
         unregisterOneExtension(ext);
         if (pluginGroup) markExtUserDeclined(ext, true);   // 显式取消=记录意愿
       }
+      assocStateWrite(ext, on);   // 写穿快照(项18g)
       if (configDirty) *configDirty = true;
     }
     ImGui::PopID();
@@ -8685,6 +8727,7 @@ void renderFileAssociationSection(bool* configDirty,
         g_config.associateVideos = true;
         g_config.associateMusic = true;
       }
+      assocStateInvalidateAll();   // 批量注册生效后下帧重建(项18g)
     }
   }
   if (ImGui::IsItemHovered())
@@ -8716,7 +8759,7 @@ void renderFileAssociationSection(bool* configDirty,
     ImGui::SameLine();
     ImGui::PushID((std::string("all_") + g.name).c_str());
     bool allOn = true;
-    for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
+    for (auto& e : g.exts) if (!assocStateCached(e)) { allOn = false; break; }
     if (ImGui::Checkbox(_("全部"), &allOn)) {
       if (allOn) {
         if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath, true);
@@ -8727,6 +8770,7 @@ void renderFileAssociationSection(bool* configDirty,
         else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
         else unregisterMusicFileAssociationsAsync();
       }
+      assocStateInvalidateAll();   // 批量操作后下帧重建(项18g)
       if (configDirty) *configDirty = true;
     }
     ImGui::PopID();
@@ -8761,7 +8805,7 @@ void renderFileAssociationSection(bool* configDirty,
       ImGui::PushID("all_plugin_exts");
       bool allOn = true;
       for (auto& e : pluginExts)
-        if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
+        if (!assocStateCached(e)) { allOn = false; break; }
       if (ImGui::Checkbox(_("全部"), &allOn)) {
         for (auto& e : pluginExts) {
           if (allOn) {
@@ -8772,6 +8816,7 @@ void renderFileAssociationSection(bool* configDirty,
             markExtUserDeclined(e, true);   // 显式取消=记录意愿
           }
         }
+        assocStateInvalidateAll();   // 批量操作后下帧重建(项18g)
         if (configDirty) *configDirty = true;
       }
       ImGui::PopID();

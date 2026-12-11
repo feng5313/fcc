@@ -1446,12 +1446,185 @@ static void forceScanAll(double now) {
     }
 }
 
+// ---------------------------------------------------------------- fs watcher
+// (refine3 项18d) ReadDirectoryChangesW 事件驱动: watchLoop 旧 150ms 心跳
+// 全树轮询(pollEvents/extScan 每轮全树 stat, 常驻 1~3% CPU) → 目录变化事件
+// 立即唤醒扫描轮, 静止期兜底 2s 低频轮询(监听全失败如网络盘自动降回
+// 150ms 旧节奏保可用)。事件通知不解析文件名 — 当轮由各域 diff 快照自筛。
+// 监听: exeDir 全树(覆盖安装布局 extensions/res/shaders/lua) + luaDir +
+// shader root(开发布局在 exeDir 之上) + localDirs 根级; fpk extraDirs 不
+// 监听(fpk::scan 本有 2s 节奏兜底)。
+#ifdef _WIN32
+struct FsWatch {
+    HANDLE hDir = nullptr;
+    OVERLAPPED ov = {};          // hEvent=manual-reset, 完成时 signal
+    std::vector<uint8_t> buf;    // 通知缓冲(异步期间须存活)
+    bool subtree = true;
+    bool pending = false;        // 有在飞异步读
+    std::string path;            // 诊断
+};
+std::vector<FsWatch> s_fsWatch;
+HANDLE s_fsWakeEvt = nullptr;   // requestForceScan 立即唤醒(auto-reset)
+HANDLE s_fsStopEvt = nullptr;   // shutdown 唤醒(manual-reset, 免等兜底窗)
+std::atomic<uint64_t> s_fsLocalGen{0};
+uint64_t s_fsSeenLocalGen = 0;
+double s_fsLastRebuild = 0.0;
+
+static bool fsWatchArm(FsWatch& w) {
+    if (!w.hDir) return false;
+    ResetEvent(w.ov.hEvent);
+    w.buf.assign(64 * 1024, 0);
+    const DWORD filter = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME
+                       | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE
+                       | FILE_NOTIFY_CHANGE_CREATION;
+    BOOL r = ReadDirectoryChangesW(w.hDir, w.buf.data(), (DWORD)w.buf.size(),
+                                   w.subtree ? TRUE : FALSE, filter, nullptr,
+                                   &w.ov, nullptr);
+    w.pending = (r != FALSE);
+    return w.pending;
+}
+
+static void fsWatchCloseAll() {
+    // 严谨关闭序列: CancelIoEx 取消在飞 IO → 等完成(内核完成路径会写
+    // w.buf 与 OVERLAPPED, 必须等其落地) → 再关句柄 → vector 释放 buffer。
+    // 直接 CloseHandle+释放 buffer 存在内核写已释放内存的竞态窗口。
+    for (auto& w : s_fsWatch) {
+        if (!w.hDir) continue;
+        CancelIoEx(w.hDir, nullptr);
+        if (w.pending && w.ov.hEvent)
+            WaitForSingleObject(w.ov.hEvent, 500);
+        CloseHandle(w.hDir);
+        w.hDir = nullptr;
+    }
+    for (auto& w : s_fsWatch)
+        if (w.ov.hEvent) { CloseHandle(w.ov.hEvent); w.ov.hEvent = nullptr; }
+    s_fsWatch.clear();
+}
+
+// 消费完成通知(重投递; 内容不解析 — 当轮全扫描由各域 diff 自筛)
+static void fsWatchConsume(int i) {
+    FsWatch& w = s_fsWatch[i];
+    if (!w.pending) return;
+    DWORD got = 0;
+    if (GetOverlappedResult(w.hDir, &w.ov, &got, FALSE) && got > 0) {
+        dbgPrint("[hot-reload] fs事件: %s (%lu字节)\n", w.path.c_str(), got);
+    }
+    fsWatchArm(w);
+}
+
+static bool isDescendantOrSame(const fs::path& child, const fs::path& ancestor) {
+    auto c = child.lexically_normal().wstring();
+    auto a = ancestor.lexically_normal().wstring();
+    for (auto& ch : c) ch = (wchar_t)towlower(ch);
+    for (auto& ch : a) ch = (wchar_t)towlower(ch);
+    if (a.empty() || c.empty()) return false;
+    if (a.back() != L'\\' && a.back() != L'/') a += L'\\';
+    return c.rfind(a, 0) == 0;
+}
+
+static void fsWatchRebuild() {
+    fsWatchCloseAll();
+    std::vector<std::pair<fs::path, bool>> dirs;   // (目录, subtree)
+    fs::path exeDir(exeDirUtf8());
+    if (!exeDir.empty() && exeDir != ".")
+        dirs.emplace_back(exeDir, true);
+    fs::path luaDir = locateLuaDir();
+    if (!luaDir.empty() && !isDescendantOrSame(luaDir, exeDir))
+        dirs.emplace_back(luaDir, false);   // luaCollect 根级收集
+    std::string shRoot = shaderMgr::rootDir();
+    if (!shRoot.empty() && shRoot != "res/shaders") {
+        fs::path p(fs::u8path(shRoot));
+        if (p.is_relative()) {
+            // 相对形式按 exeDir/cwd 双候选解析(存在者)
+            std::error_code ec;
+            fs::path cand = exeDir / p;
+            if (fs::exists(cand, ec)) p = cand;
+            else p = fs::absolute(p, ec);
+        }
+        if (!isDescendantOrSame(p, exeDir))
+            dirs.emplace_back(p, true);
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_localDirsMx);
+        for (auto& d : s_localDirsUtf8) {
+            fs::path p(fs::u8path(d));
+            if (!isDescendantOrSame(p, exeDir))
+                dirs.emplace_back(p, false);   // collectLocalExtFiles 根级
+        }
+    }
+    // WaitForMultipleObjects 上限: watch数+2(wake/stop) ≤ 64
+    if (dirs.size() > MAXIMUM_WAIT_OBJECTS - 2)
+        dirs.resize(MAXIMUM_WAIT_OBJECTS - 2);
+    // 一次性预留: 后续 emplace_back 不 realloc, 保证元素(含 OVERLAPPED)
+    // 地址在容器生命周期内稳定
+    s_fsWatch.reserve(dirs.size());
+    for (auto& [p, sub] : dirs) {
+        // ⚠ OVERLAPPED 地址在 IO 完成前必须稳定: 先 reserve+emplace 到
+        // vector(元素地址固定), 对 vector 元素 arm — 严禁对局部变量 arm 后
+        // 再 move 进容器(内核记录的 OVERLAPPED* 会指向已析构栈帧,
+        // IO 完成时内核写死栈=堆/栈损坏, 概率性崩溃)。
+        s_fsWatch.emplace_back();
+        FsWatch& w = s_fsWatch.back();
+        w.path = p.u8string();
+        w.subtree = sub;
+        w.hDir = CreateFileW(p.c_str(), FILE_LIST_DIRECTORY,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                             nullptr);
+        if (w.hDir == INVALID_HANDLE_VALUE) {   // 目录不存在/不可开: 不入表(防 null 句柄进等待集)
+            s_fsWatch.pop_back();
+            continue;
+        }
+        w.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!w.ov.hEvent) {
+            CloseHandle(w.hDir);
+            w.hDir = nullptr;
+            s_fsWatch.pop_back();
+            continue;
+        }
+        fsWatchArm(w);   // arm失败: 留表(event有效不signal, 5s空表重试由rebuild节流兜底)
+    }
+    LOGD("[hot-reload] fs watcher: %zu 目录(exeDir=%s lua=%s shader=%s)\n",
+         s_fsWatch.size(), exeDir.u8string().c_str(),
+         luaDir.empty() ? "-" : luaDir.u8string().c_str(), shRoot.c_str());
+}
+#endif  // _WIN32
+
 // ---------------------------------------------------------------- watcher
 void watchLoop() {
     double lastFpk = 0;
     while (s_run.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // 150ms(2s检测链)
+#ifdef _WIN32
+        // (项18d) localDirs 变更代 → 重建监听; 空监听(目录暂缺/不支持)
+        // 低频重试(5s); 事件等待=变化立即唤醒, 静止兜底 2s, 失败降 150ms
+        {
+            const uint64_t g = s_fsLocalGen.load();
+            const double now = nowSec();
+            if (g != s_fsSeenLocalGen ||
+                (s_fsWatch.empty() && now - s_fsLastRebuild > 5.0)) {
+                s_fsSeenLocalGen = g;
+                s_fsLastRebuild = now;
+                fsWatchRebuild();
+            }
+        }
+        HANDLE evts[MAXIMUM_WAIT_OBJECTS];
+        DWORD n = 0;
+        for (auto& w : s_fsWatch) evts[n++] = w.ov.hEvent;
+        evts[n++] = s_fsWakeEvt;
+        evts[n++] = s_fsStopEvt;
+        const DWORD waitMs = s_fsWatch.empty() ? 150 : 2000;
+        DWORD wr = WaitForMultipleObjects(n, evts, FALSE, waitMs);
+        if (wr == WAIT_FAILED) { Sleep(waitMs); }   // 等待异常→定时轮询退化
         if (!s_run.load()) break;
+        if (wr >= WAIT_OBJECT_0 && (DWORD)(wr - WAIT_OBJECT_0) < (DWORD)s_fsWatch.size()) {
+            fsWatchConsume((int)(wr - WAIT_OBJECT_0));   // 消费+重投递, 立即扫描
+        }
+        // (超时/force唤醒 → 兜底轮询; stop 事件由上方 s_run 检查退出)
+#else
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        if (!s_run.load()) break;
+#endif
         double now = nowSec();
         // Ctrl+L 强制扫描请求优先(绕过各域节流/静默窗/冷却)
         if (s_forceReq.exchange(false)) {
@@ -1488,6 +1661,11 @@ void watchLoop() {
         extScan(now);
         maybeRunBaseSnapshot(now);   // 空闲窗口补编base集+推进LKG快照
     }
+#ifdef _WIN32
+    fsWatchCloseAll();
+    if (s_fsWakeEvt) { CloseHandle(s_fsWakeEvt); s_fsWakeEvt = nullptr; }
+    if (s_fsStopEvt) { CloseHandle(s_fsStopEvt); s_fsStopEvt = nullptr; }
+#endif
 }
 
 // (#2595) 编译job线程生命周期helper — Windows用8MB栈spawn(d3dcompiler编
@@ -1503,6 +1681,12 @@ void init() {
     if (s_run.exchange(true)) return;   // 幂等
     luaScanInit();   // lua/ 快照就绪(Ctrl+L 对比基准)
     forceScanSnapInit();   // shader/extensions 扫描级快照基线
+#ifdef _WIN32
+    // (项18d) 事件句柄先于 watcher 线程创建: requestForceScan/shutdown
+    // 可能在线程起来前到达
+    if (!s_fsWakeEvt) s_fsWakeEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!s_fsStopEvt) s_fsStopEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#endif
     s_watchThr = std::thread(watchLoop);
 #ifdef _WIN32
     {
@@ -1516,6 +1700,10 @@ void init() {
 
 void shutdown() {
     if (!s_run.exchange(false)) return;
+#ifdef _WIN32
+    // (项18d) 唤醒等待中的 watcher(免等 2s 兜底窗), join 后 watchLoop 自清理
+    if (s_fsStopEvt) SetEvent(s_fsStopEvt);
+#endif
     if (s_watchThr.joinable()) s_watchThr.join();
 #ifdef _WIN32
     // #2228 退出排空有界化: 旧版无条件 join(GL线程) — 在飞particles重建
@@ -1550,7 +1738,13 @@ void shutdown() {
 
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
-void requestForceScan() { s_forceReq.store(true); }   // Ctrl+L
+void requestForceScan() {
+    s_forceReq.store(true);   // Ctrl+L
+#ifdef _WIN32
+    // (项18d) 立即唤醒 watcher(免等兜底窗; auto-reset 单次唤醒)
+    if (s_fsWakeEvt) SetEvent(s_fsWakeEvt);
+#endif
+}
 
 void armBasePrecompile() {
     armBaseSnapshot(nowSec() + kBaseSnapIdleSec);   // 幂等: 时刻取更早者
@@ -1559,6 +1753,7 @@ void armBasePrecompile() {
 void setLocalExtensionDirs(const std::vector<std::string>& dirsUtf8) {
     std::lock_guard<std::mutex> lk(s_localDirsMx);
     s_localDirsUtf8 = dirsUtf8;
+    s_fsLocalGen.fetch_add(1);   // (项18d) watcher 下轮重建监听目录
 }
 
 // ---- 运行状态快照(#2077) ----

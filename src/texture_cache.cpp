@@ -45,6 +45,44 @@ extern "C" void dx11DestroyTexture(uint32_t);
 std::unordered_map<std::string, PixelData> g_pixelCache;
 std::mutex g_pixelMutex;
 
+// 字节总量记账（refine3 项18c: evictPixelCache 旧实现逐轮全表求和+全表选
+// victim ≤1000轮最坏 O(1000×n)→记账 O(1) 读总量）。须持 g_pixelMutex 读写。
+// 周期校准防漂移（仿 procMem 快照校准）。
+static size_t s_pixelCacheBytes = 0;
+static uint64_t s_pixelBytesOps = 0;
+static const uint64_t kPixelBytesCalibEvery = 512;
+static void pixelBytesNoteErase(const PixelData& pd) {
+    if (pd.pixels) s_pixelCacheBytes -= pd.pixels->size();
+    if (++s_pixelBytesOps % kPixelBytesCalibEvery == 0) {
+        size_t b = 0;
+        for (auto& [k, v] : g_pixelCache)
+            if (v.pixels) b += v.pixels->size();
+        s_pixelCacheBytes = b;
+    }
+}
+// 覆盖写统一入口（旧值扣减+新值加计）。
+// ⚠ 按值传参: 内部 move 进表后调用方 pd 不受影响 — 按引用会掏空调用方
+// 的 pixels(loadTexture put 后仍要用 pd 上传GPU → pd.pixels->data() AV,
+// 实测 plugin.post 阶段崩溃)。
+static void pixelCachePutLocked(const std::string& path, PixelData pd) {
+    auto it = g_pixelCache.find(path);
+    if (it != g_pixelCache.end()) pixelBytesNoteErase(it->second);
+    g_pixelCache[path] = std::move(pd);
+    if (g_pixelCache[path].pixels)
+        s_pixelCacheBytes += g_pixelCache[path].pixels->size();
+}
+static void pixelCacheEraseLocked(const std::string& path) {
+    auto it = g_pixelCache.find(path);
+    if (it == g_pixelCache.end()) return;
+    pixelBytesNoteErase(it->second);
+    g_pixelCache.erase(it);
+}
+size_t pixelCacheBytesApprox() {
+    lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
+    return s_pixelCacheBytes;
+}
+
+
 // 解码跟踪
 std::set<std::string> g_decoding;
 std::mutex g_decodingMutex;
@@ -429,7 +467,7 @@ void evictTexturesLocked(const std::string& protectCurrent, const std::string& p
         }
         {
             lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
-            g_pixelCache.erase(victimKey);
+            pixelCacheEraseLocked(victimKey);
         }
         texIndexRemove(victimKey);   // 摘索引+扣累计（必须在 map erase 前, node 悬垂前）
         g_textureCache.erase(victimKey);
@@ -451,29 +489,25 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
     // 人为上限(大内存机器48条×44.7MB=2.1GB 远低于预算, 纯属自我限制)。
     // 驱逐严格踢到 bytes<budget, 与 enqueuePreload 的 >=budget 拒绝保持
     // 一致(无等值边界死锁)。
+    // (refine3 项18c) 记账改造: 总量 O(1) 读; 超预算时单次收集候选按大小
+    // 降序逐个弹出(erase 不触发 rehash, key 指针保持有效), 总 O(n log n)
+    // — 旧实现逐轮全表求和+全表选victim 最坏 O(1000×n)。
     const size_t maxBytes = getMemoryBudget();
 
     lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
-    for (int safety = 0; safety < 1000; safety++) {
-        size_t bytes = 0;
-        for (auto& [k, pd] : g_pixelCache) {
-            if (pd.pixels) bytes += pd.pixels->size();
-        }
-        if (bytes < maxBytes)
-            break;
+    if (s_pixelCacheBytes < maxBytes) return;
 
-        std::string victim;
-        size_t victimBytes = 0;
-        for (auto& [k, pd] : g_pixelCache) {
-            if (k == protectCurrent || k == protectPrev) continue;
-            size_t sz = pd.pixels ? pd.pixels->size() : 0;
-            if (victim.empty() || sz > victimBytes) {
-                victim = k;
-                victimBytes = sz;
-            }
-        }
-        if (victim.empty()) break;
-        g_pixelCache.erase(victim);
+    std::vector<std::pair<size_t, const std::string*>> cand;
+    cand.reserve(g_pixelCache.size());
+    for (auto& [k, pd] : g_pixelCache) {
+        if (k == protectCurrent || k == protectPrev) continue;
+        if (pd.pixels) cand.emplace_back(pd.pixels->size(), &k);
+    }
+    std::sort(cand.begin(), cand.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (auto& [sz, keyPtr] : cand) {
+        if (s_pixelCacheBytes < maxBytes) break;
+        pixelCacheEraseLocked(*keyPtr);
     }
 }
 
@@ -512,7 +546,7 @@ void invalidateTexture(const std::string& path) {
     }
     {
         lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
-        g_pixelCache.erase(path);
+        pixelCacheEraseLocked(path);
     }
     {
         lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
@@ -547,7 +581,7 @@ void pixelCachePut(const std::string& path, PixelData pd) {
     auto it = g_pixelCache.find(path);
     if (it == g_pixelCache.end() || !it->second.pixels ||
         std::max(it->second.w, it->second.h) < std::max(pd.w, pd.h))
-        g_pixelCache[path] = std::move(pd);
+        pixelCachePutLocked(path, pd);
 }
 
 // ============================================================================
@@ -1061,7 +1095,7 @@ TexCacheEntry loadTextureSync(const std::string& path, int quickMaxDim) {
         if (it == g_pixelCache.end() || !it->second.pixels ||
             std::max(it->second.w, it->second.h) <
                 std::max(pd.w, pd.h)) {
-            g_pixelCache[path] = pd;
+            pixelCachePutLocked(path, pd);
         }
     }
     // 上传到GPU
@@ -1180,7 +1214,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
             if (it == g_pixelCache.end() || !it->second.pixels ||
                 std::max(it->second.w, it->second.h) <
                     std::max(pd.w, pd.h)) {
-                g_pixelCache[path] = pd;
+                pixelCachePutLocked(path, pd);
             }
             dbgPrint("[渐进加载] quick解码完成: %s %dx%d (orig %dx%d) 耗时%.0fms\n",
                      path.c_str(), pd.w, pd.h, pd.origW, pd.origH,
@@ -1322,7 +1356,7 @@ void enqueueHiResUpgrade(const std::string& path) {
             // 覆盖像素缓存（之前是缩略图）
             {
                 lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
-                g_pixelCache[path] = pd;
+                pixelCachePutLocked(path, pd);
             }
             // 标记待替换
             lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
@@ -1401,7 +1435,7 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
             }
             {
                 lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
-                g_pixelCache[path] = pd;   // 原 path 键覆盖(替换链按此查找)
+                pixelCachePutLocked(path, pd);   // 原 path 键覆盖(替换链按此查找)
             }
             lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
             g_pendingHiResUpgrade.insert(path);

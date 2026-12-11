@@ -103,8 +103,7 @@ static std::wstring toWide(const std::string& s) {
     return w;
 }
 
-// ---- 内部：读响应体（ReceiveResponse 之后调用，循环直到 EOF） ----
-// cancel 非空时每个分块间检查，置位即中止（err=ERROR_CANCELLED）。
+// ---- 内部：读响应体（ReceiveResponse 之后调用，循环直到 EOF） ----// cancel 非空时每个分块间检查，置位即中止（err=ERROR_CANCELLED）。
 // onProgress 非空时每接收一块回调 (已收字节, 总字节)。
 static bool readBody(HINTERNET hRequest, std::string& out,
                      const std::atomic<bool>* cancel, uint64_t total = 0,
@@ -140,6 +139,26 @@ static void addHeaders(HINTERNET hRequest, const HttpHeaders& headers) {
     }
 }
 
+// ---- 进程级 session 复用（refine3 项18a）: 每请求 WinHttpOpen→双单例 ----
+// hSession 多线程并发用于 WinHttpConnect 安全(每请求独立 request handle);
+// 按代理模式分两个单例(NO_PROXY=本地/LAN直连, DEFAULT_PROXY=系统代理)。
+// 超时为 per-request 差异参数, 移至 hRequest 级设置(session 级会互相覆盖)。
+static wchar_t* uaWide() {
+    static wchar_t ua[64];
+    static bool init = [] { swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR); return true; }();
+    (void)init;
+    return ua;
+}
+static HINTERNET sharedSession(bool noProxy) {
+    static HINTERNET s_noProxy = WinHttpOpen(uaWide(), WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                             WINHTTP_NO_PROXY_NAME,
+                                             WINHTTP_NO_PROXY_BYPASS, 0);
+    static HINTERNET s_defProxy = WinHttpOpen(uaWide(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                              WINHTTP_NO_PROXY_NAME,
+                                              WINHTTP_NO_PROXY_BYPASS, 0);
+    return noProxy ? s_noProxy : s_defProxy;
+}
+
 // ---- 内部：一次同步请求（GET/POST 通用；body 为空 = GET） ----
 // connectIp 非空时：WinHttpConnect 直连该 IP（Host 头由调用方覆盖、
 // HTTPS 忽略证书 CN 不匹配 — 见 net_http.h get() 注释）。
@@ -158,19 +177,9 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
         return rv;
     }
 
-    // UA: fcc/<ver>
-    wchar_t ua[64];
-    swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR);
-
-    HINTERNET hSession = WinHttpOpen(
-        ua,
-        noProxy ? WINHTTP_ACCESS_TYPE_NO_PROXY
-                : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    // UA: fcc/<ver>; session 进程级复用(项18a), 不再每请求 Open/Close
+    HINTERNET hSession = sharedSession(noProxy);
     if (!hSession) { rv.err = GetLastError(); return rv; }
-
-    // 超时：resolve=5s, connect=5s, send/receive=timeoutMs
-    WinHttpSetTimeouts(hSession, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
 
     std::wstring wurl = toWide(url);
     URL_COMPONENTSW uc = {};
@@ -181,7 +190,6 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
     uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;   // ?query（并入 UrlPath）
     if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) {
         rv.err = GetLastError();
-        WinHttpCloseHandle(hSession);
         return rv;
     }
     std::wstring fullPath = path;
@@ -194,7 +202,7 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
     const wchar_t* connectHost = connectIp ? ipHostW.c_str() : host;
     HINTERNET hConnect = WinHttpConnect(hSession, connectHost,
                                         (INTERNET_PORT)uc.nPort, 0);
-    if (!hConnect) { rv.err = GetLastError(); WinHttpCloseHandle(hSession); return rv; }
+    if (!hConnect) { rv.err = GetLastError(); return rv; }
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     HINTERNET hRequest = WinHttpOpenRequest(hConnect, toWide(method).c_str(),
@@ -203,9 +211,11 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
                                             WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!hRequest) {
         rv.err = GetLastError();
-        WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
+        WinHttpCloseHandle(hConnect);
         return rv;
     }
+    // 超时(共享session不能设session级): resolve=5s, connect=5s, send/receive=timeoutMs
+    WinHttpSetTimeouts(hRequest, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
     if (connectIp && uc.nScheme == INTERNET_SCHEME_HTTPS) {
         // SNI=IP 时服务端证书 CN/SAN 必然与 IP 不匹配：仅忽略名称不匹配，
         // 证书链校验保持完整（自签/劫持证书仍被拒绝）
@@ -258,7 +268,6 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
 
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return rv;
 }
 
@@ -310,15 +319,9 @@ static HttpResult postStreamOnce(const std::string& url, const std::string& body
         rv.err = ERROR_CANCELLED;
         return rv;
     }
-    wchar_t ua[64];
-    swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR);
-    // noProxy: 本地/LAN服务(localhost/内网IP/无点主机名)不走系统代理,
-    // 避免Clash等代理劫持本地连接导致卡死。
-    HINTERNET hSession = WinHttpOpen(
-        ua, noProxy ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    // session 进程级复用(项18a); noProxy=本地/LAN服务直连避免代理劫持
+    HINTERNET hSession = sharedSession(noProxy);
     if (!hSession) { rv.err = GetLastError(); return rv; }
-    WinHttpSetTimeouts(hSession, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
 
     std::wstring wurl = toWide(url);
     URL_COMPONENTSW uc = {};
@@ -329,7 +332,6 @@ static HttpResult postStreamOnce(const std::string& url, const std::string& body
     uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;
     if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) {
         rv.err = GetLastError();
-        WinHttpCloseHandle(hSession);
         return rv;
     }
     std::wstring fullPath = path;
@@ -338,16 +340,18 @@ static HttpResult postStreamOnce(const std::string& url, const std::string& body
 
     HINTERNET hConnect = WinHttpConnect(hSession, host,
                                         (INTERNET_PORT)uc.nPort, 0);
-    if (!hConnect) { rv.err = GetLastError(); WinHttpCloseHandle(hSession); return rv; }
+    if (!hConnect) { rv.err = GetLastError(); return rv; }
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", fullPath.c_str(),
                                             nullptr, WINHTTP_NO_REFERER,
                                             WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!hRequest) {
         rv.err = GetLastError();
-        WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
+        WinHttpCloseHandle(hConnect);
         return rv;
     }
+    // 超时设 request 级(共享session级设置会互相覆盖)
+    WinHttpSetTimeouts(hRequest, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
     // 头部(缺省Content-Type)
     HttpHeaders hdrs = headers;
     bool hasCt = false;
@@ -362,7 +366,6 @@ static HttpResult postStreamOnce(const std::string& url, const std::string& body
         !WinHttpReceiveResponse(hRequest, nullptr)) {
         rv.err = GetLastError();
         WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return rv;
     }
     DWORD status = 0, sz = sizeof(status);
@@ -417,7 +420,6 @@ static HttpResult postStreamOnce(const std::string& url, const std::string& body
     }
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return rv;
 }
 
@@ -437,13 +439,9 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
                     uint32_t timeoutMs,
                     const std::function<void(uint64_t, uint64_t)>& onProgress,
                     const std::atomic<bool>* cancel) {
-    wchar_t ua[64];
-    swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR);
-
-    HINTERNET hSession = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    // session 进程级复用(项18a)
+    HINTERNET hSession = sharedSession(false);
     if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
 
     std::wstring wurl = toWide(url);
     URL_COMPONENTSW uc = {};
@@ -470,6 +468,8 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
                                       WINHTTP_NO_REFERER,
                                       WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
         if (!hRequest) goto done;
+        // 超时设 request 级(共享session级设置会互相覆盖)
+        WinHttpSetTimeouts(hRequest, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
 
         if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
@@ -529,7 +529,6 @@ done:
     if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
     if (hRequest) WinHttpCloseHandle(hRequest);
     if (hConnect) WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return ok;
 }
 

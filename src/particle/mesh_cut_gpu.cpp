@@ -487,6 +487,23 @@ CellRegion cellRegion(int cell) {
 ID3D11ShaderResourceView* resultSrv() { return g_st.out.srv; }
 ID3D11Buffer* countsBuf() { return g_st.counts.buf; }
 
+// (refine3 项18f) 按需 compact: 释放 cut() 产出的大 out 缓冲
+// (cellCount×(srcTriCount×27)×2 float4, 大网格×多cell可达数十~上百MB,
+// 容量不变不复原=结果用完仍常驻)。counts 小缓冲(kMaxCells×4B)保留。
+// 结果已被消费方读取(readbackCell/renderSrv)后调用; 下次 cut() 自动重建。
+void compactOutput() {
+    if (!g_st.out.buf && !g_st.out.uav && !g_st.out.srv) {
+        g_st.outCapVerts = 0;
+        g_st.lastCells = 0;
+        g_st.lastCounts.clear();
+        return;
+    }
+    g_st.out.release();
+    g_st.outCapVerts = 0;
+    g_st.lastCells = 0;
+    g_st.lastCounts.clear();
+}
+
 bool readbackCell(int cell, float* outVerts8f, int capVerts) {
     static ID3D11Buffer* stageCell = nullptr;   // 区拷staging(尺寸精确匹配)
     static UINT stageCellBytes = 0;
@@ -531,8 +548,18 @@ bool readbackCell(int cell, float* outVerts8f, int capVerts) {
 // A) 单平面2-cell互斥对: 面积守恒(解析不变量, 与实现无关)
 // B) 5-cell Voronoi: GPU vs CPU参考(clipTriRef)逐cell统计指纹比对
 // C) 基准: 5000面单刀×200次(timestamp对/单disjoint窗取中位) vs 0.030ms
+// (refine3 项18f) 出口统一 compactOutput: wrapper 收敛所有返回路径,
+// 防大 out 缓冲(多cell×大网格数十MB)测试后常驻。
 // ============================================================================
+static bool selfTestImpl();   // 前置声明(实现体在下)
+
 bool selfTest() {
+    bool ok = selfTestImpl();
+    compactOutput();   // 全部退出路径统一释放(结果已回读完毕)
+    return ok;
+}
+
+static bool selfTestImpl() {
     if (!init()) { dbgPrint("MESHCUT FAIL init\n"); return false; }
     auto* ctx = g_dx11.context;
 
