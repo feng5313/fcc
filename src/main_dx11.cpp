@@ -879,7 +879,8 @@ std::string g_pendingEditorPath;
 // 限速(shouldRebuildImGui上限取自静态期g_viewer.fps≈4Hz)两段叠加 = 点击延迟
 // 可达0.5s(风主实锤"点击后半秒才有反应")。输入消息置位本标志: ①唤醒主循环
 // (needsUpdate), ②renderFrame绕过建帧限速立即NewFrame消费 → 事件→画面=一圈。
-static bool s_imguiInputPending = false;
+// (#3313) extern化: UI休眠门/ImGui建帧段(main_frame_ui.cpp)读清
+bool s_imguiInputPending = false;
 static bool fccIsImGuiInputMsg(UINT m) {
     return m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL ||
            m == WM_CHAR || m == WM_SYSCHAR || m == WM_IME_CHAR ||
@@ -1337,7 +1338,8 @@ void fccLuaPrintResult(const std::string& result) {
 // --lua = 启动脚本语义 — 结果打印后查看器保持运行
 // (内嵌fcc.jpg/用户图片均显示不退出); 一次性求值用 --host 客户端或
 // fcc.exit() / --exit-sec N。
-static void fccLuaPumpTick(double curTime) {
+// (#3313) extern化: plugin 段(main_frame_pre.cpp)调用
+void fccLuaPumpTick(double curTime) {
     if (s_luaCode.empty() || s_luaDone) return;
     if (s_luaTaskId <= 0) {
         if (s_luaFirstTry == 0) s_luaFirstTry = curTime;
@@ -1370,7 +1372,8 @@ static void fccLuaPumpTick(double curTime) {
 // --run <name> pump: lua扩展注册入口启动(fcc.register_run/fcc.run)
 // 结果JSON: {"ok":true}=入口已执行; {"ok":false,"pending":true}=未注册
 // (扩展加载中)→1s重试; 60s超时=fccForceExitNow(插件不可用/名字不存在)。
-static void fccRunPumpTick(double curTime) {
+// (#3313) extern化: plugin 段(main_frame_pre.cpp)调用
+void fccRunPumpTick(double curTime) {
     if (s_runName.empty() || s_runDone) return;
     if (s_runTaskId <= 0) {
         if (s_runFirstTry == 0) s_runFirstTry = curTime;
@@ -1421,7 +1424,8 @@ static void fccRunPumpTick(double curTime) {
 // +打印(锁安全窗口)。运行中线程的 RIP 为瞬时近似值, 诊断足够。fcc.exe 内
 // 偏移可用 build\Release\fcc.map 事后符号化。force=true(#2654诊断): 无视
 // 冷却每次抓拍, 主线程也入列。
-static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
+// (#3313) extern化: 帧头卡顿诊断段(main_frame_pre.cpp)调用
+void dumpStallThreadSnapshot(double dtMs, bool force) {
     static double s_lastDumpT = -100.0;
     double now = platformGetTime();
     if (!force && now - s_lastDumpT < 10.0) return;
@@ -1534,7 +1538,11 @@ static bool wdAvoidImageRect(RECT& out) {
     return (out.right - out.left) < rc.right * 9 / 10 ||
            (out.bottom - out.top) < rc.bottom * 9 / 10;
 }
-static int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用)
+int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用; #3313 extern化跨TU)
+
+// (#3313) 当前渲染阶段标记(原 mainImpl 函数级 thread_local, extern化跨TU;
+// 帧域函数写 / SEH翻译器与主循环catch读; "init"初值语义不变)
+thread_local std::string g_curStageStr{"init"};
 
 // (#2247) 粒子init线程(detach)存活标志: 失败退出路径排空用。return式退出
 // 会走CRT静态析构 — atexit持onexit锁期间, 仍在跑的detach线程首次触达
@@ -1573,26 +1581,6 @@ bool isWarpStaticImagePath(const char* utf8Path) {  // #3114 extern化(main_star
 // (壁纸/嵌入/设备已建守卫评估)握手: 判定点写 allow 并 SetEvent 放行。
 HANDLE g_bootWarmupGate = nullptr;   // #3114 拆分extern化(main_startup.cpp写, 本TU早kick消费)
 bool g_bootWarmupAllow = false;      // 同上
-
-
-// (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
-// (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
-// (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
-// mainImplStartup; 此处仅保留跨段变量展开(名字与原局部变量一致, 后续代码零改动)。
-static int mainImpl(int argc, char** argv) {
-    MainStartupState st;
-    mainImplStartup(argc, argv, st);
-    std::string pathArg = st.pathArg;
-    int exitSec = st.exitSec;
-    bool openParticle = st.openParticle;
-    double tStart = st.tStart;
-    double tPluginStart = st.tPluginStart;
-    bool inputIsMusic = st.inputIsMusic;
-
-    // ---- 获取屏幕尺寸 (粒子簇需要fbW/fbH且需在sidecar解析前kick) ----
-    int fbW = GetSystemMetrics(SM_CXSCREEN);
-    int fbH = GetSystemMetrics(SM_CYSCREEN);
-    vacc::setScreenSize((float)fbW, (float)fbH);
 
     // ---- 粒子系统：全程异步（后台 init；主线程 DX 帧驱动+分帧收尾）----
     // 禁止在 Present 前/同帧同步 init（会卡 100ms+）。ImGui 面板仅主线程。
@@ -1668,7 +1656,8 @@ static int mainImpl(int argc, char** argv) {
     static uint8_t* s_fsPwPx = nullptr;
     static int s_fsPwPxSize = 0;
     // 粒子系统就绪判定(分帧收尾完成)
-    auto particlesReadyFlag = [&]() { return s_partFinishStage >= 4; };
+    // (#3313) 粒子域函数化: 原 lambda 纯搬运为文件级函数
+static bool particlesReadyFlag() { return s_partFinishStage >= 4; }
     // 粒子热重载 (文件级桥接; registerGroup 需无捕获函数指针)
     // DX域 #2260: 主线程只做提交(reloadProgramsAsync: 激活集推导+后台线程
     // D3DCompile), 编译期间旧程序服役画面不冻结; 每帧runParticleFrameDX首部
@@ -1679,7 +1668,8 @@ static int mainImpl(int argc, char** argv) {
     // 实际提交成功后 clearInjectDirtyIfUnchanged 对账清除 — 编译失败亦不
     // 自动重试(防失败编译风暴卡死UI, 用户改文件保存自然再触发)。
     // 返回1=已提交后台, 0=未就绪/后台忙(热重载中心不发假"已重载"toast)
-    static auto fccParticlesHotReloadImpl = []() -> int {
+    // (#3313) 粒子域函数化: 原 static lambda(无捕获)纯搬运为文件级函数
+static int fccParticlesHotReloadImpl() {
         if (!s_particleInitDone || s_partFinishStage < 4) return 0;
         if (!particles::g_particleSystem) return 0;
         // 激活集推导: 主+FS两系统发射器并集, 统一设置一次 — 分两次设置会让
@@ -1701,19 +1691,14 @@ static int mainImpl(int argc, char** argv) {
         if (!submitted) return 0;  // 后台忙: injectDirty保留, watchdog下轮重试
         shaderMgr::clearInjectDirtyIfUnchanged(gen);
         return 1;
-    };
-    // 粒子owner=主线程: lua worker线程的粒子RPC(particleRunOnOwner)经
-    // mainThreadPost路由回主线程队列(主循环mainThreadPump逐帧泵) — 保守
-    // 方案, 同线程路径(render/热重载)直接执行不走队列。
-    particles::setParticleOwnerRoute(
-        [](std::function<void()> j) { fcc::mainThreadPost(std::move(j)); });
-    particles::enterParticleOwnerThread();
+}
 
     // ---- 粒子帧核心 — 主线程g_dx11即时context直跑(规范§5) ----
     // update/render全DX11(dispatch间隐式排序), RT产出SRV随PwResult返回,
     // 由主线程consumeParticleFrameDX adopt进texId池合成; FS层staging回读
     // 仅debug-server快照请求(g_fsFrameWant)驱动的wantPx帧发生(零steady回读)。
-    auto runParticleFrameDX = [&](int particleW, int particleH, float particleDt) -> PwResult {
+    // (#3313) 粒子域函数化: 原 lambda 纯搬运为文件级函数
+static PwResult runParticleFrameDX(int particleW, int particleH, float particleDt) {
         PwResult r;
         r.w = particleW;
         r.h = particleH;
@@ -1950,12 +1935,13 @@ static int mainImpl(int argc, char** argv) {
         coreTag("core-end");
         s_coreTimed = true;
         return r;  // rendered=false
-    };
+}
 
     // ---- 主线程消费本帧产出(SRV直通adopt) ----
     // RT SRV生命周期归粒子系统(RT重建时指针变化); adopt条目=external登记
     // (destroy只摘登记不Release) — 指针未变时零开销, 变化时destroy旧+re-adopt。
-    auto consumeParticleFrameDX = [&](const PwResult& r) {
+    // (#3313) 粒子域函数化: 原 lambda 纯搬运为文件级函数
+static void consumeParticleFrameDX(const PwResult& r) {
         static bool s_z6FirstConsume = false;
         if (!s_z6FirstConsume && r.rendered) {
             s_z6FirstConsume = true;
@@ -2063,12 +2049,13 @@ static int mainImpl(int argc, char** argv) {
             dx11FsOverlayClearPresent();
             platformFsOverlayHide();
         }
-    };
+}
 
     // base-first注入抑制RAII — 粒子init线程专用: engage后getSource
     // 按无注入拼接(基础版程序指纹恒定, 驱动GLCache恒热); release解除+强制
     // 注入版重建(由热重载后台线程补编译adopt)。析构兜底所有失败早退路径
     // (抑制残留=本进程注入永久失效)。
+    // (#3313) 粒子域函数化: 原 mainImpl 局部 struct 随 kick 纯搬运至文件级
     struct InjectSuppressGuard {
         bool active = false;
         void engage() {
@@ -2085,7 +2072,9 @@ static int mainImpl(int argc, char** argv) {
         ~InjectSuppressGuard() { release(); }
     };
 
-    auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
+    // (#3313) 粒子域函数化: 原 lambda 纯搬运为文件级函数;
+    // fbW/fbH 由调用方显式传参(原 [&] 捕获值, 纯搬运)
+void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int fbH) {
         // (#2517) WARP低性能机 + 3D查看器(WARP离屏PBR渲染) 不需要粒子链:
         // 粒子init在WARP上要冷编译整套CS/渲染程序(vCPU实测17s, 与查看器显示
         // 完全无关), 直接跳过 — 查看器已不依赖粒子管线(见fbx_player WARP分支)。
@@ -2390,7 +2379,3327 @@ static int mainImpl(int argc, char** argv) {
                 isup.release();
             }
         }));   // (#2595) 8MB编译线程helper(堆fn线程尾自释放; drain经alive标志语义不变)
-    };
+}
+
+// (#3313) 粒子分帧收尾泵 — 原 mainImpl 内 pumpParticleAsync lambda 纯搬运
+// (文件级函数化; 体内 static 随函数内化, 语义不变)
+void pumpParticleAsync() {
+    // 诊断: 每300帧输出粒子异步状态
+    static int s_pumpDiagFrame = 0;
+    s_pumpDiagFrame++;
+    if (s_pumpDiagFrame % 300 == 0) {
+        LOGD("[pumpDiag] frame=%d fno=%d async=%d initDone=%d stage=%d\n", s_pumpDiagFrame,
+                 g_frameNo, s_partAsync.load(), (int)s_particleInitDone, s_partFinishStage);
+    }
+    // init 失败: 复位状态允许 kick 重试
+    if (!s_particleInitDone && s_partAsync.load() == 3) {
+        s_partAsync.store(0);
+        LOGW("[fcc] 粒子系统异步初始化失败, 已回收\n");
+        return;
+    }
+    // 视频/GIF: 粒子暂停
+    if (vacc::isVideo() || vacc::isAnimatedGif()) return;
+    // 采纳init线程产出 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
+    if (s_partAsync.load() == 2) {
+        s_partAsync.store(0);
+        // init线程part1(apply等)经owner路由已在主线程落地; 主线程pump
+        // 逐帧驱动, 无JIT哑帧互踩窗口 — init完成即视为首帧就绪
+        particles::setOwnerFirstFrameDone();
+        s_partFinishStage = 1;
+        LOGI("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");
+        return;
+    }
+    if (!s_particleInitDone || !particles::g_particleUI) return;
+    if (s_partFinishStage <= 0 || s_partFinishStage == 4)
+        return;  // 4=完成态; 1/3/35/36=分帧收尾步 (35=atlas上传 36=ripple)
+    if (s_partFinishStage == 1) {
+        double t0 = platformGetTime();
+        // 兜底应用当前图粒子设置(init线程part1经owner路由已apply过一次,
+        // 此处幂等重放) — applySettingsList 内部已 setPendingKillAll=true;
+        // 首次应用时清掉它 (粒子系统刚 init, 缓冲已全零/全空闲, 无旧粒子可清)
+        const std::string& curPath = g_overlay.currentImage;
+        auto partIt = g_overlay.imageParticles.find(curPath);
+        // (#2559) 3D模型查看器不自动套用per-image粒子配置
+        if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty() &&
+            !ImageList::isFbxFile(curPath)) {
+            particles::g_particleUI->applySettingsList(partIt->second);
+            particles::g_particleUI->clearPendingKillAll();
+            LOGD("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",
+                     partIt->second.size(), (platformGetTime() - t0) * 1000.0);
+        } else {
+            LOGD("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
+                     (platformGetTime() - t0) * 1000.0);
+        }
+        // warmup收phys deferred账(首dispatch; dx11Compile内容寻址缓存已热,
+        // 实际开销=ms级dispatch, GL版~2s驱动JIT账在DX域无对应物)
+        if (particles::g_particleSystem) {
+            setHitRgnDeferred(true);  // warmup锁GPU期间延迟SetWindowRgn(DWM同步卡)
+            particles::g_particleSystem->warmupCompute();
+            // #2159: phys账收讫 — 恢复物理dispatch(Z6c置true后此前无清除点,
+            // 粒子永久静止不老化; DX warmupCompute为空实现仅编译预热)
+            particles::g_particleSystem->setPhysDeferred(false);
+            setHitRgnDeferred(false);
+            invalidateHitRegionCache();
+        }
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->setPhysDeferred(false);  // FS系统同收
+        s_partFinishStage = 3;
+    } else if (s_partFinishStage == 3) {
+        double t0 = platformGetTime();
+        const bool wantWater = s_partWantWater.exchange(false) || hasWaterSurfaceCurves();
+        if (wantWater) particles::g_particleUI->ensureWaterRippleParticle();
+        if (dx11ripples::shouldRun()) dx11ripples::warmUpForFirstFrame();
+        if (s_partWantPanel.exchange(false) && particles::g_particleUI &&
+            !particles::g_particleUI->isUIVisible())
+            particles::g_particleUI->toggleUI();
+
+        LOGI("[fcc] 异步收尾完成 (%.1fms)\n", (platformGetTime() - t0) * 1000.0);
+        s_partFinishStage = 35;
+    } else if (s_partFinishStage == 35) {
+        // 分帧摊薄收尾重活: atlas上传每帧限量64slot(原200+slot单帧~350ms
+        // 主线程冻结); 剩余保留本stage下帧继续, 全部完成才进36。
+        // stage35/36期间 >=4 门控跳过粒子渲染。
+        double t0 = platformGetTime();
+        bool more = false;
+        if (particles::g_particleTextures) {
+            particles::flushAtlasUploadsForFrame();  // #2654 统一入口(此路径非媒体期=64槽快传)
+            more = particles::g_particleTextures->hasPendingAtlasUploads();
+        }
+        if (more) {
+            LOGD("[fcc] 异步收尾3.5a: atlas分帧上传批 (%.1fms, 还有剩余)\n",
+                     (platformGetTime() - t0) * 1000.0);
+        } else {
+            LOGD("[fcc] 异步收尾3.5a: atlas全量上传完成 (%.1fms)\n",
+                     (platformGetTime() - t0) * 1000.0);
+            s_partFinishStage = 36;
+        }
+    } else if (s_partFinishStage == 36) {
+        double t0 = platformGetTime();
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->ensureRippleSim();  // 幂等(ready即return)
+        LOGD("[fcc] 异步收尾3.5b: ripple预创建 (%.1fms)\n",
+                 (platformGetTime() - t0) * 1000.0);
+        s_partFinishStage = 4;
+        // 启动早期(异步init期间) lua 提交的注入会被 fccParticlesHotReloadImpl
+        // (finishStage<4 早退) 与 reloadPrograms(!initialized_ 早退) 双重静默
+        // 丢弃, 而 injectDirty 已被 shaderMgr 清除 → 注入永不生效。
+        // stage=4 时就绪, 主动补跑一次全组重建 — #2233: 改 markGroupDirty
+        // 后台派发(旧 reloadPrograms 主线程直跑 D3DCompile, 双实例 ShBuild
+        // 锁竞争时主线程与 GL 编译互锁 = 出图后 22s 冻结根因); watcher
+        // 150ms 内 pollEvents 收集 → dispatchParticles → GL 后台编译 +
+        // owner adopt 标准链, sig 比对保证内容未变时零成本, 幂等安全
+        {
+            int marked = shaderMgr::markGroupDirty("particles");
+            LOGD("[particles] stage36注入补跑已转后台派发 (markGroupDirty=%d)\n", marked);
+        }
+    }
+}
+
+// (#3313 C6a) 原mainImpl 3655..3684 帧级statics提升文件级 — img3d 与 sky/present
+// 域跨函数共享(纯搬运, 语义不变: 常量初始化静态从函数首过延迟构造变程序加载期构造)。
+// (#2560) display-gate 三分支本帧画面有效性 → UPLW 上屏门:
+// 图片渲染/隐藏模式清屏/hold铺底=有效; 未就绪且无hold的透明底
+// =无效(禁止上屏, 否则覆盖先行图=WARP→DX切换闪烁)。
+// uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
+// 不写 → 保持上帧值。
+static bool s_gateContentValid = false;
+// (#2795) 静态前缀缓存 — 相机静止时 dx11Clear+图像渲染(img3d) 与
+// 天空链(dx11sky::frame: march+场景光照+天空合成)的输出仅随慢变
+// 参数演化 (云 crossfade/昼夜漂移/视差), 4K 全链 ~1.3ms/帧。
+// 每 kPfxRefresh 帧重渲染一次, 其余帧 CopySubresourceRegion 回放
+// 缓存 (~0.2ms 含快照 dirty)。march 块调度为 #2589 时间驱动制,
+// 跳帧自动累计补偿 (blocksPerFrame cap 8 内) — 云快照周期不变。
+// 失效: 视图(拖/缩/旋/翻)/图片/窗口尺寸/鼠标(视差+星座悬停) 变化
+// → 本帧重渲染; 周期刷新覆盖慢漂移 (闪电 ≤23ms 迟滞不可辨, 视频
+// 30fps < 刷新 44Hz)。sky 段自身的 editor/dbgSkip/dragFreeze 门控
+// 翻转时行为与逐帧渲染一致 (主 RT 保留上帧内容语义)。
+static ID3D11Texture2D* s_pfxTex = nullptr;
+static int s_pfxW = 0, s_pfxH = 0;
+static bool s_pfxValid = false;
+static bool s_pfxCapturePending = false;
+static unsigned s_pfxAge = 9999;
+static float s_pfxV[6] = {0, 0, 0, 0, 0, 0};   // ox oy scale rot bw bh
+static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastMouse同型)
+static std::string s_pfxImg;
+static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
+
+// (#3313 C6a) 渲染门段 — 原mainImpl 3500..3659 纯搬运提取:
+// DX11渲染头/媒体(视频)帧更新/contentReady/doRender渲染门/缩放拖动冻结/
+// 拖动看门狗/gateDiag2诊断。
+// doRender/contentReady/mediaReady/uplwDragFreeze/t3DStart/tVideo/tDxBegin
+// 引用传出(img3d/mask/sky/特效/present 段消费); zoomFreeze/dragFreeze 段内局部。
+static void frameRenderGateStep(double curTime, bool frameContentChanged,
+                                bool dirtyWasSet, bool sceneSigStatic,
+                                double& s_widCompNextDueT, bool& doRender,
+                                bool& contentReady, bool& mediaReady,
+                                bool& uplwDragFreeze, double& t3DStart,
+                                double& tVideo, double& tDxBegin) {
+    // ---- DX11 渲染 ----
+    // 规则: 从首图起任意时刻必须有画面。布料/媒体未就绪时 hold 上一帧, 禁止透明漏桌面。
+    {
+        double _tDxBegin = platformGetTime();
+        dx11BeginFrame();
+        tDxBegin = platformGetTime() - _tDxBegin;
+    }
+
+    // 处理延迟进入编辑器（从右键菜单触发）— 现在在renderFrame()内处理
+    // 编辑器激活时仍走正常渲染管线 (图片+物理+ImGui)，编辑器面板在renderFrame内渲染
+
+    bool displayOverridden = plugins().isDisplayOverridden();
+
+    // (#2354) 拖动延迟测量链②本帧渲染开始
+    if (vacc::isDragging()) g_dragRenderT = platformGetTime();
+
+    // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
+    // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
+    bool skipVideoRender = displayOverridden || vacc::isMusic();
+    if (!skipVideoRender && vacc::mediaInitialized() &&
+        (vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic())) {
+        double _tVideoStart = platformGetTime();
+        renderVideoFrame();
+        tVideo = platformGetTime() - _tVideoStart;
+    }
+    syncDisplayOverrideToViewer();
+
+    const bool mediaNeedsFrame =
+        vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
+    // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
+    // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
+    // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
+    // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
+    mediaReady =
+        !mediaNeedsFrame ||
+        (vacc::dimsLoaded() &&
+         (vacc::textureId() != 0 ||
+          (vacc::isVideo() && media::widEmbed())));
+    // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
+    // (#2847) 退出编辑交接期同样直通: 上屏内容=编辑器场景FB(drawExitHandoverFB),
+    // 不依赖看图纹理/布料就绪 — 否则交接覆盖被门禁跳过=透明帧上屏露桌面
+    contentReady =
+        mediaReady && (editor::isEditorActive() || editor::exitHandoverActive() ||
+                       isFullClothDisplayReady());
+
+    t3DStart = platformGetTime();
+    // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
+    // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
+#ifdef _WIN32
+    // (#2665) wid合成期按需渲染: 签名变化(鼠标/UI/几何/信息栏)→逐帧全速(交互即时),
+    // 静态期仅到期(250ms)醒一帧刷面板进度 — vid窗自播满帧, 宿主静态期零GPU。
+    doRender = dx11WidCompositionActive()
+                   ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
+                   : (dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered());
+#else
+    doRender = dx11WidCompositionActive()
+                   ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
+                   : dx11RenderDue(frameContentChanged);
+#endif
+    if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
+    // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
+    // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
+    // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
+    //   被拖死) — 松手后特效时基突进有跳变, 属软光栅极限(降档可缓)。
+    // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
+    //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
+    //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
+    // (#2560) 冻结源有效性联动 — 源无效(先行图期间按住拖动, 主链
+    // 首帧含图回读之前)时若跳过渲染: dx11Present 冻结分支不激活
+    // (源无效)落入正常回读, 读回的却是未渲染的旧/空 sceneTex =
+    // 垃圾帧上屏。放开一帧渲染保证回读源真实, 含图上屏后恢复冻结。
+    // (#2642风主令#12468) 缩放动画并入交互冻结(复用全部跳过点):
+    // 平移帧可模拟拖动, 缩放不能 → 冻结=整段跳过渲染+Present不上屏
+    // (层窗口位图保持=缩放开始前最后一帧FB静止, 特效画面保留而非
+    // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
+    // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
+    // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
+    // (#2642) 缩放冻结帧同源判定 — dx11UplwZoomFreezeEval 每帧先算,
+    // 渲染门与 dx11Present 消费同一结果(两侧独立判定会错位: 门跳渲染
+    // 而 present 走回读=读未渲染旧 sceneTex=图片跳回旧缩放位=闪烁)。
+    // 手势窗=zoomAnimating+结束后短窗: 连续滚轮期间 GPU 整段跳过且
+    // 不与渲染帧交替(交替=特效静止↔活动+两种采样器=闪烁沸腾), 停顿
+    // 后 eval 置 needsUpdate 补一帧锐化渲染。eval 同时负责手势/拖动
+    // 期信息栏关闭(冻结快照无栏像素)。
+    dx11UplwZoomFreezeEval();
+    const bool zoomFreeze = dx11UplwZoomFreezeFrame();
+    // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
+    // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
+    // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
+    const bool dragFreeze =
+        vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
+        dx11UplwDragFreezeReady();
+    // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
+    // 真实UPLW回读路径(dx11UplwPresentActive)。
+    uplwDragFreeze =
+        dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
+    // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
+    if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
+    if (doRender) gpuprof::frameBegin(g_dx11.context);
+    // (#2550诊断V2) 帧门全量采样(无条件区) — 旧gateDiag在粒子块内,
+    // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
+    // 全true但块实测不执行(Pass0b/gateDiag双零), 需无条件观测点定位
+    // 真实断链条件。空指针三目保护, 每360帧一次, 零成本。
+    // (#2678) isDragging 物理键看门狗: WM_LBUTTONUP 丢失(消息泵过载/
+    // 丢弃, xin 实锤)时 isDragging 卡 true → UPLW 每帧走 pan 平移分支
+    // 全量 memset+memcpy+UPLW(~40ms/帧白耗)且绕过脏检测 → 静态场景门
+    // 永不闭合 = 静止期持续高负载+交互迟钝。GetAsyncKeyState=物理权威
+    // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
+    // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
+    if (vacc::isDragging() &&
+        !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
+        platformGetTime() - vacc::mouseDownTime() > 0.5) {
+        LOGW("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
+        vacc::setDragging(false);
+    }
+    {
+        static int s_gateDiag2 = 0;
+        if (++s_gateDiag2 >= 360) {
+            s_gateDiag2 = 0;
+            LOGD(
+                "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
+                "content=%d fxDis=%d drag=%d sigStatic=%d scrSt=%d "
+                "fbxLoad=%d fbxPend=%d doR=%d "
+                "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
+                "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
+                (int)mediaNeedsFrame, (int)mediaReady,
+                (int)isFullClothDisplayReady(),
+                (int)editor::isEditorActive(), (int)contentReady,
+                (int)aq::effectsDisabled(),
+                (int)vacc::isDragging(), (int)sceneSigStatic,
+                (int)dx11ScreenStatic(),
+                (int)vacc::fbxDriver().isLoaded(),
+                (int)vacc::pendingFbx().load, (int)doRender,
+                (int)uplwDragFreeze, (int)vacc::imageHidden(),
+                (int)s_particleInitDone, (int)s_partFinishStage,
+                particles::g_particleUI ? 1 : 0,
+                particles::g_particleUI
+                    ? (int)particles::g_particleUI->hasMainEmitters()
+                    : -1,
+                particles::g_particleUI
+                    ? (int)particles::g_particleUI->hasFsEmitters()
+                    : -1,
+                particles::g_particleSystem
+                    ? (int)particles::g_particleSystem
+                          ->hasActiveEmitters()
+                    : -1,
+                particles::g_particleSystem
+                    ? particles::g_particleSystem->getEmitterCount()
+                    : -1,
+                particles::g_particleSystem
+                    ? (int)particles::g_particleSystem->getStats()
+                          .activeParticles
+                    : -1);
+        }
+    }
+}
+
+
+// (#3313 C6a) img3d 段 — 原mainImpl 3685..3987 纯搬运提取:
+// 静态前缀缓存判定/回放(pfxHit), img3d 真渲染, 隐藏/hold/透明底
+// 三分支与 UPLW 内容有效同步。frameContentDrawn/pfxReplayThisFrame
+// 引用传出(渲染门/present/sky 段消费); s_prevImgBox 等帧级statics 内化。
+static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
+                           bool uplwDragFreeze, bool& frameContentDrawn,
+                           bool& pfxReplayThisFrame) {
+    // (#3024二轮) 上一帧图片 AABB — 快照声明并集用: 缩放/平移/旋转
+    // 变化帧, 旧图片范围像素已被本帧清屏改写(旧图→letterbox), 只声明
+    // 当前 imgBox 会把它们留在 SYNCED 快照里=陈旧带; ps_render/ps_sky
+    // 全屏不透明写回消费 → 滚轮缩放图片外围嵌套残留(风主 msg#15346
+    // 截图实证)。并集覆盖旧+新范围; 静止帧两框重合=#2795 增量语义不变
+    static int s_prevImgBox[4] = {0, 0, 0, 0};
+    static bool s_prevImgBoxValid = false;
+    constexpr unsigned kPfxRefresh = 4;
+    if (doRender && contentReady && !vacc::imageHidden() &&
+        !uplwDragFreeze) {
+        // 视图6元组按值快照 (rotation为int, 统一转float比较)
+        const float pfxVNow[6] = {vacc::offsetX(), vacc::offsetY(),
+                                  vacc::scale(), (float)vacc::rotation(),
+                                  vacc::baseW(), vacc::baseH()};
+        // (#2795) 帧内容动态源守卫: 视频/GIF/音乐 (纹理帧持续更新) 与
+        // 全图布料 deform (主图 VS 每帧读位移缓冲) 的画面变化不在视图
+        // 6元组/鼠标快照内 — 回放旧帧=画面跳回; 编辑器 dirty 矩形合成
+        // 同理。布料会话冷却: 布料休眠/唤醒抖动期 (s_gpuActive 帧间
+        // 翻转) deformOn 抖 → 扭曲图帧与缓存帧交替 = 画面疯狂跳变;
+        // 布料激活过则本图会话缓存永久禁用 (切图重置), 回退逐帧渲染。
+        int pfxDv = 0;
+        static bool s_pfxClothEver = false;
+        static std::string s_pfxClothImg;
+        if (g_overlay.currentImage != s_pfxClothImg) {
+            s_pfxClothImg = g_overlay.currentImage;
+            s_pfxClothEver = false;   // 切图重置布料冷却
+        }
+        const bool pfxClothNow =
+            getDeformFieldForPostFX(pfxDv) != nullptr;
+        if (pfxClothNow) s_pfxClothEver = true;
+        // (#2795风主实测黄昏图闪烁根修) 黄昏/夜间 ps_light 的 meanLum
+        // 亮度自适应 (权重=nightF*0.85) 逐帧演化 + 加载期参数收敛 —
+        // 回放帧冻结的是捕获帧光照, 与渲染帧新光照交替 = 颜色混乱疯狂
+        // 闪烁。缓存仅对 dayF≈1 的纯白天 (自适应权重精确=0) 且越过
+        // 5s 启动宽限 (加载期天气/纹理参数收敛中) 的静态图启用。
+        static const double s_pfxBootT = platformGetTime();
+        // (#2795二分诊断) FCC_PFX_OFF=1: 运行时禁用前缀缓存整块
+        // (回退原 dx11Clear+img3d 逐帧直渲染) — 闪烁根源二分开关
+        static const bool s_pfxOff =
+            [] {
+                const char* e = fcc::envGet("FCC_PFX_OFF");
+                return e && *e && *e != '0';
+            }();
+        // (#3072② 风主#15520) 直渲(#2316 特效=无)帧禁用前缀缓存: 捕获源与回放目标
+        // 都是 sceneTex, 而直渲帧内容在 backbuffer — 回放只写 sceneTex(不上屏),
+        // backbuffer 仅剩清屏/DISCARD 未定义内容 → Present 即露出桌面; age 到期
+        // (1真渲染+数次回放)交替 = 启动5秒后开始疯狂闪烁。直渲本就只剩清屏+图片
+        // quad, 回放的全幅拷贝不比直画省, 停用零代价。
+        // FCC_PFX_ALLOW_DIRECT=1: A/B 回退开关(直渲也启用回放, 复现闪烁)
+        static const bool s_pfxAllowDirect = [] {
+            const char* e = fcc::envGet("FCC_PFX_ALLOW_DIRECT");
+            return e && *e && *e != '0';
+        }();
+        const bool pfxStaticScene =
+            !s_pfxOff &&
+            weather::state().dayF >= 0.999f &&
+            (!dx11FrameDirectBackbuf() || s_pfxAllowDirect) &&
+            platformGetTime() - s_pfxBootT >= 5.0;
+        // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
+        // 即时重算(#2703)只在真实渲染帧执行 — 回放帧不重算=图片冻结
+        // 在缓存位置, 下一渲染帧跳到实时位置; 快速来回拖拽时光标位置
+        // 反复重访(90Hz采样vs渲染125fps+人手抖动) → 视图元组周期性
+        // 命中缓存(age<4) → 渲染帧(实时位置)与回放帧(缓存旧位置)
+        // 交替上屏(实测机主真实拖拽 presSrcDiag alt/s=55-64, pfx=28-38)
+        // = "疯狂闪烁原页面图片内容"(所有无布料活动图片均现, 与格式
+        // 无关)。手势期逐帧渲染 = 拖拽位置更新率恒等于渲染提交率
+        // (#2703设计原义); 松手静止后缓存自动重建, 静态省电语义不变。
+        const bool pfxGesture = vacc::isDragging() ||
+                                vacc::zoomAnimating() ||
+                                vacc::rotAnimating() ||
+                                vacc::offsetAnimating();
+        // (#2959风主令#15084) 动态特效在场守卫: 回放帧只跳 img3d(+天空链),
+        // 海洋/水波/摆动/挂饰/粒子等 pass 照常执行 — 其底图与场景快照取自
+        // 缓存冻结帧, 与相邻真实渲染帧不同源 → 特效输出逐帧交替上屏 = 频闪
+        // (实测黄昏图海洋水面 mask 内亮度 ±40 跳变, FCC_PFX_OFF=1 归零)。
+        // 特效在场=画面本就逐帧变化, 回放省下的 img3d 换来错帧合成,
+        // 语义不成立 → 缓存整体失效, 逐帧真实渲染。
+        // 不含 dx11sky: 天空链本就在前缀缓存内(#2795 设计目标, 回放帧
+        // 与之同步跳过, 冻结与新鲜同域), 实测闪烁期天空区 range=0.21
+        // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
+        const bool pfxFxDynamic =
+            dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
+            dx11sway::shouldRun() || dx11orn::shouldRun() ||
+            weather::params().lightning > 0.001f ||
+            (particles::g_particleSystem &&
+             particles::g_particleSystem->lastRenderHadContent()) ||
+            (particles::g_particleSystemFS &&
+             particles::g_particleSystemFS->lastRenderHadContent());
+        const bool pfxDynamicContent =
+            editor::isEditorActive() ||
+            vacc::isVideo() || vacc::isAnimatedGif() ||
+            vacc::isMusic() || s_pfxClothEver || !pfxStaticScene ||
+            pfxGesture || pfxFxDynamic;
+        bool pfxViewSame = !pfxDynamicContent && vacc::dimsLoaded() &&
+                           s_pfxValid &&
+                           s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
+                           s_pfxImg == g_overlay.currentImage &&
+                           s_pfxM[0] == vacc::lastMouseX() &&
+                           s_pfxM[1] == vacc::lastMouseY() &&
+                           s_pfxAge < kPfxRefresh;
+        for (int i = 0; i < 6 && pfxViewSame; i++)
+            pfxViewSame = s_pfxV[i] == pfxVNow[i];
+        const bool pfxHit = pfxViewSame && s_pfxTex && g_dx11.sceneTex &&
+                            g_dx11.context;
+        // 图片屏幕 AABB (+32px 旋转包围): pfx 回放拷贝与重渲染帧
+        // scenesnap dirty 共用域 (特效 pass scissor/写域均在其内)
+        float psx = (float)g_dx11.width /
+                    (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
+        float psy = (float)g_dx11.height /
+                    (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+        float pcx = (vacc::screenW() * 0.5f + vacc::offsetX()) * psx;
+        float pcy = (vacc::screenH() * 0.5f + vacc::offsetY()) * psy;
+        float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f + 32.0f;
+        float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f + 32.0f;
+        float prad = vacc::rotation() * 3.14159265f / 180.0f;
+        float pcR = cosf(prad), psR = sinf(prad);
+        float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
+                        -pcR * phw - psR * phh, -pcR * phw + psR * phh};
+        float pey[4] = {psR * phw + pcR * phh, psR * phw - pcR * phh,
+                        -psR * phw + pcR * phh, -psR * phw - pcR * phh};
+        float px0 = 1e30f, px1 = -1e30f, py0 = 1e30f, py1 = -1e30f;
+        for (int i = 0; i < 4; i++) {
+            px0 = (std::min)(px0, pcx + pex[i]);
+            px1 = (std::max)(px1, pcx + pex[i]);
+            py0 = (std::min)(py0, pcy + pey[i]);
+            py1 = (std::max)(py1, pcy + pey[i]);
+        }
+        D3D11_BOX imgBox = {};
+        imgBox.left = (UINT)(std::max)(0.0f, std::floor(px0));
+        imgBox.top = (UINT)(std::max)(0.0f, std::floor(py0));
+        imgBox.right = (UINT)(std::min)((float)g_dx11.width, std::ceil(px1));
+        imgBox.bottom = (UINT)(std::min)((float)g_dx11.height, std::ceil(py1));
+        imgBox.front = 0;
+        imgBox.back = 1;
+        const bool imgBoxValid =
+            imgBox.right > imgBox.left && imgBox.bottom > imgBox.top;
+        if (pfxHit) {
+            // 回放缓存: 图片 AABB (+32px) 拷回主 RT; letterbox 无动态
+            // 写入者 (特效 pass 全部 scissor 于图片域) 保持上帧=清屏色
+            if (imgBoxValid) {
+                g_dx11.context->CopySubresourceRegion(
+                    g_dx11.sceneTex, 0, imgBox.left, imgBox.top, 0,
+                    s_pfxTex, 0, &imgBox);
+                // (#2804) 快照恢复域=上帧特效写域(pollution tracking)
+                // — 快照仅在海面bbox/天空bbox/sway域等特效写域偏离
+                // 底图, 按域重拷恢复; 其余域快照≡主RT(底图)零拷贝
+                // (原整 imgBox 全量重拷 4K ≈33MB → 域内 ~40%)
+                int pd[16][4];
+                int pdN = scenesnap::takeRecentDirty(pd, 16);
+                if (pdN <= 0) {
+                    // 无污染记录(首帧/无特效): 保守全量(维持旧协议)
+                    int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                                   (int)imgBox.right, (int)imgBox.bottom};
+                    scenesnap::dirty(rect);
+                } else {
+                    for (int pi = 0; pi < pdN; pi++) {
+                        if (pd[pi][2] < 0) {   // dirtyAll 哨兵
+                            int rect[4] = {(int)imgBox.left,
+                                           (int)imgBox.top,
+                                           (int)imgBox.right,
+                                           (int)imgBox.bottom};
+                            scenesnap::dirty(rect);
+                            break;
+                        }
+                        scenesnap::dirty(pd[pi]);
+                    }
+                }
+            }
+            s_gateContentValid = true;
+            s_pfxAge++;
+            pfxReplayThisFrame = true;
+            // (#3024二轮) 回放帧=视图静止(前置条件), 回放域=imgBox:
+            // 本帧屏幕内容=回放域内缓存帧+域外上帧内容 — 与上帧同视图
+            // 同底图 → 快照按域声明已覆盖变化; 记录回放域为"上帧 AABB"
+            if (imgBoxValid) {
+                s_prevImgBox[0] = (int)imgBox.left;
+                s_prevImgBox[1] = (int)imgBox.top;
+                s_prevImgBox[2] = (int)imgBox.right;
+                s_prevImgBox[3] = (int)imgBox.bottom;
+                s_prevImgBoxValid = true;
+            } else {
+                s_prevImgBoxValid = false;
+            }
+        } else {
+#ifdef _WIN32
+            if (desktopWallpaperIsActive())
+                dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+            else
+#endif
+                dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+            frameContentDrawn =
+                renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+            // (#2847) 有效性=真绘制了内容(旧版恒true: 早退空帧也上屏=露桌面)
+            s_gateContentValid = frameContentDrawn;
+            // (#2795修色乱根源) 重渲染帧写主 RT (清屏+图片 quad) 后
+            // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
+            // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
+            // 帧[光照后]内容 → sceneLight 在已光照图像上迭代叠加
+            // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。
+            // (#3024二轮) "letterbox 恒=清屏色陈旧不可观测"假设只在
+            // 视图静止帧成立 — 缩放/平移/旋转帧旧图片范围(上帧 AABB)
+            // 被清屏改写为 letterbox, 只声明当前 imgBox=漏标陈旧带;
+            // 全屏消费 pass (ps_render/ps_sky 不透明写回) 把陈旧带整
+            // 屏写回 = 图片外围嵌套残留。声明 上一帧∪当前帧 imgBox
+            // 并集(全屏写已发生, 并集内全部可能改变; 静止帧=同框,
+            // #2795 增量优化保持)。
+            if (imgBoxValid) {
+                int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                               (int)imgBox.right, (int)imgBox.bottom};
+                if (s_prevImgBoxValid) {
+                    int uni[4] = {
+                        (std::min)(rect[0], s_prevImgBox[0]),
+                        (std::min)(rect[1], s_prevImgBox[1]),
+                        (std::max)(rect[2], s_prevImgBox[2]),
+                        (std::max)(rect[3], s_prevImgBox[3])};
+                    scenesnap::dirty(uni);
+                } else {
+                    scenesnap::dirty(rect);
+                }
+                s_prevImgBox[0] = rect[0];
+                s_prevImgBox[1] = rect[1];
+                s_prevImgBox[2] = rect[2];
+                s_prevImgBox[3] = rect[3];
+                s_prevImgBoxValid = true;
+            } else {
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
+            }
+            // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
+            // (#2847) 空帧(未绘制图片)不得入前缀缓存 — 否则空白被反复
+            // 回放=连续露桌面
+            s_pfxCapturePending = !pfxDynamicContent && frameContentDrawn;
+            s_pfxValid &= !pfxDynamicContent;
+        }
+    } else if (vacc::imageHidden() && !uplwDragFreeze) {
+        // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
+        // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
+        // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
+        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+        // (#3024二轮) 整屏清空=全屏写, 必须声明快照全量失效 — 原漏标:
+        // SYNCED 快照留旧图 → 档位恢复后 ps_render/ps_sky 全屏写回
+        // = 隐藏后仍残留旧图
+        scenesnap::dirtyAll();
+        s_prevImgBoxValid = false;
+        s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
+        frameContentDrawn = true;    // (#2847) 语义透明帧可Present
+    } else if (!uplwDragFreeze) {
+        // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
+        // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
+        if (dx11HoldFrameValid()) {
+            dx11HoldFrameBlit();
+            s_gateContentValid = true;   // hold=上一有效画面
+            frameContentDrawn = true;    // (#2847) hold铺底=有效画面
+            // (#3024二轮) hold=整幅旧帧铺底(全屏写, 内部已 dirtyAll) —
+            // 上一帧 AABB 语义失效, 下帧重渲染按无历史并集声明
+            s_prevImgBoxValid = false;
+        } else {
+#ifdef _WIN32
+            if (desktopWallpaperIsActive()) {
+                dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+                s_gateContentValid = true;   // 壁纸黑底=有效满屏
+                frameContentDrawn = true;    // (#2847)
+                // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
+            } else
+#endif
+            {
+                dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+                // (#3036加密弹框卡死根修) 密码框显示中=本帧有必须上屏
+                // 的UI内容(透明底承载): 旧逻辑 frameContentDrawn=false
+                // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗
+                // 挂起+吞鼠标键盘("打开加密fcc卡死无法操作电脑")。
+                // (#15427) 取消密码框=直接退出程序(renderer 收割 WM_CLOSE),
+                // 锁定态无弹框的驻留帧已不存在, 仅判 pwdDialogActive。
+                // s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
+                if (fcpui::pwdDialogActive()) {
+                    s_gateContentValid = true;
+                    frameContentDrawn = true;
+                } else {
+                    s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
+                    frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
+                }
+                // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
+            }
+        }
+        static int s_holdGateLog = 0;
+        if (s_holdGateLog < 6) {
+            SoftBodyDebugState sb = getSoftBodyDebugState();
+            LOGD("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
+                     "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
+                     (int)mediaReady, (int)isFullClothDisplayReady(), (int)sb.active,
+                     (int)sb.gpuActive, sb.deformCountdown, (int)sb.awaitingRebuild,
+                     (int)(vacc::textureId() != 0));
+            s_holdGateLog++;
+        }
+    }
+    // (#2560) 每帧(非freeze)同步给 UPLW 上屏门 — textureId 只证明图已
+    // 加载, 本标志证明"本帧画了有效画面"(闪烁根修权威信号)
+    if (!uplwDragFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
+    if (doRender) gpuprof::mark("img3d");
+}
+
+
+// (#3313 C6b) mask同步+天气段 — 原mainImpl 4028..4209 纯搬运提取:
+// 水波/地面/天空/障碍/森林/草地 mask 槽栅格化(quiet帧门控+重活限额),
+// 水面/地面/大气 mask → 粒子系统, 天气系统帧推进(时钟/昼夜/粒子/自存)。
+// 无引用传出; s_maskQuiet*/s_weatherImg/s_weatherLastT 帧级statics内化;
+// s_z6cWaterMaskInFlight/s_partWantWater/s_weatherLight 文件级直访。
+static void frameWaterSyncStep(bool contentReady, bool uplwDragFreeze) {
+    // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
+    // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
+    if (contentReady) {
+        const bool anyWater = hasWaterSurfaceCurves();
+        const bool anyGround = hasGroundSurfaceCurves();
+        const bool anySky = hasSkySurfaceCurves();
+        // 障碍 mask 天空存在时同样栅格化 (#9634: 天空/海洋 pass 采样做前景遮挡);
+        // atmos 云雾消费保持 Sky 优先分支不变, ripples 落点避障在天空场景同样合理
+        const bool anyObstacle = hasObstacleCurves();
+        const bool anyForest = hasForestSwayCurves();
+        const bool anyGrass = hasGrassSwayCurves();
+        // 出图后前几帧禁止重栅格化 (prebake 已完成); 只更新启用/停用
+        static int s_maskQuietFrames = 3;
+        static std::string s_maskQuietImg;
+        if (g_overlay.currentImage != s_maskQuietImg) {
+            s_maskQuietImg = g_overlay.currentImage;
+            s_maskQuietFrames = 3;
+        }
+        const bool allowHeavy = (s_maskQuietFrames <= 0);
+        if (s_maskQuietFrames > 0) s_maskQuietFrames--;
+
+        struct MaskJob {
+            fxcurvemask::Slot slot;
+            bool en;
+            int res;
+        };
+        // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
+        //   其余特效槽 256² 默认)
+        // Sky 1024²: 锐角AA基底1.28px (#9656); 扫描线栅格化后单次~几ms
+        // 交互中(拖控制点/拖整框/手绘)锚点每帧变化 → 所属槽每帧重栅格化,
+        // 交互分辨率摊薄单帧成本(Sky 1024→256), 松手后 res 恢复触发
+        // 一次全精度重建 (res 参与 sync 缓存键, 自动失效重建)
+        const bool curveInteract =
+            g_overlay.isDraggingPoint || g_overlay.isDraggingCurve || g_overlay.isDrawing;
+        const MaskJob jobs[] = {
+            // #10112三轮: 水面槽 1024² (同 Sky) — 256² 在 2000px 图上
+            // 1 texel≈7.8px, 岸检测/折射门控的 mask tap 与边缘光栅化在该
+            // 粒度量化跳变 = 交界带横向红黑交替条纹; 1024² (≈2px) 亚像素级
+            {fxcurvemask::Slot::Ripple, anyWater, curveInteract ? 256 : 1024},
+            {fxcurvemask::Slot::Ground, anyGround, 256},
+            {fxcurvemask::Slot::Sky, anySky, curveInteract ? 256 : 1024},
+            {fxcurvemask::Slot::Obstacle, anyObstacle, 256},
+            {fxcurvemask::Slot::Forest, anyForest,
+             curveInteract ? 256 : swayrecog::kMaskRes},
+            {fxcurvemask::Slot::Grass, anyGrass, curveInteract ? 256 : swayrecog::kMaskRes},
+        };
+        if (!allowHeavy) {
+            // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake
+            // 的保留
+            for (const auto& j : jobs) {
+                if (!j.en) fxcurvemask::sync(j.slot, false);
+            }
+        } else {
+            int heavyLeft = 1;
+            for (const auto& j : jobs) {
+                if (!j.en) {
+                    fxcurvemask::sync(j.slot, false);
+                    continue;
+                }
+                const bool heavy = fxcurvemask::wouldRasterize(j.slot, true, j.res);
+                if (heavy && heavyLeft <= 0) continue;
+                if (heavy) heavyLeft--;
+                fxcurvemask::sync(j.slot, true, j.res);
+            }
+        }
+        // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
+        if (anyWater) {
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->setWaterMaskExpected(
+                    true);                      // 冻结鱼出生至mask激活
+            if (particles::g_particleSystemFS)  // FS(mode5鱼)同源冻结
+                particles::g_particleSystemFS->setWaterMaskExpected(true);
+            if (particles::g_particleUI && particlesReadyFlag())
+                particles::g_particleUI->ensureWaterRippleParticle();  // 自动路由
+            else {
+                s_partWantWater.store(true);
+                if (!particles::g_particleUI) vacc::requestParticleInit(false);
+            }
+        }
+        // 同步地面/水面 mask → GL 雨帘
+        // 假水花: 非水面区域保留; 水面区域避开 (DX 真水波), 两套可同屏共存
+        const bool uvLocal =
+            particles::g_particleUI && particles::g_particleUI->isImageAreaScope();
+        if (particles::g_particleSystem && particlesReadyFlag()) {
+            if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
+                particles::g_particleSystem->setGroundMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Ground),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Ground), map.centerX,
+                    map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
+            } else {
+                particles::g_particleSystem->clearGroundMask();
+            }
+            const bool rippleMaskReady =
+                fxcurvemask::active(fxcurvemask::Slot::Ripple);
+            // (#3082) Z6c init线程水面mask同步窗口内跳过apply: 并发
+            // setWaterMask = waterMaskCpu_ 无锁双写UB + 主线程 ~98ms
+            // 重复 rebuildWaterField (SLOW 102ms帧根因); 窗口关后本块
+            // memcmp 同数据零成本早退。窗口内也不走 clear 分支 (防清掉
+            // Z6c 正在写入的 mask)。
+            if (rippleMaskReady &&
+                !s_z6cWaterMaskInFlight.load(std::memory_order_acquire)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
+                particles::g_particleSystem->setWaterMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
+                    map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
+                // FS全屏系统同源mask
+                // (uvLocal=false=世界系) — mode5鱼出生rejection+物理水域约束
+                // 全链生效(FS不设mask则出生水外且不回归)
+                if (particles::g_particleSystemFS)
+                    particles::g_particleSystemFS->setWaterMask(
+                        fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                        fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
+                        map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, false);
+            } else if (!rippleMaskReady) {
+                particles::g_particleSystem->clearWaterMask();
+                // 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
+                // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
+                // anyWater块已置true, 此处清false会让鱼在栅格化窗口乱生。
+                if (!anyWater) {
+                    particles::g_particleSystem->setWaterMaskExpected(false);
+                    if (particles::g_particleSystemFS) {
+                        particles::g_particleSystemFS->clearWaterMask();
+                        particles::g_particleSystemFS->setWaterMaskExpected(false);
+                    }
+                }
+            }
+            // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
+            if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Sky);
+                particles::g_particleSystem->setAtmosMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Sky),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Sky),
+                    1,  // sky mode
+                    map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
+                    uvLocal);
+            } else if (fxcurvemask::active(fxcurvemask::Slot::Obstacle)) {
+                auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Obstacle);
+                particles::g_particleSystem->setAtmosMask(
+                    fxcurvemask::cpuData(fxcurvemask::Slot::Obstacle),
+                    fxcurvemask::resolution(fxcurvemask::Slot::Obstacle),
+                    2,  // obstacle mode
+                    map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
+                    uvLocal);
+            } else {
+                particles::g_particleSystem->clearAtmosMask();
+            }
+        }
+    }
+
+    // ── 天气系统帧推进 (时间/昼夜循环 + 日月向量派生) ──
+    // 切图检测: 载入该图天气参数 (.fcc.json "weather"节) + 复位动画钟
+    {
+        static std::string s_weatherImg;
+        if (g_overlay.currentImage != s_weatherImg) {
+            s_weatherImg = g_overlay.currentImage;
+            weather::loadForImage(s_weatherImg);
+            weather::resetAnimClock();
+        }
+        static double s_weatherLastT = 0.0;
+        double wNow = platformGetTime();
+        float wDt = (s_weatherLastT > 0.0) ? (float)(wNow - s_weatherLastT) : 0.016f;
+        s_weatherLastT = wNow;
+        if (wDt < 0.0f) wDt = 0.0f;
+        if (wDt > 0.25f) wDt = 0.25f;
+        // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
+        // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
+        // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
+        // 松手后特效从拖动前相位无缝继续 = 零跳变。
+        if (uplwDragFreeze) wDt = 0.0f;
+        weather::frameUpdate(wDt);
+        weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
+        weather::autoSaveIfChanged(wNow);
+        // #10077 昼夜/天气光照快照 → 粒子受光通道 (GL owner线程消费)
+        {
+            const float* pl = weather::state().partLight;
+            s_weatherLight[0] = pl[0];
+            s_weatherLight[1] = pl[1];
+            s_weatherLight[2] = pl[2];
+        }
+    }
+}
+
+// (#3313 C6b) 天空段 — 原mainImpl 4211..4261 纯搬运提取:
+// skyGate门控 + dx11sky::frame + 前缀缓存捕获(主RT全量拷贝+视图/鼠标/图片
+// 快照)。s_pfx* 文件级statics直写; 无引用传出。
+static void frameSkyStep(bool doRender, bool contentReady, bool uplwDragFreeze,
+                         unsigned dbgSkip, bool pfxReplayThisFrame) {
+    // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
+    // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
+    // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
+    // (#2795) 前缀缓存回放帧且缓存含天空输出时跳过整链 (march 由
+    // #2589 时间驱动块调度在下个渲染帧自动累计补偿); 捕获时天空被
+    // 门控关闭 (缓存=纯图像) 而当前门控开启 → 本帧照常渲染覆盖
+    const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
+                         !vacc::imageHidden() && !(dbgSkip & 1) &&
+                         !uplwDragFreeze && dx11sky::shouldRun();
+    if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
+        g_curStageStr = "sky";
+        dx11sky::frame();
+    }
+    if (s_pfxCapturePending) {
+        // (#2795) 前缀捕获: 本帧重渲染了 img3d(+天空链) — 拷贝主 RT
+        // 全量入缓存 + 视图/鼠标/图片快照 (下轮失效判定基准)
+        s_pfxCapturePending = false;
+        if (g_dx11.device && g_dx11.context && g_dx11.sceneTex) {
+            if (!s_pfxTex || s_pfxW != g_dx11.width ||
+                s_pfxH != g_dx11.height) {
+                if (s_pfxTex) s_pfxTex->Release();
+                s_pfxTex = nullptr;
+                D3D11_TEXTURE2D_DESC td = {};
+                g_dx11.sceneTex->GetDesc(&td);
+                td.BindFlags = 0;
+                td.MiscFlags = 0;
+                td.CPUAccessFlags = 0;
+                if (SUCCEEDED(g_dx11.device->CreateTexture2D(
+                        &td, nullptr, &s_pfxTex))) {
+                    s_pfxW = g_dx11.width;
+                    s_pfxH = g_dx11.height;
+                }
+            }
+            if (s_pfxTex) {
+                g_dx11.context->CopyResource(s_pfxTex, g_dx11.sceneTex);
+                s_pfxValid = true;
+                s_pfxAge = 0;
+                s_pfxV[0] = vacc::offsetX();
+                s_pfxV[1] = vacc::offsetY();
+                s_pfxV[2] = vacc::scale();
+                s_pfxV[3] = (float)vacc::rotation();
+                s_pfxV[4] = vacc::baseW();
+                s_pfxV[5] = vacc::baseH();
+                s_pfxM[0] = vacc::lastMouseX();
+                s_pfxM[1] = vacc::lastMouseY();
+                s_pfxImg = g_overlay.currentImage;
+                s_pfxSkyOn = skyGate;   // 捕获帧非回放帧, 天空是否入缓存即skyGate
+            }
+        }
+    }
+    if (doRender) gpuprof::mark("sky");
+}
+
+
+// (#3313 C7a) ripples 门控段 — 原mainImpl 4285..4310 纯搬运提取:
+// 编辑器进出高度场清理/声场冲击排空(编辑期与不跑期防队列累积)/rippleRun
+// 渲染门(doRender/contentReady/粒子就绪/dbgSkip bit1/隐藏/手势冻结/shouldRun)。
+// s_ripplePrevEditorActive 帧级static内化; 返回值=rippleRun;
+// rippleEditorActive 引用传出(海洋段门控@dx11ocean::frame消费)。
+static bool frameRipplesGateStep(bool doRender, bool contentReady,
+                                 unsigned dbgSkip, bool uplwDragFreeze,
+                                 bool& rippleEditorActive) {
+    // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
+    // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
+    //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
+    //   - 编辑期间持续排空声场冲击队列(airwave仍可能运行), 避免退出时集中爆发
+    static bool s_ripplePrevEditorActive = false;
+    rippleEditorActive = editor::isEditorActive();
+    if (rippleEditorActive) {
+        if (!s_ripplePrevEditorActive)
+            dx11ripples::clearHeightField();   // 进入编辑模式瞬间: 立即清除水波高度场
+        plugins().consumeSoundFieldImpacts();  // 编辑期间持续排空(丢弃), 防退出爆发
+    }
+    s_ripplePrevEditorActive = rippleEditorActive;
+    // (#2425) 粒子系统被快速渲染模式禁用(VM/无GPU, kick 早退两指针恒
+    // null)时水波照跑: 2D 水波是轻量后处理不依赖粒子(shouldRun 同判据);
+    // 粒子系统存在时仍等分帧收尾完成(半初始化状态不消费)。
+    const bool particlesReadyOrDisabled =
+        particlesReadyFlag() || (!particles::g_particleUI && !particles::g_particleSystem);
+    const bool rippleRun =
+        doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
+        !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
+        !vacc::imageHidden() &&  // 隐藏图片时水波后处理不绘制(暂停)
+        !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
+        dx11ripples::shouldRun();
+    // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
+    // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
+    if (!rippleRun && !rippleEditorActive) plugins().consumeSoundFieldImpacts();
+    return rippleRun;
+}
+
+// (#3313 C7a) ripples 参数段 — 原mainImpl 4317..4496 纯搬运提取:
+// Ripple 发射器扫描→rp 波参数 / VM 快渲旁路 sidecar 回退 / 鼠标轨迹波
+// 位置与落点判定 / 海洋模式默认参数 / 声浪微风系数读取。
+// rp/hasRippleEmitter/mx/my/inside/down/rippleBreeze/rippleAirwave 引用传出
+// (mainImpl if(rippleRun) 内声明, impacts/sim 段续用); s_amb* statics内化。
+static void frameRipplesParamsStep(dx11ripples::Params& rp, bool& hasRippleEmitter,
+                                   float& mx, float& my, bool& inside, bool& down,
+                                   float& rippleBreeze, float& rippleAirwave) {
+    // #10446 风主令: 无水面线框(水面mask未激活) → 残留水波slot不算
+    // 有效发射器: 不驱动鼠标轨迹/声浪/声场水波(否则在地面mask或
+    // 默认区域内产生本应删除的水波特效)
+    const bool rippleMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    if (particles::g_particleSystem) {
+        for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+            const auto& e = particles::g_particleSystem->getEmitter(i);
+            if (e.type != (int)particles::ParticleType::Ripple || e.emitRate <= 0.0f)
+                continue;
+            if (!rippleMaskOn) continue;
+            hasRippleEmitter = true;
+            // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance),
+            // vfxC=涟漪强度(strengthScale) vfxA=0代表水面无穷远→波纹小到不可见;
+            // vfxA范围0~1, 默认0.3 效果×0.34(减小66%): 原 20*(vfxA/0.5)=40*vfxA →
+            // 现 6.8*vfxA
+            rp.dropRadiusPx = 6.8f * e.vfxA;
+            rp.perturbance = 0.03f * (e.vfxB / 0.50f);
+            rp.strengthScale = e.vfxC / 0.30f;
+            // 水面远近(vfxA)作为全局缩放: vfxA<1时, 折射幅度和涟漪强度也按比例缩减
+            {
+                float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.0f);
+                float distScale =
+                    std::clamp(vfxA_clamped, 0.0f, 1.0f);  // 0=无穷远(不可见), 1=全尺寸
+                rp.perturbance *= distScale;
+                rp.strengthScale *= distScale;
+            }
+            // 衰减速度 vfxD: 0=永不衰减(damp=1.0); 0.60→0.995; 1.5(顶)→0.92
+            // ≈1秒平复(@60Hz)
+            {
+                float x = e.vfxD;
+                if (x < 0.0f) x = 0.0f;
+                if (x > 1.5f) x = 1.5f;
+                if (x <= 0.60f) {
+                    float t = x / 0.60f;
+                    rp.damp = 1.0f + (0.995f - 1.0f) * t;
+                } else {
+                    float t = (x - 0.60f) / (1.5f - 0.60f);
+                    rp.damp = 0.995f + (0.92f - 0.995f) * t;
+                }
+            }
+            // 允许接近 0 (用户把水面远近/涟漪拉到最低时应几乎无波)
+            if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+            if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+            if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+            if (rp.damp < 0.90f) rp.damp = 0.90f;
+            if (rp.damp > 1.0f) rp.damp = 1.0f;
+            // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
+            // (须扫完全部 emitter — 只取首个会在多 slot 时 UI 改了当前槽但渲染仍读到
+            // vfxE=0)
+            if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
+            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 2.5f;  // 实际波速 = vfxF×2.5
+            // 注意: 不 break, 扫完全部 Ripple
+        }
+    }
+    // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
+    // 渲染时无需用面板数据覆盖rp — emitter即真值
+
+    // (#2532) VM快速渲染旁路(BRD/WARP+Auto档): kickParticleInitAsync 被
+    // dx11FastRenderModeEffective 门早退 → 粒子系统永不存在(pumpDiag铁证
+    // async=0 initDone=0) → type15环境涟漪环发射器缺席 → 除鼠标轨迹外
+    // 高度场零波源 = 安装器UI水面死寂(真机常驻1个椭圆环循环换位)。
+    // 此处从当前图独立"ripple"节(sidecar)构建rp — 鼠标波获得图片真实
+    // vfx参数(透视=椭圆环, 旧默认perspective=0+dropRadiusPx=20=大正圆即
+    // "完全的圆形且过于巨大"残因), 并按发射器节奏向高度场直供环境波。
+    // 真机(FL>=11_0非BRD)恒false; VM授权档(低/中/高)粒子照常init →
+    // hasRippleEmitter=true 同样不进 — 零真机行为变化。
+    if (!hasRippleEmitter && rippleMaskOn && !weather::params().oceanEnabled &&
+        dx11FastRenderModeEffective()) {
+        particles::ParticleSettings ambSet;
+        bool hasAmbSet = false;
+        {
+            std::lock_guard<std::recursive_mutex> ambLk(g_imgPartMtx);
+            auto ambIt = g_overlay.imageRipple.find(g_overlay.currentImage);
+            if (ambIt != g_overlay.imageRipple.end()) {
+                ambSet = ambIt->second;
+                hasAmbSet = true;
+            }
+        }
+        // 无"ripple"节回退默认值域(与 defaultRippleSettings 等价:
+        // vfx 0.30/0.50/0.30 D=0.6 E=0.8 F=0.6 rate=12 life=1.15)
+        auto ambApplyVfx = [&rp](float vA, float vB, float vC, float vD,
+                                 float vE, float vF) {
+            // 与上方发射器扫描逐式同源(L6163-6202)
+            rp.dropRadiusPx = 6.8f * vA;
+            rp.perturbance = 0.03f * (vB / 0.50f);
+            rp.strengthScale = vC / 0.30f;
+            float distScale = std::clamp(vA, 0.0f, 1.0f);
+            rp.perturbance *= distScale;
+            rp.strengthScale *= distScale;
+            float x = std::clamp(vD, 0.0f, 1.5f);
+            if (x <= 0.60f) {
+                rp.damp = 1.0f + (0.995f - 1.0f) * (x / 0.60f);
+            } else {
+                rp.damp = 0.995f + (0.92f - 0.995f) * ((x - 0.60f) / 0.90f);
+            }
+            if (rp.perspective < vE) rp.perspective = vE;
+            if (vF > 0.01f) rp.waveSpeed = vF * 2.5f;
+        };
+        if (hasAmbSet) {
+            ambApplyVfx(ambSet.vfxA, ambSet.vfxB, ambSet.vfxC, ambSet.vfxD,
+                        ambSet.vfxE, ambSet.vfxF);
+        } else {
+            ambApplyVfx(0.30f, 0.50f, 0.30f, 0.60f, 0.80f, 0.60f);
+        }
+        if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+        if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+        if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+        if (rp.damp < 0.90f) rp.damp = 0.90f;
+        if (rp.damp > 1.0f) rp.damp = 1.0f;
+        // 环境波直供: 节奏=精灵环寿命(真机 type15 max=1 语义: 一环 fade
+        // 后下一环新位置), 并发≤4门(envPoolCount, 环寿命4.4s/间隔1.15s
+        // 稳态3-4环=一环醒目+余波淡出); 强度/半径=雹波镜像click
+        // (#2527风主令标定 rad=baseRad×2, str=0.14×baseStr) — 落点
+        // mask内随机(injectRandomDrops), 低档波池/准入链原样生效
+        if (rp.dropRadiusPx >= 0.05f && rp.strengthScale >= 1e-4f) {
+            const float ambRate =
+                hasAmbSet ? (std::max)(ambSet.paramEmitRate, 0.0f) : 12.0f;
+            const float ambLife =
+                hasAmbSet ? (std::max)(ambSet.paramLife, 0.25f) : 1.15f;
+            // 有效节奏: 一环 per max(寿命, 1/rate)
+            const float ambHz = 1.0f / (std::max)(ambLife, 1.0f / (std::max)(ambRate, 0.01f));
+            static double s_ambLastT = -1.0;
+            static double s_ambAccum = 0.0;
+            const double ambNow = platformGetTime();
+            double ambDt =
+                (s_ambLastT > 0.0) ? (ambNow - s_ambLastT) : 0.0;
+            s_ambLastT = ambNow;
+            if (ambDt < 0.0) ambDt = 0.0;
+            if (ambDt > 0.25) ambDt = 0.25;
+            s_ambAccum += (double)ambHz * ambDt;
+            if (s_ambAccum >= 1.0 && dx11ripples::envPoolCount() < 4) {
+                s_ambAccum = 0.0;
+                dx11ripples::injectRandomDrops(
+                    1, rp.dropRadiusPx * 2.0f, 0.14f * rp.strengthScale,
+                    fxcurvemask::Slot::Ripple, false);
+            }
+            if (s_ambAccum > 4.0f) s_ambAccum = 4.0f;  // 长休眠后不补发
+        }
+    }
+
+    if (rp.perspective < 0.0f) rp.perspective = 0.0f;
+    if (rp.perspective > 1.0f) rp.perspective = 1.0f;
+    // 屏幕 → 客户区 → DX backbuffer 像素 (统一实现, 与高度场
+    // 顶左原点一致; #2663 风主令#12566 抽为共享函数)
+    mx = 0.0f; my = 0.0f;
+    if (!mouseScreenToDxPx(mx, my)) { mx = my = 0.0f; }
+    // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
+    // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
+    // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)
+    // (#2425) 粒子系统禁用(VM)的 2D 模式: 水面 mask 激活即鼠标交互
+    // 可用 (hasRippleEmitter/oceanRipple 在无粒子系统下均恒 false,
+    // 不补此分支则高度场无任何落点源 = 水波依旧"毫无效果")
+    inside = false;
+    down = false;
+    const bool oceanRipple = weather::params().oceanEnabled &&
+                             fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    const bool maskRippleNoParticles = !hasRippleEmitter && !oceanRipple &&
+                                       fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    if (hasRippleEmitter || oceanRipple || maskRippleNoParticles) {
+        inside = (mx >= 0.0f && my >= 0.0f && mx < (float)g_dx11.width &&
+                  my < (float)g_dx11.height);
+        if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
+            inside = inside && vacc::mouseOnImage();
+        if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+            inside =
+                fxcurvemask::containsScreenPixel(fxcurvemask::Slot::Ripple, mx, my);
+        }
+        down = mousesample::get().leftDown;  // 统一按钮读取
+    }
+    // 海洋模式无水波发射器: 交互波默认参数 (半径收紧=细轨迹)
+    if (!hasRippleEmitter && oceanRipple) {
+        rp.dropRadiusPx = 8.0f;
+        rp.strengthScale = 1.0f;
+    }
+    // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
+    // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config
+    rippleBreeze = 0.0f; rippleAirwave = 0.0f;
+    if (particles::g_particleUI) {
+        particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
+    }
+}
+
+
+// (#3313 C7a) ripples 冲击段 — 原mainImpl 4497..4896 纯搬运提取:
+// 声场冲击→水波落点(mask内二分clamp)+柔体poke / 微风触发 /
+// 雨丝冰雹落点+水花冠(lua_spawn type14)。
+// rp/hasRippleEmitter/rippleBreeze/rippleAirwave 只读; curTime=落点节拍钟;
+// s_soundRippleLastT/s_breeze*/s_rain*/s_hail*/s_weatherDrop* statics内化。
+static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippleEmitter,
+                                    float rippleBreeze, float rippleAirwave,
+                                    double curTime) {
+    // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
+    // (声场冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
+    static double s_soundRippleLastT = 0.0;
+    // 声场模式冲击: 从 PluginHost 消费声场事件 → 水波/粒子/柔体
+    // (水波冲击统一归声场开关管理: 声场关=无音乐驱动水波,
+    //  bassBurst重低音水波旧路径已移除 — 与"只允许声场对水波冲击"原则一致)
+    {
+        auto sfImpacts = plugins().consumeSoundFieldImpacts();
+        if (!sfImpacts.empty()) {
+            const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+
+            // 水波边界: 根据水面线框mask或默认下半部分
+            // sx: -1(全左)~+1(全右), sy: -1(低频/底部)~+1(高频/顶部)
+            float boundUMin = 0.0f, boundUMax = 1.0f;
+            float boundVMin = 0.0f, boundVMax = 1.0f;  // V空间: 0=顶部, 1=底部
+            bool hasWaterBounds = false;
+            if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+                hasWaterBounds =
+                    fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, boundUMin,
+                                             boundVMin, boundUMax, boundVMax);
+            }
+            if (!hasWaterBounds) {
+                // 无水面线框: 默认图片下半部分
+                boundUMin = 0.0f;
+                boundUMax = 1.0f;
+                boundVMin = 0.5f;  // 下半部分: V=0.5~1.0
+                boundVMax = 1.0f;
+            }
+
+            // 不使用内缩: 声场定位(含最边缘sx/sy=±1)必须映射到真实bounds
+            // 保持完整的水波显示与冲击触发范围 (bounds即mask包围盒, 边缘像素在mask内)
+
+            // mask内clamp(兜底): 仅当落点不在mask内时,
+            // 沿bounds中心方向二分搜索最近有效点 确保落点一定在水面可见区域, 否则render
+            // shader会用mask裁剪掉水波 正常落点(映射到bounds内)时直接返回原位置,
+            // 不缩小触发范围
+            const float boundsCx = (boundUMin + boundUMax) * 0.5f;
+            const float boundsCy = (boundVMin + boundVMax) * 0.5f;
+            auto clampDropToMask = [&](float& u, float& v) -> bool {
+                u = std::clamp(u, 0.0f, 1.0f);
+                v = std::clamp(v, 0.0f, 1.0f);
+                if (!fxcurvemask::active(fxcurvemask::Slot::Ripple)) return true;
+                if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v))
+                    return true;
+                // 二分搜索: t=0为原落点(不在mask内), t=1为bounds中心(大概率在mask内)
+                float lo = 0.0f, hi = 1.0f;
+                for (int i = 0; i < 16; i++) {
+                    float mid = (lo + hi) * 0.5f;
+                    float tu = u + (boundsCx - u) * mid;
+                    float tv = v + (boundsCy - v) * mid;
+                    if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, tu, tv))
+                        hi = mid;
+                    else
+                        lo = mid;
+                }
+                u = u + (boundsCx - u) * hi;
+                v = v + (boundsCy - v) * hi;
+                return fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
+            };
+
+            bool sfAnyRippleHit = false;  // 本帧声场是否有效触发了水波
+            for (const auto& [sx, sy, sforce] : sfImpacts) {
+                bool sfRippleHit = false;  // 本轮声场是否有效触发了水波
+                // --- 水面冲击 ---
+                // force(=ratio归一化能量)范围0~1
+                if (hasRippleEmitter) {
+                    // sy(-1~+1): -1=低频→水面底部(boundVMax),
+                    // +1=高频→水面顶部(boundVMin) 直接映射到真实bounds:
+                    // 高频定位到水面顶部边缘, 低频定位到底部边缘
+                    float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
+
+                    // 半径: 与鼠标交互统一 (radiusPx×2.0, #9656十一轮标定)
+                    float rad = rp.dropRadiusPx * 2.0f;
+                    if (rad < 0.05f) rad = 0.05f;
+                    // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
+                    float awScale = (rippleAirwave / 30000.0f) * 2.0f;
+                    if (awScale > 2.0f) awScale = 2.0f;
+                    // 低音力度过渡: 从低音阈值(~250Hz, sy≈-0.1)开始系数1.0,
+                    // 到最低频(sy=-1)系数2.0 sy > -0.1 → 系数1.0; sy = -1 → 系数2.0;
+                    // 中间线性过渡
+                    float bassBoost =
+                        1.0f + std::clamp((-sy - 0.1f) / 0.9f, 0.0f, 1.0f);
+                    // #10288 风主令: 标准音量强度=鼠标交互 (鼠标=0.14·strengthScale)
+                    // sforce 重映射: 标准音量典型能量~0.35→倍率0.88≈鼠标, 峰值→1.2略强
+                    float sfE = std::clamp(sforce * 2.5f, 0.0f, 1.2f);
+                    float str = 0.14f * strScale * sfE * bassBoost *
+                                g_config.airwaveVolume * awScale;
+
+                    // 超低音特殊处理: 120Hz以下(band 0~7, bassSpread>0.5)
+                    // 超低音难以区分左右, 在识别位置基础上叠加频率偏移, 对称触发2个水波
+                    float bassSpread = std::max(0.0f, -sy);  // 0~1, 越低越大
+                    if (bassSpread > 0.5f && str > 1e-6f && v >= 0.0f && v <= 1.0f) {
+                        // 基础位置: 使用立体声识别结果 sx (映射到真实bounds,
+                        // 保留边缘定位)
+                        float uBase =
+                            boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                        float uHalfRange = (boundUMax - boundUMin) * 0.5f;
+                        // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
+                        // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
+                        float t = (bassSpread - 0.5f) / 0.5f;  // 0~1
+                        float uOffset = (0.3f + 0.55f * t) * uHalfRange;
+                        float u1 = uBase - uOffset;
+                        float u2 = uBase + uOffset;
+                        // 每个落点力度减半(2个落点合计不变)
+                        float strHalf = str * 0.5f;
+                        float tu1 = u1, tv1 = v;
+                        if (clampDropToMask(tu1, tv1)) {
+                            dx11ripples::injectDropAt(tu1, tv1, rad, strHalf);
+                            sfRippleHit = true;
+                        }
+                        float tu2 = u2, tv2 = v;
+                        if (clampDropToMask(tu2, tv2)) {
+                            dx11ripples::injectDropAt(tu2, tv2, rad, strHalf);
+                            sfRippleHit = true;
+                        }
+                    } else {
+                        // 中高频段: 使用原始立体声定位
+                        // sx(-1~1) 映射到水面真实边界 [boundUMin, boundUMax]
+                        float u =
+                            boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                        float tu = u, tv = v;
+                        if (clampDropToMask(tu, tv)) {
+                            if (str > 1e-6f) {
+                                dx11ripples::injectDropAt(tu, tv, rad, str);
+                                sfRippleHit = true;
+                            }
+                        }
+                    }
+                }
+                // --- 柔体 poke --- (不受水面边界限制, 用全图)
+                {
+                    float u = (sx + 1.0f) * 0.5f;
+                    float vi = (1.0f - sy) * 0.5f;
+                    // force已经是sqrt(energy), 线性映射
+                    float pokeStrength = sforce * 1.5f * g_config.airwaveVolume;
+                    if (pokeStrength > 0.005f) {
+                        g_softbody.poke(u, vi, pokeStrength);
+                    }
+                }
+                sfAnyRippleHit = sfAnyRippleHit || sfRippleHit;
+            }
+            // 声场有效触发水波 → 更新时间戳 (雨丝3秒内暂停)
+            if (sfAnyRippleHit) s_soundRippleLastT = curTime;
+            // --- 粒子散开冲量 ---
+            // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
+            // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
+            // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
+        }
+    }
+    // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
+    {
+        static double s_breezeDropAccum = 0.0;
+        static double s_breezeDropLastT = 0.0;
+        if (aq::effectiveMode() != (int)aq::Mode::Low && hasRippleEmitter &&
+            rippleBreeze > 0.0f &&
+            (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
+             fxcurvemask::active(fxcurvemask::Slot::Ground))) {
+            double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT)
+                                                        : (1.0 / 60.0);
+            s_breezeDropLastT = curTime;
+            if (dtBreeze < 0.0) dtBreeze = 0.0;
+            if (dtBreeze > 0.25) dtBreeze = 0.25;
+            // 微风系数 0~80000 → 触发频率 0~5/秒 (减半: 原10→5)
+            float breezeRate = (rippleBreeze / 80000.0f) * 5.0f;
+            if (breezeRate > 5.0f) breezeRate = 5.0f;
+            s_breezeDropAccum += (double)breezeRate * dtBreeze;
+            if (s_breezeDropAccum >= 1.0) {
+                s_breezeDropAccum -= 1.0;
+                const float rad = rp.dropRadiusPx * 0.4f;
+                const float strScale =
+                    rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+                // 强度 0.02
+                const float str = 0.02f * strScale;
+                if (rad >= 0.05f && str >= 1e-6f)
+                    dx11ripples::injectRandomDrops(1, rad, str);
+            }
+        } else {
+            s_breezeDropAccum = 0.0;
+            s_breezeDropLastT = 0.0;
+        }
+    }
+    // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)
+    // 雨: 稀疏落点, 单点需明显强于鼠标 move(0.01), 否则几乎看不见
+    // 冰雹: click 量级再 ×0.33
+    {
+        static double s_rainDropAccum = 0.0;
+        static double s_hailDropAccum = 0.0;
+        static double s_weatherDropLastT = 0.0;
+        const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
+        const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+        // 仅地面 → 冠花落点用地面; 有水面 → 用水面 (与 render 裁剪一致)。
+        // (#2520: 2D高度场注入已删, weatherSlot现仅服务冠花落点采样/海洋注入)
+        const fxcurvemask::Slot weatherSlot = (groundMaskOn && !waterMaskOn)
+                                                  ? fxcurvemask::Slot::Ground
+                                                  : fxcurvemask::Slot::Ripple;
+        const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
+        const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
+        const float kRainStr = 0.14f;         // #2527风主令: 雨波=鼠标同级(微弱波禁止)
+        const float kHailStr = 0.14f;         // #2527风主令: 雹波=鼠标click同参(kClickStrength)
+        const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3(雨滴细密小环)
+        const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
+        // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
+        // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
+        const double kSoundRippleSuppressSec = 3.0;
+        const bool soundRippleSuppress =
+            (s_soundRippleLastT > 0.0 &&
+             (curTime - s_soundRippleLastT) < kSoundRippleSuppressSec);
+        float rainRate = 0.0f;
+        float hailRate = 0.0f;
+        float rainVfxCSum = 0.0f;  // 累加 Rain 的 vfxC(水花大小) 用于力度系数
+        int rainN = 0, hailN = 0;
+        // #10268: 发射器扫描不再被mask/声浪抑制门死 — 水花冠独立于
+        // 波纹高度场(声浪抑制只让波纹避让, 冠花照常; 无mask场景冠花
+        // 走底部带回落 = 旧"雨有花雹无花"根因之一)
+        if (rippleDriveOn && particles::g_particleSystem) {
+            for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+                const auto& e = particles::g_particleSystem->getEmitter(i);
+                if (e.emitRate <= 0.0f) continue;
+                if (e.type == (int)particles::ParticleType::Rain) {
+                    float dens = e.vfxA;
+                    if (dens < 0.0f) dens = 0.0f;
+                    if (dens > 1.5f) dens = 1.5f;
+                    // 密度=0 → 不触发水面水波; 拉满相对旧满密度数量 ×5
+                    if (dens < 1e-4f) continue;
+                    const float densN = dens / 1.5f;  // 0..1
+                    const float kOldFull = 0.7f + 0.8f * (1.5f / 0.85f);
+                    rainRate += e.emitRate * densN * kOldFull * 5.0f;
+                    rainVfxCSum += e.vfxC;
+                    rainN++;
+                } else if (e.type == (int)particles::ParticleType::SnowHail) {
+                    // 雪花(hv0-3)不触发水波 —
+                    // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
+                    // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波
+                    if (e.textureIndex <= 3) continue;  // 含-1(随机,可能落flake)
+                    hailRate += e.emitRate * 0.35f;
+                    hailN++;
+                }
+            }
+        }
+        // 雨丝水花大小(vfxC)直接作为水波力度系数
+        // vfxC=0 → 无水波; vfxC越大水波越强 (范围0~1.5)
+        float rainSplashCoef = 1.0f;
+        if (rainN > 0) {
+            rainSplashCoef = rainVfxCSum / (float)rainN;
+            if (rainSplashCoef < 0.0f) rainSplashCoef = 0.0f;
+        }
+        if (rainRate > 0.0f || hailRate > 0.0f) {
+            double dtDrop = (s_weatherDropLastT > 0.0) ? (curTime - s_weatherDropLastT)
+                                                       : (1.0 / 60.0);
+            s_weatherDropLastT = curTime;
+            if (dtDrop < 0.0) dtDrop = 0.0;
+            if (dtDrop > 0.25) dtDrop = 0.25;
+            // #10268风主令: 雨/雹·所有水面随机水花冠 — 与波纹落点同位, 经
+            // lua_spawn通道出生type14独立水花(程序化冠, 钉发射高度, 不占
+            // 发射器配额); 冠径(1080基准px)由调用方按降水强度给出。
+            // 自选落点UV(不动高度场只出冠花): 有mask=mask内采样;
+            // 无mask=底部带(v0.88~0.985, 对齐雨FS假水花落域)
+            auto pickCrownUVs = [&](float* cu, float* cv, int want) {
+                const bool slotOn = fxcurvemask::active(weatherSlot);
+                int got = 0;
+                for (int t = 0; t < want * 32 && got < want; t++) {
+                    float u = (float)(rand() % 10000) / 9999.0f;
+                    float v = (float)(rand() % 10000) / 9999.0f;
+                    if (slotOn) {
+                        if (!fxcurvemask::containsUV(weatherSlot, u, v)) continue;
+                    } else {
+                        v = 0.88f + v * 0.105f;  // 底部带回落
+                    }
+                    cu[got] = u;
+                    cv[got] = v;
+                    got++;
+                }
+                return got;
+            };
+            auto spawnWaterCrowns = [&](const float* cu, const float* cv, int queued,
+                                        float crownBase, float lifeLo, float lifeHi) {
+                if (queued <= 0) return;
+                particles::ParticleSystem* ps = particles::g_particleSystem;
+                if (!ps) return;
+                const float* icr = ps->imgContentRect();
+                if (icr[2] <= 1.0f || icr[3] <= 1.0f) return;
+                std::vector<float> items;
+                items.reserve((size_t)queued * 20);
+                for (int k = 0; k < queued; k++) {
+                    // 图片UV → 居中世界系(粒子池同域); z小负值=微远层次
+                    const float wx = icr[0] + cu[k] * icr[2];
+                    const float wy = icr[1] + (1.0f - cv[k]) * icr[3];
+                    const float wz = -(float)(rand() % 41);
+                    const float r1 = (float)(rand() % 1000) / 999.0f;
+                    const float r2 = (float)(rand() % 1000) / 999.0f;
+                    // {pos.xyz,size, vel.xyz,life, type,variant,emitter,tag,
+                    //  pin,hue,light,alpha, fx4}
+                    float it[20] = {wx,    wy,   wz,    crownBase * (0.8f + 0.4f * r1),
+                                    0,     0,    0,     lifeLo + (lifeHi - lifeLo) * r2,
+                                    14.0f, 0.0f, -1.0f, 0.0f,
+                                    0.0f,  0.0f, 0.0f,  0.85f,
+                                    0,     0,    0,     0};
+                    items.insert(items.end(), it, it + 20);
+                }
+                ps->setLuaSpawnBatch(items);
+            };
+            // #2527风主令: 开雨/雹时按降水强度在全水面激发水波 —
+            // 海洋模式(ps_ocean 3D真波)与2D水面(ps_render扭曲)同源
+            // 高度场统一注入(#2520的2D禁注反转, 强度/密度∝降水强度)。
+            // 门控不越权: 注入经 pendingDrops→dropSegAtImageUV 既有
+            // 链(低特效波池60/环境48/FIFO窗口限流原样生效)。
+            // rp参数仅在有Ripple mask的路径上有效(hasRippleEmitter/
+            // oceanRipple), 故 rippleDriveOn+Ripple mask=水面确在。
+            const bool oceanWater =
+                weather::params().oceanEnabled &&
+                fxcurvemask::active(fxcurvemask::Slot::Ripple);
+            const bool waterInject =
+                oceanWater ||
+                (rippleDriveOn &&
+                 fxcurvemask::active(fxcurvemask::Slot::Ripple));
+            // #2527: 低特效波池(48环境/3s窗)协调标记 — 雨/雹注入率
+            // 在低档统一整形到池稳态进出率, 高档海洋沿用#10268原率
+            const bool lowFx =
+                aq::effectiveMode() == (int)aq::Mode::Low;
+            if (rainN > 0 && rainRate > 0.0f) {
+                // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
+                // 环径已×0.3缩放, 叠加干涉风险低) — 海洋模式沿用。
+                if (rainRate > 180.0f) rainRate = 180.0f;
+                // #2527修正: 低特效波池(48环境/3s窗)协调 — 稳态进出
+                // 率=16/s; #10268原率(180/s)灌低档 48 池会 0.26s 内同批
+                // 占满→3s 后同批死亡同批补充 = 呼吸振荡 (实测 pass=0↔51
+                // 剧烈摆动)。**仅低特效整形** — 中高档无池限流(模拟
+                // 容量自然覆盖更新), 沿用#10268原率不限16/s (风主令)
+                const float rainRate2d = 16.0f * std::clamp(
+                    weather::params().precipIntensity, 0.0f, 1.5f);
+                const float rainGated = lowFx ? rainRate2d : rainRate;
+                // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
+                float rad = baseRad * kWeatherRadMul *
+                            std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
+                float str = kRainStr * baseStr * rainSplashCoef;
+                s_rainDropAccum += (double)rainGated * dtDrop;
+                int n = (int)s_rainDropAccum;
+                if (n > 3) n = 3;
+                if (n > 0) {
+                    s_rainDropAccum -= (double)n;
+                    float cu[3] = {}, cv[3] = {};
+                    int queued = 0;
+                    if (waterInject && !soundRippleSuppress) {
+                        // 波纹高度场注入(#2527: 海洋3D真波+2D水面
+                        // 统一; 落点限水面mask, 冠花与落点同位)
+                        queued = dx11ripples::injectRandomDropsUV(
+                            n, rad, str, weatherSlot,
+                            true, cu, cv, 3);
+                    } else {
+                        // 声浪抑制(波纹避让)或无水面mask: 只出冠花
+                        // (无mask回落底部带, #10268语义保留)
+                        queued = pickCrownUVs(cu, cv, n);
+                    }
+                    // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
+                    const float sizeN = std::clamp(rainSplashCoef / 1.5f, 0.0f, 1.0f);
+                    spawnWaterCrowns(cu, cv, queued, 22.0f + 34.0f * sizeN, 0.30f,
+                                     0.50f);
+                }
+            } else {
+                s_rainDropAccum = 0.0;
+            }
+            if (hailN > 0 && hailRate > 0.0f) {
+                // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
+                if (hailRate > 72.0f) hailRate = 72.0f;
+                // #2527修正: 低特效=池协调率(48池/3s窗稳态进出16/s,
+                // 雨雹同级 — 雹径大但密度一致, 避免 6/s 稀疏感);
+                // 中高档不限16/s 沿用#10268原率(风主令)
+                const float hailRate2d = 16.0f * std::clamp(
+                    weather::params().precipIntensity, 0.0f, 1.5f);
+                const float hailGated = lowFx ? hailRate2d : hailRate;
+                // #2527风主令: 雹波=鼠标click逐参数镜像 —
+                // rad=baseRad×2.0 (同L2406 radiusPx×2.0),
+                // str=0.14×baseStr (同kClickStrength×strengthMul);
+                // 密度16×I随强度联动, 强度/大小不打折不增量
+                float rad = baseRad * 2.0f;
+                float str = kHailStr * baseStr;
+                s_hailDropAccum += (double)hailGated * dtDrop;
+                int n = (int)s_hailDropAccum;
+                if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
+                if (n > 0) {
+                    s_hailDropAccum -= (double)n;
+                    // #2527风主令: 删除冰雹落地附带的水花/水雾等所有
+                    // 额外特效 — CPU冠花(66+102·I)/GPU落水冠(c2_life_
+                    // ground)/waterEvent全删; 全水面水波统一按降水
+                    // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
+                    if (waterInject && !soundRippleSuppress) {
+                        dx11ripples::injectRandomDropsUV(
+                            n, rad, str, weatherSlot,
+                            true, nullptr, nullptr, 0);
+                    }
+                }
+            } else {
+                s_hailDropAccum = 0.0;
+            }
+        } else {
+            s_weatherDropLastT = 0.0;
+            s_rainDropAccum = 0.0;
+            s_hailDropAccum = 0.0;
+        }
+    }
+}
+
+
+// (#3313 C7a) ripples 仿真段 — 原mainImpl 4897..5049 纯搬运提取:
+// 水波光照参数 / 风生微波(恒定风幂曲线+声浪涌动低通) / 海洋渲染抑制 /
+// 粒子触水事件策略(WaterEvtPolicy) / dx11ripples::frame 提交。
+// rp 引用读写(光照/风参数字段); s_awEnv*/s_awDir* 帧级statics内化。
+static void frameRipplesSimStep(dx11ripples::Params& rp, float rippleBreeze,
+                                float rippleAirwave, float mx, float my,
+                                bool inside, bool down) {
+    // 传入光照参数到水波渲染: 从水波slot的设置读取(不依赖当前编辑slot)
+    if (particles::g_particleUI) {
+        float lr, lp, ls, la;
+        if (particles::g_particleUI->getRippleSlotLight(lr, lp, ls, la)) {
+            rp.lightRoll = lr;
+            rp.lightPitch = lp;
+            rp.lightStr = ls;
+            rp.ambientCoef = la;
+        }
+    }
+    // #10112: 水波模式同用"水面线框边缘融合"滑条 (海洋/水波同参数)
+    rp.edgeFade = weather::params().edgeFadeWater;
+    if (particles::g_particleSystem) {
+        // 全图平均亮度: envAmbient RGB → 灰度
+        float ar = particles::g_particleSystem->envAmbientR();
+        float ag = particles::g_particleSystem->envAmbientG();
+        float ab = particles::g_particleSystem->envAmbientB();
+        rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
+    }
+    // 风生微波 (#2518R3): 全水面涟漪层 = 全局微风链的**恒定风**驱动
+    //   (恒定风 + 风向 + 湍流); 间歇风/声浪一律不进涟漪 —
+    //   风主令: 间歇风脉动=涟漪抖动, 声浪不影响涟漪。
+    //   量纲链 (生产者 softbody_render): 导出力 = 面板力(N) × forceFactor,
+    //   面板力(N) = 风速(米/秒) × kWindForcePerMps(0.1) ⇒
+    //   v = bMag/(kWindForcePerMps×forceFactor) = 真实恒定风速(米/秒)。
+    //   响应曲线 (风主令: 恒定风调节全程可感):
+    //     ampN = (v/36)^0.30 × 系数增益, windAmp = 0.9·ampN
+    //   感知幂曲线替代 tanh — 双 tanh(R1)/单 tanh(R2) 在 v≥3米/秒 饱和,
+    //   滑条大半行程无感; 幂曲线每档翻倍风都有一致可见增量:
+    //   v=0.6→0.26, 2→0.38, 5→0.50, 10→0.61, 20→0.75, 36→0.90
+    //   (shader 内波长随 ampN 110→28 周期同步拉长, 微波→涌浪)
+    //   微风系数: 20000=标准响应(gain 1), 80000=×4 带内增强, 0=不受影响
+    {
+        float effTurb = g_config.windEnabled ? g_config.windTurbulence
+                                             : 0.0f;  // 全局湍流 + 微波脉动贡献
+        bool hasSteadyDir = false;  // 恒定风已设风向 (声浪块判定)
+        // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
+        float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
+        if (brScale > 1.0f) brScale = 1.0f;
+        if (brScale > 1e-4f) {
+            // 恒定风真值 (生产者独立导出, 含风向; 无消费者门限制)
+            float bx = getBreezeSteadyForceX(), bz = getBreezeSteadyForceZ();
+            float bMag = sqrtf(bx * bx + bz * bz);
+            float kNps = FccConfig::kWindForcePerMps * g_config.forceFactor;
+            if (bMag > 1e-9f && kNps > 1e-9f) {
+                float v = bMag / kNps;         // 真实恒定风速 (米/秒, 面板0~36)
+                float t = v / 36.0f;           // 满量程=36米/秒 (12级飓风)
+                if (t > 1.0f) t = 1.0f;
+                float lvl = powf(t, 0.30f);    // 感知幂曲线 (全区间可感)
+                float gain = brScale / 0.25f;  // 系数增益 (20000=标准)
+                float ampN = lvl * gain;
+                if (ampN > 1.0f) ampN = 1.0f;
+                // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
+                rp.windDirX = bx / bMag;
+                rp.windDirY = -bz / bMag;
+                hasSteadyDir = true;
+                rp.windAmp = 0.9f * ampN;
+                // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
+                effTurb = (std::max)(effTurb, 0.35f * ampN);
+            }
+        }
+        // 声浪→微波涌动 (#2518R4 恢复, 修中高档单调): 音乐声浪包络
+        // 调制全水面微波幅度+波浪推进加速(gustAmp) — 中高档水面
+        // 涌动感来源; R3 全剔除后仅剩恒定风静态幅值=水面死寂
+        // (风主 2026-10-30 报告"和低特效一样单调")。防抖三原则:
+        // ①包络低通 τ=0.8s (节拍级 0.5~2Hz 波动→秒级缓涌)
+        // ②只用幅度调制, 风向不受声浪跳变 (无恒定风时风向低通
+        // τ=2s 缓随声浪合力向) ③间歇风脉动保持剔除 (风主令:
+        // 脉动=抖动)。归一同旧版: tanh(力×2.5)×声浪系数档位。
+        float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
+        if (awScale > 1.0f) awScale = 1.0f;
+        rp.gustAmp = 0.0f;
+        if (awScale > 1e-4f) {
+            float ax = getDirectWindForceX() + getClothWindForceX();
+            float az = getDirectWindForceZ() + getClothWindForceZ();
+            float aMag = sqrtf(ax * ax + az * az);
+            // 帧率无关包络低通 (τ=0.8s)
+            double awNow = platformGetTime();
+            static double s_awEnvT = -1.0;
+            static float s_awEnv = 0.0f;
+            float awDt = (s_awEnvT > 0.0) ? (float)(awNow - s_awEnvT) : 0.016f;
+            s_awEnvT = awNow;
+            if (awDt < 0.0f || awDt > 0.5f) awDt = 0.016f;
+            s_awEnv += (aMag - s_awEnv) * (1.0f - expf(-awDt / 0.8f));
+            float aN = tanhf(s_awEnv * 2.5f) * awScale;   // 0~1 声浪涌动档
+            if (aN > 1e-4f) {
+                // 幅度涌动: 声浪满档 +0.30 叠加于恒定风电平 (上限 0.9)
+                rp.windAmp = (std::min)(rp.windAmp + 0.30f * aN, 0.9f);
+                // 波浪推进加速+区域增强 (shader: amp×(1+gust×0.5)+相位加速)
+                rp.gustAmp = 1.2f * aN;
+                effTurb = (std::max)(effTurb, 0.5f * aN);
+                // 无恒定风时: 风向 τ=2s 低通缓随声浪合力向
+                if (!hasSteadyDir && aMag > 1e-7f) {
+                    static float s_awDirX = 0.0f, s_awDirZ = 1.0f;
+                    float dA = 1.0f - expf(-awDt / 2.0f);
+                    s_awDirX += (ax / aMag - s_awDirX) * dA;
+                    s_awDirZ += (az / aMag - s_awDirZ) * dA;
+                    float dLen = sqrtf(s_awDirX * s_awDirX + s_awDirZ * s_awDirZ);
+                    if (dLen > 1e-6f) {
+                        rp.windDirX = s_awDirX / dLen;
+                        rp.windDirY = -s_awDirZ / dLen;
+                    }
+                }
+            }
+        }
+        if (effTurb > 2.0f) effTurb = 2.0f;
+        rp.windTurb = effTurb;
+        // 低特效: 风微波参数全清零 (微波层不渲染不烘焙)
+        if (aq::effectiveMode() == (int)aq::Mode::Low) {
+            rp.windDirX = 0.0f;
+            rp.windDirY = 0.0f;
+            rp.windAmp = 0.0f;
+            rp.windTurb = 0.0f;
+            rp.gustAmp = 0.0f;
+        }
+    }
+    // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
+    // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)。
+    // (#2281 I3a') 海洋真会渲染才抑制: 低档海洋禁用时 ripples 渲染
+    // 接管水面 = 2D水波替代。原条件(oceanEnabled)在海洋不跑的档位
+    // (低档/特效none)仍抑制 = 水面死图(ripples仿真相位但从不渲染)。
+    dx11ripples::setRenderSuppressed(dx11ocean::shouldRun());
+    // #3016 粒子链水面锚定单一权威: 海洋几何地平线 (与网格VS投影/
+    // 渲染rd/波面信息图同源, dx11_ocean cb.oceanHorizon); 海洋帧未
+    // 产出时回退天气天际线。旧锚=天气 horizonV 在无天空线框图比渲染
+    // 锚低 vMin-(vMin-0.07)=0.07·H(≈150px@2160) → 漂浮物水线整体偏低,
+    // 近场跌破屏底 → overWater=false → 地面链钉在图片底部(风主#15337)。
+    const float oceanAnchorV = (std::max)(0.0f, (std::min)(0.92f,
+        dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
+                                            : weather::state().horizonV));
+    dx11ripples::WaterEvtPolicy ep;
+    ep.dropRadiusPx = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
+    ep.strengthScale = rp.strengthScale;
+    ep.perspective = rp.perspective;
+    ep.oceanOn = weather::params().oceanEnabled;
+    ep.oceanWorld = dx11ripples::renderSuppressed();
+    ep.fovV = weather::params().fovVRad();
+    ep.horizonV = oceanAnchorV;
+    ep.camH = (std::max)(weather::params().camHeight,
+                         weather::Params::kCamHeightMin);
+    // #9888/#3016 粒子触水事件纯GPU注入 (浮叶涟漪/器物升沉波/陨石爆):
+    // physics CS 写的 waterEvents SRV + kind策略交给 ripples, frame()
+    // 内 cs_drop_events GPU 展开 → 与 CPU 落点合并单次全幅批注入。
+    // 免 staging Copy+Query+Map/CPU队列/drain/逐落点全幅 pass
+    // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
+    if (s_oceanSplit && particles::g_particleSystem &&
+        particles::g_particleSystem->hasRenderableParticles()) {
+        dx11ripples::setParticleWaterEvents(
+            particles::g_particleSystem->waterEventsSrv(), ep);
+    } else {
+        dx11ripples::setParticleWaterEvents(nullptr, ep);
+    }
+    dx11ripples::frame(mx, my, inside, down, rp);
+}
+
+
+// (#3313 C7b) 原mainImpl 5210 loop级static提升文件级 — 粒子合成段(C7b)与
+// 粒子运行段(C8)跨函数共享(纯搬运)。
+static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
+
+// (#3313 C7b) 海洋对齐段 — 原mainImpl 5110..5203 纯搬运提取:
+// s_oceanSplit=shouldRun + oaDiag2取证 + oa[12]粒子水下判定参数(对齐/波高/
+// 浮叶漂移水流) → s_oceanAlignParams。无入参; s_oaDiag* statics内化。
+static void frameOceanAlignStep() {
+    // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
+    //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
+    //    d组(#9964 浮叶随波漂移): 云风向(单位向量)+峰波相速
+    s_oceanSplit = dx11ocean::shouldRun();
+    // #15669 诊断: shouldRun 逐因子取证 (2s节流)
+    static double s_oaDiagT2 = 0.0;
+    {
+        double tD = platformGetTime();
+        if (logDebugEnabled() && tD - s_oaDiagT2 > 2.0) {
+            s_oaDiagT2 = tD;
+            LOGD("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
+                     "mode=%d maskAct=%d horizon=%0.3f\n",
+                     s_oceanSplit ? 1 : 0,
+                     aq::effectsDisabled() ? 1 : 0,
+                     weather::params().oceanEnabled ? 1 : 0,
+                     (int)aq::effectiveMode(),
+                     fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0,
+                     dx11ocean::oceanHorizonV());
+        }
+    }
+    {
+        float oa[12] = {};
+        if (s_oceanSplit) {
+            const weather::Params& wp = weather::params();
+            const weather::State& wst = weather::state();
+            const float fovV = wp.fovVRad();  // #2412 相机视角滑条(ocean CB 同源)
+            float uMin, vMin, uMax, vMax;
+            float vC = 0.75f;  // mask不可用兜底: 水域典型中带
+            if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax))
+                vC = (vMin + vMax) * 0.5f;
+            // #3016 锚定单一权威: 海洋几何地平线 cb.oceanHorizon (渲染网格
+            // VS/rd/波面信息图同源), 海洋帧未产出回退天气天际线 — 旧用
+            // wst.horizonV 在无天空线框图比渲染锚低 0.07·H → 粒子水线偏低,
+            // 近场跌破屏底钉在图片底部 (风主#15337)。k/sinWm 同锚自洽。
+            const float anchorV = (std::max)(0.0f, (std::min)(0.92f,
+                dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
+                                                   : wst.horizonV));
+            const float sinWm = sinf((anchorV - vC) * fovV);
+            // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
+            // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
+            static double s_oaDiagT = 0.0;
+            {
+                double tD = platformGetTime();
+                if (logDebugEnabled() && tD - s_oaDiagT > 2.0) {
+                    s_oaDiagT = tD;
+                    LOGD("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
+                             "fovV=%.3f sinWm=%.4f h=%d\n",
+                             s_oceanSplit ? 1 : 0, anchorV, vC, fovV,
+                             sinWm, g_dx11.height);
+                }
+            }
+            float aspect =
+                vacc::isRotated90()
+                    ? (float)vacc::baseH() / (std::max)((float)vacc::baseW(), 1.0f)
+                    : (float)vacc::baseW() / (std::max)((float)vacc::baseH(), 1.0f);
+            // 水域中心在地平线下足够深才启用 (否则全水上=现状折射关闭)
+            if (sinWm < -0.05f && g_dx11.height > 16) {
+                float cPx = 2.0f * (float)g_dx11.height;  // 粒子相机距离(显示域高×2)
+                // 锚定: 贴屏浅层最近端 z=+0.14C 恰在水面 (y=0), 浅层主体(z≤0)
+                // 沉水下~0.16·camH — 鱼域整体水下✓, 比例与分辨率无关
+                oa[0] = 1.0f;
+                // 视高下限2m, 与海洋渲染同源
+                float camH = (std::max)(wp.camHeight, weather::Params::kCamHeightMin);
+                oa[1] = camH;
+                oa[2] = camH / (cPx * 0.86f * (-sinWm));  // k m/px
+                oa[3] = cPx;  // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
+                oa[4] = anchorV;   // #3016 粒子水线锚=海洋几何地平线(与渲染同源)
+                oa[5] = fovV;
+                oa[6] = aspect;
+                // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;
+                // #10287 海洋地平线锚改走粒子 b1 uOceanHorizon 独立槽)
+                oa[7] = (std::max)(wp.waveHeight, 0.05f);
+                // #9964 浮叶随波漂移: 主波涌向 #2293 = 水流方向 flowDir (与
+                // FFT 谱主向/dx11_ocean CB 同源) + 峰波相速
+                // c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT 同源)
+                // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
+                //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
+                {
+                    float fd = wp.flowDir * 3.14159265f / 180.0f;
+                    oa[8] = sinf(fd);
+                    oa[9] = cosf(fd);
+                    float peakLen = (std::max)(wp.waveLength, 4.0f);
+                    oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
+                    oa[11] = 0.0f;
+                    if (wp.flowSpeed > 0.001f) {
+                        oa[10] = wp.flowSpeed;
+                        oa[11] = 1.0f;  // mode=水流
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < 12; i++)
+            s_oceanAlignParams[i] = oa[i];
+    }
+}
+
+// (#3313 C7b) 粒子overlay合成段 — 原mainImpl 5205..5241 纯搬运提取:
+// 涟漪后/海洋前粒子层blit到sceneTex(鱼群水下观感) + 流光点光resolve。
+// partOX/OY/OW/OH 引用读写(s_overlay*快照+全屏兜底, 海洋段续用);
+// s_particleTex文件级直访。
+static void frameParticleComposeStep(bool contentReady, bool uplwDragFreeze,
+                                     bool doRender, int& partOX, int& partOY,
+                                     int& partOW, int& partOH) {
+    // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
+    //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
+    //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
+    //    表现落点); 非海洋帧顺序不变(粒子仍在涟漪之上)。
+    //    纹理为本帧粒子渲染尚未更新前的上一帧内容(16ms滞后不可感)。
+    // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
+    if (partOW <= 0 || partOH <= 0) {
+        partOX = 0;
+        partOY = 0;
+        partOW = g_dx11.width;
+        partOH = g_dx11.height;
+    }
+    if (contentReady && s_particleTex && !vacc::imageHidden() &&
+        !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
+        !vacc::isVideo() && !vacc::isAnimatedGif() &&
+        // (#2804) 空载帧门控: render()无内容(雨未画+零活粒子+无lua
+        // 管线)=RT全透明, 全屏blit纯浪费; 60Hz节流跳帧保帧语义一致
+        (!particles::g_particleSystem ||
+         particles::g_particleSystem->lastRenderHadContent())) {
+        // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
+        // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
+        float map8[8] = {};
+        ID3D11ShaderResourceView* msrv = nullptr;
+        // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
+        // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
+        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
+                                   true, msrv, msrv ? map8 : nullptr);
+        // #2420 流光点光resolve: 能量RT(全屏)乘法blend直合成到当前
+        // 场景RT — 光照不受ImageArea粒子RT/overlay矩形裁剪, 无scene
+        // 快照依赖(当帧dst); 函数内部自判Spark链路在场
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->resolveLightToSceneDX();
+    }
+    if (doRender) gpuprof::mark("ripple");
+}
+
+// (#3313 C7b) 海洋段 — 原mainImpl 5243..5305 纯搬运提取:
+// 折射底部注入粒子overlay(s_fishTex t5水下层) + 海洋渲染门(编辑/隐藏/
+// dbgSkip bit4/手势冻结) + dx11ocean::frame + 水面mask内粒子直绘。
+// partOX等值传入; s_noPart/s_particleTex/s_fishTex statics直访。
+static void frameOceanStep(bool doRender, bool contentReady, bool rippleEditorActive,
+                           bool uplwDragFreeze, unsigned dbgSkip,
+                           int partOX, int partOY, int partOW, int partOH) {
+    // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
+    // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
+    // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
+    // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
+    // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
+    // DX域鱼层=RT SRV直通(顶行在前, 附录A#0) → partFlip=false
+    // (ps_ocean按GL底行数据flip; DX直通无需翻转)。
+    // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
+    if (dx11ocean::shouldRun()) {
+        static int s_noPart = -1;
+        if (s_noPart < 0) {
+            s_noPart = 0;
+            if (const char* e = fcc::envGet("FCC_OCEAN_NO_PART"))
+                if (*e) s_noPart = atoi(e);
+        }
+        dx11ocean::setParticleOverlay(
+            (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr, false,
+            partOX, partOY, partOW, partOH);
+    }
+
+    // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
+    // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
+    // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
+    // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
+    // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
+    if (doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
+        !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
+        !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
+        dx11ocean::shouldRun()) {
+        g_curStageStr = "ocean";
+        dx11ocean::frame();
+        // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
+        // 海洋pass重绘水面mask区域覆盖先行overlay合成 → 在水面mask内再
+        // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
+        // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
+        // map8=图片放置 (与makeImageXform同公式)。
+        // (#2804) 空载帧门控: 同涟漪后blit — RT全透明时跳过水面mask
+        // 内重绘(4K masked blit); 有内容立即恢复(发射帧同帧rtContent)
+        if (s_particleTex &&
+            (!particles::g_particleSystem ||
+             particles::g_particleSystem->lastRenderHadContent())) {
+            if (ID3D11ShaderResourceView* wmask =
+                    fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
+                float scX2 = (float)g_dx11.width /
+                             (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
+                float scY2 = (float)g_dx11.height /
+                             (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+                float rotRad = vacc::rotation() * 3.14159265f / 180.0f;
+                float mapRow8[8] = {
+                    1.0f,
+                    0.0f,
+                    (vacc::screenW() * 0.5f + vacc::offsetX()) * scX2,
+                    (vacc::screenH() * 0.5f + vacc::offsetY()) * scY2,
+                    (std::max)(1.0f, vacc::baseW() * vacc::scale() * scX2),
+                    (std::max)(1.0f, vacc::baseH() * vacc::scale() * scY2),
+                    cosf(rotRad),
+                    sinf(rotRad)};
+                dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
+                                           true, true, wmask, mapRow8);
+            }
+        }
+    }
+    if (doRender) gpuprof::mark("ocean");
+}
+
+
+// (#3313 C7b) 摆动/挂饰段 — 原mainImpl 5307..5576 纯搬运提取:
+// sway门控+微风发生器(恒定风+间歇风+1s平滑)+声浪+风矢合成+FCC_WIND_AMP
+// 诊断注风+dx11sway::frame(sp); ornRun门控+柔体合成风+图片拖动惯性+
+// 冲量直驱+dx11orn::frame(op)。s_bz*/s_wwwPrinted statics内化;
+// ornRun为段内局部(仅本函数消费)。
+static void frameSwayOrnStep(bool doRender, bool contentReady, unsigned dbgSkip,
+                             bool uplwDragFreeze) {
+    // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
+    // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
+    // 粒子面板风是 per-slot 的(属粒子特效), 不作为摆动风源
+    // 挂饰gate与粒子init解耦: 挂饰为纯DX11后处理, 不依赖GL粒子系统 —
+    //   无粒子配置的图没人kickParticleInitAsync→stage永0, 若以
+    //   s_partFinishStage>=4 为条件挂饰会被永久拦截。粒子未就绪时粒子层
+    //   本就不绘制, 不存在覆盖问题.
+    const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
+                        !vacc::imageHidden() &&  // 隐藏图片时挂饰不绘制
+                        dx11orn::shouldRun();
+    // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
+    //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
+    //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
+    if (doRender && contentReady && !editor::isEditorActive() &&
+        !vacc::imageHidden() &&  // 隐藏图片时摆动后处理不绘制(暂停)
+        !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
+        !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
+        dx11sway::shouldRun()) {
+        g_curStageStr = "sway";  // 临时异常定位标记
+        dx11sway::Params sp;
+        {
+            g_curStageStr = "sway-params";  // 临时: sp构造力源定位
+            float wx = 0.0f, wy = 0.0f;     // 合成风矢量 (图片UV空间: +u=右, +v=下)
+            float effTurb = 0.0f;           // 湍流 (微风/声浪脉动贡献)
+            bool hasWind = false;
+            float gustNorm = 0.0f;
+            {
+                // 1) sway 专用微风发生器 — 不用 getBreezeForce(其发生器 tick
+                //   挂在柔体物理步进 updateSoftBody 里, 柔体门控 GPU 积压
+                //   >150ms 时 0 步跳过 → 微风停发 → windAmp 衰减 → 树 θ 自由
+                //   衰减 3s 停; sway 每帧跑, 自带发生器不断供)。摆动不应用微风
+                //   "持续时间/间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机
+                //   游走 + 1s 平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由
+                //   内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
+                //   #2486恒定风: 稳定分量(无包络)与间歇风矢量叠加为微风目标 —
+                //   阵风停歇期恒定风持续驱动, 树草不再完全静止。
+                // 方向公式(sinθ,-cosθ)=3D风向(#11549: 0=北+Z深处)的2D投影UV=(X,-Z),
+                // 数值与旧2D语义全角度恒等 — 北风→树冠向上(深处)倾
+                static float s_bzAmpSm = 0.0f;
+                static float s_bzAmpTgt = 0.0f;
+                static float s_bzDx = 0.94f, s_bzDy = -0.34f;
+                static double s_bzLst = 0.0, s_bzWalk = 0.0;
+                double bNowT = platformGetTime();
+                float bDt = (s_bzLst > 0.0) ? (float)(bNowT - s_bzLst) : 0.016f;
+                s_bzLst = bNowT;
+                if (bDt < 0.0f) bDt = 0.0f;
+                if (bDt > 0.1f) bDt = 0.1f;
+                if (bNowT - s_bzWalk >= 2.0) {
+                    s_bzWalk = bNowT;
+                    if (g_config.windEnabled) {
+                        float lo = (std::min)(g_config.windForceMin, g_config.windForceMax);
+                        float hi = (std::max)(g_config.windForceMin, g_config.windForceMax);
+                        // 间歇风: 阵风幅度 = 力度min/max随机域 × forceFactor × 间歇风档位
+                        float gAmp = (lo + (hi - lo) * ((float)rand() / (float)RAND_MAX)) *
+                                     g_config.forceFactor * g_config.windStrength;
+                        float gDx = s_bzDx, gDy = s_bzDy;
+                        if (g_config.windDirection < 0.0f) {
+                            float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
+                            gDx = sinf(ang);
+                            gDy = cosf(ang);
+                        } else {
+                            float ang = g_config.windDirection * 3.14159265f / 180.0f;
+                            gDx = sinf(ang);
+                            gDy = -cosf(ang);
+                        }
+                        // 恒定风 (#2486): 稳定分量 = 米/秒 × kWindForcePerMps ×
+                        // forceFactor, 随机风向独立掷向; 与间歇风矢量叠加为微风目标
+                        float cAmp = g_config.windConstant * FccConfig::kWindForcePerMps *
+                                     g_config.forceFactor;
+                        float cDx = 0.0f, cDy = 0.0f;
+                        if (cAmp > 1e-9f) {
+                            if (g_config.windDirection < 0.0f) {
+                                float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
+                                cDx = sinf(ang);
+                                cDy = cosf(ang);
+                            } else {
+                                cDx = gDx;
+                                cDy = gDy;
+                            }
+                        }
+                        float vx = gDx * gAmp + cDx * cAmp;
+                        float vy = gDy * gAmp + cDy * cAmp;
+                        float vm = sqrtf(vx * vx + vy * vy);
+                        s_bzAmpTgt = vm;
+                        if (vm > 1e-9f) {
+                            s_bzDx = vx / vm;
+                            s_bzDy = vy / vm;
+                        }
+                    } else {
+                        s_bzAmpTgt = 0.0f;  // 微风关 → 平滑停风
+                    }
+                }
+                s_bzAmpSm += (s_bzAmpTgt - s_bzAmpSm) * (1.0f - expf(-bDt / 1.0f));
+                float bx = s_bzDx * s_bzAmpSm;
+                float by = s_bzDy * s_bzAmpSm;
+                float bMagInst = s_bzAmpSm;  // 已平滑, 无需再低通
+                // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
+                //    3D风(#11549): Z=北(深处) → 2D投影 UV v=-Z (数值与旧Y全角度恒等)
+                float ax = getDirectWindForceX() + getClothWindForceX();
+                float az = getDirectWindForceZ() + getClothWindForceZ();
+                // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor —
+                //   若 bMax=windForceMax*forceFactor 分子分母同随档位缩放,
+                //   bNorm 恒满档, 档位信息全丢; 固定量程后 bNorm=用户档位
+                //   幅度 ∈[0,1] 线性可视
+                float bMax = 1.0f * g_config.forceFactor;
+                float bNorm = (bMax > 1e-9f) ? (std::min)(bMagInst / bMax, 1.0f)
+                                             : (bMagInst > 1e-7f ? 1.0f : 0.0f);
+                // 幅度线性跟随风力档位 — 0.001档≈静止,
+                //   1档满摆, 全程单调可辨(无可见性底线)。
+                if (bNorm > 1e-4f && bMagInst > 1e-9f) {
+                    wx += s_bzDx * bNorm * 6.0f;  // 微风满档 ≈ 6m/s 等效
+                    wy += s_bzDy * bNorm * 6.0f;
+                    hasWind = true;
+                }
+                effTurb = (std::max)(effTurb, 0.35f * bNorm);
+                float aMag = sqrtf(ax * ax + az * az);
+                float aNorm = tanhf(aMag * 2.5f);
+                if (aMag > 1e-7f) {
+                    wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
+                    wy += (-az / aMag) * aNorm * 10.0f;  // Z=北 → v=-Z 向上
+                    hasWind = true;
+                }
+                gustNorm = aNorm;  // 声浪→阵风增强
+                effTurb = (std::max)(effTurb, 0.5f * aNorm);
+            }
+            if (hasWind) {
+                float wlen = sqrtf(wx * wx + wy * wy);
+                if (wlen > 1e-6f) {
+                    sp.windDirX = wx / wlen;
+                    sp.windDirY = wy / wlen;
+                }
+            } else {
+                sp.windDirX = 0.0f;  // 无风源时默认风向向上(底部固定摆)
+                sp.windDirY = -1.0f;
+            }
+            // 无假风幅底线 — 树=有状态弹簧,
+            //   风停(amp=0)后靠惯性继续摆动慢慢停; 假底线使树永不受"失去
+            //   外力"(永被强制驱动), 且声浪幅值波动直接调制树摆幅=抽搐。
+            //   草的常在活感由 shader bladeTheta 呼吸底噪提供(不乘风幅)。
+            float wAbs = sqrtf(wx * wx + wy * wy);
+            sp.windAmp = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
+            sp.windSpeed = wAbs;  // 草频率档位判据 (等效风速)
+            if (effTurb > 2.0f) effTurb = 2.0f;
+            sp.windTurb = effTurb;
+            sp.gustAmp = 1.5f * gustNorm;
+        }
+        // 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风
+        //   (摆动带风的帧率剖析用)
+        {
+            char wb[16] = {};
+            if (GetEnvironmentVariableA("FCC_WIND_AMP", wb, sizeof(wb)) && wb[0]) {
+                float wamp = (float)atof(wb);
+                if (wamp > 0.0f) {
+                    sp.windAmp = wamp;
+                    sp.windDirX = 0.94f;
+                    sp.windDirY = -0.34f;
+                    sp.windSpeed = 6.0f;
+                    sp.windTurb = 0.8f;
+                    sp.gustAmp = 0.6f;
+                    static bool s_wwwPrinted = false;
+                    if (!s_wwwPrinted) {
+                        s_wwwPrinted = true;
+                        cliPrint("[sway#1742] FCC_WIND_AMP 注风 amp=%.2f "
+                                 "dir=(0.94,-0.34)\n",
+                                 (double)wamp);
+                    }
+                }
+            }
+        }
+        g_curStageStr = "sway-frame";  // 临时: frame定位
+        dx11sway::frame(sp);
+        g_curStageStr = "sway-done";  // 临时: frame后
+    }
+    // 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
+    // 力源: 柔体最终合成风(微风+声浪direct, per-image参数,
+    // 已含sin包络 — 与柔体取同一份输出!) + 图片拖动惯性(柔体imageVel同源)
+    if (ornRun) {
+        g_curStageStr = "ornament";  // 临时异常定位标记
+        dx11orn::Params op;
+        {
+            float wx = 0.0f, wy = 0.0f;  // 合成力矢量 (图片UV空间: +u=右, +v=下)
+            bool hasF = false;
+            float gustNorm = 0.0f;
+            float effTurb = 0.0f;
+            {
+                // 1) 柔体最终合成风力 (g_config 已被 per-image 参数覆盖:
+                //    有图片独立物理参数时优先用之; 力含微风+直接风+sin包络)
+                if (isSoftBodyWindActive()) {
+                    float fx = getSoftBodyWindForceX();
+                    float fy = getSoftBodyWindForceY();
+                    float fMag = sqrtf(fx * fx + fy * fy);
+                    if (fMag > 1e-9f) {
+                        // 归一参考 = 间歇风峰值 + 恒定风 (#2486: 柔体合成力已含两者)
+                        float bMax = g_config.windForceMax * g_config.forceFactor *
+                                         g_config.windStrength +
+                                     g_config.windConstant * FccConfig::kWindForcePerMps *
+                                         g_config.forceFactor;
+                        float fNorm = (bMax > 1e-9f) ? (std::min)(fMag / bMax, 1.0f) : 1.0f;
+                        wx += (fx / fMag) * fNorm * 6.0f;  // 满档 ≈ 6m/s 等效
+                        wy += (fy / fMag) * fNorm * 6.0f;
+                        hasF = true;
+                        effTurb = (std::max)(effTurb, 0.35f * fNorm);
+                    }
+                }
+                // 2) 声浪阵风口径 (cloth通道不进主风 — 已含在柔体合成力内; 仅作阵风)
+                //    3D风(#11549): 幅值=√(X²+Z²), 方向不用于2D挂饰
+                float ax = getClothWindForceX();
+                float az = getClothWindForceZ();
+                float aMag = sqrtf(ax * ax + az * az);
+                float aNorm = tanhf(aMag * 2.5f);
+                gustNorm =
+                    (std::max)(aNorm, isSoftBodyWindActive()
+                                          ? (std::min)(sqrtf(getSoftBodyWindForceX() *
+                                                                 getSoftBodyWindForceX() +
+                                                             getSoftBodyWindForceY() *
+                                                                 getSoftBodyWindForceY()) *
+                                                           1e4f,
+                                                       0.6f)
+                                          : 0.0f);
+                effTurb = (std::max)(effTurb, 0.3f * aNorm);
+                // 3) 图片拖动惯性 (柔体 imageVel 同源):
+                //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
+                float ivx = getSoftBodyImageVelX();
+                float ivy = getSoftBodyImageVelY();
+                float ivMag = sqrtf(ivx * ivx + ivy * ivy);
+                if (ivMag > 1e-3f) {
+                    // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
+                    float iNorm = tanhf(ivMag * 0.45f);
+                    wx -= (ivx / ivMag) * iNorm * 18.0f;  // 反向=惯性甩动
+                    wy -= (ivy / ivMag) * iNorm * 18.0f;
+                    hasF = true;
+                    gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
+                    effTurb = (std::max)(effTurb, 0.6f * iNorm);
+                }
+                // 声浪期间挂饰晃动幅度压档
+                //   ×0.15
+                if (aNorm > 0.05f) {
+                    wx *= 0.15f;
+                    wy *= 0.15f;
+                    gustNorm *= 0.15f;
+                    effTurb *= 0.15f;
+                }
+                // 除风向合成外, 增加独立
+                // 冲量直驱通道 — 水平拖拽速度反向直接作为位移偏置(不经风包络),
+                // orn内部快攻慢衰(0.10s攻/0.65s衰) → 拖拽瞬间反向鞭甩+松手回弹.
+                // 分量式符号取反: 拖右(ivx>0)→挂饰左移(负), 满档4.5%图宽(dx11orn内)
+                op.impulseX = -tanhf(ivx * 0.45f);
+            }
+            if (hasF) {
+                float flen = sqrtf(wx * wx + wy * wy);
+                if (flen > 1e-6f) {
+                    op.windDirX = wx / flen;
+                    op.windDirY = wy / flen;
+                    op.windAmp = tanhf(0.25f * flen);  // 0~1 力度归一
+                }
+            } else {
+                // 无微风/声浪/惯性时挂饰应基本静止(挂饰≠树草, 悬垂物
+                // 无风即静)! 仅留0.03级微颤防死板.
+                // (sway 的 kSwayMinAmp 底线独立保留互不影响)
+                op.windDirX = 0.0f;
+                op.windDirY = 1.0f;
+                op.windAmp = 0.03f;
+            }
+            if (effTurb > 2.0f) effTurb = 2.0f;
+            op.windTurb = effTurb;
+            op.gustAmp = 1.5f * gustNorm;
+        }
+        dx11orn::frame(op);
+    }
+    if (doRender) gpuprof::mark("swayorn");
+}
+
+
+// (#3313 C8) 粒子fxOff清场段 — 原mainImpl 5626..5683 纯搬运提取:
+// 特效档=无时killAll+三纹理清理(主/水下鱼层/FS)+adopt基线复位+overlay
+// 清空隐藏; 进视频/MPV-GIF模式清场排队(requestKillAll+隐藏, 离开后GPU时机
+// 执行)。无入参; s_videoPartClearQueued static内化。
+static void frameParticleFxOffStep() {
+    // F#2173 DX域: 帧核心=主线程g_dx11直跑, RT产出SRV直通合成(附录A#0,
+    // 零回读零interop)
+    // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
+    // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
+    // (#2550) fbx查看器豁免 — 查看器粒子是显示主体(非特效装饰),
+    // fx=0清场块每帧 killAll+销毁RT 会把刚出生的查看器粒子杀掉
+    // (出生-清场乒乓, 模型永黑), 与粒子块门(#2550修复C)同款豁免
+    if (aq::effectsDisabled() &&
+        !(vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load) &&
+        s_particleInitDone && particles::g_particleSystem &&
+        s_particleTex && !vacc::isVideo() && !vacc::isAnimatedGif()) {
+        // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
+        particles::g_particleSystem->killAllParticles();
+        if (particles::g_particleSystemFS)  // FS粒子一并清场
+            particles::g_particleSystemFS->killAllParticles();
+        dx11DestroyTexture(s_particleTex);
+        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+        s_mainSrvAdopted =
+            nullptr;      // #2281 清adopt基线,否则RT未重建时回档永不重adopt=粒子永久隐形
+        if (s_fishTex) {  // 水下层一并清理 (#9888)
+            dx11DestroyTexture(s_fishTex);
+            s_fishTex = 0;
+            s_fishTexW = s_fishTexH = 0;
+            s_fishSrvAdopted = nullptr;  // #2281 同上
+        }
+        if (s_fsParticleTex) {  // FS纹理一并清理
+            dx11DestroyTexture(s_fsParticleTex);
+            s_fsParticleTex = 0;
+            s_fsParticleTexW = s_fsParticleTexH = 0;
+            s_fsSrvAdopted = nullptr;  // #2281 同上
+        }
+        dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
+        platformFsOverlayHide();      // overlay隐藏
+    }
+    // (#2559) 进入视频/MPV-GIF模式 — 粒子更新被粒子块门控冻结
+    // (!isVideo&&!isAnimatedGif), 合成门控已同步禁显(残影不可见)。
+    // 清场只排队标志(零开销): 离开视频后首个粒子帧由renderToBoundFBO
+    // 在正确GPU时机执行killAll — 不在视频首帧主线程直跑170MB级GPU
+    // 清零/FS overlay Present(与mpv视频init叠加=驱动阻塞/TDR卡死,
+    // 风主实测birds.glb→mt.mp4卡死根因)。RT销毁由无发射器清理块
+    // (hasMainEmitters=false后)自然接管(#2281 adopt基线同步清)。
+    {
+        static bool s_videoPartClearQueued = false;
+        const bool videoMode =
+            vacc::isVideo() || vacc::isAnimatedGif();
+        if (videoMode && !s_videoPartClearQueued) {
+            if (s_particleInitDone && particles::g_particleUI)
+                particles::g_particleUI->requestKillAll();
+            if (s_fsParticleTex)  // FS overlay窗口隐藏(仅ShowWindow,无Present)
+                platformFsOverlayHide();
+            s_videoPartClearQueued = true;
+        } else if (!videoMode) {
+            s_videoPartClearQueued = false;
+        }
+    }
+}
+
+// (#3313 C8) 粒子诊断钩子段 — 原mainImpl 5685..5867 纯搬运提取:
+// FCC_MESH_CUT_TEST自测 + FCC_FISHSCENE场景注入(1~5) + FCC_FISHDRIFT
+// 漂移诊断(300帧质心/均速/散布)。s_mcDone/s_fs*/s_fd* statics内化。
+static void frameParticleDiagHooksStep(bool contentReady) {
+    // ===== FCC_MESH_CUT_TEST GPU mesh任意切割模块自测(#2605#12343) =====
+    // 用法: set FCC_MESH_CUT_TEST=1 & fcc.exe --log --no-exit --exit-sec 10
+    // (无需图片; 设备就绪即跑: 正确性A/B + 5000面单刀0.03ms基准)
+    {
+        static bool s_mcDone = false;
+        if (!s_mcDone && g_dx11.device && g_dx11.context) {
+            const char* e = fcc::envGet("FCC_MESH_CUT_TEST");
+            if (e && *e) {
+                s_mcDone = true;
+                particles::meshcut::selfTest();
+            }
+        }
+    }
+
+    // ===== FCC_FISHSCENE 真实场景注入钩子 =====
+    // 离线基准(GL侧仅~2.3ms@4K)无法复现"鱼/鱼群致3000+fps暴降"类问题
+    // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe测端到端帧率。
+    //   1=鱼群fsv8鲑鱼群×60+水波emitter+全屏水mask (用户完整水景)
+    //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
+    //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
+    //   4=fsv7锦鲤群×26+fsv8×60 双群+水波+mask (用户多slot叠加场景)
+    // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
+    {
+        static int s_fsMode = -2;  // -2=env未读, -1=未设置, >0=场景号
+        static bool s_fsDone = false;
+        static int s_fsFrame = 0;  // 漂移诊断帧计数(60fps)
+        if (s_fsMode == -2) {
+            s_fsMode = -1;
+            if (const char* e = fcc::envGet("FCC_FISHSCENE"))
+                if (*e) s_fsMode = atoi(e);
+        }
+        if (s_fsMode > 0 && !s_fsDone && contentReady && s_particleInitDone &&
+            s_partFinishStage >= 4 && particles::g_particleSystem &&
+            particles::g_particleUI) {
+            s_fsDone = true;
+            if (s_fsMode >= 1 && s_fsMode <= 5) {
+                // 全屏水域mask: 鱼出生rejection+活动域限制+折射/俯视/变暗全链路
+                // (须传真实全屏桌面矩形center/disp — (0,0,1,1)规范化参数
+                //  在图片矩形域采样下退化为1×1矩形, waterFish判定全灭)
+                static uint8_t s_fsWater[64 * 64];
+                memset(s_fsWater, 255, sizeof(s_fsWater));
+                float fsW = (float)(g_dx11.width > 0 ? g_dx11.width : 3840);
+                float fsH = (float)(g_dx11.height > 0 ? g_dx11.height : 2160);
+                particles::g_particleSystem->setWaterMask(
+                    s_fsWater, 64, fsW * 0.5f, fsH * 0.5f, fsW, fsH, 1.0f, 0.0f, true);
+            }
+            if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4 || s_fsMode == 5) {
+                // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
+                particles::EmitterConfig rc{};
+                rc.type = (int)particles::ParticleType::Ripple;
+                rc.shape = particles::EmitterShape::Box;
+                rc.emitRate = 12.0f;
+                rc.maxParticles = 64;
+                rc.vfxA = 0.30f;
+                rc.vfxB = 0.50f;
+                rc.vfxC = 0.30f;  // getDefaultVfx(Ripple)同值
+                rc.vfxD = particles::getDefaultVfxD(particles::ParticleType::Ripple);
+                rc.vfxE = particles::getDefaultVfxE(particles::ParticleType::Ripple);
+                rc.vfxF = particles::getDefaultVfxF(particles::ParticleType::Ripple);
+                particles::g_particleSystem->addEmitter(rc);
+            }
+            // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
+            auto addFishSchool = [&](int fsv, int count) {
+                particles::EmitterConfig ec{};
+                ec.type = (int)particles::ParticleType::Fish;
+                ec.shape = particles::EmitterShape::Box;
+                ec.textureIndex = fsv;  // 相对变体索引 (upload加TEX_FISH基)
+                ec.maxParticles = count;
+                ec.emitRate = particles::getFishEmitRate(fsv);
+                ec.sizeOverride = 10.0f;  // getFishSizeBase统一=10
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                float dA, dB, dC;
+                particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
+                ec.vfxA = particles::getFishSwimHz(fsv);  // 尾摆频率(物种表)
+                ec.vfxB = dB;
+                ec.vfxC = dC;
+                ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
+                ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
+                ec.emitPositionMode = 0;
+                ec.posX = 0.0f;
+                ec.posY = 0.0f;
+                ec.posZ = 0.0f;
+                float sw = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
+                float sh = (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
+                ec.sizeX = sw * 0.30f;
+                ec.sizeY = sh * 0.30f;
+                ec.sizeZ = 40.0f;
+                particles::g_particleSystem->addEmitter(ec);
+            };
+            // 诊断: mode4固定位置/任意模式鱼注入 (透视跳变复现: 上部圆盘锦鲤群+洄游群)
+            auto addFishAt = [&](int fsv, int count, int mode, float px, float py, float sx,
+                                 float sy) {
+                particles::EmitterConfig ec{};
+                ec.type = (int)particles::ParticleType::Fish;
+                ec.shape = particles::EmitterShape::Box;
+                ec.textureIndex = fsv;
+                ec.maxParticles = count;
+                ec.emitRate = particles::getFishEmitRate(fsv);
+                ec.sizeOverride = 10.0f;
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                float dA, dB, dC;
+                particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
+                ec.vfxA = particles::getFishSwimHz(fsv);
+                ec.vfxB = dB;
+                ec.vfxC = dC;
+                ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
+                ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
+                ec.emitPositionMode = mode;
+                ec.posX = px;
+                ec.posY = py;
+                ec.posZ = 0.0f;
+                ec.sizeX = sx;
+                ec.sizeY = sy;
+                ec.sizeZ = 40.0f;
+                particles::g_particleSystem->addEmitter(ec);
+            };
+            if (s_fsMode == 1 || s_fsMode == 3) addFishSchool(8, 60);
+            if (s_fsMode == 4) {
+                addFishSchool(7, 26);
+                addFishSchool(8, 60);
+            }
+            // 5=mode4上部圆盘锦鲤群+洄游群(UI mode4/物理mode3)+水波+全屏mask
+            // (透视上小下大复现: 群锚Lissajous纵向游走→尺寸连续缩放, 观测跳变)
+            if (s_fsMode == 5) {
+                float sw5 = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
+                float sh5 =
+                    (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
+                addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
+                addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
+            }
+            LOGD(
+                "[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n",
+                s_fsMode);
+        }
+        // 漂移诊断: 每300帧输出鱼群质心/平均
+        // 速度/散布 — 质心持续单向移动=整体漂移; FCC_FISHDRIFT=1独立门控
+        // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置)
+        static int s_fdMode = -2;  // -2=env未读, 0=off, 1=on
+        if (s_fdMode == -2) {
+            s_fdMode = 0;
+            if (const char* e = fcc::envGet("FCC_FISHDRIFT"))
+                if (*e) s_fdMode = (atoi(e) > 0) ? 1 : 0;
+        }
+        static double s_fdT0 = -1.0;
+        if (s_fdMode > 0 && contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
+            particles::g_particleSystem && (s_fsFrame % 300) == 0) {
+            std::vector<float> fs;
+            int nF = particles::g_particleSystem->readFishStates(fs, 512);
+            if (nF > 0) {
+                if (s_fdT0 < 0) s_fdT0 = platformGetTime();
+                double cx = 0, cy = 0, cz = 0, mvx = 0, mvy = 0, mvz = 0;
+                for (int i = 0; i < nF; i++) {
+                    cx += fs[i * 8 + 0];
+                    cy += fs[i * 8 + 1];
+                    cz += fs[i * 8 + 2];
+                    mvx += fs[i * 8 + 3];
+                    mvy += fs[i * 8 + 4];
+                    mvz += fs[i * 8 + 5];
+                }
+                cx /= nF;
+                cy /= nF;
+                cz /= nF;
+                mvx /= nF;
+                mvy /= nF;
+                mvz /= nF;
+                double rad = 0;
+                for (int i = 0; i < nF; i++) {
+                    double dx = fs[i * 8 + 0] - cx, dy = fs[i * 8 + 1] - cy;
+                    rad += sqrt(dx * dx + dy * dy);
+                }
+                rad /= nF;
+                LOGD(
+                    "[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
+                    platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
+                    sqrt(mvx * mvx + mvy * mvy + mvz * mvz), rad);
+            }
+        }
+        s_fsFrame++;
+    }
+}
+
+
+// (#3313 C8) 粒子运行段 — 原mainImpl 5868..6260 纯搬运提取:
+// 粒子帧门控(发射器在场)+贴图/让路/程序集换装泵+ImageArea s_overlay*
+// 写入+RT像素cap/块量化/云雾降采样+光照域/内容域/世界尺度推送+60Hz
+// 预算节流+编辑器暂停+帧核心runParticleFrameDX+延迟consume挂起+
+// 无发射器纹理清理。s_rtAlloc*/s_lowFreq*/s_particleBudget/s_particleStamp/
+// s_z6FirstPost/s_snapOv* statics内化; particleGate/fbxViewerActive段内局部。
+static void frameParticleRunStep(bool contentReady, bool doRender, double curTime) {
+    // gate: 收尾完成(stage>=4)后粒子帧驱动开跑 — 主线程直跑直消费,
+    // 首帧即正确scope尺寸+场景路径, 鱼与出图同屏
+    // 粒子帧门控 = 发射器在场(数据在场即激活, #10227) — hasFsEmitters()/
+    // hasMainEmitters()覆盖脚本/RPC直加发射器与面板slot组两种来源；
+    // 无发射器无粒子时门控关(update不跑)语义不变。
+    const bool particleGate =
+        particles::g_particleUI && (particles::g_particleUI->hasFsEmitters() ||
+                                    particles::g_particleUI->hasMainEmitters());
+    // #2229: 贴图上传泵无条件每帧执行(0发射器/视频/编辑器暂停也泵) —
+    // set_pixels/setSlotPixelsAsync 的 pending 队列只由渲染线程 flush
+    // 消费, 下方 particleGate 在0发射器时整块跳过 → 热重载后扩展 m2p
+    // 重传贴图永不上传 → 槽收敛 uploaded 永 false → 扩展资源管线死锁
+    // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
+    // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
+    if (s_particleInitDone)
+        particles::flushAtlasUploadsForFrame();  // #2654 媒体期2槽/256KB行带流式
+    // (#2654) 媒体前台期延后的粒子重活在媒体空闲帧统一付账:
+    // 先执行让路队列(mesh库写入/骨骼上传), 再合并重传VB与morph缓冲。
+    particles::pumpParticleIdleJobs();
+    particles::flushDeferredMeshUpload();
+    if (particles::g_particleSystem) particles::g_particleSystem->flushDeferredMorph();
+    if (particles::g_particleSystemFS) particles::g_particleSystemFS->flushDeferredMorph();
+    // (#2550) 程序集换装推进无条件每帧执行 — 旧位置仅在下方粒子渲染块
+    // 首部(runParticleFrameDX), 块被任一门控跳过(特效档=无/contentReady
+    // 布料门/视频让路)时换装永不推进(ensureAdoptInitProgs 唯一消费点)
+    // → CS恒null死锁: init线程"程序集blob待主线程换装"永悬, fbx查看器
+    // 粒子批次永不出场(spawnDiag csReady=0洪流), 3D模型黑屏(yun UHD630
+    // fx=0直启glb实测20377帧恒0)。换装=程序集装载(每帧限额Create分帧),
+    // 与本帧是否渲染粒子无关; 空查询零成本(原子读)。#2229贴图泵同款
+    // "无条件推进"模式。
+    // (#2654) 媒体前台期让路: 视频/动图播放时粒子渲染已被门控暂停,
+    // shader换装(Create*Shader×N+驱动编译)是纯后台准备 → 不占前台帧。
+    if (!mediaForegroundBusy()) {
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->ensureAdoptReloadProgs();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->ensureAdoptReloadProgs();
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->ensureAdoptInitProgs();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->ensureAdoptInitProgs();
+    }
+    // (#2550) fbx查看器豁免特效档门 — 3D模型查看器的粒子化渲染是查看
+    // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
+    // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
+    const bool fbxViewerActive =
+        vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load;
+    if (contentReady && s_particleInitDone && particlesReadyFlag() &&
+        particles::g_particleUI && particleGate &&
+        (!aq::effectsDisabled() || fbxViewerActive) &&
+        !vacc::isVideo() && !vacc::isAnimatedGif()) {
+        int particleW = g_dx11.width;
+        int particleH = g_dx11.height;
+        if (particleW < 1) particleW = 1;
+        if (particleH < 1) particleH = 1;
+
+        // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
+        s_overlayX = 0;
+        s_overlayY = 0;
+        s_overlayW = particleW;
+        s_overlayH = particleH;
+        bool imgAreaRT = false;  // ImageArea: 帧末按最终FBO推imgContentRect
+        if (particles::g_particleUI->isImageAreaScope() && vacc::dimsLoaded()) {
+            float l, t, r, b;
+            particles::g_particleUI->getScopeRect(l, t, r, b);
+            float vsx =
+                (float)g_dx11.width / (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
+            float vsy =
+                (float)g_dx11.height / (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+            // 用同一套取整: overlay 与 RT 像素一一对应
+            int ix = (int)floorf(l * vsx + 1e-4f);
+            int iy = (int)floorf(t * vsy + 1e-4f);
+            int ir = (int)ceilf(r * vsx - 1e-4f);
+            int ib = (int)ceilf(b * vsy - 1e-4f);
+            int iw = (std::max)(1, ir - ix);
+            int ih = (std::max)(1, ib - iy);
+            s_overlayX = ix;
+            s_overlayY = iy;
+            s_overlayW = iw;
+            s_overlayH = ih;
+            particleW = iw;
+            particleH = ih;
+
+            // RT尺寸上限+块量化 — 防放大280%+帧率断崖(4000→7fps)
+            // 问题1: RT=图片AABB, 放大后AABB线性增长(4K图2.8x→11520x6480=7500万像素);
+            //        每帧clear+render+lock/flush+CopyResource≈3亿B带宽, part=13~205ms
+            // 问题2: 浮点scale微抖使RT每帧±几px → interop共享纹理每帧销毁重建+重注册
+            //        (300MB级纹理, 单次放大过程207+次重建)
+            // 方案A: 像素数封顶=屏幕像素×2 (2x基线179fps); 超出按sqrt等比缩小,
+            //        overlay线性拉伸回AABB — 粒子屏幕大小=size×AABB_H/1080, 与RT尺寸
+            //        数学无关(推导: RT像素size×RT_H/1080 × AABB/RT拉伸 = size×AABB_H/1080),
+            //        软粒子1.5~2.5x上采样视觉近无损
+            {
+                const double kMaxRTPixels =
+                    (double)g_dx11.width * (double)g_dx11.height * 2.0;
+                double px = (double)particleW * (double)particleH;
+                if (px > kMaxRTPixels) {
+                    double s = sqrt(kMaxRTPixels / px);
+                    particleW = (std::max)(1, (int)((double)particleW * s));
+                    particleH = (std::max)(1, (int)((double)particleH * s));
+                }
+            }
+            // 方案B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
+            // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收);
+            // 保持AABB宽高比(失真<1%)
+            {
+                const int kBlockW = 256, kBlockH = 64;
+                int qw = ((particleW + kBlockW - 1) / kBlockW) * kBlockW;
+                int qh = ((particleH + kBlockH - 1) / kBlockH) * kBlockH;
+                static int s_rtAllocW = 0, s_rtAllocH = 0;
+                if (s_rtAllocW > 0 && s_rtAllocH > 0) {
+                    bool grow = (qw > s_rtAllocW || qh > s_rtAllocH);
+                    bool shrinkOk = (qw * 2 <= s_rtAllocW && qh * 2 <= s_rtAllocH);
+                    if (!grow && !shrinkOk) {
+                        qw = s_rtAllocW;
+                        qh = s_rtAllocH;
+                    }
+                }
+                s_rtAllocW = qw;
+                s_rtAllocH = qh;
+                particleW = qw;
+                particleH = qh;
+            }
+            // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
+            imgAreaRT = true;
+        }
+        // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
+        // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
+        // 云雾 fragment 开销 ∝ RT像素数, 800→400 省 4×, 视觉近无损(云絮是低频柔和的)
+        // t15水波粒子与云雾同为低频体积内容(低频环纹+软折射, 无高频细节),
+        // 烟雾+水波slot共存时不降采样会: 全分辨率RT(3584x2176)×5-6层堆叠
+        // ×10步raymarch → pres 8-12ms。放行t15 → RT 1/4 → fragment 16×↓,
+        // 视觉与云雾降采样同论据(低频无损)。
+        if (particles::g_particleSystem) {
+            bool onlyCloudFog = false;
+            int emitterCount = particles::g_particleSystem->getEmitterCount();
+            int activeVolEmitters = 0;
+            for (int i = 0; i < emitterCount; i++) {
+                const auto& em = particles::g_particleSystem->getEmitter(i);
+                int et = (int)em.type;
+                // (#2669)烟雾(12)移出: 已改全屏3D体积云管线, volRT自带
+                // 档位分辨率(aq 25/58%), 旧1/4 RT降采样=二次模糊不可取;
+                // 仅云雾(11)/水波(15)维持低频降采样
+                bool isCloudFog = (et == 11 || et == 15);
+                // 有活跃发射的低频体积(云雾/烟雾/水波)算一个; 其它类型出现则不降采样
+                if (em.maxParticles > 0 && em.emitRate > 0.0f) {
+                    if (isCloudFog)
+                        activeVolEmitters++;
+                    else {
+                        activeVolEmitters = -1;
+                        break;
+                    }
+                }
+            }
+            onlyCloudFog = (activeVolEmitters > 0);
+            // 迟滞防抖: slot开关/发射率调整会让低频类型瞬时消失/重现,
+            // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
+            // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
+            // 滞回仅适用于"低频缺席且无任何高频内容"的空窗 —
+            // 高频类型(烟花/雨/流光等)在场时必须立即恢复全分辨率RT, 否则从
+            // 云雾/水波切到烟花后前2秒烟花以1/4分辨率渲染再4x拉伸(前几秒烟花
+            // 分辨率非常低)。高频在场→立即关, RT重建一次性成本可接受。
+            static bool s_lowFreqDownsample = false;
+            static double s_lastLowFreqSeen = 0.0;
+            if (onlyCloudFog) {
+                s_lowFreqDownsample = true;
+                s_lastLowFreqSeen = curTime;
+            } else if (s_lowFreqDownsample &&
+                       (activeVolEmitters < 0 || curTime - s_lastLowFreqSeen > 2.0)) {
+                // activeVolEmitters==-1: 有活跃高频发射器(需像素清晰度) → 立即恢复
+                // ==0: 无任何活跃发射(空窗) → 保留2秒滞回防slot开关抖动重建
+                s_lowFreqDownsample = false;
+            }
+            onlyCloudFog = s_lowFreqDownsample;
+            bool cloudRtQuartered = false;
+            if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
+                // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
+                // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
+                // 仅云/雾场景启用; 雨雪/火花等需像素清晰度, 不降采样
+                particleW = (particleW + 3) / 4;
+                particleH = (particleH + 3) / 4;
+                cloudRtQuartered = true;
+            }
+        }
+        // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC 全屏重映射 —
+        // 图片域(粒子RT=图片AABB)→屏幕域完整仿射: 平移(图片中心-屏幕中心)
+        // +缩放(AABB_px/RT_px — RT量化/cap/云雾降采样后拉伸还原), 光照圈
+        // 贴图片内容: 拖动/缩放图片光照圈精确跟随(与overlay本体同域)。
+        // ⚠ #2422符号勘误: 屏幕px=(pos·k)+图片中心px → offX=图片中心-屏幕
+        // 中心(旧=屏幕中心-图片中心, 图片右移光照圈左移=x轴反向根因;
+        // y因NDC-y向上翻转offY取屏中-图中恰好正确 — 上下原本就跟随)。
+        // 必须在 RT 最终尺寸确定后(cap/量化/云雾降采样全部生效)推送。
+        // 全屏scope: s_overlay=窗口整幅且粒子RT=同尺寸 → off=(0,0) k=(1,1)。
+        if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
+            particles::g_particleSystem->setLightDomain(
+                g_dx11.width, g_dx11.height,
+                (s_overlayX + s_overlayW * 0.5f) - g_dx11.width * 0.5f,
+                g_dx11.height * 0.5f - (s_overlayY + s_overlayH * 0.5f),
+                s_overlayW / (float)(std::max)(1, particleW),
+                s_overlayH / (float)(std::max)(1, particleH));
+        // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
+        // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
+        // 零重建#9501)。
+        // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的
+        // 最终尺寸)。锚点分数≡RT分数, overlay整幅RT→AABB拉伸精确逆映射 →
+        // ≡屏幕分数; 尺寸锚size=锚×imgRect.h×1080/rtH≡锚×1080出生定死,
+        // 屏上大小∝AABB_H — cap/量化滞回/窗口resize全免疫。
+        // 反例(#9513根因): imgRect若用量化前cap尺寸, 量化滞回期RT分配滞留
+        // 大于图片(实测1344 vs 668) → 锚点压至RT中央半高+屏上半尺寸, 且每次
+        // RT量化步进锚点屏上±5%跳动=缩放方块闪烁。
+        if (imgAreaRT && particles::g_particleSystem) {
+            particles::g_particleSystem->setImgContentRect(
+                -(float)particleW * 0.5f, -(float)particleH * 0.5f, (float)particleW,
+                (float)particleH);
+            // #2327 v18d: FS第二系统**不**推图片rect — 全屏模式活动域=整屏
+            // (env回退=FS世界盒); 推rect会把FS鸟格/出图销毁钳到图片框=活动范围
+            // 只比图片大一点点的根因(风主钦定: 全屏=满屏)
+        }
+        // #2720 世界尺度: 图片渲染高(实时, 不受RT量化滞回影响)推双系统 —
+        // 重力/坠速按"图片高=100m"缩放(坠速∝渲染高, 下落穿越图片时间与
+        // 缩放/图片大小无关)。主系统世界=屏幕px直传; FS系统世界=窗口px×vsy。
+        if (particles::g_particleSystem || particles::g_particleSystemFS) {
+            const float vsyW = (float)g_dx11.height /
+                               (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+            // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
+            const float rRadW = vacc::rotation() * 3.14159265f / 180.0f;
+            const float imgHScr = vacc::dimsLoaded()
+                ? vacc::scale() * (vacc::baseW() * fabsf(sinf(rRadW)) +
+                                   vacc::baseH() * fabsf(cosf(rRadW)))
+                : 0.0f;
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->setWorldImgH(imgHScr);
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->setWorldImgH(imgHScr * vsyW);
+        }
+
+        // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
+        static double s_particleBudget = 0;
+        static double s_particleStamp = 0;
+        if (s_particleStamp <= 0) s_particleStamp = curTime;
+        s_particleBudget += curTime - s_particleStamp;
+        s_particleStamp = curTime;
+        // (#3074) 慢帧EMA恒更新: dx11SlowGpuAdapt() 原唯一每帧调用点
+        // 是本处粒子频率判定(已改 severe 分级) — 海洋未激活期/
+        // GPU冻结期(presentedFps<0.5 不采样) EMA 停更 → 锁存永不评估。
+        // 主循环每帧调用保 EMA 收敛与锁存/解除判定恒活。
+        dx11SlowGpuAdapt();
+        // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅严重慢
+        // GPU(dx11SlowGpuAdaptSevere, EMA<30)时 30Hz(慢核显60Hz粒子链
+        // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
+        // 动效减半(风主否决)。(#3074) 95级慢帧锁存(渲染降分)不牵连粒子
+        // 频率 — 90fps 级真 GPU 场景 150fps 达标后粒子仍全速动效。
+        const double kParticleInterval = dx11SlowGpuAdaptSevere() ? (1.0 / 30.0) : (1.0 / 60.0);
+        // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
+        // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
+        // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
+        // 同样回落60Hz节流。
+        bool runParticleFrame =
+            (s_particleBudget >= kParticleInterval) || (!s_particleTex && !s_fsParticleTex);
+
+        // 编辑器激活时: 暂停粒子效果
+        if (editor::isEditorActive()) {
+            runParticleFrame = false;
+            s_particleBudget = 0;
+            s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 帧末消费会重现overlay
+            // FS粒子overlay是DComp顶层叠加窗(悬浮于编辑器之上), 粒子帧
+            // 冻结后残留最后呈现帧=全屏粒子不隐藏(#2584)。复用else分支
+            // (consumeParticleFrameDX尾部)的隐藏序列: 清纹理+全透明帧
+            // +隐藏窗口; 退出编辑后FS pass恢复渲染自动重显。
+            if (s_fsParticleTex) {
+                dx11DestroyTexture(s_fsParticleTex);
+                s_fsParticleTex = 0;
+                s_fsSrvAdopted = nullptr;
+            }
+            s_fsParticleTexW = 0;
+            s_fsParticleTexH = 0;
+            dx11FsOverlayClearPresent();
+            platformFsOverlayHide();
+            // 主层纹理不清理时blit残留最后帧继续叠加=粒子特效没全部
+            // 隐藏(#2824)。一并销毁主纹理+水下层(含SRV adopt基线#2281,
+            // 同无发射器清理路径); blit门控因s_particleTex==0自然跳过;
+            // 退出编辑后两纹理皆空→bootstrap强制跑帧重建恢复。
+            if (s_particleTex) {
+                dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
+                s_particleTex = 0;
+                s_particleTexW = s_particleTexH = 0;
+                s_mainSrvAdopted = nullptr;
+                if (s_fishTex) {  // 水下层一并清理 (#9888)
+                    dx11DestroyTexture(s_fishTex);
+                    s_fishTex = 0;
+                    s_fishTexW = s_fishTexH = 0;
+                    s_fishSrvAdopted = nullptr;
+                }
+            }
+        }
+
+        if (runParticleFrame) {
+            float particleDt = (float)s_particleBudget;
+            if (particleDt <= 0.0f || particleDt > 0.25f)
+                particleDt = (float)kParticleInterval;
+            s_particleBudget = 0;
+
+            // ===== 主线程直跑DX帧核心+立即消费(规范§5; D3D11 dispatch间
+            // 隐式排序, 与本帧后续海洋/合成pass天然顺序一致) =====
+            // 场景同步快照 (music display override像素桥; 同线程读快照路径
+            // 与直读等价, 保留与GL链一致的覆盖切换语义)
+            {
+                particles::ParticleUI::SceneSnap snap;
+                snap.valid = true;
+                snap.source = vacc::currentSource();
+                snap.dimsLoaded = vacc::dimsLoaded();
+                if (plugins().isDisplayOverridden()) {
+                    snap.ovActive = true;
+                    snap.ovVer = plugins().displayOverrideVersion();
+                    int ow = 0, oh = 0;
+                    const uint8_t* op = plugins().displayOverridePixels(&ow, &oh);
+                    if (op && ow > 0 && oh > 0) {
+                        static uint64_t s_snapOvVer = 0;
+                        static std::shared_ptr<std::vector<uint8_t>> s_snapOvPx;
+                        if (snap.ovVer != s_snapOvVer || !s_snapOvPx) {
+                            s_snapOvPx = std::make_shared<std::vector<uint8_t>>(
+                                op, op + (size_t)ow * oh * 4);
+                            s_snapOvVer = snap.ovVer;
+                        }
+                        snap.ovPx = s_snapOvPx;
+                        snap.ovW = ow;
+                        snap.ovH = oh;
+                    }
+                }
+                particles::g_particleUI->setSceneSnap(snap);
+            }
+            if (doRender) {  // 粒子帧核心(跳帧迭代不跑帧核心)
+                static bool s_z6FirstPost = false;
+                if (!s_z6FirstPost) {
+                    s_z6FirstPost = true;
+                    LOGI("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
+                             (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
+                             particleH);
+                }
+                PwResult r = runParticleFrameDX(particleW, particleH, particleDt);
+                // (#2899) consume延迟到主链Present后: consume内的FS overlay
+                // Present(0)触发DXGI隐式flush, 帧中部flush切断CPU-GPU流水线
+                // (CPU等GPU完成已提交命令→GPU等CPU提交后续→双向空转)。
+                // 后移到主链Present后=两次Present的flush点合并到帧末,
+                // CPU全帧连续提交,GPU连续执行。纹理叠加(#9657涟漪后/海洋前)
+                // 本就用上帧adopt的纹理, 零时序影响; FS overlay与主链均为
+                // DComp排队, 同帧提交先后与合成无关。
+                s_pendConsume = r;
+                s_pendConsumeValid = true;
+                // (#3119) mark(part)与pupd/prnd严格同频(仅粒子帧核心
+                // 运行时发出): 原L9467处if(doRender)在非粒子doRender帧
+                // 也发 → 频率失配使part段吸收非粒子帧整帧前缀(实测
+                // 虚高~2.5ms)。置于帧核心返回点(其后清理代码无GPU
+                // 命令, 段GPU时间戳语义与原位等价) → part=粒子帧
+                // render段真实GPU(每帧摊销口径, 与prnd同)。
+                gpuprof::mark("part");
+            } else {
+                // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
+                // 时间不随渲染门控丢帧而变慢)
+                s_particleBudget = particleDt;
+            }
+        }  // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
+    }  // particles active
+
+    // 粒子未激活时清理残留纹理
+    // FS纹理清理+overlay隐藏
+    // 无发射器(数据在场即激活, #10227)时才清理/隐藏 — 有FS发射器禁止
+    if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
+        !particles::g_particleUI->hasFsEmitters()) {
+        s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 与overlay清理同步
+        if (s_fsParticleTex) {
+            dx11DestroyTexture(s_fsParticleTex);
+            s_fsParticleTex = 0;
+            s_fsParticleTexW = s_fsParticleTexH = 0;
+            s_fsSrvAdopted = nullptr;  // #2281 清adopt基线
+        }
+        dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
+        platformFsOverlayHide();
+    }
+    if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
+        !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
+        dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
+        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+        s_mainSrvAdopted = nullptr;  // #2281 清adopt基线
+        if (s_fishTex) {             // 水下层一并清理 (#9888)
+            dx11DestroyTexture(s_fishTex);
+            s_fishTex = 0;
+            s_fishTexW = s_fishTexH = 0;
+            s_fishSrvAdopted = nullptr;  // #2281 清adopt基线
+        }
+    }
+}
+
+
+// (#3313 C9) 后渲染段 — 原mainImpl主循环翻转/hold捕获/ImGui渲染纯搬运提取:
+// 左右翻转FB(镜像轴=图像显示中心)→hold帧捕获(切图/rebuild铺底, ImGui不入
+// hold)→ImGui渲染(HDR先uiTex后composite / LDR composite后直绘+反色光标)。
+// 返回段末时间戳, 调用方据此推导 tImGui/t3D。
+static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
+                                  bool doRender, bool frameContentDrawn) {
+    // 左右翻转 = 翻转渲染完成的FB(而非图片本身) —
+    // 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
+    // 之前镜像主RT: 水面/特效区域随内容一起镜像, 整链一致。镜像轴=图像
+    // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
+    // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
+    if (contentReady && !vacc::imageHidden() && vacc::flipH() &&
+        !editor::isEditorActive() && !uplwDragFreeze) {
+        float sxScale =
+            (vacc::screenW() > 0.0f) ? (float)g_dx11.width / vacc::screenW() : 1.0f;
+        float cxPx = (vacc::screenW() * 0.5f + vacc::offsetX()) * sxScale;
+        if (doRender) dx11FlipFrameH(cxPx / (float)g_dx11.width);
+    }
+
+    // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
+    // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
+    g_curStageStr = "holdCapture";
+
+    if (doRender && contentReady && !editor::isEditorActive() && !vacc::imageHidden() &&
+        !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
+    {
+        gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
+        GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
+        dx11HoldFrameCapture();
+    }
+
+    // ImGui 渲染（最上层）
+    // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
+    // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
+    // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
+    // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
+    // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
+    // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
+    // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
+    // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
+    // (#2564) HDR 模式时序反转: ImGui 先画离屏 uiTex
+    // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
+    // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
+    // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
+    if (doRender && !uplwDragFreeze) {
+        gpuDbgRegister(kGpuDbgComposite, "composite");
+        GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
+        if (dx11HdrOut()) {
+            dx11UiFrameBegin();
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            // (#2571) HDR: 反色光标画 uiTex(sRGB 显示域, blend 反色才有
+            // 意义), 须在 composite 前落笔, 出口 blit 随 UI 上屏
+            if (editor::isEditorActive()) editor::drawEditorCursorGPU();
+            dx11CompositeScene();
+        } else {
+            dx11CompositeScene();
+            {
+                gpuDbgRegister(kGpuDbgImgui, "imgui");
+                GPU_DBG_SCOPE(kGpuDbgImgui);   // (#2727诊断) ImGui子段
+                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            }
+            // (#2571) LDR: 光标画呈现目标(backbuffer; UPLW/WARP 为
+            // sceneTex, 由 dx11CursorTargetRtv 权威判定)
+            if (editor::isEditorActive()) editor::drawEditorCursorGPU();
+        }
+        gpuprof::mark("composite");
+        g_curStageStr = "imgui";
+        gpuprof::mark("ui");
+    }
+    return platformGetTime();  // 原局部_tAfterImGui: 调用方推导 tImGui/t3D
+}
+
+// (#2654) 本迭代消费到的新解码帧上屏时刻 — present段写/帧率限制段读(媒体合并点)
+static double s_mediaFrameRenderT = 0.0;
+
+// (#3313 C9) present段 — 原mainImpl主循环present块纯搬运提取: rpc截图/
+// /screenshot区域抓帧/录屏tick消费→SSR历史帧更新→Present(视频pacing门控+
+// 内容有效性门控+光标在屏标记)→延迟粒子帧消费→vid窗同步→首帧含图一次性
+// 打点→WARP↔DX交接(延后N帧切root+延迟右键菜单/键位动作)→WARP资源拆卸→
+// 帧末gpuprof。返回段耗时供调用方tPresent。s_firstContentMarked/s_warpSwitchN/
+// s_warpTeardown statics内化; s_mediaFrameRenderT提升文件级(帧率限制段读)。
+static double framePresentStep(bool doRender, bool frameContentDrawn,
+                               bool uplwDragFreeze) {
+    double _tPresStart = platformGetTime();
+    g_curStageStr = "present";
+    // rpc截图请求消费 — 此刻backbuffer含完整帧(ImGui面板已渲染)
+    consumeShotRequest();
+    // /screenshot 区域抓帧消费 — 同一完整帧时点(BMP直出)
+    debugServerCaptureFrameTick();
+    // #2304: 录屏帧采集/收尾结果轮询 — 同一完整帧时点(仅渲染帧)
+    if (doRender) {
+        capture::tickRecording();
+        capture::tickPoll();
+    }
+    // VSync: vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
+    // (见下方帧率限制段), 不用 Present(1):
+    //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;
+    //   2. Present(1) 使帧在 GPU 队列排队至 vblank, 帧延迟管线(3帧)常满 —
+    //      粒子系统 GL↔DX 混合渲染(65536粒子SSBO+碰撞FBO+interop共享纹理)的
+    //      GL 命令提交被 GPU 队列反压阻塞(part 阶段 11.5ms vs 队列浅时0.6ms),
+    //      主线程+GL驱动线程双核占满(150%);
+    //   3. Present(0)+预睡: GPU 队列浅, GL 提交即时, 主线程在预睡中真正休眠。
+    int syncInterval = 0;
+    // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
+    // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
+    if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
+    // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
+    // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
+    // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
+    // 与渲染帧(含 UI)交替 = 全部 ImGui UI 疯狂闪烁(fx=0 轻载槽位门控高频跳帧
+    // 必现; fx=1 特效档恒渲染不现 — 与实测吻合); hold 帧旧图片残影 alpha>0
+    // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
+    // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
+    // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
+    // (#2654风主令) 视频节拍门: 播放期只有"本迭代消费到新解码帧"才Present —
+    // 旧实现每迭代都Present(实测 presented=61次/s > 刷新60Hz), FLIP_DISCARD 把
+    // 还没上屏的解码帧挤掉 → 画面更新率被压到58~59(满帧率不达标真凶)。无新帧
+    // 迭代屏幕保持上次上屏画面(UI随下一个新帧一并上屏, 60fps下延迟≤16ms);
+    // 暂停期门不生效(UI需持续上屏)。
+    // (#2654满帧率根修) 本迭代是否消费到新解码帧 — 记录上屏时刻供节流派生，
+    // 无新帧迭代不Present(旧每迭代Present=61次/s>刷新60，FLIP挤掉未上屏帧)。
+    const bool newMediaFrame = consumeVideoFrameFlag();
+    if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
+    // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
+    // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
+    const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
+    // (#2847风主令) 未绘制可见内容的帧不上屏 — 后备缓冲=全透明, Present
+    // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
+    // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
+    if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
+    // (#2972) 环未随本帧上屏(跳Present/冻结帧不含环) → 撤销"环在屏"标记,
+    // 帧钩子据此交还系统箭头, 避免画布上无任何光标
+    else if (doRender) editor::g_cursorState.painted = false;
+    if (uplwDragFreeze) editor::g_cursorState.painted = false;
+    // (#2899) 消费延迟的粒子帧: FS overlay Present(flush点)与主链Present
+    // 合并到帧末 — 消除帧中部flush对CPU-GPU流水线的切断(双向空转)。
+    // 无条件消费(粒子FS层内容不受presSkip/frameContentDrawn门控,
+    // 与旧时序等价: consume原本在粒子块内无条件跑)。
+    if (s_pendConsumeValid) {
+        s_pendConsumeValid = false;
+        consumeParticleFrameDX(s_pendConsume);
+        s_pendConsume = PwResult{};
+    }
+    // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
+    // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
+    // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
+    // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
+    // 矩形同帧就位, 每帧最多一次窗口重定位。
+    // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
+    // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
+    // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
+    if (vacc::isVideo()) media::widSyncWindow();
+    // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
+    // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
+    // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
+    // 无图帧/回读弃帧都不上屏), 据此打点会过早拆卸 warpboot 先行图
+    // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。
+    // (#2604) DComp 机同修: 打点须 s_gateContentValid(本帧画了有效
+    // 画面) — textureId 只证明图已加载, 4K 大图布料 mesh 未建窗口
+    // (纹理就绪→contentReady)远长于倒数 N 帧, 期间 display-gate 无
+    // hold 透明帧照常 Present 进 NV 交换链; 旧判定在首个透明帧即打
+    // 点, 倒数结束切 root 时前台仍是透明帧 = DWM 合成透明物理覆盖
+    // 先行图 → 露桌面 N 帧(闪烁)。含图/hold/语义帧才打点, 确保切
+    // root 时含图帧已稳定占前台。
+    static bool s_firstContentMarked = false;
+    if (doRender && !s_firstContentMarked && vacc::textureId() &&
+        s_gateContentValid &&
+        (!dx11UplwPresentActive() || dx11UplwContentShown())) {
+        s_firstContentMarked = true;
+        bootMark("首帧呈现含图片(视觉出图)");
+    }
+    // (#2345无缝接管) 首个含图NV帧present后**再等N帧**才切DComp root:
+    // 帧k的present返回≠已到swapchain前台(FLIP管线异步) — 立即SetRoot+
+    // Commit, DWM可能取到gate期透明帧k-1 = 露桌面一帧(实测闪烁根因)。
+    // 延后N帧(FCC_WARP_OVERLAP_FRAMES, 默认3)让含图帧稳定占前台。
+    static int s_warpSwitchN = -1;
+    if (s_firstContentMarked && s_warpSwitchN < 0)
+        s_warpSwitchN = ([] {
+                            const char* e = fcc::envGet("FCC_WARP_OVERLAP_FRAMES");
+                            return e ? atoi(e) : 3;
+                        })() +
+                        1;
+    if (s_warpSwitchN > 0 && doRender) {
+        s_warpSwitchN--;
+        if (s_warpSwitchN == 0 && warpboot::holdsPresentation()) {
+            if (g_dx11.dcompVisual) {
+                warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
+                // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
+                invalidateHitRegionCache();
+                LOGI("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
+            } else {
+                // (#2560) UPLW(hwndSwapChain)接管: 与先行图同为
+                // LAYERED像素流呈现, 首个含图帧已物理覆盖先行图 →
+                // 直接拆卸WARP资源(无DComp root切换语义)
+                warpboot::teardown();
+                invalidateHitRegionCache();
+                LOGI("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
+            }
+            // (#2785) WARP期延迟操作(右键菜单/Ctrl+E等键位动作) —
+            // 此刻DX正式图已接管前台, 实际执行。右键菜单经
+            // g_contextMenuTriggered 下一渲染帧 OpenPopup 弹出;
+            // 键位动作走 queueUIAction 主路径同分发链(下一帧
+            // processKeyboard 顶部 pump 消费)。needsUpdate 唤醒
+            // 静止期渲染帧(250ms节拍)立即呈现。
+            warpboot::PendingOp op;
+            if (warpboot::consumePendingOp(&op)) {
+                if (op.kind == warpboot::PendingOp::ContextMenu) {
+                    extern bool g_contextMenuTriggered;
+                    extern float g_contextMenuX, g_contextMenuY;
+                    extern bool g_contextMenuAtFixedPos;  // settings_ui.cpp
+                    g_contextMenuTriggered = true;
+                    g_contextMenuX = op.menuX;
+                    g_contextMenuY = op.menuY;
+                    g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
+                    vacc::markNeedsUpdate();
+                    LOGD("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
+                             op.menuX, op.menuY);
+                } else if (op.kind == warpboot::PendingOp::Action) {
+                    queueUIAction(op.action);
+                    vacc::markNeedsUpdate();
+                    LOGD("[warpboot] 延迟键位动作执行: %s\n",
+                             op.action.c_str());
+                }
+            }
+        }
+    }
+    // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
+    // 否则visual被释放而DComp root仍指向它=画面冻结卡死。
+    static int s_warpTeardown = -1;
+    if (s_warpTeardown < 0 && warpboot::rootSwitched()) s_warpTeardown = 4;
+    if (s_warpTeardown > 0 && --s_warpTeardown == 0) {
+        warpboot::teardown();
+        invalidateHitRegionCache();  // (#2557) WARP/DX交班完成, Rgn缓存失效重设
+    }
+    if (doRender) gpuprof::frameEnd();
+    return platformGetTime() - _tPresStart;
+}
+
+// (#3313 C9) 帧率限制(第二层)段 — 原mainImpl主循环帧率块纯搬运提取:
+// maxFps/vsync预睡/媒体内容fps封顶/手势期解除上限/切图期钳制/非渲染迭代
+// 精确睡到渲染放行时刻/节流上限镜像自适应画质/hpWaitUntil媒体帧节律+空转Sleep。
+// s_vsyncFrameTime/s_lastQueryT statics内化; s_mediaFrameRenderT为文件级(present段写)。
+static void frameRateLimitStep(double frameStart, bool doRender) {
+    // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
+    // 桌面背景进程硬上限 120fps
+    // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
+    // vsync=true + maxFps=1000(哨兵不限): 仅Present(1), 不额外sleep
+    // vsync=false + maxFps=60: 仅sleep限制
+    // vsync=false + maxFps=1000(哨兵不限): 无限制
+    // 视频/动图再以内容自身fps为上限(取更严者); 音乐/图片无额外上限按fpsMode
+    int fpsCap = g_config.maxFps;
+    // 视频/动图不强制锁60 — 帧率上限按 fpsMode 用户设置:
+    // 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
+    // renderToSW 先比对 m_frameVersion==m_consumedVersion, 无新帧快速
+    // 返回false, 不做重活), UI帧率提高不放大解码/渲染成本;
+    // (#2560清晰度优先) 弱机 SW 渲染能力不足时以跳帧保原生分辨率
+    // (渲染缩放降档已移除)。音乐封面走布料/粒子本就不锁。
+#ifdef _WIN32
+    if (desktopWallpaperIsActive()) {
+        if (fpsCap <= 0 || fpsCap >= 1000 || fpsCap > 120) fpsCap = 120;
+        // #2334 窗口覆盖率分档: >50%→≤20fps, >75%→≤10fps (降档带迟滞)
+        int covCap = desktopWallpaperFpsCap();
+        if (covCap > 0 && (fpsCap <= 0 || fpsCap > covCap)) fpsCap = covCap;
+    }
+#endif
+    // vsync(Present(0)+预睡)时按刷新率帧步进 — 防双核占满:
+    // 主循环满速 Present 会把 GPU 帧延迟管线(3帧)灌满; 粒子系统 GL↔DX 混合
+    // 渲染的 GL 提交被队列反压阻塞 → 主线程+GL驱动线程双核占满(150%)。
+    // 方案: vsync 时预睡到 [本帧开始 + 刷新率周期 - 2ms 余量] —
+    //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
+    //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
+    //   maxFps<1000 时取更严的 maxFps 限制(如 vsync+60=锁60)。
+    // 刷新率查询条件含媒体模式 — 媒体内容更新率 ≤ 视频帧率 ≤ 刷新率,
+    // 任何超出刷新率的主循环重绘都是纯浪费(DWM 只按刷新率合成), 且 4K 下
+    // Present(0) 本身 ~3.7ms GPU 时间, 无限制重绘会把 GPU 灌满(4090D
+    // 100%/221W), mpv GL 渲染的 fence 永远排队超时 → 视频帧全丢(4K60
+    // 无画面只有声音; 详见下方封顶注释)。
+    // 帧率治理分治 — ①视频/动图: 主循环刷新率上限=内容自身fps
+    // (内容帧到达率=内容fps, 超出的循环只是重复Present同一帧; 见下方封顶),
+    // 内容fps未知回落刷新率封顶兜底。②音乐/图片等其他模式: 不设任何
+    // 额外帧率上限, 完全按 fpsMode 用户设置(vsync=锁刷新率绿/自定义FPS上限蓝/
+    // 无限全速橙)。媒体封顶作用域仅视频/动图 — 封顶动机(Present GPU饱和→
+    // mpv fence超时)全部与mpv视频相关, 音乐封面=静态图+布料/粒子不经mpv,
+    // 恒锁刷新率会覆盖fpsMode属误伤。
+    const bool mediaMode =
+        !desktopWallpaperIsActive() && (vacc::isVideo() || vacc::isAnimatedGif());
+    double vsyncFrameTime = 0.0;
+    if (g_config.vsync || mediaMode) {
+        static double s_vsyncFrameTime = 0.0;
+        static double s_lastQueryT = -1e9;
+        if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
+            // 首帧/每30s复查: 显示器模式可能切换(改刷新率/换屏幕)
+            int hz = dx11RefreshRateHz();
+            if (hz > 0) {
+                s_vsyncFrameTime = 1.0 / (double)hz;
+                s_lastQueryT = frameStart;
+            }
+        }
+        vsyncFrameTime = s_vsyncFrameTime;
+    }
+    {
+        double targetFrameTime = 0.0;
+        if (vsyncFrameTime > 0.0 && g_config.vsync) {
+            // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
+            // 余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
+            // maxFps<1000 时再取更严的 maxFps 限制(60=锁60)
+            targetFrameTime = vsyncFrameTime * 0.98;
+            if (fpsCap > 0 && fpsCap < 1000) {
+                double capT = 1.0 / (double)fpsCap;
+                if (capT > targetFrameTime) targetFrameTime = capT;
+            }
+        } else if (fpsCap > 0 && fpsCap < 1000) {
+            targetFrameTime = 1.0 / (double)fpsCap;
+        }
+        // 视频/动图主循环上限=内容自身fps。内容帧到达率=内容fps,
+        // 更快的循环只是重复 Present 同一帧白烧 GPU(4K Present 饱和
+        // → mpv fence 超时问题同样被本封顶解决, 且比刷新率封顶更省: 24fps
+        // 视频@60Hz屏 Present 60→24次/s)。取值(#2654): 视频用
+        // media::contentFps() = container-fps优先(标称帧率, 稳定不
+        // 含解码掉帧; 容器未知回落estimated-vf-fps) — 旧取纯
+        // estimated-vf-fps(解码产出节奏, 含掉帧)时, 后台负载引发
+        // 解码抖动→估计跌到45/30→显示帧率被锁到解码低谷, 卡顿
+        // 持续远超诱因时长; 信息栏#12283显示实测上屏率
+        // videoShownFps, 与本节流不同源。内置
+        // 动画(GIF/WebP/光标/FCP/WebM)用 总帧数/总时长。仅放缓不加速(取更大
+        // 周期): vsync/180fps 更严时自然保留其约束。估计不可用(加载中/异常值)
+        // 回落刷新率封顶兜底, GPU 保护不缺位。
+        double contentFps = 0.0;
+        // 暂停期不封顶：无新内容帧到达，UI/交互按刷新率重绘(前台最高优先级)
+        if (mediaMode && !mediaPlaybackPaused()) {
+            if (vacc::isVideo()) {
+                double ef = media::contentFps();
+                if (ef > 5.0 && ef < 240.0) contentFps = ef;
+            } else {
+                int n = 0;
+                double dur = 0.0;
+                if (vacc::gif().isLoaded()) {
+                    n = vacc::gif().totalFrames();
+                    dur = vacc::gif().duration();
+                } else if (vacc::webp().isLoaded()) {
+                    n = vacc::webp().totalFrames();
+                    dur = vacc::webp().duration();
+                } else if (vacc::cursorAnim().isLoaded()) {
+                    n = vacc::cursorAnim().totalFrames();
+                    dur = vacc::cursorAnim().duration();
+                } else if (vacc::fcp().isLoaded()) {
+                    n = vacc::fcp().getFrameCount();
+                    dur = vacc::fcp().duration();
+                } else if (vacc::webm().isLoaded()) {
+                    n = vacc::webm().totalFrames();
+                    dur = vacc::webm().duration();
+                }
+                if (n > 1 && dur > 0.0) {
+                    double f = (double)n / dur;
+                    if (f > 5.0 && f < 240.0) contentFps = f;
+                }
+            }
+        }
+        if (contentFps > 0.0) {
+            double capT = 1.0 / contentFps;
+            // (#2654) 内容fps≈刷新率时不让节流严于vsync节奏: 按
+            // 1/60=16.67ms sleep 会跨 vsync 边界抖动(实测偶发59fps),
+            // 取 vsync 周期×0.98 让 Present 自身按刷新率对齐。
+            if (vsyncFrameTime > 0.0 && capT < vsyncFrameTime * 1.06)
+                capT = vsyncFrameTime * 0.98;
+            if (capT > targetFrameTime) targetFrameTime = capT;
+        } else if (mediaMode && vsyncFrameTime > 0.0 &&
+                   (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
+            targetFrameTime = vsyncFrameTime * 0.98;  // 兜底(内容fps未知)
+        // (#2678E风主令) 交互手势期解除帧率上限(预睡): 拖动/缩放/旋转/
+        // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
+        // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
+        // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
+        // (#2678风主令·实时显示) ①编辑器画布按住(画笔/橡皮/渐变/选区)
+        // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
+        // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
+        // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
+        const bool gesturePacingFree =
+            vacc::isDragging() || vacc::zoomAnimating() ||
+            vacc::rotAnimating() || g_overlay.isDraggingPoint ||
+            g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
+            (editor::isEditorActive() &&
+             (editor::editorCanvasInteracting() ||
+              editor::editorCursorFollowing()));
+        if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
+        else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
+            // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
+            // 被内容fps节律(如29.97→33ms)钳到~30Hz, 面板/画面跟随迟滞
+            // 巨大(风主"拖动视频面板不实时跟随"实锤)。放宽到 vsync 节律:
+            // wid 模式 vid 窗自播与宿主节律无关; SW 纹理路径有新帧
+            // hpWaitUntil 即时醒零漏帧, 无新帧按 vsync 重绘 = 60Hz 跟手。
+            // 保持 vsync 上限不归零: 媒体模式全速空转烧 CPU + Present
+            // GPU 饱和(见 8935 注释), vsync 足够且省电。
+            targetFrameTime = vsyncFrameTime * 0.98;
+        }
+        if (!mediaMode && !vacc::pendingImage().path.empty() &&
+            vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
+            targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
+        // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
+        // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
+        // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
+        // 门控已放行(remain=0)时仍保留900fps空转上限防全速烧一核。
+        if (!doRender) {
+            double dueIn = dx11RenderDueRemainSec();
+            if (dueIn > 0.0) {
+                double want = dueIn < 0.05 ? dueIn : 0.05;
+                if (targetFrameTime < want) targetFrameTime = want;
+            } else if (targetFrameTime < 1.0 / 900.0) {
+                targetFrameTime = 1.0 / 900.0;
+            }
+        }
+        // (#2654) 节流上限镜像给自适应画质: 内容被节流到30fps时
+        // 1秒平均30fps是节流结果而非过载, 降档阈值须感知上限
+        // (aq内部收紧为 min(kDownFps, cap×0.9))。每帧更新, 无节流
+        // (targetFrameTime=0)自动复位为无上限。
+        aq::setContentCapFps(targetFrameTime > 0.0 ? 1.0 / targetFrameTime : 0.0);
+        if (targetFrameTime > 0.0) {
+            // (#2654满帧率根修) mpv 播放期节律 = 内容帧到达节律，而不是
+            // 固定 sleep。旧纯 deadline 睡眠被定时器超调(~1ms)支配 →
+            // loop=57.4 < 内容到达60 → 每次缺口漏一个已解码帧(shown=56.6)。
+            //   有未消费新帧 → 到 wakeAt(合并下限)即醒立刻渲染，绝不睡过货；
+            //   无新帧     → 睡到 deadline，期间发布事件先到且已过合并点即醒。
+            // 合并下限 mediaMerge = 刷新周期*0.92：内容fps>刷新率时多余帧
+            // 按刷新率合并(迭代率≤~65/s，不超额烧CPU/GPU)。
+            double deadline = frameStart + targetFrameTime;
+            HANDLE mediaEvt = nullptr;
+            if (vacc::isVideo() && !mediaPlaybackPaused()) {
+                mediaEvt = (HANDLE)media::frameEvent();
+                double mediaMerge = vsyncFrameTime > 0.0 ? vsyncFrameTime * 0.92
+                                                          : targetFrameTime * 0.92;
+                // 合并点只看「上次内容帧上屏时刻」(s_mediaFrameRenderT)，绝不用
+                // frameStart 推导 —— 用 frameStart 会把刚到达的解码帧压到下个
+                // deadline 之后，两次到达被合并成一次消费，旧帧从未上屏
+                // (实测 pace s≈176/186次·3s、shown=57~59 的真凶)。
+                double mergeAt = s_mediaFrameRenderT + mediaMerge;
+                if (media::hasNewFrame()) {
+                    // 有货：合并点一到就渲染(下限1ms防无谓空转)
+                    hpWaitUntil(std::max(mergeAt, frameStart + 0.001),
+                                mediaEvt, mergeAt);
+                } else if (mediaEvt) {
+                    // 无货：睡到 deadline，期间新帧发布且已过合并点 → 立即醒渲染
+                    hpWaitUntil(deadline, mediaEvt, mergeAt);
+                } else {
+                    hpWaitUntil(deadline);  // 老DLL无导出 → 原纯deadline
+                }
+            } else {
+                hpWaitUntil(deadline);
+            }
+        } else if (mediaMode) {
+            // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=1000哨兵)时
+            // 主循环全速空转(5000+fps)——视频帧由 mpv 解码节奏发布（如
+            // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
+            // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转
+            // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
+            // (内容fps估计与刷新率查询双双失败才落到这里)
+            Sleep(1);
+        }
+    }
+}
+
+// (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
+// (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
+// (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
+// mainImplStartup; 此处仅保留跨段变量展开(名字与原局部变量一致, 后续代码零改动)。
+// (#3313) 粒子域 statics+帧核心/收尾/kick/pump 函数化已提升至本文件上方文件级。
+static int mainImpl(int argc, char** argv) {
+    MainStartupState st;
+    mainImplStartup(argc, argv, st);
+    std::string pathArg = st.pathArg;
+    int exitSec = st.exitSec;
+    bool openParticle = st.openParticle;
+    double tStart = st.tStart;
+    double tPluginStart = st.tPluginStart;
+    bool inputIsMusic = st.inputIsMusic;
+
+    // ---- 获取屏幕尺寸 (粒子簇需要fbW/fbH且需在sidecar解析前kick) ----
+    int fbW = GetSystemMetrics(SM_CXSCREEN);
+    int fbH = GetSystemMetrics(SM_CYSCREEN);
+    vacc::setScreenSize((float)fbW, (float)fbH);
+
+    // 粒子owner=主线程: lua worker线程的粒子RPC(particleRunOnOwner)经
+    // mainThreadPost路由回主线程队列(主循环mainThreadPump逐帧泵) — 保守
+    // 方案, 同线程路径(render/热重载)直接执行不走队列。
+    particles::setParticleOwnerRoute(
+        [](std::function<void()> j) { fcc::mainThreadPost(std::move(j)); });
+    particles::enterParticleOwnerThread();
+
 
     // ===== 早kick — 在sidecar解析(约+90ms)前发出, worker建窗/GL
     // 初始化/program加载与主线程D3D等待+sidecar解析并行; 首帧post到达时worker
@@ -2434,7 +5743,7 @@ static int mainImpl(int argc, char** argv) {
             }
             if (hasFx) {
                 double zk0 = platformGetTime();
-                kickParticleInitAsync(openParticle, false);
+                kickParticleInitAsync(openParticle, false, fbW, fbH);
                 LOGD("[Z6c] 早kick已发(簇内, sidecar解析前) 耗时%.1fms\n",
                          (platformGetTime() - zk0) * 1000.0);
             } else {
@@ -2782,118 +6091,6 @@ static int mainImpl(int argc, char** argv) {
 
     // initSoftBodyRender() 已在 dx11Init 后调用（异步线程编译shader）
 
-    auto pumpParticleAsync = [&]() {
-        // 诊断: 每300帧输出粒子异步状态
-        static int s_pumpDiagFrame = 0;
-        s_pumpDiagFrame++;
-        if (s_pumpDiagFrame % 300 == 0) {
-            LOGD("[pumpDiag] frame=%d fno=%d async=%d initDone=%d stage=%d\n", s_pumpDiagFrame,
-                     g_frameNo, s_partAsync.load(), (int)s_particleInitDone, s_partFinishStage);
-        }
-        // init 失败: 复位状态允许 kick 重试
-        if (!s_particleInitDone && s_partAsync.load() == 3) {
-            s_partAsync.store(0);
-            LOGW("[fcc] 粒子系统异步初始化失败, 已回收\n");
-            return;
-        }
-        // 视频/GIF: 粒子暂停
-        if (vacc::isVideo() || vacc::isAnimatedGif()) return;
-        // 采纳init线程产出 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
-        if (s_partAsync.load() == 2) {
-            s_partAsync.store(0);
-            // init线程part1(apply等)经owner路由已在主线程落地; 主线程pump
-            // 逐帧驱动, 无JIT哑帧互踩窗口 — init完成即视为首帧就绪
-            particles::setOwnerFirstFrameDone();
-            s_partFinishStage = 1;
-            LOGI("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");
-            return;
-        }
-        if (!s_particleInitDone || !particles::g_particleUI) return;
-        if (s_partFinishStage <= 0 || s_partFinishStage == 4)
-            return;  // 4=完成态; 1/3/35/36=分帧收尾步 (35=atlas上传 36=ripple)
-        if (s_partFinishStage == 1) {
-            double t0 = platformGetTime();
-            // 兜底应用当前图粒子设置(init线程part1经owner路由已apply过一次,
-            // 此处幂等重放) — applySettingsList 内部已 setPendingKillAll=true;
-            // 首次应用时清掉它 (粒子系统刚 init, 缓冲已全零/全空闲, 无旧粒子可清)
-            const std::string& curPath = g_overlay.currentImage;
-            auto partIt = g_overlay.imageParticles.find(curPath);
-            // (#2559) 3D模型查看器不自动套用per-image粒子配置
-            if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty() &&
-                !ImageList::isFbxFile(curPath)) {
-                particles::g_particleUI->applySettingsList(partIt->second);
-                particles::g_particleUI->clearPendingKillAll();
-                LOGD("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",
-                         partIt->second.size(), (platformGetTime() - t0) * 1000.0);
-            } else {
-                LOGD("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
-                         (platformGetTime() - t0) * 1000.0);
-            }
-            // warmup收phys deferred账(首dispatch; dx11Compile内容寻址缓存已热,
-            // 实际开销=ms级dispatch, GL版~2s驱动JIT账在DX域无对应物)
-            if (particles::g_particleSystem) {
-                setHitRgnDeferred(true);  // warmup锁GPU期间延迟SetWindowRgn(DWM同步卡)
-                particles::g_particleSystem->warmupCompute();
-                // #2159: phys账收讫 — 恢复物理dispatch(Z6c置true后此前无清除点,
-                // 粒子永久静止不老化; DX warmupCompute为空实现仅编译预热)
-                particles::g_particleSystem->setPhysDeferred(false);
-                setHitRgnDeferred(false);
-                invalidateHitRegionCache();
-            }
-            if (particles::g_particleSystemFS)
-                particles::g_particleSystemFS->setPhysDeferred(false);  // FS系统同收
-            s_partFinishStage = 3;
-        } else if (s_partFinishStage == 3) {
-            double t0 = platformGetTime();
-            const bool wantWater = s_partWantWater.exchange(false) || hasWaterSurfaceCurves();
-            if (wantWater) particles::g_particleUI->ensureWaterRippleParticle();
-            if (dx11ripples::shouldRun()) dx11ripples::warmUpForFirstFrame();
-            if (s_partWantPanel.exchange(false) && particles::g_particleUI &&
-                !particles::g_particleUI->isUIVisible())
-                particles::g_particleUI->toggleUI();
-
-            LOGI("[fcc] 异步收尾完成 (%.1fms)\n", (platformGetTime() - t0) * 1000.0);
-            s_partFinishStage = 35;
-        } else if (s_partFinishStage == 35) {
-            // 分帧摊薄收尾重活: atlas上传每帧限量64slot(原200+slot单帧~350ms
-            // 主线程冻结); 剩余保留本stage下帧继续, 全部完成才进36。
-            // stage35/36期间 >=4 门控跳过粒子渲染。
-            double t0 = platformGetTime();
-            bool more = false;
-            if (particles::g_particleTextures) {
-                particles::flushAtlasUploadsForFrame();  // #2654 统一入口(此路径非媒体期=64槽快传)
-                more = particles::g_particleTextures->hasPendingAtlasUploads();
-            }
-            if (more) {
-                LOGD("[fcc] 异步收尾3.5a: atlas分帧上传批 (%.1fms, 还有剩余)\n",
-                         (platformGetTime() - t0) * 1000.0);
-            } else {
-                LOGD("[fcc] 异步收尾3.5a: atlas全量上传完成 (%.1fms)\n",
-                         (platformGetTime() - t0) * 1000.0);
-                s_partFinishStage = 36;
-            }
-        } else if (s_partFinishStage == 36) {
-            double t0 = platformGetTime();
-            if (particles::g_particleSystem)
-                particles::g_particleSystem->ensureRippleSim();  // 幂等(ready即return)
-            LOGD("[fcc] 异步收尾3.5b: ripple预创建 (%.1fms)\n",
-                     (platformGetTime() - t0) * 1000.0);
-            s_partFinishStage = 4;
-            // 启动早期(异步init期间) lua 提交的注入会被 fccParticlesHotReloadImpl
-            // (finishStage<4 早退) 与 reloadPrograms(!initialized_ 早退) 双重静默
-            // 丢弃, 而 injectDirty 已被 shaderMgr 清除 → 注入永不生效。
-            // stage=4 时就绪, 主动补跑一次全组重建 — #2233: 改 markGroupDirty
-            // 后台派发(旧 reloadPrograms 主线程直跑 D3DCompile, 双实例 ShBuild
-            // 锁竞争时主线程与 GL 编译互锁 = 出图后 22s 冻结根因); watcher
-            // 150ms 内 pollEvents 收集 → dispatchParticles → GL 后台编译 +
-            // owner adopt 标准链, sig 比对保证内容未变时零成本, 幂等安全
-            {
-                int marked = shaderMgr::markGroupDirty("particles");
-                LOGD("[particles] stage36注入补跑已转后台派发 (markGroupDirty=%d)\n", marked);
-            }
-        }
-    };
-
     // ---- shader 热重载组注册 (res/shaders 运行期修改 → 自动重编) ----
     // pollHotReload 在主循环每帧调用 (内部节流500ms);
     // 回调在主线程执行: DX11组直接重建; particles组主线程直跑reloadPrograms。
@@ -3120,7 +6317,7 @@ static int mainImpl(int argc, char** argv) {
         }
         if (!needParticles && vacc::dimsLoaded() && hasWaterSurfaceCurves()) needParticles = true;
         if (needParticles) {
-            kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
+            kickParticleInitAsync(openParticle, hasWaterSurfaceCurves(), fbW, fbH);
             LOGI("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
         }
     }
@@ -3202,8 +6399,8 @@ static int mainImpl(int argc, char** argv) {
     // 主循环
     // ============================================================================
 
-    static double s_lastFrameTime = 0;
-    static double s_physicsAccumulator = 0;
+    // (#3313) s_lastFrameTime/s_physicsAccumulator/s_physStepsThisFrame/
+    // s_firstFrameSkipped 已随物理段搬至 main_frame_ui.cpp(函数级 static)
     double physicsFixedDt = 1.0 / g_config.physicsFps;
     bool running = true;
 
@@ -3217,16 +6414,14 @@ static int mainImpl(int argc, char** argv) {
     // 自适应物理步数：根据上一帧总耗时动态限制物理步数
     // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
     static double s_prevFrameTotal = 0;   // 上一帧总耗时（秒）
-    static int s_physStepsThisFrame = 3;  // 本帧允许的物理步数
-    // 首帧标志: 主循环前已等待物理就绪+预模拟, 首帧直接渲染布料形变,
-    // 仅需修正 frameDt 避免首帧跳过物理
-    static bool s_firstFrameSkipped = false;
+    // (#3313) s_physStepsThisFrame/s_firstFrameSkipped 已随物理段搬至 main_frame_ui.cpp
 
     // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
     // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
     static std::atomic<int> g_sehCount{0};
     // 当前渲染阶段标记（用于 SEH 时定位）
-    static thread_local std::string g_curStageStr{"init"};
+    // (#3313) g_curStageStr 提升至文件级(main_dx11_internal.h extern 化,
+    // 帧域拆分 TU 写/SEH 与 catch 读; 语义不变)
 
     // SEH 时抓栈: 用 dbghelp StackWalk64 + SymGetLineFromAddr64 (前 3 次)
     // 静态符号句柄, 仅 CaptureContext + StackWalk, 无堆分配, 异常上下文安全
@@ -3402,7 +6597,7 @@ static int mainImpl(int argc, char** argv) {
     }
 
     // --exit-sec: N秒后自动退出（调试用）
-    static double s_exitSecStart = 0;
+    // (#3313) s_exitSecStart 已随帧头段搬至 main_frame_pre.cpp(函数级 static)
     // #2228 主线程运行期禁同步编译闸: 此后 dx11CompileShaderEx 对主线程
     // cache-miss 立即失败(不等ShBuild锁不编译) — 编译一律后台, UI/图片
     // 显示交互永不因shader编译卡死; 启动期(上方init)保持原同步行为
@@ -3419,114 +6614,15 @@ static int mainImpl(int argc, char** argv) {
     }
     dx11MarkFrameLoopLive();
     while (running) {
-        double frameStart = platformGetTime();
-        // (#3082) 帧墙钟锚点: 开图冷启动期特效首draw的PSO/JIT与GPU积压
-        // 探针回读在同帧堆叠→SLOW 50-60ms(前台卡顿)。供sky/粒子冷启动
-        // 闸查询"本帧已耗墙钟", 帧首即设, 后段超22ms则顺延首批draw。
-        dx11SetFrameWallStart(frameStart);
-        g_frameNo++;                   // 主循环帧号(文件级定义见上方)
-        // (#15140) 主循环迭代率喂入(每迭代, 含编辑器静止跳帧/看图休眠迭代)
-        // — loopFps 口径从"渲染帧率"改为"主循环吞吐"(信息栏/日志/诊断同源)
-        dx11LoopIterationTick();
-        watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
-        // (#2354) FCC_DBG_SKIP 调试跳段位掩码(仅诊断, 默认0=零行为变化; 120帧
-        // 重读): 1=跳sky帧 2=跳ripples 4=跳sway 8=跳softbody step 16=跳ocean帧
-        // — Intel单overlay地板22ms代码级二分定位用(三GPU对照实锤驱动特有)
-        static unsigned s_dbgSkipBits = 0;
-        static int s_dbgSkipFrame = -999999;
-        if (g_frameNo - s_dbgSkipFrame >= 120) {
-            s_dbgSkipFrame = g_frameNo;
-            const char* e = fcc::envGet("FCC_DBG_SKIP");
-            s_dbgSkipBits = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
-        }
-        const unsigned dbgSkip = s_dbgSkipBits;
-        // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
-        crashrep::testCrashMainTick();
-        // %TEMP% 日志总量预算(500MB)定期清理(风主令#11045; 内部60s节流,
-        // 与日志开关无关 — 旧会话/插件日志也要清理)
-        logHousekeepingTick();
-        if (exitSec > 0) {
-            if (s_exitSecStart == 0) s_exitSecStart = frameStart;
-            if (frameStart - s_exitSecStart >= (double)exitSec) {
-                LOGI("[fcc] --exit-sec %d 到期, 自动退出\n", exitSec);
-                vacc::requestExit();
-                running = false;
-                break;
-            }
-        }
-        // 卡顿诊断：相邻帧间隔 >30ms 即打印（不受异常 short-circuit 影响）
-        {
-            static double s_lastFrameStart = 0;
-            // (#2654诊断) FCC_STALL_SNAP_MS env覆盖快照阈值(默认2000): 启动波
-            // 100ms级尖峰也抓全线程RIP现场+打印上一帧段归属, 数据锁定阻塞源
-            static double s_snapMs = [] {
-                const char* e = fcc::envGet("FCC_STALL_SNAP_MS");
-                return e ? atof(e) : 2000.0;
-            }();
-            if (s_lastFrameStart > 0) {
-                double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
-                if (dtMs > 30.0) {
-                    extern const char* g_uiStage;
-                    LOGD("[帧间隔] dt=%.1fms stage=%s ui=%s prev(pre=%.1f pump=%.1f nav=%.1f "
-                             "ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f "
-                             "3d=%.1f pres=%.1f dxb=%.1f)\n",
-                             dtMs, g_curStageStr.c_str(), g_uiStage,
-                             tPre * 1000.0, tPump * 1000.0, tNav * 1000.0, tUI * 1000.0,
-                             tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
-                             tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0,
-                             tDxBegin * 1000.0);
-                    if (dtMs > s_snapMs)
-                        dumpStallThreadSnapshot(dtMs, s_snapMs < 1000.0);
-                }
-            }
-            s_lastFrameStart = frameStart;
-        }
+        // (#3313) 帧头段已纯搬运至 main_frame_pre.cpp frameLoopHeadStep
+        // (返回true = --exit-sec 到期, 对应原 break; frameStart/dbgSkip/t* 引用传出)
+        double frameStart = 0;
+        unsigned dbgSkip = 0;
+        if (frameLoopHeadStep(exitSec, running, frameStart, dbgSkip, tPump, tHit, tInput,
+                              tCursor, tPre, tPending, tNav, tDxBegin, tPlugin, tPhysics, t3D,
+                              tPresent, tVideo, tUI, tMesh, tPart, tImGui))
+            break;
 
-        tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
-        tMesh = tPart = tImGui = 0;
-        tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
-
-        // (#2557) DX域窗口阶段已随dx11Init结束; 无特效图不kick粒子init时
-        // 该事件无人标记 → glStormActive恒真 → SetWindowRgn被永久跳过。
-        {
-            static bool s_winPhaseMarked = false;
-            if (!s_winPhaseMarked) {
-                s_winPhaseMarked = true;
-                glWindowPhaseMarkDone();
-            }
-        }
-
-        // 主线程任务泵 — 每帧顶部无条件执行(mainThreadSync等待者在此
-        // 完成; 配套lua renderDrawCallback try_lock_for防互等死锁, 详见
-        // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
-        fcc::mainThreadPump();
-        g_overlay.pumpSidecarAsync();  // (#2345) 后台解析的sidecar结果在主线程落地
-
-        // 引擎世界树步进(refine-plan P0): deferred应用→tick遍历→deferred应用。
-        // dt 首帧 0; 异常不逃逸主循环(节点脚本回调异常仅记日志)。
-        {
-            static double s_engLastT = frameStart;
-            float engDt = (float)(frameStart - s_engLastT);
-            s_engLastT = frameStart;
-            if (engDt < 0 || engDt > 10.f) engDt = 0.f;   // 时钟回拨/挂起保护
-            try {
-                engine::WorldTree::get().stepFrame(engDt, (int64_t)g_frameNo);
-            } catch (const std::exception& e) {
-                LOGW("engine stepFrame exc: %s\n", e.what());
-            } catch (...) {
-                LOGW("engine stepFrame unknown exc\n");
-            }
-        }
-
-        // (#2354/#2361) gpuDbg 帧界+收割: 关上一帧 DISJOINT 窗, 收割最老
-        // 已完成 entry (非阻塞) — 必须在本帧任何 gpuDbgBegin 之前
-        gpuDbgPoll();
-
-        // #2012变体补复活帧检查点(deadline到期restore, 零开销轮询) —
-        // owner=主线程(DX域), 与粒子owner任务同泵次序消费; GL worker帧循环
-        // 移植DX时此调用丢失(64c56ed88), 扩展变体注册晚于part1-apply时
-        // variantDomainCount=0早退无发射器且永不重建(#2365)
-        particles::varRevivePollStep();
 
         // 资源热重载: 检测/编译/换装全在hotreload中心(watcher
         // 线程pollEvents去抖冷却→后台编译→fcc::mainThreadPost主线程换装);
@@ -3539,3792 +6635,116 @@ static int mainImpl(int argc, char** argv) {
         frameInputStep(tPump, tHit, tInput, tCursor, curTime);
         // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
         try {
-            g_curStageStr = "pre";
-            double _tPreStart = platformGetTime();
-            // pre阶段子段计时(SLOW定位)
-            double _tSeg = platformGetTime();
-            auto preSeg = [&](const char* tag) {
-                double n = platformGetTime();
-                if (n - _tSeg > 0.1)  // >100ms (platformGetTime单位=秒)
-                    LOGD("[帧时序诊断] pre.%s %.0fms\n", tag, (n - _tSeg) * 1000.0);
-                _tSeg = n;
-            };
-            // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
-            if (vacc::images().pollAsyncSort()) {
-                vacc::markNeedsUpdate();
-                // 关键: 异步扫描刚发现新文件 (如启动时只传入 A.jpg, 扫描后才发现 B.jpg).
-                // showImage(A) 在扫描完成前执行, 当时列表只有 A, 无法预加载 B.
-                // 这里列表刚更新, 立即预加载当前图的邻居 → 用户切到 B 时命中缓存秒切.
-                // (#2606#12285) dynPreloadCount(): 随启动内存预算伸缩, 钳[2,32]
-                auto preload = vacc::images().preloadOrder(dynPreloadCount());
-                for (int pidx : preload)
-                    enqueuePreload(vacc::images().source(pidx));
-            }
-            preSeg("pollAsyncSort");
-            // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)
-            {
-                bool openPanel;
-                if (vacc::consumeParticleRequest(openPanel)) {
-                    bool wantWater = hasWaterSurfaceCurves();
-                    kickParticleInitAsync(openPanel, wantWater);
-                }
-            }
-            g_curStageStr = "pumpParticle";
-            // 仅视频/动图停粒子(解码抢 CPU)。音乐封面必须保留粒子特效。
-            // (#2550) fbx查看器豁免 — 查看器粒子化渲染是显示本体(非特效
-            // 装饰): fx=0时泵被拦 → s_partFinishStage 恒0 → 
-            // particlesReadyFlag()=false → 粒子块门死锁 → 查看器粒子永
-            // 不出场(3D黑屏, yun UHD630 fx=0直启glb实测stage=0恒定)。
-            // 与粒子块门/清场块(#2550)同款豁免。
-            if ((!aq::effectsDisabled() || vacc::fbxDriver().isLoaded() ||
-                 vacc::pendingFbx().load) &&
-                !vacc::isVideo() && !vacc::isAnimatedGif())
-                pumpParticleAsync();
-            preSeg("pumpParticleAsync");
-            // #2233 grid分帧换装统一推进点(原dx11ocean::frame()内): 每帧恰好
-            // 一次(主循环全帧覆盖, 含泵帧) — blob在帧顶mainThreadPump就绪后,
-            // step1(VS+IL ~110ms Create)落进不Present的泵帧, 出图帧免这笔;
-            // 无blob/已完成时零成本早退; 主线程且泵帧无Present=#2228铁律更稳
-            dx11oceangrid::adoptGridStep();
-            preSeg("gridAdoptStep");
-            g_curStageStr = "pre2";
+            // (#3313) pre/plugin 段已纯搬运至 main_frame_pre.cpp
+            // (framePreStep: 粒子泵/视频补装/MPV关联/插件格式; framePluginUpdateStep:
+            //  插件update/lua pump/声浪声场; tPre/tPlugin 引用传出, rethrow 交本try)
+            framePreStep(fbW, fbH, pathArg, tPre);
+            framePluginUpdateStep(curTime, tPlugin);
 
-            // 延迟视频初始化（等待MPV插件异步加载完成）
-            tryCompletePendingVideo();
-            preSeg("tryCompletePendingVideo");
-            // mpv就绪后重试挂起的fcp音频自动播放(首图秒开时序)
-            imageOpsPollFcpAudio();
-            preSeg("imageOpsPollFcpAudio");
 
-            // MPV加载状态检测：MPV失败时自动取消视频/音乐关联
-            static int s_mpvAssocState = 0;  // 0=未检测, 1=可用, 2=失败
-            if (s_mpvAssocState == 0) {
-                if (plugins().mpvAvailable()) {
-                    s_mpvAssocState = 1;
-                } else if (plugins().mpvFailed()) {
-                    s_mpvAssocState = 2;
-                    // MPV加载失败：自动取消视频关联
-                    if (g_config.associateVideos) {
-                        g_config.associateVideos = false;
-                        unregisterVideoFileAssociationsAsync();
-                        settingsSave();
-                        LOGW("[关联] MPV插件加载失败，已自动取消视频关联\n");
-                    }
-                    if (g_config.associateMusic) {
-                        g_config.associateMusic = false;
-                        unregisterMusicFileAssociationsAsync();
-                        settingsSave();
-                        LOGW("[关联] MPV插件加载失败，已自动取消音乐关联\n");
-                    }
-                    // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
-                    // GIF 不再依赖 MPV（使用内置 AnimatedGIF 播放器）
-                    if (vacc::isVideo() || vacc::isMusic()) {
-                        LOGW("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
-                        vacc::requestExit();
-                    }
-                }
-            }
+            // (#3313) 媒体段已纯搬运至 main_frame_media.cpp
+            // (frameMediaPendingStep: 挂起图像加载/渐进上传/GIF/WebP pending;
+            //  frameAnimTickStep: GIF/SVG/WebP/Cursor/FCP/WebM 动画tick;
+            //  frameFbxViewerStep: FBX查看器/编辑器动画/字体懒注册/busy采样)
+            frameMediaPendingStep(curTime, tPending);
+            frameAnimTickStep(curTime);
+            frameFbxViewerStep(fbW, fbH, curTime);
 
-            // v4: Plugin file format integration — after plugins finish loading,
-            // scan directory for plugin-supported formats and add to image list
-            static bool s_pluginFormatsChecked = false;
-            if (!s_pluginFormatsChecked && plugins().pluginsScanned()) {
-                s_pluginFormatsChecked = true;
-                // 插件扫描完成后再检查关联提示（此时 MPV 状态已确定）
-                if (vacc::embeddedDisplay() && !isAssocPromptOpen()) checkAssocPromptOnStartup();
-                if (plugins().hasCustomFormats()) {
-                    auto registeredExts = plugins().registeredExtensions();  // 锁内快照
-                    // Determine the directory to scan (same dir as the input file)
-                    fs::path inputPath(pathArg);
-                    fs::path scanDir;
-                    if (fs::is_directory(inputPath)) {
-                        scanDir = inputPath;
-                    } else {
-                        scanDir = inputPath.parent_path();
-                    }
-                    if (fs::is_directory(scanDir)) {
-                        int added = vacc::images().addPluginFiles(scanDir, registeredExts);
-                        if (added > 0) {
-                            LOGI("[fcc] Plugin formats: added %d files from %s\n", added,
-                                     scanDir.string().c_str());
-                        }
-                    }
-                }
-            }
-            tPre = platformGetTime() - _tPreStart;
-            preSeg("mpvAssoc+pluginFormats");
-
-            // 插件 update 回调
-            double _tPlugStart = platformGetTime();
-            g_curStageStr = "plugin.update";
-            // plugin阶段分段捕获, 精确定位异常源
-            {
-                static int s_pluginErrPrinted = 0;  // 只打印前5次(避免刷屏)
-                try {
-                    plugins().update(curTime);
-                } catch (const std::exception& e) {
-                    if (s_pluginErrPrinted < 5) {
-                        s_pluginErrPrinted++;
-                        LOGW("[fcc#7433] plugin.update异常#%d: %s\n", s_pluginErrPrinted,
-                                 e.what());
-                    }
-                    throw;  // 继续抛给外层统一处理
-                }
-            }
-            tPlugin = platformGetTime() - _tPlugStart;
-
-            // ---- --lua 本地启动脚本 pump (文件级函数, 见 main 前) ----
-            fccLuaPumpTick(curTime);
-            // ---- --run <name> 扩展入口 pump(fcc.register_run/fcc.run) ----
-            fccRunPumpTick(curTime);
-
-            // 声浪/声场系统更新(主体内置) — 参数同步 + 固定60Hz步进 + 声场冲击分发
-            // (不依赖mpv插件)
-            {
-                static int s_airwaveErrPrinted = 0;
-                try {
-                    airwave::frameUpdateAirwave();
-                } catch (const std::exception& e) {
-                    if (s_airwaveErrPrinted < 5) {
-                        s_airwaveErrPrinted++;
-                        LOGW("[fcc#1626] airwave.update异常#%d: %s\n", s_airwaveErrPrinted,
-                                 e.what());
-                    }
-                    throw;
-                } catch (...) {
-                    if (s_airwaveErrPrinted < 5) {
-                        s_airwaveErrPrinted++;
-                        LOGW("[fcc#1626] airwave.update未知异常\n");
-                    }
-                    throw;
-                }
-            }
-
-            // plugin阶段后续子段诊断标记
-            g_curStageStr = "plugin.post";
-
-            // 挂起的异步图像加载
-            // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
-            // 此时 currentIndex/overlay 已经切换，只有 textureId/尺寸是旧的。
-            // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
-            if (!vacc::pendingImage().path.empty()) {
-                double _tPendingStart = platformGetTime();
-                // quickDecode失败不写g_pixelCache(损坏文件/解码失败)时
-                // loadTexture永远miss→pendingImagePath永挂→画面冻结旧图("再切一次
-                // 才显示"). 超时2s后同步解码兜底: 成功→显示; 失败→标记loadFailed
-                // (跳过后续预读)并清pending, 不再永久占住切图管线
-                // (#2351) 分块上传在飞=正常等待(不触发同步兜底, 防止误判失败)
-                if (curTime - vacc::pendingImage().startTime > 2.0 &&
-                    (!quickDecodeInFlight(vacc::pendingImage().path) ||
-                     quickDecodeStale(vacc::pendingImage().path, 8.0)) &&
-                    (!chunkedUploadInFlight(vacc::pendingImage().path) ||
-                     uploadJobStalled(vacc::pendingImage().path, 3.0))) {
-                    LOGW("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
-                             vacc::pendingImage().path.c_str());
-                    // #2567: 兜底解码与上传路径同口径 — (#2678实测xin再收紧)
-                    // uploadCapDim(4096)口径7008x4672 WIC解码实测1.66s主线程
-                    // 巨慢帧(编辑器退出重载ui=1660ms铁证) → 兜底改用
-                    // displayQuickDim()(屏幕短边×0.8≈1728, DCT 1/4档~300ms)
-                    // 先行出图, 清晰度由缓存命中/hi-res升级补齐。
-                    // embedded:/decodeFileQuick不支持, 保持全尺寸口径
-                    bool _embFallback = vacc::pendingImage().path.rfind(
-                                            "embedded:/", 0) == 0;
-                    TexCacheEntry tex2 = loadTextureSync(
-                        vacc::pendingImage().path,
-                        _embFallback ? 0 : displayQuickDim());
-                    if (tex2.id ||
-                        chunkedUploadInFlight(vacc::pendingImage().path)) {
-                        // 兜底成功: 像素已入缓存; 大图(>4MB)分块上传在飞时
-                        // tex2.id=0, 由下帧 loadTexture 续传完成, 不算失败
-                    } else {
-                        LOGW("[异步] 兜底解码也失败, 标记loadFailed: %s\n",
-                                 vacc::pendingImage().path.c_str());
-                        vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
-                        vacc::clearPendingImage();
-                        // 保留旧纹理显示(画面不闪黑), 状态已标记失败
-                        tPending = platformGetTime() - _tPendingStart;
-                        goto pendingImageDone;
-                    }
-                }
-                double _tLoadStart = platformGetTime();
-                TexCacheEntry tex = loadTexture(vacc::pendingImage().path);
-                // 内嵌图片：缓存 miss 时从内存同步解码（后备保障）
-                if (!tex.id && vacc::pendingImage().path.size() >= 10 &&
-                    vacc::pendingImage().path.substr(0, 10) == "embedded:/") {
-                    tex = loadTextureSync(vacc::pendingImage().path, 0);
-                }
-                double _tLoadEnd = platformGetTime();
-                if (tex.id) {
-                    int idx = vacc::images().currentIndex();
-                    vacc::clearPendingImage();
-                    vacc::setMedia(false, false, false);
-                    vacc::setSource(vacc::images().source(idx));
-                    vacc::images().setDimensions(idx, tex.origW, tex.origH);
-                    vacc::calcBaseSize(tex.origW, tex.origH);
-                    // (#2345) WARP先行期用户拖动/缩放/旋转注入 — 本帧渲染即含用户
-                    // 几何, 与屏幕WARP最终视觉一致(NV接管root切换零跳变); 幂等仅首次
-                    {
-                        float ox = 0, oy = 0, sc = 1, rot = 0;
-                        if (warpboot::consumeInteraction(&ox, &oy, &sc, &rot)) {
-                            vacc::nudgeOffset(ox, oy);
-                            vacc::setScale(vacc::scale() * sc);
-                            if (fabsf(rot) > 1e-4f) {
-                                vacc::rotateImm(rot);  // 立即到位无动画
-                            }
-                            vacc::markNeedsUpdate();  // MVP/几何缓存失效
-                            LOGD("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
-                                     "scale×%.2f rot=%.0f°\n",
-                                     ox, oy, sc, rot);
-                        }
-                    }
-                    vacc::setDimsLoaded(true);
-                    // 静态纹理接管 — 旧动画独占纹理销毁(防泄漏/防旧帧残留),
-                    // 新纹理归 textureCache 所有, anim-owned 标志清除
-                    if (vacc::textureId() && vacc::animOwned()) {
-                        destroyAnimOwnedTexture((unsigned int)(intptr_t)vacc::textureId());
-                    }
-                    vacc::setTexture((ImTextureID)(intptr_t)tex.id, false);
-                    vacc::setTexDims(tex.w, tex.h, tex.downsampled);
-                    // 死小图检测 — 合法解码但≤8x8(如1x1占位webp层的fcp),
-                    // 全屏显示≈不可见 = 用户看到的"切换不显示, 再切才显示".
-                    // 标记loadFailed(nextIndex跳过)+沿导航方向自动前进;
-                    // 3秒窗口内最多连锁3次(防病态目录连续死小图导致失控)
-                    if (tex.origW > 0 && tex.origH > 0 && tex.origW <= 8 && tex.origH <= 8) {
-                        static int s_deadImgHop = 0;
-                        static double s_deadHopLastT = -100.0;
-                        if (vacc::now() - s_deadHopLastT > 3.0) s_deadImgHop = 0;
-                        s_deadHopLastT = vacc::now();
-                        vacc::images().entry(idx).loadFailed = true;
-                        LOGW("[异步] 死小图(%dx%d)标记loadFailed: %s\n", tex.origW, tex.origH,
-                                 vacc::currentSource().c_str());
-                        if (s_deadImgHop < 3) {
-                            s_deadImgHop++;
-                            extern void showImageSkipSmall(int direction);
-                            extern int imageOpsLastNavDir();
-                            int dir = imageOpsLastNavDir();
-                            LOGI("[异步] 死小图自动前进(dir=%d, hop=%d)\n", dir, s_deadImgHop);
-                            showImageSkipSmall(dir);
-                            tPending = platformGetTime() - _tPendingStart;
-                            goto pendingImageDone;
-                        }
-                    }
-                    // 异步 quick 出图完成: 记录时刻, 让 pollHiResUpgrade 判断是否紧随 quick
-                    markQuickShowTime(vacc::now());
-                    // fcp静态图有音频元数据 → 自动播放(异步解码完成路径)
-                    imageOpsTryAutoPlayFcpAudio(vacc::currentSource());
-                    // 如果当前是降采样过的屏幕缩略图, 后台排队全分辨率升级
-                    if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
-                        enqueueHiResUpgrade(vacc::currentSource());
-                    }
-                    // displayMode 尺寸调整（与 showImage 中 skipVideoInit 后的逻辑一致）
-                    if (vacc::displayMode() == 1) {
-                        float fbw, fbh;
-                        vacc::computeFullscreenSize(fbw, fbh);
-                        if (fbw > 0) {
-                            vacc::setBaseSize(fbw, fbh);
-                        }
-                        vacc::setScaleBoth(1.0f);
-                    } else if (vacc::displayMode() == 2) {
-                        float ow, oh;
-                        vacc::computeOriginalSize(ow, oh);
-                        if (ow > 0) {
-                            vacc::setBaseSize(ow, oh);
-                        }
-                        vacc::setScaleBoth(1.0f);
-                    }
-                    vacc::syncAnimTargets();
-                    vacc::markNeedsUpdate();
-                    vacc::showInfoBar();
-                    LOGI("[异步] 挂起加载完成: %s %dx%d (loadTexture+upload %.1fms)\n",
-                             vacc::currentSource().c_str(), tex.w, tex.h,
-                             (_tLoadEnd - _tLoadStart) * 1000.0);
-                }
-                tPending = platformGetTime() - _tPendingStart;
-            }
-        pendingImageDone:;
-
-            // 渐进式加载：检查后台全分辨率解码是否完成，完成则替换当前纹理
-            // （不会触发布料物理 rebuild，已通过 suppressTextureRebuildFrames 抑制）
-            {
-                double _tHiResStart = platformGetTime();
-                // (#2351 图片交互优先) 拖动/缩放/旋转期间闭闸：Intel 驱动队列归渲染
-                // 独占，worker 的大纹理 DMA 排到松手后进行；消费/收养始终 µs 级每帧执行。
-                setUploadWorkerGate(vacc::isDragging() || vacc::zoomAnimating() ||
-                                    vacc::rotAnimating());
-                pollChunkedTextureUploads();
-                pollHiResUpgrade();
-                tPending += platformGetTime() - _tHiResStart;
-            }
-
-            // GIF 异步加载完成检查
-            if (vacc::pendingGif().load && !vacc::gifDriver().isLoading()) {
-                vacc::pendingGif().load = false;
-                // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (vacc::pendingGif().path != vacc::currentSource()) {
-                    LOGD("[显示图片] GIF 迟到结果丢弃: pending=%s cur=%s\n",
-                             vacc::pendingGif().path.c_str(), vacc::currentSource().c_str());
-                    vacc::pendingGif().path.clear();
-                } else if (vacc::gifDriver().isLoaded()) {
-                    const uint8_t* rgba = vacc::gifDriver().getFrameRGBA();
-                    int gifW = vacc::gifDriver().getWidth();
-                    int gifH = vacc::gifDriver().getHeight();
-                    if (rgba && gifW > 0 && gifH > 0) {
-                        // 只销毁动画独占纹理；绝不碰 textureCache/视频流式纹理
-                        if (vacc::textureId() && vacc::animOwned()) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
-                        }
-                        unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
-                        int idx = vacc::images().currentIndex();
-                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
-                        vacc::setTexDims(gifW, gifH, false);
-                        vacc::images().setDimensions(idx, gifW, gifH);
-                        vacc::calcBaseSize(gifW, gifH);
-                        vacc::setDimsLoaded(true);
-                        vacc::setGifFrameDirty(false);
-                        vacc::markNeedsUpdate();
-                        LOGI("[显示图片] GIF 异步加载完成: %dx%d %s\n", gifW, gifH,
-                                 vacc::gifDriver().isAnimated() ? "(动画)" : "(静态)");
-                    }
-                } else {
-                    LOGW("[显示图片] GIF 异步加载失败\n");
-                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
-                }
-            }
-
-            // WebP 异步加载完成检查
-            if (vacc::pendingWebp().load && !vacc::webpDriver().isLoading()) {
-                vacc::pendingWebp().load = false;
-                // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (vacc::pendingWebp().path != vacc::currentSource()) {
-                    LOGD("[显示图片] WebP 迟到结果丢弃: pending=%s cur=%s\n",
-                             vacc::pendingWebp().path.c_str(), vacc::currentSource().c_str());
-                    vacc::pendingWebp().path.clear();
-                } else if (vacc::webpDriver().isLoaded() && vacc::webpDriver().isAnimated()) {
-                    // 动画 WebP — 创建纹理开始播放
-                    const uint8_t* rgba = vacc::webpDriver().getFrameRGBA();
-                    int wpW = vacc::webpDriver().getWidth();
-                    int wpH = vacc::webpDriver().getHeight();
-                    if (rgba && wpW > 0 && wpH > 0) {
-                        // 只销毁动画独占纹理
-                        if (vacc::textureId() && vacc::animOwned()) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
-                        }
-                        unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
-                        int idx = vacc::images().currentIndex();
-                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
-                        vacc::setTexDims(wpW, wpH, false);
-                        vacc::images().setDimensions(idx, wpW, wpH);
-                        vacc::calcBaseSize(wpW, wpH);
-                        vacc::setDimsLoaded(true);
-                        vacc::setWebpFrameDirty(false);
-                        vacc::markNeedsUpdate();
-                        LOGI("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
-                    }
-                } else {
-                    // 非动画 WebP — 理论上不会走到这里（showImage 已用 isAnimatedFile 预判），
-                    // 防御性处理：卸载播放器，走静态图片加载
-                    std::string savedSrc = vacc::pendingWebp().path;
-                    vacc::webpDriver().unload();
-                    vacc::pendingWebp().path.clear();
-                    // 标记为普通图片，走静态路径
-                    vacc::setPendingImage(savedSrc, vacc::now());
-                    // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
-                    enqueueQuickDecode(savedSrc, 2048, true);
-                    LOGD("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
-                }
-            }
-
-            // GIF 动画帧更新：基于 dt 推进动画，帧变化时重新上传纹理
-            // 必须确保 textureId 是本播放器的独占纹理 — 视频接管后
-            // textureId 指向 renderVideoFrame 的流式纹理，此处 dx11UpdateTexture
-            // 尺寸不匹配会走重建路径偷换视频纹理 → 串帧/闪烁
-            // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (vacc::gifDriver().isLoaded() && vacc::gifDriver().isAnimated() &&
-                vacc::animOwned() && vacc::textureId()) {
-                static int s_lastGifFrame = -1;
-                bool frameChanged = false;
-                double dt = curTime - vacc::now();
-                if (dt > 0 && dt < 1.0) {
-                    if (vacc::gifDriver().update(dt)) frameChanged = true;
-                }
-                if (vacc::gifDriver().currentFrame() != s_lastGifFrame) {
-                    s_lastGifFrame = vacc::gifDriver().currentFrame();
-                    frameChanged = true;
-                }
-                if (frameChanged) {
-                    // 帧已变化：更新 GPU 纹理内容（不重建 mesh/物理）
-                    const uint8_t* rgba = vacc::gifDriver().getFrameRGBA();
-                    int gifW = vacc::gifDriver().getWidth();
-                    int gifH = vacc::gifDriver().getHeight();
-                    if (rgba && gifW > 0 && gifH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, gifW,
-                                          gifH);
-                        vacc::markNeedsUpdate();
-                    }
-                }
-            }
-
-            // (#3042 S3) SVG SMIL/CSS 动画看图播放: 文档时钟推进(dt 同 GIF 口径)。
-            // active=矢量 overlay 解析发现轨道(drawViewerVectorOverlay 置位);
-            // needsUpdate 逐帧=连续渲染(矢量RT按内容签名逐帧重建=动画显示)。
-            // 编辑模式有独立播放时钟(editorSvgAnimTick), 看图时钟不推进。
-            if (!editor::isEditorActive() && svganim::active()) {
-                double dtSvg = curTime - vacc::now();
-                svganim::advanceClock(dtSvg);
-                vacc::markNeedsUpdate();
-            }
-
-            // Animated WebP 帧更新 (同GIF, 需anim-owned保护)
-            // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (vacc::webpDriver().isLoaded() && vacc::webpDriver().isAnimated() &&
-                vacc::animOwned() && vacc::textureId()) {
-                static int s_lastWebpFrame = -1;
-                bool frameChanged = false;
-                double dt = curTime - vacc::now();
-                if (dt > 0 && dt < 1.0) {
-                    if (vacc::webpDriver().update(dt)) frameChanged = true;
-                }
-                if (vacc::webpDriver().currentFrame() != s_lastWebpFrame) {
-                    s_lastWebpFrame = vacc::webpDriver().currentFrame();
-                    frameChanged = true;
-                }
-                if (frameChanged) {
-                    const uint8_t* rgba = vacc::webpDriver().getFrameRGBA();
-                    int wpW = vacc::webpDriver().getWidth();
-                    int wpH = vacc::webpDriver().getHeight();
-                    if (rgba && wpW > 0 && wpH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, wpW,
-                                          wpH);
-                        vacc::markNeedsUpdate();
-                    }
-                }
-            }
-
-            // Cursor 异步加载完成检查
-            if (vacc::pendingCursor().load && !vacc::cursorDriver().isLoading()) {
-                vacc::pendingCursor().load = false;
-                // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (vacc::pendingCursor().path != vacc::currentSource()) {
-                    LOGD("[显示图片] Cursor 迟到结果丢弃: pending=%s cur=%s\n",
-                             vacc::pendingCursor().path.c_str(), vacc::currentSource().c_str());
-                    vacc::pendingCursor().path.clear();
-                } else if (vacc::cursorDriver().isLoaded()) {
-                    const uint8_t* rgba = vacc::cursorDriver().getFrameRGBA();
-                    int cW = vacc::cursorDriver().getWidth();
-                    int cH = vacc::cursorDriver().getHeight();
-                    if (rgba && cW > 0 && cH > 0) {
-                        // 只销毁动画独占纹理
-                        if (vacc::textureId() && vacc::animOwned()) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
-                        }
-                        unsigned int tex = dx11CreateTexture(rgba, cW, cH);
-                        int idx = vacc::images().currentIndex();
-                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
-                        vacc::setTexDims(cW, cH, false);
-                        vacc::images().setDimensions(idx, cW, cH);
-                        vacc::calcBaseSize(cW, cH);
-                        vacc::setDimsLoaded(true);
-                        vacc::setCursorFrameDirty(false);
-                        vacc::markNeedsUpdate();
-                        LOGI("[显示图片] Cursor 异步加载完成: %dx%d %s\n", cW, cH,
-                                 vacc::cursorDriver().isAnimated() ? "(动画)" : "(静态)");
-                    }
-                } else {
-                    LOGW("[显示图片] Cursor 异步加载失败\n");
-                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
-                }
-            }
-
-            // Animated Cursor 帧更新 (需anim-owned保护)
-            // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (vacc::cursorDriver().isLoaded() && vacc::cursorDriver().isAnimated() &&
-                vacc::animOwned() && vacc::textureId()) {
-                static int s_lastCurFrame = -1;
-                bool frameChanged = false;
-                double dt = curTime - vacc::now();
-                if (dt > 0 && dt < 1.0) {
-                    if (vacc::cursorDriver().update(dt)) frameChanged = true;
-                }
-                if (vacc::cursorDriver().currentFrame() != s_lastCurFrame) {
-                    s_lastCurFrame = vacc::cursorDriver().currentFrame();
-                    frameChanged = true;
-                }
-                if (frameChanged) {
-                    const uint8_t* rgba = vacc::cursorDriver().getFrameRGBA();
-                    int cW = vacc::cursorDriver().getWidth();
-                    int cH = vacc::cursorDriver().getHeight();
-                    if (rgba && cW > 0 && cH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, cW, cH);
-                        vacc::markNeedsUpdate();
-                    }
-                }
-            }
-
-            // FCP 动画异步加载完成检查
-            if (vacc::pendingFcp().load && !vacc::fcpDriver().isLoading()) {
-                vacc::pendingFcp().load = false;
-                // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                // (含渐进后台线程仍在跑的场景 — isLoaded 会是 false，安全丢弃)
-                if (!vacc::pendingFcp().path.empty() &&
-                    vacc::pendingFcp().path != vacc::currentSource()) {
-                    LOGD("[显示图片] FCP 迟到结果丢弃: pending=%s cur=%s\n",
-                             vacc::pendingFcp().path.c_str(), vacc::currentSource().c_str());
-                    vacc::pendingFcp().path.clear();
-                } else if (vacc::fcpDriver().isLoaded() && vacc::fcpDriver().isAnimated()) {
-                    const uint8_t* rgba = vacc::fcpDriver().getFrameRGBA();
-                    int fpW = vacc::fcpDriver().getWidth();
-                    int fpH = vacc::fcpDriver().getHeight();
-                    if (rgba && fpW > 0 && fpH > 0) {
-                        // 只销毁动画独占纹理
-                        if (vacc::textureId() && vacc::animOwned()) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
-                        }
-                        unsigned int tex = dx11CreateTexture(rgba, fpW, fpH);
-                        int idx = vacc::images().currentIndex();
-                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
-                        vacc::setTexDims(fpW, fpH, false);
-                        vacc::images().setDimensions(idx, fpW, fpH);
-                        vacc::calcBaseSize(fpW, fpH);
-                        vacc::setDimsLoaded(true);
-                        vacc::setFcpFrameDirty(false);
-                        vacc::markNeedsUpdate();
-                        // 渐进加载耗时打点: 首帧显示时刻
-                        static double s_fcpFirstShowT = -1;
-                        if (s_fcpFirstShowT < 0) {
-                            extern double g_fcpAnimOpenT0;
-                            if (g_fcpAnimOpenT0 > 0)
-                                LOGI("[性能] fcp动画首帧显示: %.0fms (渐进=%s)\n",
-                                         (curTime - g_fcpAnimOpenT0) * 1000.0,
-                                         vacc::fcpDriver().isProgressiveLoading() ? "是"
-                                                                                   : "否(缓存)");
-                            s_fcpFirstShowT = curTime;
-                        }
-                        LOGI("[显示图片] FCP 动画异步加载完成: %dx%d %d帧\n", fpW, fpH,
-                                 vacc::fcpDriver().getFrameCount());
-                        // fcp动画有音频元数据 → 自动播放(动画帧就绪后)
-                        imageOpsTryAutoPlayFcpAudio(vacc::currentSource());
-                    }
-                } else {
-                    LOGW("[显示图片] FCP 动画加载失败/非动画, 走静态路径: %s\n",
-                             vacc::pendingFcp().path.c_str());
-                    std::string savedSrc = vacc::pendingFcp().path;
-                    vacc::fcpDriver().unload();
-                    vacc::pendingFcp().path.clear();
-                    vacc::setPendingImage(savedSrc, vacc::now());
-                    // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
-                    enqueueQuickDecode(savedSrc, 2048, true);
-                }
-            }
-
-            // FCP 动画帧更新 (编辑器激活时暂停 — 编辑器接管渲染)
-            // 需anim-owned保护(视频接管后禁止偷换视频纹理)
-            // 显示帧跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (vacc::fcpDriver().isLoaded() && vacc::fcpDriver().isAnimated() &&
-                !editor::isEditorActive() && vacc::animOwned() && vacc::textureId()) {
-                // 渐进解码结果应用: 全帧就绪时替换+写缓存(主线程安全)
-                vacc::fcpDriver().pollProgressive();
-                static int s_lastFcpFrame = -1;
-                bool frameChanged = false;
-                double dt = curTime - vacc::now();
-                if (dt > 0 && dt < 1.0) {
-                    if (vacc::fcpDriver().update(dt)) frameChanged = true;
-                }
-                if (vacc::fcpDriver().currentFrame() != s_lastFcpFrame) {
-                    s_lastFcpFrame = vacc::fcpDriver().currentFrame();
-                    frameChanged = true;
-                }
-                if (frameChanged) {
-                    const uint8_t* rgba = vacc::fcpDriver().getFrameRGBA();
-                    int fpW = vacc::fcpDriver().getWidth();
-                    int fpH = vacc::fcpDriver().getHeight();
-                    if (rgba && fpW > 0 && fpH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, fpW,
-                                          fpH);
-                        vacc::markNeedsUpdate();
-                    }
-                }
-                // 帧级元数据消费 — 帧切换音频换曲(update内置帧检测置入pending)
-                if (vacc::fcpDriver().hasFrameMetadata()) {
-                    fcp::FcpMetadataItem frameAudio;
-                    if (vacc::fcpDriver().takeFrameAudio(frameAudio))
-                        imageOpsPlayFrameAudio(frameAudio);
-                }
-            }
-
-            // WebM(AV1) 异步加载完成检查
-            if (vacc::pendingWebm().load && !vacc::webmDriver().isLoading()) {
-                vacc::pendingWebm().load = false;
-                // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (vacc::pendingWebm().path != vacc::currentSource()) {
-                    LOGD("[显示图片] WebM 迟到结果丢弃: pending=%s cur=%s\n",
-                             vacc::pendingWebm().path.c_str(), vacc::currentSource().c_str());
-                    vacc::pendingWebm().path.clear();
-                } else if (vacc::webmDriver().isLoaded()) {
-                    const uint8_t* rgba = vacc::webmDriver().getFrameRGBA();
-                    int wmW = vacc::webmDriver().getWidth();
-                    int wmH = vacc::webmDriver().getHeight();
-                    if (rgba && wmW > 0 && wmH > 0) {
-                        // 只销毁动画独占纹理
-                        if (vacc::textureId() && vacc::animOwned()) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
-                        }
-                        unsigned int tex = dx11CreateTexture(rgba, wmW, wmH);
-                        int idx = vacc::images().currentIndex();
-                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
-                        vacc::setTexDims(wmW, wmH, false);
-                        vacc::images().setDimensions(idx, wmW, wmH);
-                        vacc::calcBaseSize(wmW, wmH);
-                        vacc::setDimsLoaded(true);
-                        vacc::setWebmFrameDirty(false);
-                        vacc::markNeedsUpdate();
-                        LOGI("[显示图片] WebM(AV1) 异步加载完成: %dx%d %d帧\n", wmW, wmH,
-                                 vacc::webmDriver().totalFrames());
-                    } else {
-                        LOGW("[显示图片] WebM 异步加载失败(无有效帧)\n");
-                        vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
-                    }
-                } else {
-                    LOGW("[显示图片] WebM 异步加载失败\n");
-                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
-                }
-            }
-
-            // WebM(AV1) 动画帧更新 (需anim-owned保护)
-            if (vacc::webmDriver().isLoaded() && vacc::webmDriver().isAnimated() &&
-                vacc::animOwned() && vacc::textureId()) {
-                static int s_lastWebmFrame = -1;
-                bool frameChanged = false;
-                double dt = curTime - vacc::now();
-                if (dt > 0 && dt < 1.0) {
-                    if (vacc::webmDriver().update(dt)) frameChanged = true;
-                }
-                if (vacc::webmDriver().currentFrame() != s_lastWebmFrame) {
-                    s_lastWebmFrame = vacc::webmDriver().currentFrame();
-                    frameChanged = true;
-                }
-                if (frameChanged) {
-                    const uint8_t* rgba = vacc::webmDriver().getFrameRGBA();
-                    int wmW = vacc::webmDriver().getWidth();
-                    int wmH = vacc::webmDriver().getHeight();
-                    if (rgba && wmW > 0 && wmH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, wmW,
-                                          wmH);
-                        vacc::markNeedsUpdate();
-                    }
-                }
-            }
-
-            // FBX 3D 模型异步加载完成检查
-            // #2343 粒子系统架构重构: 模型显示=粒子系统静态mesh域注入
-            // (register_type+mesh/贴图+钉住粒子), 查看器视图=黑底图(1x1)当图片,
-            // 模型粒子层由粒子RT直通叠加 — 原gpuscene直渲/adopt管线已删除。
-            // #2343根修: 注入完成后的黑底纹理挂载(textureId唯一消费者) — 两处
-            // update()调用点必须消费返回值: 粒子路由已就绪时inject在update(0)内
-            // 联调完成并返回true, 丢弃该值=textureId永不挂载→display-gate死锁
-            // (fish1热缓存黑屏/卡死根因)。
-            auto mountFbxBg = []() {
-                unsigned bt = vacc::fbxDriver().backgroundTexId();
-                if (!bt) return;
-                int fbW = vacc::fbxDriver().getWidth();
-                int fbH = vacc::fbxDriver().getHeight();
-                // 只销毁动画独占纹理(黑底纹理归player, 双销毁防护)
-                if (vacc::textureId() && vacc::animOwned())
-                    dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
-                vacc::setTexture((ImTextureID)(intptr_t)bt, false);
-                vacc::setTexDims(fbW, fbH, false);
-                int idx = vacc::images().currentIndex();
-                vacc::images().setDimensions(idx, fbW, fbH);
-                vacc::calcBaseSize(fbW, fbH);
-                vacc::setDimsLoaded(true);
-                vacc::markNeedsUpdate();
-                // 布gate破环(与普通图showImage路径同构, 幂等)
-                prepareFirstFramePhysics();
-            };
-            if (vacc::pendingFbx().load && !vacc::fbxDriver().isLoading()) {
-                vacc::pendingFbx().load = false;
-                // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (vacc::pendingFbx().path != vacc::currentSource()) {
-                    LOGD("[显示图片] FBX 迟到结果丢弃: pending=%s cur=%s\n",
-                             vacc::pendingFbx().path.c_str(), vacc::currentSource().c_str());
-                    vacc::pendingFbx().path.clear();
-                    // (#2559) unload销毁player黑底纹理, 先摘除悬空挂载引用
-                    // (同showImage统一清理: 防渲染已销毁纹理=花屏)
-                    unsigned fbxBg = vacc::fbxDriver().backgroundTexId();
-                    vacc::fbxDriver().unload();  // #2300 迟到场景一并释放(防面板残留)
-                    if (fbxBg &&
-                        vacc::textureId() == (ImTextureID)(intptr_t)fbxBg) {
-                        vacc::setTextureId((ImTextureID)0);
-                        vacc::markNeedsUpdate();
-                    }
-                } else if (vacc::fbxDriver().isLoaded()) {
-                    // #2517: WARP低性能机查看器走 gpu_scene 轻量离屏渲染 —
-                    // 不 kick 粒子链(粒子管线首帧要付15s+巨型shader WARP JIT,
-                    // 与"快速出图/不卡死"直接冲突)。
-                    const bool warpScene = vacc::fbxDriver().isWarpSceneMode();
-                    if (!warpScene) kickParticleInitAsync(false, false);
-                    vacc::fbxDriver().update(
-                        0);  // 场景消费(WARP=起离屏渲染会话, 首帧异步出图)
-                    if (vacc::fbxDriver().backgroundTexId()) mountFbxBg();
-                    LOGI("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
-                             "三角形=%d 动画=%d%s\n",
-                             vacc::fbxDriver().meshCount(), vacc::fbxDriver().boneCount(),
-                             vacc::fbxDriver().triangleCount(), vacc::fbxDriver().animCount(),
-                             vacc::fbxDriver().animCount() > 0 ? " GPU骨骼" : "");
-                } else {
-                    // #2517: 拒绝原因(无GPU环境等)非空时明确告知用户 — 单文件
-                    // 打开只标loadFailed=纯黑无提示，用户无从得知原因
-                    std::string fbxErr = vacc::fbxDriver().loadErrorMessage();
-                    // (#2893) 错误详情动态 → 稳定身份键「FBX加载失败」按类屏蔽
-                    if (!fbxErr.empty())
-                        vacc::toast(fbxErr, 5.0, kToastColReloadFail,
-                                    "FBX加载失败");
-                    LOGW("[显示图片] FBX 加载失败%s%s\n",
-                             fbxErr.empty() ? "" : " ", fbxErr.c_str());
-                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
-                }
-            }
-
-            // FBX 模型查看器帧驱动 (#2343 粒子架构): update推进自动旋转/相机
-            // 并重发钉住粒子姿态(粒子系统统一渲染); 注入完成/背景重建时挂接
-            // 黑底纹理(1x1 clearColor, 归player注销 — animOwned=false)。
-            if (vacc::fbxDriver().isLoaded()) {
-                static double s_lastFbxWallFb = 0;
-                double nowFb = platformGetTime();
-                double dtFb = s_lastFbxWallFb > 0 ? nowFb - s_lastFbxWallFb : 0;
-                s_lastFbxWallFb = nowFb;
-                if (dtFb > 0 && dtFb < 1.0) {
-                    if (vacc::fbxDriver().update(dtFb)) {
-                        mountFbxBg();
-                    }
-                }
-            }
-
-            // 编辑器预览模式动画推进 (帧变化触发重绘, 纹理更新在renderEditorLayers)
-            if (editor::isEditorActive() && editor::editorIsPreviewMode()) {
-                double dtEd = curTime - vacc::now();
-                if (dtEd > 0 && dtEd < 1.0) {
-                    if (editor::editorPreviewUpdate(dtEd)) vacc::markNeedsUpdate();
-                }
-                // 预览模式帧音频消费(帧切换换曲)
-                editor::editorPreviewPollFrameAudio();
-            }
-
-            // (#3042 S3) SVG SMIL/CSS 动画播放时钟(编辑器独立时钟, 与预览
-            // 同 dt 口径): svgAnimTime 前进 → needsUpdate → renderEditorLayers 的
-            // ensureSvgAnimVectorDisplay 按新时间求值(动画值变=sig变=RT逐帧
-            // 重建)。播放中 needsUpdate 恒真 → 不进编辑空转分支(连续渲染)。
-            if (editor::isEditorActive() && editor::editorSvgAnimTick(curTime - vacc::now()))
-                vacc::markNeedsUpdate();
-
-            // 将后台扫描到的系统字体注册到选择列表（懒加载模式，不加载字形）
-            // 前10帧跳过：让首图+物理先稳定
-            static int s_frameCountForFont = 0;
-            if (s_frameCountForFont >= 10 && pollFontLoading(0)) {
-                // 新字体条目注册完成，强制刷新UI（下拉框显示新字体）
-                vacc::markNeedsUpdate();
-            }
-            s_frameCountForFont++;
-
-            // 后台忙碌提示采样(#2103): 热重载/编译/插件/扩展/预加载/缩略图状态聚合
-            busy::tick();
 
             // 脏标志优化
             bool frameContentChanged = false;  // (#2351) 主内容/交互变化帧→门控强制放行
             bool dirtyWasSet = false;          // (#2351) 本帧脏快照(门控跳过时归还,防吞脏)
             bool sceneSigStatic = false;       // (#2665) 提到作用域外: wid合成期doRender门引用
             static double s_widCompNextDueT = 0;  // (#2665) 合成期面板进度周期刷新下次渲染时刻
-            {
-                bool animating =
-                    vacc::zoomAnimating() || vacc::rotAnimating() || vacc::isDragging();
-                // (#2678) 编辑器画布交互/反色光标移动同属交互手势期: 拖动/缩放
-                // 用外, 画笔/橡皮hover光标跟随鼠标也必须收缩呈现队列(latency=1+
-                // 首帧RESTART清积压)。呈现管线恒2帧+DWM合成 = 屏幕显示的光标
-                // 滞后硬件鼠标指针2-3帧(60Hz屏≈50ms) = "画笔光标不实时跟随鼠标"
-                // 的根因; 收缩后显示端立即吃当前帧, 光标逐鼠标消息跟手。
-                bool editorGesture =
-                    editor::isEditorActive() &&
-                    (editor::editorCanvasInteracting() || editor::editorCursorFollowing());
-                dx11SetInteractiveDrag(animating || editorGesture);
-                bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
-                                     g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
-                bool hasVisibleCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-                bool softBodyActive = hasVisibleCurves || g_softbody.active;
-                // 树林/草地摆动持续动画 (微风/声浪驱动) — 不可休眠
-                // 挂饰摆动同理 — 不可休眠
-                bool swayAnimating = hasWindSwayCurves() || dx11orn::shouldRun();
-                // (#2665) 合成期动画不逐帧点亮信息栏: showInfoBar逐帧置needsUpdate=dirty恒真
-                // (xin左键按住态实锤loopFps 10.7/逐帧渲染); vid窗跟窗独立于宿主渲染,
-                // 松手后正常路径(贴顶/hover)补一次点亮。同#2642低性能硬件冻结语义。
-                if (animating && !dx11WidCompositionActive()) vacc::showInfoBar();
-                bool needsRefresh =
-                    vacc::infoBarVisible() ||
-                    vacc::toastVisible() ||   // (#2868) 挂起挽留期照常渲染
-                    vacc::hoverTipVisible();  // (#2876) hover 提示面板显示期照常渲染
-                bool pendingLoad = !vacc::pendingImage().path.empty();
-                // (#2678) 预加载暂停门控: 首图/切图在飞期让出CPU给主链出图
-                // (弱机解码风暴饿死主线程实锤); 落定后worker自动恢复预载。
-                setPreloadPaused(pendingLoad);
-                bool videoPlaying = vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
-                bool fbxPlaying = vacc::fbxDriver().isLoaded() &&
-                                  vacc::fbxDriver().isAnimated() && !vacc::fbxDriver().isPaused();
-                bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-                                isAssocPromptOpen() || crashrep::isCrashReportWindowOpen() ||
-                                hotreload::isErrorWindowOpen() ||  // 报错窗口打开期间不休眠
-                                editor::isEditorActive() ||
-                                (particles::g_particleUI &&
-                                 (particles::g_particleUI->isPanelOpen() ||
-                                  // RPC/扩展发射器/面板slot组在跑 — 数据在场即激活(#10227)
-                                  particles::g_particleUI->hasMainEmitters() ||
-                                  particles::g_particleUI->hasFsEmitters())) ||
-                                plugins().hasDrawCallbacks() ||
-                                // (#2220) ImGui 弹窗(右键菜单/下拉框/模态框)或独立
-                                // 面板打开期间不休眠 — 弹窗是活动 UI, 其 hover/点击
-                                // 依赖渲染帧消费 ImGui 事件队列(消息泵只入队); 休眠
-                                // = NewFrame 停 = 事件停滞: 菜单点击无反应/迟一拍
-                                // 执行/卡死感(键盘走 keybind 不受影响)。
-                                anyPanelOrPopupOpen();
-                // (#2678) 静态场景签名门 — UPLW(Intel集显)路径每帧 GPU 渲染+全帧
-                // 回读(Map 4K 实测~300ms)+ULW, 信息栏常驻(cursorHideDelay=10=不
-                // 隐藏)时 needsRefresh 恒true → 静止画面也逐帧重渲染 = fps 2.6 +
-                // 消息泵积压丢鼠标消息(风主"卡死30秒/交互迟钝"真凶)。签名 = 可能
-                // 改变下一帧输出的全部 CPU 侧状态(鼠标位置/按键/几何/纹理/信息栏
-                // 与 toast 状态及到期/图片隐藏/UI 活动/角钮淡入淡出): 签名未变 +
-                // 特效全禁(无连续动画源) + dx11ScreenStatic()(memcmp连续≥3帧零
-                // 变化, 零漏检权威) → 屏幕必然与已呈现帧一致, 按休眠路径跳过渲染
-                // 与回读; 任一真实变化签名翻转自动唤醒(hover/tooltip由鼠标位置
-                // 驱动, 信息栏/toast到期由到期布尔驱动, 缩放/拖动/粒子/水波/摆动
-                // 等连续动画由上方 animating/overlay/curves/sway/video 独立放行)。
-                // (#2665) 合成期同样走签名门: vid窗自播满帧, 宿主UI按需渲染, 静态期零GPU
-                if (dx11UplwActive() || dx11WidCompositionActive()) {
-                    static uint64_t s_prevSig = 0;
-                    static bool s_prevSigValid = false;
-                    // (#2665风主实测) wid合成进入后2s内禁静态门: 装载(340ms)+vid窗SHOW
-                    // +DWM首合成链完整建立前, 静态休眠会停主窗帧提交 → DWM不重合成
-                    // vid层 = "直通默认无画面需点击"(点击→签名变→新帧→DWM醒)。
-                    static double s_widCompEnterT = -1e9;
-                    if (dx11WidCompositionActive() && !s_prevSigValid)
-                        s_widCompEnterT = curTime;   // 合成期首个签名拍=进入时刻
-                    const bool widCompGrace =
-                        dx11WidCompositionActive() && curTime - s_widCompEnterT < 2.0;
-                    uint64_t sig = 1469598103934665603ull;   // FNV-1a 基数
-                    auto mix = [&sig](uint64_t v) {
-                        sig ^= v;
-                        sig *= 1099511628211ull;
-                    };
-                    // 鼠标位置用 viewer 侧采样(trackCursor每帧更新, 休眠路径
-                    // 照常新鲜); ImGui io.MousePos 仅 NewFrame 才消费事件队列,
-                    // 静态跳帧期间停更=不能作唤醒信号。按键/滚轮/点击由各自
-                    // handler 置 needsUpdate/isDragging 独立唤醒, 不进签名。
-                    mix((uint64_t)(int64_t)vacc::lastMouseX());
-                    mix((uint64_t)(int64_t)vacc::lastMouseY());
-                    const float geomF[4] = {vacc::offsetX(), vacc::offsetY(),
-                                            vacc::scale(),
-                                            (float)vacc::rotation()};
-                    for (float f : geomF) {
-                        uint32_t bits;
-                        memcpy(&bits, &f, 4);
-                        mix(bits);
-                    }
-                    mix((uint64_t)(intptr_t)vacc::textureId());
-                    mix(std::hash<std::string>{}(vacc::currentSource()));
-                    mix(vacc::infoBarVisible() ? 1ull : 0ull);
-                    mix(vacc::now() > vacc::infoBarHideTime() ? 1ull : 0ull);
-                    mix(vacc::toastVisible() ? 1ull : 0ull);   // (#2868) 含挂起态: 挽留/清理唤醒
-                    mix(vacc::hoverTipVisible() ? 1ull : 0ull);   // (#2876) hover 面板状态入签名(显示/挽留/清理唤醒)
-                    mix(vacc::toastText().size());
-                    mix(vacc::hoverTipText().size());   // (#2876) hover 文本变化驱动唤醒
-                    mix(vacc::imageHidden() ? 1ull : 0ull);
-                    mix(aq::effectsDisabled() ? 1ull : 0ull);
-                    mix(uiActive ? 1ull : 0ull);
-                    mix(imgCornerFadeAnimating() ? 1ull : 0ull);
-                    if (dx11WidCompositionActive()) {
-                        // 合成期无UPLW回读镜像(dx11ScreenStatic恒false): 签名未变+特效全禁
-                        // = 屏幕与已呈现帧一致(vid窗自播, UI静止) — 周期进度刷新由
-                        // s_widCompNextDueT 驱动(休眠门与doRender两处), 不依赖回读memcmp
-                        sceneSigStatic = !widCompGrace && s_prevSigValid && sig == s_prevSig &&
-                                         aq::effectsDisabled();
-                    } else {
-                        sceneSigStatic = s_prevSigValid && sig == s_prevSig &&
-                                         aq::effectsDisabled() && dx11ScreenStatic();
-                    }
-                    s_prevSig = sig;
-                    s_prevSigValid = true;
-                }
-                // 签名静态时 needsRefresh(信息栏常驻)不再强制渲染 — 屏幕已正确
-                const bool refreshGate = needsRefresh && !sceneSigStatic;
-                // 序16: 唤醒判据快照（每迭代算一次，注册表谓词只读此快照/全局）
-                wake::FrameCtx wctx;
-                wctx.now = curTime;
-                wctx.sceneSigStatic = sceneSigStatic;
-                wctx.widCompositionActive = dx11WidCompositionActive();
-                wctx.widCompDue = curTime < s_widCompNextDueT;
-                wctx.needsUpdate = vacc::needsUpdate();
-                wctx.animating = animating;
-                wctx.editorGesture = editorGesture;
-                wctx.overlayActive = overlayActive;
-                wctx.hasVisibleCurves = hasVisibleCurves;
-                wctx.softBodyActive = softBodyActive;
-                wctx.swayAnimating = swayAnimating;
-                wctx.needsRefresh = refreshGate;   // 已含签名门（静态期不强制渲染）
-                wctx.pendingLoad = pendingLoad;
-                wctx.videoPlaying = videoPlaying;
-                wctx.fbxPlaying = fbxPlaying;
-                wctx.uiActive = uiActive;
-                wctx.imguiInputPending = s_imguiInputPending;
-                wake::setLastCtx(wctx);   // 诊断快照(/wake 端点逐源求值)
-                // (#15140) 编辑器静止跳帧: editorFrameNeeded(自主判定鼠标/在飞管线/
-                // 手势)=false 且无投递任务/截图/采集/待进入 → 跳过整帧(建帧/渲染/
-                // present), 迭代率=空转率, 对齐看图静态休眠语义(风主令: 无变化时
-                // 应 500+fps)。mainThreadPump 在循环顶先行, 同步rpc投递即醒不挂起;
-                // pump 内 Post 的新任务(如 enter 完成回调)下迭代 hasPending 唤醒。
-                // 每 0.5s 醒一帧走正常渲染: 刷新信息栏/perf 面板的 fps 数字显示
-                // (edIdle 路径已把空转迭代率喂进 updateFramePerfStats, 醒帧把
-                // ≈迭代率数字画上屏), 且 renderFrame 的 showInfoBar 刷新编辑器
-                // 信息栏"持续显示"语义(翻转才置needsUpdate, 不再自锁)。
-                const bool edIdle = editor::isEditorActive() && !editor::editorFrameNeeded();
-                static double s_edIdleNextWake = 0;
-                // 序16: 跳帧门 = kEdIdleGate 唤醒源聚合（脏/输入/待进入/截图/采集）
-                if (edIdle && curTime < s_edIdleNextWake &&
-                    !wake::anyWake(wctx, wake::kEdIdleGate)) {
-                    // (#15140) 静止空转: 渲染帧率口径统一由 dx11LoopIterationTick
-                    // (主循环每迭代计数)供给 loopFps → 渲染帧 v.fps=迭代率; 空转
-                    // 迭代间隔喂 perf 统计(perf 面板 frameMs 口径含空转=真实吞吐),
-                    // currentTime 推进使 fps bucket 闭合; mainThreadPump 在循环顶
-                    // 已消费投递, 跳帧不丢任务(同步 rpc 必达)。
-                    static double s_idleLastT = 0.0;
-                    double _itNow = platformGetTime();
-                    float _idleFrameMs = 0.f;
-                    if (s_idleLastT > 0.0) {
-                        double d = _itNow - s_idleLastT;
-                        if (d > 1e-4)
-                            _idleFrameMs = (float)d;   // perf 口径: 空转帧=迭代间隔
-                    }
-                    s_idleLastT = _itNow;
-                    // (#15140) 高精度短睡眠: std::this_thread::sleep_for(500us) 经
-                    // MSVC STL → Sleep(1) 实际睡 ~1.7ms(系统 tick 粒度, 实测跳帧
-                    // 迭代率被压 415fps), Win10 1803+ HIGH_RESOLUTION waitable
-                    // timer 精确百 us 级 — 静止空转达 500+fps(风主令)。
-                    // 序14/16: 定时器 + 唤醒事件双等待（notify() 先到即醒，有界兜底）。
-                    wake::idleSleepUs(500);
-                    vacc::setNow(platformGetTime());
-                    FramePerfTimings idlePerf = {};
-                    idlePerf.frameMs = _idleFrameMs;
-                    updateFramePerfStats(idlePerf);
-                    continue;
-                }
-                // (#15140) 到期醒帧(走正常渲染一帧)后跳帧: 醒帧刷新信息栏与 perf
-                // 面板的 fps 数字(≈空转迭代率)上屏。仅"到期"才推进: needsUpdate 驱动
-                // 帧不刷(收割完成后剩余跳帧窗口立即生效, 不空转渲染)。
-                // (#2983-R7风主令) 编辑器静止跳帧窗口 0.5s → **30ms**: 编辑模式严禁
-                // 超过 30ms 的无帧间隔(旧 0.5s 步进使待呈现内容[门控装配/底图补齐/
-                // 合成脏]靠醒帧推进=风主实锤"进入编辑延迟数秒、鼠标一动就变快")。
-                if (edIdle && curTime >= s_edIdleNextWake)
-                    s_edIdleNextWake = curTime + (editor::isEditorActive() ? 0.030 : 0.5);
-                // 序16: 主休眠门 = kSleepGate 唤醒源聚合判定（短路求值，命中即醒）。
-                // 旧 ~18 项布尔与链逐项映射进注册表（含 #2678 待进入编辑器、#2220
-                // 欠屏、#13683 缩略图采集、#2665 wid 合成期到期醒帧等历史漏项修复）；
-                // 新子系统在自身模块内 wake::add() 注册条件，不再需要改本处。
-                // 漏项由进循环前的类别审计 + debug-server /wake 枚举核对兜住。
-                if (!wake::anyWake(wctx, wake::kSleepGate)) {
-                    wake::idleSleepUs(500);   // 定时器到点或唤醒事件先到者醒
-                    continue;
-                }
-                dirtyWasSet = vacc::needsUpdate();
-                // (#2678) 编辑器光标移动=内容变化: 必须逐帧重绘+上屏, 否则反色光标
-                // 停在旧位置(vsync静态门控跳帧 = 风主"画笔光标不实时跟随鼠标")
-                // 序16: 内容放行 = kContentChanged 唤醒源聚合（脏/手势/曲线/媒体/采集）
-                frameContentChanged = wake::anyWake(wctx, wake::kContentChanged);
-                vacc::clearNeedsUpdate();
-            }
-
-            // 消费延迟删除（Del/菜单仅排队；此处再 stop/回收站/导航，避开按键回调撞 mpv）
-            processPendingDelete();
-            // 消费延迟改名（F2对话框确认后排队；同样避开渲染回调撞 mpv）
-            processPendingRename();
-            // (#2573自锁根修) 同上: 退出前关设备再清GPU缓存(勾选时)
-            if (vacc::shouldExit()) {
-                selfinst::flushGpuCacheCleanOnExit();
-                fccForceExitNow(0, 200);
-            }
-
-#ifdef _WIN32
-            // 桌面模式：检测外部壁纸修改 → 自动取消桌面背景并退出
-            if (desktopWallpaperConsumeExternalChange()) {
-                LOGD("[desktop] external wallpaper change → disable + exit\n");
-                desktopWallpaperDisable();
-                vacc::requestExit();
-            }
-            // 桌面 Clone 模式：定期持久化缩放/位移（进程被杀后能恢复）
-            if (desktopWallpaperIsActive() && g_config.desktopWallpaperMode == 2) {
-                static double s_lastViewSave = 0;
-                static float s_savedScale = -1, s_savedOX = 0, s_savedOY = 0;
-                if (curTime - s_lastViewSave > 1.0) {
-                    if (vacc::scale() != s_savedScale || vacc::offsetX() != s_savedOX ||
-                        vacc::offsetY() != s_savedOY) {
-                        g_config.desktopWallpaperScale = vacc::scale();
-                        g_config.desktopWallpaperOffsetX = vacc::offsetX();
-                        g_config.desktopWallpaperOffsetY = vacc::offsetY();
-                        settingsSave();
-                        s_savedScale = vacc::scale();
-                        s_savedOX = vacc::offsetX();
-                        s_savedOY = vacc::offsetY();
-                    }
-                    s_lastViewSave = curTime;
-                }
-            }
-#endif
-
-            // 消费延迟导航请求（由plugin线程通过cb_navigate_file/cb_remove_file_from_list设置）
-            // 在renderFrame之前执行，避免同步loadTextureSync阻塞渲染线程
-            {
-                // deferredNavigateAbs 优先（来自remove_file_from_list等需要绝对索引的场景）
-                int absIdx = vacc::navConsumeAbs();
-                int delta = 0;
-                int navigateTarget = -1;
-                if (absIdx >= 0) {
-                    int n = (int)vacc::images().size();
-                    if (n > 0 && absIdx < n) navigateTarget = absIdx;
-                } else {
-                    delta = vacc::navConsumeDelta();
-                    if (delta != 0) {
-                        int n = (int)vacc::images().size();
-                        if (n > 0) {
-                            int newIdx = vacc::images().currentIndex() + delta;
-                            while (newIdx < 0)
-                                newIdx += n;
-                            while (newIdx >= n)
-                                newIdx -= n;
-                            navigateTarget = newIdx;
-                        }
-                    }
-                }
-                if (navigateTarget >= 0) {
-                    double _tNavStart = platformGetTime();
-                    showImage(navigateTarget);
-                    tNav = platformGetTime() - _tNavStart;
-                    double _navMs = tNav * 1000.0;
-                    if (_navMs > 20.0)
-                        LOGW("[DEFER] showImage(%d) took %.0fms (slow!)\n", navigateTarget,
-                                 _navMs);
-                }
-            }
-
-            double _tUIStart = platformGetTime();
-            // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。
-            // 跳过的帧复用上一帧 DrawData 做 Present。
-            extern const char* g_uiStage;  // ui段细分标记(#9656卡顿定位,
-            g_uiStage = "";                // 每帧重置; SLOW打印在帧尾读最后段值)
-            clearPerfPanelDrawMs();
-            static bool s_imguiEverBuilt = false;
-            // 分段诊断标记
-            g_curStageStr = "plugin.render";
-            // 编辑器激活时：走正常renderFrame()（编辑器面板在renderFrame内渲染）;
-            // 静止降频由上方 edIdle 跳帧门统一承担(跳帧迭代不进本段)。
-            if (editor::isEditorActive() || g_pendingEnterEditor || !s_imguiEverBuilt ||
-                s_imguiInputPending ||          // (#2665) 输入事件待消费: 绕过建帧
-                                                // 限速立即NewFrame(修点击半秒延迟)
-                shouldRebuildImGui(curTime)) {
-                g_uiStage = "u.renderFrame";
-                double _tRFS = platformGetTime();
-                renderFrame();
-                s_imguiInputPending = false;    // 事件已被本次NewFrame消费
-                double _rfMs = (platformGetTime() - _tRFS) * 1000.0;
-                if (_rfMs > 30.0) LOGW("[ui探针] renderFrame %.1fms\n", _rfMs);
-                s_imguiEverBuilt = true;
-                // 渲染完成后立即更新窗口命中区域：
-                // 本帧新弹出的ImGui Popup（颜色调色板/下拉菜单等）此时已在g.Windows中，
-                // 立即纳入命中区域，防止鼠标点击透穿到图片或桌面导致无法操作
-                g_uiStage = "u.hitRegion";
-                double _tHRS = platformGetTime();
-                updateWindowHitRegion();
-                double _hrMs = (platformGetTime() - _tHRS) * 1000.0;
-                if (_hrMs > 30.0) LOGW("[ui探针] hitRegion %.1fms\n", _hrMs);
-            } else {
-                g_uiStage = "u.frameLogic";
-                updateViewerFrameLogic();
-            }
-            tUI = platformGetTime() - _tUIStart;
+            // (#3313) UI交互/休眠门段已纯搬运至 main_frame_ui.cpp
+            // (返回 true = 跳帧, 原循环内 edIdle/主休眠门 continue 语义)
+            if (frameUiSleepGateStep(curTime, frameContentChanged, dirtyWasSet, sceneSigStatic,
+                                     s_widCompNextDueT))
+                continue;
+            // (#3313) 导航动作段已纯搬运至 main_frame_ui.cpp
+            frameNavActionStep(curTime, tNav);
+            // (#3313) ImGui建帧段已纯搬运至 main_frame_ui.cpp
+            frameImGuiBuildStep(curTime, tUI);
 
             // 分段诊断标记
             g_curStageStr = "plugin.syncCover";
             // 物理前同步封面 textureId（音乐 display override）
             syncDisplayOverrideToViewer();
 
-            // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
-            g_curStageStr = "physics";
-            // 编辑器激活时: 暂停物理/粒子效果
-            if (editor::isEditorActive() || vacc::isVideo() || vacc::isAnimatedGif()) {
-                s_lastFrameTime = curTime;
-                s_physicsAccumulator = 0;
-                tPhysics = 0;
-                goto skipPhysicsFirstFrame;
-            }
-            // 自适应步数: 根据上一帧总耗时动态限制物理步数
-            // GPU管线饱和时(D3D11命令队列满→任何D3D11调用内部同步阻塞CPU)
-            // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
-            {
-                double _tPhysStart = platformGetTime();
-                if (alwaysClothes()) {
-                    g_config.clothEnabled = true;  // 设置里关掉也不允许
-                    if (g_config.airwaveIdleMult < 1.0f) g_config.airwaveIdleMult = 1.0f;
-                }
+            // (#3313) 布料物理段已纯搬运至 main_frame_ui.cpp
+            // (原 goto skipPhysicsFirstFrame 早退路径 = 函数内 return)
+            framePhysicsStep(curTime, dbgSkip, physicsFixedDt, s_prevFrameTotal, tPhysics);
 
-                // 第一帧: 物理已在主循环前就绪, 继续跑物理;
-                // 仅修正 frameDt 避免跳过本帧物理
-                if (!s_firstFrameSkipped) {
-                    s_firstFrameSkipped = true;
-                    s_lastFrameTime = curTime - physicsFixedDt;
-                }
-
-                float frameDt =
-                    (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
-                s_lastFrameTime = curTime;
-
-                // 自适应: 用上一帧总耗时(含Present阻塞)判断GPU是否积压
-                // 阈值设计(物理90Hz, dt=11ms):
-                //   <22ms(45fps+): 全速3步  — GPU跟得上
-                //   22~33ms(30~45fps): 2步  — GPU开始积压，减载
-                //   >33ms(慢帧): 1步        — GPU积压，最小负载
-                //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
-                // 梯度说明: >33ms给1步(不给2步) — div=256柔体每步~10ms时
-                // 2步=20ms GPU → 帧≥38ms锁死25fps死循环(帧慢→补步多→更慢);
-                // 1步: 帧≈12ms回升→稳态70-90fps, 物理频率等效70-90Hz接近满速, 布料观感平滑。
-                // 注意: >66ms 区间必须保留 1 步(不能 0) — 冷启动期大量慢帧,
-                // 若 0 步则柔体永不步进 → clothReady 永不就绪 → display-gate hold 全黑。
-                if (s_prevFrameTotal > 0.150)
-                    s_physStepsThisFrame = 0;
-                else if (s_prevFrameTotal > 0.033)
-                    s_physStepsThisFrame = 1;
-                else if (s_prevFrameTotal > 0.022)
-                    s_physStepsThisFrame = 2;
-                else
-                    s_physStepsThisFrame = 3;
-
-                if (frameDt > 0 && frameDt < 0.25f) {
-                    s_physicsAccumulator += frameDt;
-                    // 切图进行中 (新图纹理未就绪): 冻结物理.
-                    // 否则 checkSoftBodyRebuild 可能基于 currentImage 已切但 textureId 还是旧图,
-                    // 对旧图 mesh 施加冲击 → "A 抖了2秒才显示B" bug.
-                    // 冻结期间 hold frame 显示静止的 A, 等 B 纹理就绪后恢复物理.
-                    bool imageTransitioning = !vacc::pendingImage().path.empty();
-                    int maxPhysicsSteps = imageTransitioning ? 0 : s_physStepsThisFrame;
-                    while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
-                        plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
-                        if (!(dbgSkip & 8)) {  // (#2354) FCC_DBG_SKIP bit3: 跳softbody step
-                            if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
-                                updateSoftBody((float)physicsFixedDt);
-                            }
-                        }
-                        plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
-                        s_physicsAccumulator -= physicsFixedDt;
-                    }
-                    if (imageTransitioning)
-                        s_physicsAccumulator = 0;  // 切图期间不累积, 避免恢复后大 dt 冲击
-                    else if (s_physicsAccumulator > physicsFixedDt * 3)
-                        s_physicsAccumulator = 0;
-                }
-                physicsFixedDt = 1.0 / g_config.physicsFps;
-                tPhysics = platformGetTime() - _tPhysStart;
-            }
-
-        skipPhysicsFirstFrame:
-            // ---- DX11 渲染 ----
-            // 规则: 从首图起任意时刻必须有画面。布料/媒体未就绪时 hold 上一帧, 禁止透明漏桌面。
-            {
-                double _tDxBegin = platformGetTime();
-                dx11BeginFrame();
-                tDxBegin = platformGetTime() - _tDxBegin;
-            }
-
-            // 处理延迟进入编辑器（从右键菜单触发）— 现在在renderFrame()内处理
-            // 编辑器激活时仍走正常渲染管线 (图片+物理+ImGui)，编辑器面板在renderFrame内渲染
-
-            bool displayOverridden = plugins().isDisplayOverridden();
-
-            // (#2354) 拖动延迟测量链②本帧渲染开始
-            if (vacc::isDragging()) g_dragRenderT = platformGetTime();
-
-            // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
-            // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
-            bool skipVideoRender = displayOverridden || vacc::isMusic();
-            if (!skipVideoRender && vacc::mediaInitialized() &&
-                (vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic())) {
-                double _tVideoStart = platformGetTime();
-                renderVideoFrame();
-                tVideo = platformGetTime() - _tVideoStart;
-            }
-            syncDisplayOverrideToViewer();
-
-            const bool mediaNeedsFrame =
-                vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
-            // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
-            // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
-            // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
-            // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
-            const bool mediaReady =
-                !mediaNeedsFrame ||
-                (vacc::dimsLoaded() &&
-                 (vacc::textureId() != 0 ||
-                  (vacc::isVideo() && media::widEmbed())));
-            // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
-            // (#2847) 退出编辑交接期同样直通: 上屏内容=编辑器场景FB(drawExitHandoverFB),
-            // 不依赖看图纹理/布料就绪 — 否则交接覆盖被门禁跳过=透明帧上屏露桌面
-            const bool contentReady =
-                mediaReady && (editor::isEditorActive() || editor::exitHandoverActive() ||
-                               isFullClothDisplayReady());
-
-            double t3DStart = platformGetTime();
-            // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
-            // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
-#ifdef _WIN32
-            // (#2665) wid合成期按需渲染: 签名变化(鼠标/UI/几何/信息栏)→逐帧全速(交互即时),
-            // 静态期仅到期(250ms)醒一帧刷面板进度 — vid窗自播满帧, 宿主静态期零GPU。
-            const bool doRender = dx11WidCompositionActive()
-                                      ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
-                                      : (dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered());
-#else
-            const bool doRender = dx11WidCompositionActive()
-                                      ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
-                                      : dx11RenderDue(frameContentChanged);
-#endif
-            if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
-            // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
-            // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
-            // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
-            //   被拖死) — 松手后特效时基突进有跳变, 属软光栅极限(降档可缓)。
-            // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
-            //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
-            //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
-            // (#2560) 冻结源有效性联动 — 源无效(先行图期间按住拖动, 主链
-            // 首帧含图回读之前)时若跳过渲染: dx11Present 冻结分支不激活
-            // (源无效)落入正常回读, 读回的却是未渲染的旧/空 sceneTex =
-            // 垃圾帧上屏。放开一帧渲染保证回读源真实, 含图上屏后恢复冻结。
-            // (#2642风主令#12468) 缩放动画并入交互冻结(复用全部跳过点):
-            // 平移帧可模拟拖动, 缩放不能 → 冻结=整段跳过渲染+Present不上屏
-            // (层窗口位图保持=缩放开始前最后一帧FB静止, 特效画面保留而非
-            // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
-            // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
-            // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
-            // (#2642) 缩放冻结帧同源判定 — dx11UplwZoomFreezeEval 每帧先算,
-            // 渲染门与 dx11Present 消费同一结果(两侧独立判定会错位: 门跳渲染
-            // 而 present 走回读=读未渲染旧 sceneTex=图片跳回旧缩放位=闪烁)。
-            // 手势窗=zoomAnimating+结束后短窗: 连续滚轮期间 GPU 整段跳过且
-            // 不与渲染帧交替(交替=特效静止↔活动+两种采样器=闪烁沸腾), 停顿
-            // 后 eval 置 needsUpdate 补一帧锐化渲染。eval 同时负责手势/拖动
-            // 期信息栏关闭(冻结快照无栏像素)。
-            dx11UplwZoomFreezeEval();
-            const bool zoomFreeze = dx11UplwZoomFreezeFrame();
-            // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
-            // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
-            // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
-            const bool dragFreeze =
-                vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
-                dx11UplwDragFreezeReady();
-            // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
-            // 真实UPLW回读路径(dx11UplwPresentActive)。
-            const bool uplwDragFreeze =
-                dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
-            // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
-            if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
-            if (doRender) gpuprof::frameBegin(g_dx11.context);
-            // (#2550诊断V2) 帧门全量采样(无条件区) — 旧gateDiag在粒子块内,
-            // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
-            // 全true但块实测不执行(Pass0b/gateDiag双零), 需无条件观测点定位
-            // 真实断链条件。空指针三目保护, 每360帧一次, 零成本。
-            // (#2678) isDragging 物理键看门狗: WM_LBUTTONUP 丢失(消息泵过载/
-            // 丢弃, xin 实锤)时 isDragging 卡 true → UPLW 每帧走 pan 平移分支
-            // 全量 memset+memcpy+UPLW(~40ms/帧白耗)且绕过脏检测 → 静态场景门
-            // 永不闭合 = 静止期持续高负载+交互迟钝。GetAsyncKeyState=物理权威
-            // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
-            // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
-            if (vacc::isDragging() &&
-                !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
-                platformGetTime() - vacc::mouseDownTime() > 0.5) {
-                LOGW("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
-                vacc::setDragging(false);
-            }
-            {
-                static int s_gateDiag2 = 0;
-                if (++s_gateDiag2 >= 360) {
-                    s_gateDiag2 = 0;
-                    LOGD(
-                        "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
-                        "content=%d fxDis=%d drag=%d sigStatic=%d scrSt=%d "
-                        "fbxLoad=%d fbxPend=%d doR=%d "
-                        "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
-                        "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
-                        (int)mediaNeedsFrame, (int)mediaReady,
-                        (int)isFullClothDisplayReady(),
-                        (int)editor::isEditorActive(), (int)contentReady,
-                        (int)aq::effectsDisabled(),
-                        (int)vacc::isDragging(), (int)sceneSigStatic,
-                        (int)dx11ScreenStatic(),
-                        (int)vacc::fbxDriver().isLoaded(),
-                        (int)vacc::pendingFbx().load, (int)doRender,
-                        (int)uplwDragFreeze, (int)vacc::imageHidden(),
-                        (int)s_particleInitDone, (int)s_partFinishStage,
-                        particles::g_particleUI ? 1 : 0,
-                        particles::g_particleUI
-                            ? (int)particles::g_particleUI->hasMainEmitters()
-                            : -1,
-                        particles::g_particleUI
-                            ? (int)particles::g_particleUI->hasFsEmitters()
-                            : -1,
-                        particles::g_particleSystem
-                            ? (int)particles::g_particleSystem
-                                  ->hasActiveEmitters()
-                            : -1,
-                        particles::g_particleSystem
-                            ? particles::g_particleSystem->getEmitterCount()
-                            : -1,
-                        particles::g_particleSystem
-                            ? (int)particles::g_particleSystem->getStats()
-                                  .activeParticles
-                            : -1);
-                }
-            }
-            // (#2560) display-gate 三分支本帧画面有效性 → UPLW 上屏门:
-            // 图片渲染/隐藏模式清屏/hold铺底=有效; 未就绪且无hold的透明底
-            // =无效(禁止上屏, 否则覆盖先行图=WARP→DX切换闪烁)。
-            // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
-            // 不写 → 保持上帧值。
-            static bool s_gateContentValid = false;
+            // (#3313 C6a) 渲染门段已纯搬运至本文件上方 frameRenderGateStep
+            // (doRender/contentReady/mediaReady/uplwDragFreeze/t3DStart/tVideo/tDxBegin
+            //  引用传出; zoomFreeze/dragFreeze 为段内局部)
+            bool doRender, contentReady, mediaReady, uplwDragFreeze;
+            double t3DStart;
+            frameRenderGateStep(curTime, frameContentChanged, dirtyWasSet, sceneSigStatic,
+                                s_widCompNextDueT, doRender, contentReady, mediaReady,
+                                uplwDragFreeze, t3DStart, tVideo, tDxBegin);
             // (#2847风主令) 本帧是否真正绘制了可见内容(图片/编辑场景/退出交接):
             // 未绘制帧的后备缓冲=全透明, Present即"露出桌面"闪烁(实测看图缩放
-            // 与退出编辑回看图偶发)。此类帧不上屏=保持上一已上屏画面。
+            // 与退出编辑偶发)。此类帧不上屏=保持上一已上屏画面。
             bool frameContentDrawn = true;
             bool pfxReplayThisFrame = false;   // (#2795) 本帧前缀缓存回放
-            // (#2795) 静态前缀缓存 — 相机静止时 dx11Clear+图像渲染(img3d) 与
-            // 天空链(dx11sky::frame: march+场景光照+天空合成)的输出仅随慢变
-            // 参数演化 (云 crossfade/昼夜漂移/视差), 4K 全链 ~1.3ms/帧。
-            // 每 kPfxRefresh 帧重渲染一次, 其余帧 CopySubresourceRegion 回放
-            // 缓存 (~0.2ms 含快照 dirty)。march 块调度为 #2589 时间驱动制,
-            // 跳帧自动累计补偿 (blocksPerFrame cap 8 内) — 云快照周期不变。
-            // 失效: 视图(拖/缩/旋/翻)/图片/窗口尺寸/鼠标(视差+星座悬停) 变化
-            // → 本帧重渲染; 周期刷新覆盖慢漂移 (闪电 ≤23ms 迟滞不可辨, 视频
-            // 30fps < 刷新 44Hz)。sky 段自身的 editor/dbgSkip/dragFreeze 门控
-            // 翻转时行为与逐帧渲染一致 (主 RT 保留上帧内容语义)。
-            static ID3D11Texture2D* s_pfxTex = nullptr;
-            static int s_pfxW = 0, s_pfxH = 0;
-            static bool s_pfxValid = false;
-            static bool s_pfxCapturePending = false;
-            static unsigned s_pfxAge = 9999;
-            static float s_pfxV[6] = {0, 0, 0, 0, 0, 0};   // ox oy scale rot bw bh
-            static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastMouse同型)
-            static std::string s_pfxImg;
-            static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
-            // (#3024二轮) 上一帧图片 AABB — 快照声明并集用: 缩放/平移/旋转
-            // 变化帧, 旧图片范围像素已被本帧清屏改写(旧图→letterbox), 只声明
-            // 当前 imgBox 会把它们留在 SYNCED 快照里=陈旧带; ps_render/ps_sky
-            // 全屏不透明写回消费 → 滚轮缩放图片外围嵌套残留(风主 msg#15346
-            // 截图实证)。并集覆盖旧+新范围; 静止帧两框重合=#2795 增量语义不变
-            static int s_prevImgBox[4] = {0, 0, 0, 0};
-            static bool s_prevImgBoxValid = false;
-            constexpr unsigned kPfxRefresh = 4;
-            if (doRender && contentReady && !vacc::imageHidden() &&
-                !uplwDragFreeze) {
-                // 视图6元组按值快照 (rotation为int, 统一转float比较)
-                const float pfxVNow[6] = {vacc::offsetX(), vacc::offsetY(),
-                                          vacc::scale(), (float)vacc::rotation(),
-                                          vacc::baseW(), vacc::baseH()};
-                // (#2795) 帧内容动态源守卫: 视频/GIF/音乐 (纹理帧持续更新) 与
-                // 全图布料 deform (主图 VS 每帧读位移缓冲) 的画面变化不在视图
-                // 6元组/鼠标快照内 — 回放旧帧=画面跳回; 编辑器 dirty 矩形合成
-                // 同理。布料会话冷却: 布料休眠/唤醒抖动期 (s_gpuActive 帧间
-                // 翻转) deformOn 抖 → 扭曲图帧与缓存帧交替 = 画面疯狂跳变;
-                // 布料激活过则本图会话缓存永久禁用 (切图重置), 回退逐帧渲染。
-                int pfxDv = 0;
-                static bool s_pfxClothEver = false;
-                static std::string s_pfxClothImg;
-                if (g_overlay.currentImage != s_pfxClothImg) {
-                    s_pfxClothImg = g_overlay.currentImage;
-                    s_pfxClothEver = false;   // 切图重置布料冷却
-                }
-                const bool pfxClothNow =
-                    getDeformFieldForPostFX(pfxDv) != nullptr;
-                if (pfxClothNow) s_pfxClothEver = true;
-                // (#2795风主实测黄昏图闪烁根修) 黄昏/夜间 ps_light 的 meanLum
-                // 亮度自适应 (权重=nightF*0.85) 逐帧演化 + 加载期参数收敛 —
-                // 回放帧冻结的是捕获帧光照, 与渲染帧新光照交替 = 颜色混乱疯狂
-                // 闪烁。缓存仅对 dayF≈1 的纯白天 (自适应权重精确=0) 且越过
-                // 5s 启动宽限 (加载期天气/纹理参数收敛中) 的静态图启用。
-                static const double s_pfxBootT = platformGetTime();
-                // (#2795二分诊断) FCC_PFX_OFF=1: 运行时禁用前缀缓存整块
-                // (回退原 dx11Clear+img3d 逐帧直渲染) — 闪烁根源二分开关
-                static const bool s_pfxOff =
-                    [] {
-                        const char* e = fcc::envGet("FCC_PFX_OFF");
-                        return e && *e && *e != '0';
-                    }();
-                // (#3072② 风主#15520) 直渲(#2316 特效=无)帧禁用前缀缓存: 捕获源与回放目标
-                // 都是 sceneTex, 而直渲帧内容在 backbuffer — 回放只写 sceneTex(不上屏),
-                // backbuffer 仅剩清屏/DISCARD 未定义内容 → Present 即露出桌面; age 到期
-                // (1真渲染+数次回放)交替 = 启动5秒后开始疯狂闪烁。直渲本就只剩清屏+图片
-                // quad, 回放的全幅拷贝不比直画省, 停用零代价。
-                // FCC_PFX_ALLOW_DIRECT=1: A/B 回退开关(直渲也启用回放, 复现闪烁)
-                static const bool s_pfxAllowDirect = [] {
-                    const char* e = fcc::envGet("FCC_PFX_ALLOW_DIRECT");
-                    return e && *e && *e != '0';
-                }();
-                const bool pfxStaticScene =
-                    !s_pfxOff &&
-                    weather::state().dayF >= 0.999f &&
-                    (!dx11FrameDirectBackbuf() || s_pfxAllowDirect) &&
-                    platformGetTime() - s_pfxBootT >= 5.0;
-                // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
-                // 即时重算(#2703)只在真实渲染帧执行 — 回放帧不重算=图片冻结
-                // 在缓存位置, 下一渲染帧跳到实时位置; 快速来回拖拽时光标位置
-                // 反复重访(90Hz采样vs渲染125fps+人手抖动) → 视图元组周期性
-                // 命中缓存(age<4) → 渲染帧(实时位置)与回放帧(缓存旧位置)
-                // 交替上屏(实测机主真实拖拽 presSrcDiag alt/s=55-64, pfx=28-38)
-                // = "疯狂闪烁原页面图片内容"(所有无布料活动图片均现, 与格式
-                // 无关)。手势期逐帧渲染 = 拖拽位置更新率恒等于渲染提交率
-                // (#2703设计原义); 松手静止后缓存自动重建, 静态省电语义不变。
-                const bool pfxGesture = vacc::isDragging() ||
-                                        vacc::zoomAnimating() ||
-                                        vacc::rotAnimating() ||
-                                        vacc::offsetAnimating();
-                // (#2959风主令#15084) 动态特效在场守卫: 回放帧只跳 img3d(+天空链),
-                // 海洋/水波/摆动/挂饰/粒子等 pass 照常执行 — 其底图与场景快照取自
-                // 缓存冻结帧, 与相邻真实渲染帧不同源 → 特效输出逐帧交替上屏 = 频闪
-                // (实测黄昏图海洋水面 mask 内亮度 ±40 跳变, FCC_PFX_OFF=1 归零)。
-                // 特效在场=画面本就逐帧变化, 回放省下的 img3d 换来错帧合成,
-                // 语义不成立 → 缓存整体失效, 逐帧真实渲染。
-                // 不含 dx11sky: 天空链本就在前缀缓存内(#2795 设计目标, 回放帧
-                // 与之同步跳过, 冻结与新鲜同域), 实测闪烁期天空区 range=0.21
-                // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
-                const bool pfxFxDynamic =
-                    dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
-                    dx11sway::shouldRun() || dx11orn::shouldRun() ||
-                    weather::params().lightning > 0.001f ||
-                    (particles::g_particleSystem &&
-                     particles::g_particleSystem->lastRenderHadContent()) ||
-                    (particles::g_particleSystemFS &&
-                     particles::g_particleSystemFS->lastRenderHadContent());
-                const bool pfxDynamicContent =
-                    editor::isEditorActive() ||
-                    vacc::isVideo() || vacc::isAnimatedGif() ||
-                    vacc::isMusic() || s_pfxClothEver || !pfxStaticScene ||
-                    pfxGesture || pfxFxDynamic;
-                bool pfxViewSame = !pfxDynamicContent && vacc::dimsLoaded() &&
-                                   s_pfxValid &&
-                                   s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
-                                   s_pfxImg == g_overlay.currentImage &&
-                                   s_pfxM[0] == vacc::lastMouseX() &&
-                                   s_pfxM[1] == vacc::lastMouseY() &&
-                                   s_pfxAge < kPfxRefresh;
-                for (int i = 0; i < 6 && pfxViewSame; i++)
-                    pfxViewSame = s_pfxV[i] == pfxVNow[i];
-                const bool pfxHit = pfxViewSame && s_pfxTex && g_dx11.sceneTex &&
-                                    g_dx11.context;
-                // 图片屏幕 AABB (+32px 旋转包围): pfx 回放拷贝与重渲染帧
-                // scenesnap dirty 共用域 (特效 pass scissor/写域均在其内)
-                float psx = (float)g_dx11.width /
-                            (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                float psy = (float)g_dx11.height /
-                            (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                float pcx = (vacc::screenW() * 0.5f + vacc::offsetX()) * psx;
-                float pcy = (vacc::screenH() * 0.5f + vacc::offsetY()) * psy;
-                float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f + 32.0f;
-                float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f + 32.0f;
-                float prad = vacc::rotation() * 3.14159265f / 180.0f;
-                float pcR = cosf(prad), psR = sinf(prad);
-                float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
-                                -pcR * phw - psR * phh, -pcR * phw + psR * phh};
-                float pey[4] = {psR * phw + pcR * phh, psR * phw - pcR * phh,
-                                -psR * phw + pcR * phh, -psR * phw - pcR * phh};
-                float px0 = 1e30f, px1 = -1e30f, py0 = 1e30f, py1 = -1e30f;
-                for (int i = 0; i < 4; i++) {
-                    px0 = (std::min)(px0, pcx + pex[i]);
-                    px1 = (std::max)(px1, pcx + pex[i]);
-                    py0 = (std::min)(py0, pcy + pey[i]);
-                    py1 = (std::max)(py1, pcy + pey[i]);
-                }
-                D3D11_BOX imgBox = {};
-                imgBox.left = (UINT)(std::max)(0.0f, std::floor(px0));
-                imgBox.top = (UINT)(std::max)(0.0f, std::floor(py0));
-                imgBox.right = (UINT)(std::min)((float)g_dx11.width, std::ceil(px1));
-                imgBox.bottom = (UINT)(std::min)((float)g_dx11.height, std::ceil(py1));
-                imgBox.front = 0;
-                imgBox.back = 1;
-                const bool imgBoxValid =
-                    imgBox.right > imgBox.left && imgBox.bottom > imgBox.top;
-                if (pfxHit) {
-                    // 回放缓存: 图片 AABB (+32px) 拷回主 RT; letterbox 无动态
-                    // 写入者 (特效 pass 全部 scissor 于图片域) 保持上帧=清屏色
-                    if (imgBoxValid) {
-                        g_dx11.context->CopySubresourceRegion(
-                            g_dx11.sceneTex, 0, imgBox.left, imgBox.top, 0,
-                            s_pfxTex, 0, &imgBox);
-                        // (#2804) 快照恢复域=上帧特效写域(pollution tracking)
-                        // — 快照仅在海面bbox/天空bbox/sway域等特效写域偏离
-                        // 底图, 按域重拷恢复; 其余域快照≡主RT(底图)零拷贝
-                        // (原整 imgBox 全量重拷 4K ≈33MB → 域内 ~40%)
-                        int pd[16][4];
-                        int pdN = scenesnap::takeRecentDirty(pd, 16);
-                        if (pdN <= 0) {
-                            // 无污染记录(首帧/无特效): 保守全量(维持旧协议)
-                            int rect[4] = {(int)imgBox.left, (int)imgBox.top,
-                                           (int)imgBox.right, (int)imgBox.bottom};
-                            scenesnap::dirty(rect);
-                        } else {
-                            for (int pi = 0; pi < pdN; pi++) {
-                                if (pd[pi][2] < 0) {   // dirtyAll 哨兵
-                                    int rect[4] = {(int)imgBox.left,
-                                                   (int)imgBox.top,
-                                                   (int)imgBox.right,
-                                                   (int)imgBox.bottom};
-                                    scenesnap::dirty(rect);
-                                    break;
-                                }
-                                scenesnap::dirty(pd[pi]);
-                            }
-                        }
-                    }
-                    s_gateContentValid = true;
-                    s_pfxAge++;
-                    pfxReplayThisFrame = true;
-                    // (#3024二轮) 回放帧=视图静止(前置条件), 回放域=imgBox:
-                    // 本帧屏幕内容=回放域内缓存帧+域外上帧内容 — 与上帧同视图
-                    // 同底图 → 快照按域声明已覆盖变化; 记录回放域为"上帧 AABB"
-                    if (imgBoxValid) {
-                        s_prevImgBox[0] = (int)imgBox.left;
-                        s_prevImgBox[1] = (int)imgBox.top;
-                        s_prevImgBox[2] = (int)imgBox.right;
-                        s_prevImgBox[3] = (int)imgBox.bottom;
-                        s_prevImgBoxValid = true;
-                    } else {
-                        s_prevImgBoxValid = false;
-                    }
-                } else {
-#ifdef _WIN32
-                    if (desktopWallpaperIsActive())
-                        dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
-                    else
-#endif
-                        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                    frameContentDrawn =
-                        renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
-                    // (#2847) 有效性=真绘制了内容(旧版恒true: 早退空帧也上屏=露桌面)
-                    s_gateContentValid = frameContentDrawn;
-                    // (#2795修色乱根源) 重渲染帧写主 RT (清屏+图片 quad) 后
-                    // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
-                    // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
-                    // 帧[光照后]内容 → sceneLight 在已光照图像上迭代叠加
-                    // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。
-                    // (#3024二轮) "letterbox 恒=清屏色陈旧不可观测"假设只在
-                    // 视图静止帧成立 — 缩放/平移/旋转帧旧图片范围(上帧 AABB)
-                    // 被清屏改写为 letterbox, 只声明当前 imgBox=漏标陈旧带;
-                    // 全屏消费 pass (ps_render/ps_sky 不透明写回) 把陈旧带整
-                    // 屏写回 = 图片外围嵌套残留。声明 上一帧∪当前帧 imgBox
-                    // 并集(全屏写已发生, 并集内全部可能改变; 静止帧=同框,
-                    // #2795 增量优化保持)。
-                    if (imgBoxValid) {
-                        int rect[4] = {(int)imgBox.left, (int)imgBox.top,
-                                       (int)imgBox.right, (int)imgBox.bottom};
-                        if (s_prevImgBoxValid) {
-                            int uni[4] = {
-                                (std::min)(rect[0], s_prevImgBox[0]),
-                                (std::min)(rect[1], s_prevImgBox[1]),
-                                (std::max)(rect[2], s_prevImgBox[2]),
-                                (std::max)(rect[3], s_prevImgBox[3])};
-                            scenesnap::dirty(uni);
-                        } else {
-                            scenesnap::dirty(rect);
-                        }
-                        s_prevImgBox[0] = rect[0];
-                        s_prevImgBox[1] = rect[1];
-                        s_prevImgBox[2] = rect[2];
-                        s_prevImgBox[3] = rect[3];
-                        s_prevImgBoxValid = true;
-                    } else {
-                        scenesnap::dirtyAll();
-                        s_prevImgBoxValid = false;
-                    }
-                    // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
-                    // (#2847) 空帧(未绘制图片)不得入前缀缓存 — 否则空白被反复
-                    // 回放=连续露桌面
-                    s_pfxCapturePending = !pfxDynamicContent && frameContentDrawn;
-                    s_pfxValid &= !pfxDynamicContent;
-                }
-            } else if (vacc::imageHidden() && !uplwDragFreeze) {
-                // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
-                // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
-                // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
-                dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                // (#3024二轮) 整屏清空=全屏写, 必须声明快照全量失效 — 原漏标:
-                // SYNCED 快照留旧图 → 档位恢复后 ps_render/ps_sky 全屏写回
-                // = 隐藏后仍残留旧图
-                scenesnap::dirtyAll();
-                s_prevImgBoxValid = false;
-                s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
-                frameContentDrawn = true;    // (#2847) 语义透明帧可Present
-            } else if (!uplwDragFreeze) {
-                // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
-                // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
-                if (dx11HoldFrameValid()) {
-                    dx11HoldFrameBlit();
-                    s_gateContentValid = true;   // hold=上一有效画面
-                    frameContentDrawn = true;    // (#2847) hold铺底=有效画面
-                    // (#3024二轮) hold=整幅旧帧铺底(全屏写, 内部已 dirtyAll) —
-                    // 上一帧 AABB 语义失效, 下帧重渲染按无历史并集声明
-                    s_prevImgBoxValid = false;
-                } else {
-#ifdef _WIN32
-                    if (desktopWallpaperIsActive()) {
-                        dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
-                        s_gateContentValid = true;   // 壁纸黑底=有效满屏
-                        frameContentDrawn = true;    // (#2847)
-                        // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
-                        scenesnap::dirtyAll();
-                        s_prevImgBoxValid = false;
-                    } else
-#endif
-                    {
-                        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                        // (#3036加密弹框卡死根修) 密码框显示中=本帧有必须上屏
-                        // 的UI内容(透明底承载): 旧逻辑 frameContentDrawn=false
-                        // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗
-                        // 挂起+吞鼠标键盘("打开加密fcc卡死无法操作电脑")。
-                        // (#15427) 取消密码框=直接退出程序(renderer 收割 WM_CLOSE),
-                        // 锁定态无弹框的驻留帧已不存在, 仅判 pwdDialogActive。
-                        // s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
-                        if (fcpui::pwdDialogActive()) {
-                            s_gateContentValid = true;
-                            frameContentDrawn = true;
-                        } else {
-                            s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
-                            frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
-                        }
-                        // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
-                        scenesnap::dirtyAll();
-                        s_prevImgBoxValid = false;
-                    }
-                }
-                static int s_holdGateLog = 0;
-                if (s_holdGateLog < 6) {
-                    SoftBodyDebugState sb = getSoftBodyDebugState();
-                    LOGD("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
-                             "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
-                             (int)mediaReady, (int)isFullClothDisplayReady(), (int)sb.active,
-                             (int)sb.gpuActive, sb.deformCountdown, (int)sb.awaitingRebuild,
-                             (int)(vacc::textureId() != 0));
-                    s_holdGateLog++;
-                }
-            }
-            // (#2560) 每帧(非freeze)同步给 UPLW 上屏门 — textureId 只证明图已
-            // 加载, 本标志证明"本帧画了有效画面"(闪烁根修权威信号)
-            if (!uplwDragFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
-            if (doRender) gpuprof::mark("img3d");
+            // (#3313 C6a) img3d 段已纯搬运至本文件上方 frameImg3dStep
+            // (s_gateContentValid/s_pfx* 帧级statics 已提升文件级, sky/present 段继续消费)
+            frameImg3dStep(doRender, contentReady, mediaReady, uplwDragFreeze,
+                           frameContentDrawn, pfxReplayThisFrame);
 
-            // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
-            // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
-            if (contentReady) {
-                const bool anyWater = hasWaterSurfaceCurves();
-                const bool anyGround = hasGroundSurfaceCurves();
-                const bool anySky = hasSkySurfaceCurves();
-                // 障碍 mask 天空存在时同样栅格化 (#9634: 天空/海洋 pass 采样做前景遮挡);
-                // atmos 云雾消费保持 Sky 优先分支不变, ripples 落点避障在天空场景同样合理
-                const bool anyObstacle = hasObstacleCurves();
-                const bool anyForest = hasForestSwayCurves();
-                const bool anyGrass = hasGrassSwayCurves();
-                // 出图后前几帧禁止重栅格化 (prebake 已完成); 只更新启用/停用
-                static int s_maskQuietFrames = 3;
-                static std::string s_maskQuietImg;
-                if (g_overlay.currentImage != s_maskQuietImg) {
-                    s_maskQuietImg = g_overlay.currentImage;
-                    s_maskQuietFrames = 3;
-                }
-                const bool allowHeavy = (s_maskQuietFrames <= 0);
-                if (s_maskQuietFrames > 0) s_maskQuietFrames--;
+            // (#3313 C6b) mask同步+天气段已纯搬运至本文件上方 frameWaterSyncStep
+            // (mask槽栅格化quiet门控+重活限额+水面/地面/大气mask→粒子+天气钟)
+            frameWaterSyncStep(contentReady, uplwDragFreeze);
 
-                struct MaskJob {
-                    fxcurvemask::Slot slot;
-                    bool en;
-                    int res;
-                };
-                // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
-                //   其余特效槽 256² 默认)
-                // Sky 1024²: 锐角AA基底1.28px (#9656); 扫描线栅格化后单次~几ms
-                // 交互中(拖控制点/拖整框/手绘)锚点每帧变化 → 所属槽每帧重栅格化,
-                // 交互分辨率摊薄单帧成本(Sky 1024→256), 松手后 res 恢复触发
-                // 一次全精度重建 (res 参与 sync 缓存键, 自动失效重建)
-                const bool curveInteract =
-                    g_overlay.isDraggingPoint || g_overlay.isDraggingCurve || g_overlay.isDrawing;
-                const MaskJob jobs[] = {
-                    // #10112三轮: 水面槽 1024² (同 Sky) — 256² 在 2000px 图上
-                    // 1 texel≈7.8px, 岸检测/折射门控的 mask tap 与边缘光栅化在该
-                    // 粒度量化跳变 = 交界带横向红黑交替条纹; 1024² (≈2px) 亚像素级
-                    {fxcurvemask::Slot::Ripple, anyWater, curveInteract ? 256 : 1024},
-                    {fxcurvemask::Slot::Ground, anyGround, 256},
-                    {fxcurvemask::Slot::Sky, anySky, curveInteract ? 256 : 1024},
-                    {fxcurvemask::Slot::Obstacle, anyObstacle, 256},
-                    {fxcurvemask::Slot::Forest, anyForest,
-                     curveInteract ? 256 : swayrecog::kMaskRes},
-                    {fxcurvemask::Slot::Grass, anyGrass, curveInteract ? 256 : swayrecog::kMaskRes},
-                };
-                if (!allowHeavy) {
-                    // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake
-                    // 的保留
-                    for (const auto& j : jobs) {
-                        if (!j.en) fxcurvemask::sync(j.slot, false);
-                    }
-                } else {
-                    int heavyLeft = 1;
-                    for (const auto& j : jobs) {
-                        if (!j.en) {
-                            fxcurvemask::sync(j.slot, false);
-                            continue;
-                        }
-                        const bool heavy = fxcurvemask::wouldRasterize(j.slot, true, j.res);
-                        if (heavy && heavyLeft <= 0) continue;
-                        if (heavy) heavyLeft--;
-                        fxcurvemask::sync(j.slot, true, j.res);
-                    }
-                }
-                // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
-                if (anyWater) {
-                    if (particles::g_particleSystem)
-                        particles::g_particleSystem->setWaterMaskExpected(
-                            true);                      // 冻结鱼出生至mask激活
-                    if (particles::g_particleSystemFS)  // FS(mode5鱼)同源冻结
-                        particles::g_particleSystemFS->setWaterMaskExpected(true);
-                    if (particles::g_particleUI && particlesReadyFlag())
-                        particles::g_particleUI->ensureWaterRippleParticle();  // 自动路由
-                    else {
-                        s_partWantWater.store(true);
-                        if (!particles::g_particleUI) vacc::requestParticleInit(false);
-                    }
-                }
-                // 同步地面/水面 mask → GL 雨帘
-                // 假水花: 非水面区域保留; 水面区域避开 (DX 真水波), 两套可同屏共存
-                const bool uvLocal =
-                    particles::g_particleUI && particles::g_particleUI->isImageAreaScope();
-                if (particles::g_particleSystem && particlesReadyFlag()) {
-                    if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
-                        particles::g_particleSystem->setGroundMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Ground),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Ground), map.centerX,
-                            map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
-                    } else {
-                        particles::g_particleSystem->clearGroundMask();
-                    }
-                    const bool rippleMaskReady =
-                        fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                    // (#3082) Z6c init线程水面mask同步窗口内跳过apply: 并发
-                    // setWaterMask = waterMaskCpu_ 无锁双写UB + 主线程 ~98ms
-                    // 重复 rebuildWaterField (SLOW 102ms帧根因); 窗口关后本块
-                    // memcmp 同数据零成本早退。窗口内也不走 clear 分支 (防清掉
-                    // Z6c 正在写入的 mask)。
-                    if (rippleMaskReady &&
-                        !s_z6cWaterMaskInFlight.load(std::memory_order_acquire)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
-                        particles::g_particleSystem->setWaterMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
-                            map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, uvLocal);
-                        // FS全屏系统同源mask
-                        // (uvLocal=false=世界系) — mode5鱼出生rejection+物理水域约束
-                        // 全链生效(FS不设mask则出生水外且不回归)
-                        if (particles::g_particleSystemFS)
-                            particles::g_particleSystemFS->setWaterMask(
-                                fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
-                                fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
-                                map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, false);
-                    } else if (!rippleMaskReady) {
-                        particles::g_particleSystem->clearWaterMask();
-                        // 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
-                        // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
-                        // anyWater块已置true, 此处清false会让鱼在栅格化窗口乱生。
-                        if (!anyWater) {
-                            particles::g_particleSystem->setWaterMaskExpected(false);
-                            if (particles::g_particleSystemFS) {
-                                particles::g_particleSystemFS->clearWaterMask();
-                                particles::g_particleSystemFS->setWaterMaskExpected(false);
-                            }
-                        }
-                    }
-                    // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
-                    if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Sky);
-                        particles::g_particleSystem->setAtmosMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Sky),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Sky),
-                            1,  // sky mode
-                            map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
-                            uvLocal);
-                    } else if (fxcurvemask::active(fxcurvemask::Slot::Obstacle)) {
-                        auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Obstacle);
-                        particles::g_particleSystem->setAtmosMask(
-                            fxcurvemask::cpuData(fxcurvemask::Slot::Obstacle),
-                            fxcurvemask::resolution(fxcurvemask::Slot::Obstacle),
-                            2,  // obstacle mode
-                            map.centerX, map.centerY, map.dispW, map.dispH, map.cosR, map.sinR,
-                            uvLocal);
-                    } else {
-                        particles::g_particleSystem->clearAtmosMask();
-                    }
-                }
-            }
-
-            // ── 天气系统帧推进 (时间/昼夜循环 + 日月向量派生) ──
-            // 切图检测: 载入该图天气参数 (.fcc.json "weather"节) + 复位动画钟
-            {
-                static std::string s_weatherImg;
-                if (g_overlay.currentImage != s_weatherImg) {
-                    s_weatherImg = g_overlay.currentImage;
-                    weather::loadForImage(s_weatherImg);
-                    weather::resetAnimClock();
-                }
-                static double s_weatherLastT = 0.0;
-                double wNow = platformGetTime();
-                float wDt = (s_weatherLastT > 0.0) ? (float)(wNow - s_weatherLastT) : 0.016f;
-                s_weatherLastT = wNow;
-                if (wDt < 0.0f) wDt = 0.0f;
-                if (wDt > 0.25f) wDt = 0.25f;
-                // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
-                // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
-                // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
-                // 松手后特效从拖动前相位无缝继续 = 零跳变。
-                if (uplwDragFreeze) wDt = 0.0f;
-                weather::frameUpdate(wDt);
-                weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
-                weather::autoSaveIfChanged(wNow);
-                // #10077 昼夜/天气光照快照 → 粒子受光通道 (GL owner线程消费)
-                {
-                    const float* pl = weather::state().partLight;
-                    s_weatherLight[0] = pl[0];
-                    s_weatherLight[1] = pl[1];
-                    s_weatherLight[2] = pl[2];
-                }
-            }
-
-            // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
-            // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
-            // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
-            // (#2795) 前缀缓存回放帧且缓存含天空输出时跳过整链 (march 由
-            // #2589 时间驱动块调度在下个渲染帧自动累计补偿); 捕获时天空被
-            // 门控关闭 (缓存=纯图像) 而当前门控开启 → 本帧照常渲染覆盖
-            const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
-                                 !vacc::imageHidden() && !(dbgSkip & 1) &&
-                                 !uplwDragFreeze && dx11sky::shouldRun();
-            if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
-                g_curStageStr = "sky";
-                dx11sky::frame();
-            }
-            if (s_pfxCapturePending) {
-                // (#2795) 前缀捕获: 本帧重渲染了 img3d(+天空链) — 拷贝主 RT
-                // 全量入缓存 + 视图/鼠标/图片快照 (下轮失效判定基准)
-                s_pfxCapturePending = false;
-                if (g_dx11.device && g_dx11.context && g_dx11.sceneTex) {
-                    if (!s_pfxTex || s_pfxW != g_dx11.width ||
-                        s_pfxH != g_dx11.height) {
-                        if (s_pfxTex) s_pfxTex->Release();
-                        s_pfxTex = nullptr;
-                        D3D11_TEXTURE2D_DESC td = {};
-                        g_dx11.sceneTex->GetDesc(&td);
-                        td.BindFlags = 0;
-                        td.MiscFlags = 0;
-                        td.CPUAccessFlags = 0;
-                        if (SUCCEEDED(g_dx11.device->CreateTexture2D(
-                                &td, nullptr, &s_pfxTex))) {
-                            s_pfxW = g_dx11.width;
-                            s_pfxH = g_dx11.height;
-                        }
-                    }
-                    if (s_pfxTex) {
-                        g_dx11.context->CopyResource(s_pfxTex, g_dx11.sceneTex);
-                        s_pfxValid = true;
-                        s_pfxAge = 0;
-                        s_pfxV[0] = vacc::offsetX();
-                        s_pfxV[1] = vacc::offsetY();
-                        s_pfxV[2] = vacc::scale();
-                        s_pfxV[3] = (float)vacc::rotation();
-                        s_pfxV[4] = vacc::baseW();
-                        s_pfxV[5] = vacc::baseH();
-                        s_pfxM[0] = vacc::lastMouseX();
-                        s_pfxM[1] = vacc::lastMouseY();
-                        s_pfxImg = g_overlay.currentImage;
-                        s_pfxSkyOn = skyGate;   // 捕获帧非回放帧, 天空是否入缓存即skyGate
-                    }
-                }
-            }
-            if (doRender) gpuprof::mark("sky");
-            // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
-            // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
-            //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
-            //   - 编辑期间持续排空声场冲击队列(airwave仍可能运行), 避免退出时集中爆发
-            static bool s_ripplePrevEditorActive = false;
-            const bool rippleEditorActive = editor::isEditorActive();
-            if (rippleEditorActive) {
-                if (!s_ripplePrevEditorActive)
-                    dx11ripples::clearHeightField();   // 进入编辑模式瞬间: 立即清除水波高度场
-                plugins().consumeSoundFieldImpacts();  // 编辑期间持续排空(丢弃), 防退出爆发
-            }
-            s_ripplePrevEditorActive = rippleEditorActive;
-            // (#2425) 粒子系统被快速渲染模式禁用(VM/无GPU, kick 早退两指针恒
-            // null)时水波照跑: 2D 水波是轻量后处理不依赖粒子(shouldRun 同判据);
-            // 粒子系统存在时仍等分帧收尾完成(半初始化状态不消费)。
-            const bool particlesReadyOrDisabled =
-                particlesReadyFlag() || (!particles::g_particleUI && !particles::g_particleSystem);
-            const bool rippleRun =
-                doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
-                !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
-                !vacc::imageHidden() &&  // 隐藏图片时水波后处理不绘制(暂停)
-                !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
-                dx11ripples::shouldRun();
-            // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
-            // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
-            if (!rippleRun && !rippleEditorActive) plugins().consumeSoundFieldImpacts();
+            // (#3313 C6b) 天空段已纯搬运至本文件上方 frameSkyStep
+            // (skyGate门控+dx11sky::frame+前缀缓存捕获; s_pfx* 文件级共享)
+            frameSkyStep(doRender, contentReady, uplwDragFreeze, dbgSkip,
+                         pfxReplayThisFrame);
+            // (#3313 C7a) ripples 段已纯搬运至本文件上方 4 函数
+            // (gate/params/impacts/sim; rp 波参数与落点状态引用跨段传递)
+            bool rippleEditorActive;   // gate函数赋值, 海洋段门控消费
+            const bool rippleRun = frameRipplesGateStep(doRender, contentReady,
+                                                        dbgSkip, uplwDragFreeze,
+                                                        rippleEditorActive);
             if (rippleRun) {
                 g_curStageStr = "ripples";  // 异常定位标记
                 dx11ripples::Params rp;
                 rp.perspective =
                     0.0f;  // 初始化为0, 由emitter vfxE取max覆盖 (默认值1.0会导致透视永远固定)
                 bool hasRippleEmitter = false;
-                // #10446 风主令: 无水面线框(水面mask未激活) → 残留水波slot不算
-                // 有效发射器: 不驱动鼠标轨迹/声浪/声场水波(否则在地面mask或
-                // 默认区域内产生本应删除的水波特效)
-                const bool rippleMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                if (particles::g_particleSystem) {
-                    for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
-                        const auto& e = particles::g_particleSystem->getEmitter(i);
-                        if (e.type != (int)particles::ParticleType::Ripple || e.emitRate <= 0.0f)
-                            continue;
-                        if (!rippleMaskOn) continue;
-                        hasRippleEmitter = true;
-                        // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance),
-                        // vfxC=涟漪强度(strengthScale) vfxA=0代表水面无穷远→波纹小到不可见;
-                        // vfxA范围0~1, 默认0.3 效果×0.34(减小66%): 原 20*(vfxA/0.5)=40*vfxA →
-                        // 现 6.8*vfxA
-                        rp.dropRadiusPx = 6.8f * e.vfxA;
-                        rp.perturbance = 0.03f * (e.vfxB / 0.50f);
-                        rp.strengthScale = e.vfxC / 0.30f;
-                        // 水面远近(vfxA)作为全局缩放: vfxA<1时, 折射幅度和涟漪强度也按比例缩减
-                        {
-                            float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.0f);
-                            float distScale =
-                                std::clamp(vfxA_clamped, 0.0f, 1.0f);  // 0=无穷远(不可见), 1=全尺寸
-                            rp.perturbance *= distScale;
-                            rp.strengthScale *= distScale;
-                        }
-                        // 衰减速度 vfxD: 0=永不衰减(damp=1.0); 0.60→0.995; 1.5(顶)→0.92
-                        // ≈1秒平复(@60Hz)
-                        {
-                            float x = e.vfxD;
-                            if (x < 0.0f) x = 0.0f;
-                            if (x > 1.5f) x = 1.5f;
-                            if (x <= 0.60f) {
-                                float t = x / 0.60f;
-                                rp.damp = 1.0f + (0.995f - 1.0f) * t;
-                            } else {
-                                float t = (x - 0.60f) / (1.5f - 0.60f);
-                                rp.damp = 0.995f + (0.92f - 0.995f) * t;
-                            }
-                        }
-                        // 允许接近 0 (用户把水面远近/涟漪拉到最低时应几乎无波)
-                        if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
-                        if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
-                        if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
-                        if (rp.damp < 0.90f) rp.damp = 0.90f;
-                        if (rp.damp > 1.0f) rp.damp = 1.0f;
-                        // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
-                        // (须扫完全部 emitter — 只取首个会在多 slot 时 UI 改了当前槽但渲染仍读到
-                        // vfxE=0)
-                        if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
-                        if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 2.5f;  // 实际波速 = vfxF×2.5
-                        // 注意: 不 break, 扫完全部 Ripple
-                    }
-                }
-                // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
-                // 渲染时无需用面板数据覆盖rp — emitter即真值
-
-                // (#2532) VM快速渲染旁路(BRD/WARP+Auto档): kickParticleInitAsync 被
-                // dx11FastRenderModeEffective 门早退 → 粒子系统永不存在(pumpDiag铁证
-                // async=0 initDone=0) → type15环境涟漪环发射器缺席 → 除鼠标轨迹外
-                // 高度场零波源 = 安装器UI水面死寂(真机常驻1个椭圆环循环换位)。
-                // 此处从当前图独立"ripple"节(sidecar)构建rp — 鼠标波获得图片真实
-                // vfx参数(透视=椭圆环, 旧默认perspective=0+dropRadiusPx=20=大正圆即
-                // "完全的圆形且过于巨大"残因), 并按发射器节奏向高度场直供环境波。
-                // 真机(FL>=11_0非BRD)恒false; VM授权档(低/中/高)粒子照常init →
-                // hasRippleEmitter=true 同样不进 — 零真机行为变化。
-                if (!hasRippleEmitter && rippleMaskOn && !weather::params().oceanEnabled &&
-                    dx11FastRenderModeEffective()) {
-                    particles::ParticleSettings ambSet;
-                    bool hasAmbSet = false;
-                    {
-                        std::lock_guard<std::recursive_mutex> ambLk(g_imgPartMtx);
-                        auto ambIt = g_overlay.imageRipple.find(g_overlay.currentImage);
-                        if (ambIt != g_overlay.imageRipple.end()) {
-                            ambSet = ambIt->second;
-                            hasAmbSet = true;
-                        }
-                    }
-                    // 无"ripple"节回退默认值域(与 defaultRippleSettings 等价:
-                    // vfx 0.30/0.50/0.30 D=0.6 E=0.8 F=0.6 rate=12 life=1.15)
-                    auto ambApplyVfx = [&rp](float vA, float vB, float vC, float vD,
-                                             float vE, float vF) {
-                        // 与上方发射器扫描逐式同源(L6163-6202)
-                        rp.dropRadiusPx = 6.8f * vA;
-                        rp.perturbance = 0.03f * (vB / 0.50f);
-                        rp.strengthScale = vC / 0.30f;
-                        float distScale = std::clamp(vA, 0.0f, 1.0f);
-                        rp.perturbance *= distScale;
-                        rp.strengthScale *= distScale;
-                        float x = std::clamp(vD, 0.0f, 1.5f);
-                        if (x <= 0.60f) {
-                            rp.damp = 1.0f + (0.995f - 1.0f) * (x / 0.60f);
-                        } else {
-                            rp.damp = 0.995f + (0.92f - 0.995f) * ((x - 0.60f) / 0.90f);
-                        }
-                        if (rp.perspective < vE) rp.perspective = vE;
-                        if (vF > 0.01f) rp.waveSpeed = vF * 2.5f;
-                    };
-                    if (hasAmbSet) {
-                        ambApplyVfx(ambSet.vfxA, ambSet.vfxB, ambSet.vfxC, ambSet.vfxD,
-                                    ambSet.vfxE, ambSet.vfxF);
-                    } else {
-                        ambApplyVfx(0.30f, 0.50f, 0.30f, 0.60f, 0.80f, 0.60f);
-                    }
-                    if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
-                    if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
-                    if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
-                    if (rp.damp < 0.90f) rp.damp = 0.90f;
-                    if (rp.damp > 1.0f) rp.damp = 1.0f;
-                    // 环境波直供: 节奏=精灵环寿命(真机 type15 max=1 语义: 一环 fade
-                    // 后下一环新位置), 并发≤4门(envPoolCount, 环寿命4.4s/间隔1.15s
-                    // 稳态3-4环=一环醒目+余波淡出); 强度/半径=雹波镜像click
-                    // (#2527风主令标定 rad=baseRad×2, str=0.14×baseStr) — 落点
-                    // mask内随机(injectRandomDrops), 低档波池/准入链原样生效
-                    if (rp.dropRadiusPx >= 0.05f && rp.strengthScale >= 1e-4f) {
-                        const float ambRate =
-                            hasAmbSet ? (std::max)(ambSet.paramEmitRate, 0.0f) : 12.0f;
-                        const float ambLife =
-                            hasAmbSet ? (std::max)(ambSet.paramLife, 0.25f) : 1.15f;
-                        // 有效节奏: 一环 per max(寿命, 1/rate)
-                        const float ambHz = 1.0f / (std::max)(ambLife, 1.0f / (std::max)(ambRate, 0.01f));
-                        static double s_ambLastT = -1.0;
-                        static double s_ambAccum = 0.0;
-                        const double ambNow = platformGetTime();
-                        double ambDt =
-                            (s_ambLastT > 0.0) ? (ambNow - s_ambLastT) : 0.0;
-                        s_ambLastT = ambNow;
-                        if (ambDt < 0.0) ambDt = 0.0;
-                        if (ambDt > 0.25) ambDt = 0.25;
-                        s_ambAccum += (double)ambHz * ambDt;
-                        if (s_ambAccum >= 1.0 && dx11ripples::envPoolCount() < 4) {
-                            s_ambAccum = 0.0;
-                            dx11ripples::injectRandomDrops(
-                                1, rp.dropRadiusPx * 2.0f, 0.14f * rp.strengthScale,
-                                fxcurvemask::Slot::Ripple, false);
-                        }
-                        if (s_ambAccum > 4.0f) s_ambAccum = 4.0f;  // 长休眠后不补发
-                    }
-                }
-
-                if (rp.perspective < 0.0f) rp.perspective = 0.0f;
-                if (rp.perspective > 1.0f) rp.perspective = 1.0f;
-                // 屏幕 → 客户区 → DX backbuffer 像素 (统一实现, 与高度场
-                // 顶左原点一致; #2663 风主令#12566 抽为共享函数)
                 float mx = 0.0f, my = 0.0f;
-                if (!mouseScreenToDxPx(mx, my)) { mx = my = 0.0f; }
-                // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
-                // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
-                // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)
-                // (#2425) 粒子系统禁用(VM)的 2D 模式: 水面 mask 激活即鼠标交互
-                // 可用 (hasRippleEmitter/oceanRipple 在无粒子系统下均恒 false,
-                // 不补此分支则高度场无任何落点源 = 水波依旧"毫无效果")
-                bool inside = false;
-                bool down = false;
-                const bool oceanRipple = weather::params().oceanEnabled &&
-                                         fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                const bool maskRippleNoParticles = !hasRippleEmitter && !oceanRipple &&
-                                                   fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                if (hasRippleEmitter || oceanRipple || maskRippleNoParticles) {
-                    inside = (mx >= 0.0f && my >= 0.0f && mx < (float)g_dx11.width &&
-                              my < (float)g_dx11.height);
-                    if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
-                        inside = inside && vacc::mouseOnImage();
-                    if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-                        inside =
-                            fxcurvemask::containsScreenPixel(fxcurvemask::Slot::Ripple, mx, my);
-                    }
-                    down = mousesample::get().leftDown;  // 统一按钮读取
-                }
-                // 海洋模式无水波发射器: 交互波默认参数 (半径收紧=细轨迹)
-                if (!hasRippleEmitter && oceanRipple) {
-                    rp.dropRadiusPx = 8.0f;
-                    rp.strengthScale = 1.0f;
-                }
-                // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
-                // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config
+                bool inside = false, down = false;
                 float rippleBreeze = 0.0f, rippleAirwave = 0.0f;
-                if (particles::g_particleUI) {
-                    particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
-                }
-                // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
-                // (声场冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
-                static double s_soundRippleLastT = 0.0;
-                // 声场模式冲击: 从 PluginHost 消费声场事件 → 水波/粒子/柔体
-                // (水波冲击统一归声场开关管理: 声场关=无音乐驱动水波,
-                //  bassBurst重低音水波旧路径已移除 — 与"只允许声场对水波冲击"原则一致)
-                {
-                    auto sfImpacts = plugins().consumeSoundFieldImpacts();
-                    if (!sfImpacts.empty()) {
-                        const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-
-                        // 水波边界: 根据水面线框mask或默认下半部分
-                        // sx: -1(全左)~+1(全右), sy: -1(低频/底部)~+1(高频/顶部)
-                        float boundUMin = 0.0f, boundUMax = 1.0f;
-                        float boundVMin = 0.0f, boundVMax = 1.0f;  // V空间: 0=顶部, 1=底部
-                        bool hasWaterBounds = false;
-                        if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-                            hasWaterBounds =
-                                fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, boundUMin,
-                                                         boundVMin, boundUMax, boundVMax);
-                        }
-                        if (!hasWaterBounds) {
-                            // 无水面线框: 默认图片下半部分
-                            boundUMin = 0.0f;
-                            boundUMax = 1.0f;
-                            boundVMin = 0.5f;  // 下半部分: V=0.5~1.0
-                            boundVMax = 1.0f;
-                        }
-
-                        // 不使用内缩: 声场定位(含最边缘sx/sy=±1)必须映射到真实bounds
-                        // 保持完整的水波显示与冲击触发范围 (bounds即mask包围盒, 边缘像素在mask内)
-
-                        // mask内clamp(兜底): 仅当落点不在mask内时,
-                        // 沿bounds中心方向二分搜索最近有效点 确保落点一定在水面可见区域, 否则render
-                        // shader会用mask裁剪掉水波 正常落点(映射到bounds内)时直接返回原位置,
-                        // 不缩小触发范围
-                        const float boundsCx = (boundUMin + boundUMax) * 0.5f;
-                        const float boundsCy = (boundVMin + boundVMax) * 0.5f;
-                        auto clampDropToMask = [&](float& u, float& v) -> bool {
-                            u = std::clamp(u, 0.0f, 1.0f);
-                            v = std::clamp(v, 0.0f, 1.0f);
-                            if (!fxcurvemask::active(fxcurvemask::Slot::Ripple)) return true;
-                            if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v))
-                                return true;
-                            // 二分搜索: t=0为原落点(不在mask内), t=1为bounds中心(大概率在mask内)
-                            float lo = 0.0f, hi = 1.0f;
-                            for (int i = 0; i < 16; i++) {
-                                float mid = (lo + hi) * 0.5f;
-                                float tu = u + (boundsCx - u) * mid;
-                                float tv = v + (boundsCy - v) * mid;
-                                if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, tu, tv))
-                                    hi = mid;
-                                else
-                                    lo = mid;
-                            }
-                            u = u + (boundsCx - u) * hi;
-                            v = v + (boundsCy - v) * hi;
-                            return fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
-                        };
-
-                        bool sfAnyRippleHit = false;  // 本帧声场是否有效触发了水波
-                        for (const auto& [sx, sy, sforce] : sfImpacts) {
-                            bool sfRippleHit = false;  // 本轮声场是否有效触发了水波
-                            // --- 水面冲击 ---
-                            // force(=ratio归一化能量)范围0~1
-                            if (hasRippleEmitter) {
-                                // sy(-1~+1): -1=低频→水面底部(boundVMax),
-                                // +1=高频→水面顶部(boundVMin) 直接映射到真实bounds:
-                                // 高频定位到水面顶部边缘, 低频定位到底部边缘
-                                float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
-
-                                // 半径: 与鼠标交互统一 (radiusPx×2.0, #9656十一轮标定)
-                                float rad = rp.dropRadiusPx * 2.0f;
-                                if (rad < 0.05f) rad = 0.05f;
-                                // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
-                                float awScale = (rippleAirwave / 30000.0f) * 2.0f;
-                                if (awScale > 2.0f) awScale = 2.0f;
-                                // 低音力度过渡: 从低音阈值(~250Hz, sy≈-0.1)开始系数1.0,
-                                // 到最低频(sy=-1)系数2.0 sy > -0.1 → 系数1.0; sy = -1 → 系数2.0;
-                                // 中间线性过渡
-                                float bassBoost =
-                                    1.0f + std::clamp((-sy - 0.1f) / 0.9f, 0.0f, 1.0f);
-                                // #10288 风主令: 标准音量强度=鼠标交互 (鼠标=0.14·strengthScale)
-                                // sforce 重映射: 标准音量典型能量~0.35→倍率0.88≈鼠标, 峰值→1.2略强
-                                float sfE = std::clamp(sforce * 2.5f, 0.0f, 1.2f);
-                                float str = 0.14f * strScale * sfE * bassBoost *
-                                            g_config.airwaveVolume * awScale;
-
-                                // 超低音特殊处理: 120Hz以下(band 0~7, bassSpread>0.5)
-                                // 超低音难以区分左右, 在识别位置基础上叠加频率偏移, 对称触发2个水波
-                                float bassSpread = std::max(0.0f, -sy);  // 0~1, 越低越大
-                                if (bassSpread > 0.5f && str > 1e-6f && v >= 0.0f && v <= 1.0f) {
-                                    // 基础位置: 使用立体声识别结果 sx (映射到真实bounds,
-                                    // 保留边缘定位)
-                                    float uBase =
-                                        boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
-                                    float uHalfRange = (boundUMax - boundUMin) * 0.5f;
-                                    // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
-                                    // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
-                                    float t = (bassSpread - 0.5f) / 0.5f;  // 0~1
-                                    float uOffset = (0.3f + 0.55f * t) * uHalfRange;
-                                    float u1 = uBase - uOffset;
-                                    float u2 = uBase + uOffset;
-                                    // 每个落点力度减半(2个落点合计不变)
-                                    float strHalf = str * 0.5f;
-                                    float tu1 = u1, tv1 = v;
-                                    if (clampDropToMask(tu1, tv1)) {
-                                        dx11ripples::injectDropAt(tu1, tv1, rad, strHalf);
-                                        sfRippleHit = true;
-                                    }
-                                    float tu2 = u2, tv2 = v;
-                                    if (clampDropToMask(tu2, tv2)) {
-                                        dx11ripples::injectDropAt(tu2, tv2, rad, strHalf);
-                                        sfRippleHit = true;
-                                    }
-                                } else {
-                                    // 中高频段: 使用原始立体声定位
-                                    // sx(-1~1) 映射到水面真实边界 [boundUMin, boundUMax]
-                                    float u =
-                                        boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
-                                    float tu = u, tv = v;
-                                    if (clampDropToMask(tu, tv)) {
-                                        if (str > 1e-6f) {
-                                            dx11ripples::injectDropAt(tu, tv, rad, str);
-                                            sfRippleHit = true;
-                                        }
-                                    }
-                                }
-                            }
-                            // --- 柔体 poke --- (不受水面边界限制, 用全图)
-                            {
-                                float u = (sx + 1.0f) * 0.5f;
-                                float vi = (1.0f - sy) * 0.5f;
-                                // force已经是sqrt(energy), 线性映射
-                                float pokeStrength = sforce * 1.5f * g_config.airwaveVolume;
-                                if (pokeStrength > 0.005f) {
-                                    g_softbody.poke(u, vi, pokeStrength);
-                                }
-                            }
-                            sfAnyRippleHit = sfAnyRippleHit || sfRippleHit;
-                        }
-                        // 声场有效触发水波 → 更新时间戳 (雨丝3秒内暂停)
-                        if (sfAnyRippleHit) s_soundRippleLastT = curTime;
-                        // --- 粒子散开冲量 ---
-                        // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
-                        // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
-                        // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
-                    }
-                }
-                // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
-                {
-                    static double s_breezeDropAccum = 0.0;
-                    static double s_breezeDropLastT = 0.0;
-                    if (aq::effectiveMode() != (int)aq::Mode::Low && hasRippleEmitter &&
-                        rippleBreeze > 0.0f &&
-                        (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
-                         fxcurvemask::active(fxcurvemask::Slot::Ground))) {
-                        double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT)
-                                                                    : (1.0 / 60.0);
-                        s_breezeDropLastT = curTime;
-                        if (dtBreeze < 0.0) dtBreeze = 0.0;
-                        if (dtBreeze > 0.25) dtBreeze = 0.25;
-                        // 微风系数 0~80000 → 触发频率 0~5/秒 (减半: 原10→5)
-                        float breezeRate = (rippleBreeze / 80000.0f) * 5.0f;
-                        if (breezeRate > 5.0f) breezeRate = 5.0f;
-                        s_breezeDropAccum += (double)breezeRate * dtBreeze;
-                        if (s_breezeDropAccum >= 1.0) {
-                            s_breezeDropAccum -= 1.0;
-                            const float rad = rp.dropRadiusPx * 0.4f;
-                            const float strScale =
-                                rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-                            // 强度 0.02
-                            const float str = 0.02f * strScale;
-                            if (rad >= 0.05f && str >= 1e-6f)
-                                dx11ripples::injectRandomDrops(1, rad, str);
-                        }
-                    } else {
-                        s_breezeDropAccum = 0.0;
-                        s_breezeDropLastT = 0.0;
-                    }
-                }
-                // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)
-                // 雨: 稀疏落点, 单点需明显强于鼠标 move(0.01), 否则几乎看不见
-                // 冰雹: click 量级再 ×0.33
-                {
-                    static double s_rainDropAccum = 0.0;
-                    static double s_hailDropAccum = 0.0;
-                    static double s_weatherDropLastT = 0.0;
-                    const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
-                    const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                    // 仅地面 → 冠花落点用地面; 有水面 → 用水面 (与 render 裁剪一致)。
-                    // (#2520: 2D高度场注入已删, weatherSlot现仅服务冠花落点采样/海洋注入)
-                    const fxcurvemask::Slot weatherSlot = (groundMaskOn && !waterMaskOn)
-                                                              ? fxcurvemask::Slot::Ground
-                                                              : fxcurvemask::Slot::Ripple;
-                    const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
-                    const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
-                    const float kRainStr = 0.14f;         // #2527风主令: 雨波=鼠标同级(微弱波禁止)
-                    const float kHailStr = 0.14f;         // #2527风主令: 雹波=鼠标click同参(kClickStrength)
-                    const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3(雨滴细密小环)
-                    const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
-                    // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
-                    // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
-                    const double kSoundRippleSuppressSec = 3.0;
-                    const bool soundRippleSuppress =
-                        (s_soundRippleLastT > 0.0 &&
-                         (curTime - s_soundRippleLastT) < kSoundRippleSuppressSec);
-                    float rainRate = 0.0f;
-                    float hailRate = 0.0f;
-                    float rainVfxCSum = 0.0f;  // 累加 Rain 的 vfxC(水花大小) 用于力度系数
-                    int rainN = 0, hailN = 0;
-                    // #10268: 发射器扫描不再被mask/声浪抑制门死 — 水花冠独立于
-                    // 波纹高度场(声浪抑制只让波纹避让, 冠花照常; 无mask场景冠花
-                    // 走底部带回落 = 旧"雨有花雹无花"根因之一)
-                    if (rippleDriveOn && particles::g_particleSystem) {
-                        for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
-                            const auto& e = particles::g_particleSystem->getEmitter(i);
-                            if (e.emitRate <= 0.0f) continue;
-                            if (e.type == (int)particles::ParticleType::Rain) {
-                                float dens = e.vfxA;
-                                if (dens < 0.0f) dens = 0.0f;
-                                if (dens > 1.5f) dens = 1.5f;
-                                // 密度=0 → 不触发水面水波; 拉满相对旧满密度数量 ×5
-                                if (dens < 1e-4f) continue;
-                                const float densN = dens / 1.5f;  // 0..1
-                                const float kOldFull = 0.7f + 0.8f * (1.5f / 0.85f);
-                                rainRate += e.emitRate * densN * kOldFull * 5.0f;
-                                rainVfxCSum += e.vfxC;
-                                rainN++;
-                            } else if (e.type == (int)particles::ParticleType::SnowHail) {
-                                // 雪花(hv0-3)不触发水波 —
-                                // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
-                                // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波
-                                if (e.textureIndex <= 3) continue;  // 含-1(随机,可能落flake)
-                                hailRate += e.emitRate * 0.35f;
-                                hailN++;
-                            }
-                        }
-                    }
-                    // 雨丝水花大小(vfxC)直接作为水波力度系数
-                    // vfxC=0 → 无水波; vfxC越大水波越强 (范围0~1.5)
-                    float rainSplashCoef = 1.0f;
-                    if (rainN > 0) {
-                        rainSplashCoef = rainVfxCSum / (float)rainN;
-                        if (rainSplashCoef < 0.0f) rainSplashCoef = 0.0f;
-                    }
-                    if (rainRate > 0.0f || hailRate > 0.0f) {
-                        double dtDrop = (s_weatherDropLastT > 0.0) ? (curTime - s_weatherDropLastT)
-                                                                   : (1.0 / 60.0);
-                        s_weatherDropLastT = curTime;
-                        if (dtDrop < 0.0) dtDrop = 0.0;
-                        if (dtDrop > 0.25) dtDrop = 0.25;
-                        // #10268风主令: 雨/雹·所有水面随机水花冠 — 与波纹落点同位, 经
-                        // lua_spawn通道出生type14独立水花(程序化冠, 钉发射高度, 不占
-                        // 发射器配额); 冠径(1080基准px)由调用方按降水强度给出。
-                        // 自选落点UV(不动高度场只出冠花): 有mask=mask内采样;
-                        // 无mask=底部带(v0.88~0.985, 对齐雨FS假水花落域)
-                        auto pickCrownUVs = [&](float* cu, float* cv, int want) {
-                            const bool slotOn = fxcurvemask::active(weatherSlot);
-                            int got = 0;
-                            for (int t = 0; t < want * 32 && got < want; t++) {
-                                float u = (float)(rand() % 10000) / 9999.0f;
-                                float v = (float)(rand() % 10000) / 9999.0f;
-                                if (slotOn) {
-                                    if (!fxcurvemask::containsUV(weatherSlot, u, v)) continue;
-                                } else {
-                                    v = 0.88f + v * 0.105f;  // 底部带回落
-                                }
-                                cu[got] = u;
-                                cv[got] = v;
-                                got++;
-                            }
-                            return got;
-                        };
-                        auto spawnWaterCrowns = [&](const float* cu, const float* cv, int queued,
-                                                    float crownBase, float lifeLo, float lifeHi) {
-                            if (queued <= 0) return;
-                            particles::ParticleSystem* ps = particles::g_particleSystem;
-                            if (!ps) return;
-                            const float* icr = ps->imgContentRect();
-                            if (icr[2] <= 1.0f || icr[3] <= 1.0f) return;
-                            std::vector<float> items;
-                            items.reserve((size_t)queued * 20);
-                            for (int k = 0; k < queued; k++) {
-                                // 图片UV → 居中世界系(粒子池同域); z小负值=微远层次
-                                const float wx = icr[0] + cu[k] * icr[2];
-                                const float wy = icr[1] + (1.0f - cv[k]) * icr[3];
-                                const float wz = -(float)(rand() % 41);
-                                const float r1 = (float)(rand() % 1000) / 999.0f;
-                                const float r2 = (float)(rand() % 1000) / 999.0f;
-                                // {pos.xyz,size, vel.xyz,life, type,variant,emitter,tag,
-                                //  pin,hue,light,alpha, fx4}
-                                float it[20] = {wx,    wy,   wz,    crownBase * (0.8f + 0.4f * r1),
-                                                0,     0,    0,     lifeLo + (lifeHi - lifeLo) * r2,
-                                                14.0f, 0.0f, -1.0f, 0.0f,
-                                                0.0f,  0.0f, 0.0f,  0.85f,
-                                                0,     0,    0,     0};
-                                items.insert(items.end(), it, it + 20);
-                            }
-                            ps->setLuaSpawnBatch(items);
-                        };
-                        // #2527风主令: 开雨/雹时按降水强度在全水面激发水波 —
-                        // 海洋模式(ps_ocean 3D真波)与2D水面(ps_render扭曲)同源
-                        // 高度场统一注入(#2520的2D禁注反转, 强度/密度∝降水强度)。
-                        // 门控不越权: 注入经 pendingDrops→dropSegAtImageUV 既有
-                        // 链(低特效波池60/环境48/FIFO窗口限流原样生效)。
-                        // rp参数仅在有Ripple mask的路径上有效(hasRippleEmitter/
-                        // oceanRipple), 故 rippleDriveOn+Ripple mask=水面确在。
-                        const bool oceanWater =
-                            weather::params().oceanEnabled &&
-                            fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                        const bool waterInject =
-                            oceanWater ||
-                            (rippleDriveOn &&
-                             fxcurvemask::active(fxcurvemask::Slot::Ripple));
-                        // #2527: 低特效波池(48环境/3s窗)协调标记 — 雨/雹注入率
-                        // 在低档统一整形到池稳态进出率, 高档海洋沿用#10268原率
-                        const bool lowFx =
-                            aq::effectiveMode() == (int)aq::Mode::Low;
-                        if (rainN > 0 && rainRate > 0.0f) {
-                            // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
-                            // 环径已×0.3缩放, 叠加干涉风险低) — 海洋模式沿用。
-                            if (rainRate > 180.0f) rainRate = 180.0f;
-                            // #2527修正: 低特效波池(48环境/3s窗)协调 — 稳态进出
-                            // 率=16/s; #10268原率(180/s)灌低档 48 池会 0.26s 内同批
-                            // 占满→3s 后同批死亡同批补充 = 呼吸振荡 (实测 pass=0↔51
-                            // 剧烈摆动)。**仅低特效整形** — 中高档无池限流(模拟
-                            // 容量自然覆盖更新), 沿用#10268原率不限16/s (风主令)
-                            const float rainRate2d = 16.0f * std::clamp(
-                                weather::params().precipIntensity, 0.0f, 1.5f);
-                            const float rainGated = lowFx ? rainRate2d : rainRate;
-                            // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
-                            float rad = baseRad * kWeatherRadMul *
-                                        std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
-                            float str = kRainStr * baseStr * rainSplashCoef;
-                            s_rainDropAccum += (double)rainGated * dtDrop;
-                            int n = (int)s_rainDropAccum;
-                            if (n > 3) n = 3;
-                            if (n > 0) {
-                                s_rainDropAccum -= (double)n;
-                                float cu[3] = {}, cv[3] = {};
-                                int queued = 0;
-                                if (waterInject && !soundRippleSuppress) {
-                                    // 波纹高度场注入(#2527: 海洋3D真波+2D水面
-                                    // 统一; 落点限水面mask, 冠花与落点同位)
-                                    queued = dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, weatherSlot,
-                                        true, cu, cv, 3);
-                                } else {
-                                    // 声浪抑制(波纹避让)或无水面mask: 只出冠花
-                                    // (无mask回落底部带, #10268语义保留)
-                                    queued = pickCrownUVs(cu, cv, n);
-                                }
-                                // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
-                                const float sizeN = std::clamp(rainSplashCoef / 1.5f, 0.0f, 1.0f);
-                                spawnWaterCrowns(cu, cv, queued, 22.0f + 34.0f * sizeN, 0.30f,
-                                                 0.50f);
-                            }
-                        } else {
-                            s_rainDropAccum = 0.0;
-                        }
-                        if (hailN > 0 && hailRate > 0.0f) {
-                            // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
-                            if (hailRate > 72.0f) hailRate = 72.0f;
-                            // #2527修正: 低特效=池协调率(48池/3s窗稳态进出16/s,
-                            // 雨雹同级 — 雹径大但密度一致, 避免 6/s 稀疏感);
-                            // 中高档不限16/s 沿用#10268原率(风主令)
-                            const float hailRate2d = 16.0f * std::clamp(
-                                weather::params().precipIntensity, 0.0f, 1.5f);
-                            const float hailGated = lowFx ? hailRate2d : hailRate;
-                            // #2527风主令: 雹波=鼠标click逐参数镜像 —
-                            // rad=baseRad×2.0 (同L2406 radiusPx×2.0),
-                            // str=0.14×baseStr (同kClickStrength×strengthMul);
-                            // 密度16×I随强度联动, 强度/大小不打折不增量
-                            float rad = baseRad * 2.0f;
-                            float str = kHailStr * baseStr;
-                            s_hailDropAccum += (double)hailGated * dtDrop;
-                            int n = (int)s_hailDropAccum;
-                            if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
-                            if (n > 0) {
-                                s_hailDropAccum -= (double)n;
-                                // #2527风主令: 删除冰雹落地附带的水花/水雾等所有
-                                // 额外特效 — CPU冠花(66+102·I)/GPU落水冠(c2_life_
-                                // ground)/waterEvent全删; 全水面水波统一按降水
-                                // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
-                                if (waterInject && !soundRippleSuppress) {
-                                    dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, weatherSlot,
-                                        true, nullptr, nullptr, 0);
-                                }
-                            }
-                        } else {
-                            s_hailDropAccum = 0.0;
-                        }
-                    } else {
-                        s_weatherDropLastT = 0.0;
-                        s_rainDropAccum = 0.0;
-                        s_hailDropAccum = 0.0;
-                    }
-                }
-                // 传入光照参数到水波渲染: 从水波slot的设置读取(不依赖当前编辑slot)
-                if (particles::g_particleUI) {
-                    float lr, lp, ls, la;
-                    if (particles::g_particleUI->getRippleSlotLight(lr, lp, ls, la)) {
-                        rp.lightRoll = lr;
-                        rp.lightPitch = lp;
-                        rp.lightStr = ls;
-                        rp.ambientCoef = la;
-                    }
-                }
-                // #10112: 水波模式同用"水面线框边缘融合"滑条 (海洋/水波同参数)
-                rp.edgeFade = weather::params().edgeFadeWater;
-                if (particles::g_particleSystem) {
-                    // 全图平均亮度: envAmbient RGB → 灰度
-                    float ar = particles::g_particleSystem->envAmbientR();
-                    float ag = particles::g_particleSystem->envAmbientG();
-                    float ab = particles::g_particleSystem->envAmbientB();
-                    rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
-                }
-                // 风生微波 (#2518R3): 全水面涟漪层 = 全局微风链的**恒定风**驱动
-                //   (恒定风 + 风向 + 湍流); 间歇风/声浪一律不进涟漪 —
-                //   风主令: 间歇风脉动=涟漪抖动, 声浪不影响涟漪。
-                //   量纲链 (生产者 softbody_render): 导出力 = 面板力(N) × forceFactor,
-                //   面板力(N) = 风速(米/秒) × kWindForcePerMps(0.1) ⇒
-                //   v = bMag/(kWindForcePerMps×forceFactor) = 真实恒定风速(米/秒)。
-                //   响应曲线 (风主令: 恒定风调节全程可感):
-                //     ampN = (v/36)^0.30 × 系数增益, windAmp = 0.9·ampN
-                //   感知幂曲线替代 tanh — 双 tanh(R1)/单 tanh(R2) 在 v≥3米/秒 饱和,
-                //   滑条大半行程无感; 幂曲线每档翻倍风都有一致可见增量:
-                //   v=0.6→0.26, 2→0.38, 5→0.50, 10→0.61, 20→0.75, 36→0.90
-                //   (shader 内波长随 ampN 110→28 周期同步拉长, 微波→涌浪)
-                //   微风系数: 20000=标准响应(gain 1), 80000=×4 带内增强, 0=不受影响
-                {
-                    float effTurb = g_config.windEnabled ? g_config.windTurbulence
-                                                         : 0.0f;  // 全局湍流 + 微波脉动贡献
-                    bool hasSteadyDir = false;  // 恒定风已设风向 (声浪块判定)
-                    // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
-                    float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
-                    if (brScale > 1.0f) brScale = 1.0f;
-                    if (brScale > 1e-4f) {
-                        // 恒定风真值 (生产者独立导出, 含风向; 无消费者门限制)
-                        float bx = getBreezeSteadyForceX(), bz = getBreezeSteadyForceZ();
-                        float bMag = sqrtf(bx * bx + bz * bz);
-                        float kNps = FccConfig::kWindForcePerMps * g_config.forceFactor;
-                        if (bMag > 1e-9f && kNps > 1e-9f) {
-                            float v = bMag / kNps;         // 真实恒定风速 (米/秒, 面板0~36)
-                            float t = v / 36.0f;           // 满量程=36米/秒 (12级飓风)
-                            if (t > 1.0f) t = 1.0f;
-                            float lvl = powf(t, 0.30f);    // 感知幂曲线 (全区间可感)
-                            float gain = brScale / 0.25f;  // 系数增益 (20000=标准)
-                            float ampN = lvl * gain;
-                            if (ampN > 1.0f) ampN = 1.0f;
-                            // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
-                            rp.windDirX = bx / bMag;
-                            rp.windDirY = -bz / bMag;
-                            hasSteadyDir = true;
-                            rp.windAmp = 0.9f * ampN;
-                            // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
-                            effTurb = (std::max)(effTurb, 0.35f * ampN);
-                        }
-                    }
-                    // 声浪→微波涌动 (#2518R4 恢复, 修中高档单调): 音乐声浪包络
-                    // 调制全水面微波幅度+波浪推进加速(gustAmp) — 中高档水面
-                    // 涌动感来源; R3 全剔除后仅剩恒定风静态幅值=水面死寂
-                    // (风主 2026-10-30 报告"和低特效一样单调")。防抖三原则:
-                    // ①包络低通 τ=0.8s (节拍级 0.5~2Hz 波动→秒级缓涌)
-                    // ②只用幅度调制, 风向不受声浪跳变 (无恒定风时风向低通
-                    // τ=2s 缓随声浪合力向) ③间歇风脉动保持剔除 (风主令:
-                    // 脉动=抖动)。归一同旧版: tanh(力×2.5)×声浪系数档位。
-                    float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
-                    if (awScale > 1.0f) awScale = 1.0f;
-                    rp.gustAmp = 0.0f;
-                    if (awScale > 1e-4f) {
-                        float ax = getDirectWindForceX() + getClothWindForceX();
-                        float az = getDirectWindForceZ() + getClothWindForceZ();
-                        float aMag = sqrtf(ax * ax + az * az);
-                        // 帧率无关包络低通 (τ=0.8s)
-                        double awNow = platformGetTime();
-                        static double s_awEnvT = -1.0;
-                        static float s_awEnv = 0.0f;
-                        float awDt = (s_awEnvT > 0.0) ? (float)(awNow - s_awEnvT) : 0.016f;
-                        s_awEnvT = awNow;
-                        if (awDt < 0.0f || awDt > 0.5f) awDt = 0.016f;
-                        s_awEnv += (aMag - s_awEnv) * (1.0f - expf(-awDt / 0.8f));
-                        float aN = tanhf(s_awEnv * 2.5f) * awScale;   // 0~1 声浪涌动档
-                        if (aN > 1e-4f) {
-                            // 幅度涌动: 声浪满档 +0.30 叠加于恒定风电平 (上限 0.9)
-                            rp.windAmp = (std::min)(rp.windAmp + 0.30f * aN, 0.9f);
-                            // 波浪推进加速+区域增强 (shader: amp×(1+gust×0.5)+相位加速)
-                            rp.gustAmp = 1.2f * aN;
-                            effTurb = (std::max)(effTurb, 0.5f * aN);
-                            // 无恒定风时: 风向 τ=2s 低通缓随声浪合力向
-                            if (!hasSteadyDir && aMag > 1e-7f) {
-                                static float s_awDirX = 0.0f, s_awDirZ = 1.0f;
-                                float dA = 1.0f - expf(-awDt / 2.0f);
-                                s_awDirX += (ax / aMag - s_awDirX) * dA;
-                                s_awDirZ += (az / aMag - s_awDirZ) * dA;
-                                float dLen = sqrtf(s_awDirX * s_awDirX + s_awDirZ * s_awDirZ);
-                                if (dLen > 1e-6f) {
-                                    rp.windDirX = s_awDirX / dLen;
-                                    rp.windDirY = -s_awDirZ / dLen;
-                                }
-                            }
-                        }
-                    }
-                    if (effTurb > 2.0f) effTurb = 2.0f;
-                    rp.windTurb = effTurb;
-                    // 低特效: 风微波参数全清零 (微波层不渲染不烘焙)
-                    if (aq::effectiveMode() == (int)aq::Mode::Low) {
-                        rp.windDirX = 0.0f;
-                        rp.windDirY = 0.0f;
-                        rp.windAmp = 0.0f;
-                        rp.windTurb = 0.0f;
-                        rp.gustAmp = 0.0f;
-                    }
-                }
-                // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
-                // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)。
-                // (#2281 I3a') 海洋真会渲染才抑制: 低档海洋禁用时 ripples 渲染
-                // 接管水面 = 2D水波替代。原条件(oceanEnabled)在海洋不跑的档位
-                // (低档/特效none)仍抑制 = 水面死图(ripples仿真相位但从不渲染)。
-                dx11ripples::setRenderSuppressed(dx11ocean::shouldRun());
-                // #3016 粒子链水面锚定单一权威: 海洋几何地平线 (与网格VS投影/
-                // 渲染rd/波面信息图同源, dx11_ocean cb.oceanHorizon); 海洋帧未
-                // 产出时回退天气天际线。旧锚=天气 horizonV 在无天空线框图比渲染
-                // 锚低 vMin-(vMin-0.07)=0.07·H(≈150px@2160) → 漂浮物水线整体偏低,
-                // 近场跌破屏底 → overWater=false → 地面链钉在图片底部(风主#15337)。
-                const float oceanAnchorV = (std::max)(0.0f, (std::min)(0.92f,
-                    dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
-                                                        : weather::state().horizonV));
-                dx11ripples::WaterEvtPolicy ep;
-                ep.dropRadiusPx = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
-                ep.strengthScale = rp.strengthScale;
-                ep.perspective = rp.perspective;
-                ep.oceanOn = weather::params().oceanEnabled;
-                ep.oceanWorld = dx11ripples::renderSuppressed();
-                ep.fovV = weather::params().fovVRad();
-                ep.horizonV = oceanAnchorV;
-                ep.camH = (std::max)(weather::params().camHeight,
-                                     weather::Params::kCamHeightMin);
-                // #9888/#3016 粒子触水事件纯GPU注入 (浮叶涟漪/器物升沉波/陨石爆):
-                // physics CS 写的 waterEvents SRV + kind策略交给 ripples, frame()
-                // 内 cs_drop_events GPU 展开 → 与 CPU 落点合并单次全幅批注入。
-                // 免 staging Copy+Query+Map/CPU队列/drain/逐落点全幅 pass
-                // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
-                if (s_oceanSplit && particles::g_particleSystem &&
-                    particles::g_particleSystem->hasRenderableParticles()) {
-                    dx11ripples::setParticleWaterEvents(
-                        particles::g_particleSystem->waterEventsSrv(), ep);
-                } else {
-                    dx11ripples::setParticleWaterEvents(nullptr, ep);
-                }
-                dx11ripples::frame(mx, my, inside, down, rp);
+                frameRipplesParamsStep(rp, hasRippleEmitter, mx, my, inside, down,
+                                       rippleBreeze, rippleAirwave);
+                frameRipplesImpactsStep(rp, hasRippleEmitter, rippleBreeze,
+                                        rippleAirwave, curTime);
+                frameRipplesSimStep(rp, rippleBreeze, rippleAirwave, mx, my,
+                                    inside, down);
             }
 
-            // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
-            //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
-            //    d组(#9964 浮叶随波漂移): 云风向(单位向量)+峰波相速
-            s_oceanSplit = dx11ocean::shouldRun();
-            // #15669 诊断: shouldRun 逐因子取证 (2s节流)
-            static double s_oaDiagT2 = 0.0;
-            {
-                double tD = platformGetTime();
-                if (logDebugEnabled() && tD - s_oaDiagT2 > 2.0) {
-                    s_oaDiagT2 = tD;
-                    LOGD("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
-                             "mode=%d maskAct=%d horizon=%0.3f\n",
-                             s_oceanSplit ? 1 : 0,
-                             aq::effectsDisabled() ? 1 : 0,
-                             weather::params().oceanEnabled ? 1 : 0,
-                             (int)aq::effectiveMode(),
-                             fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0,
-                             dx11ocean::oceanHorizonV());
-                }
-            }
-            {
-                float oa[12] = {};
-                if (s_oceanSplit) {
-                    const weather::Params& wp = weather::params();
-                    const weather::State& wst = weather::state();
-                    const float fovV = wp.fovVRad();  // #2412 相机视角滑条(ocean CB 同源)
-                    float uMin, vMin, uMax, vMax;
-                    float vC = 0.75f;  // mask不可用兜底: 水域典型中带
-                    if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax))
-                        vC = (vMin + vMax) * 0.5f;
-                    // #3016 锚定单一权威: 海洋几何地平线 cb.oceanHorizon (渲染网格
-                    // VS/rd/波面信息图同源), 海洋帧未产出回退天气天际线 — 旧用
-                    // wst.horizonV 在无天空线框图比渲染锚低 0.07·H → 粒子水线偏低,
-                    // 近场跌破屏底钉在图片底部 (风主#15337)。k/sinWm 同锚自洽。
-                    const float anchorV = (std::max)(0.0f, (std::min)(0.92f,
-                        dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
-                                                           : wst.horizonV));
-                    const float sinWm = sinf((anchorV - vC) * fovV);
-                    // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
-                    // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
-                    static double s_oaDiagT = 0.0;
-                    {
-                        double tD = platformGetTime();
-                        if (logDebugEnabled() && tD - s_oaDiagT > 2.0) {
-                            s_oaDiagT = tD;
-                            LOGD("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
-                                     "fovV=%.3f sinWm=%.4f h=%d\n",
-                                     s_oceanSplit ? 1 : 0, anchorV, vC, fovV,
-                                     sinWm, g_dx11.height);
-                        }
-                    }
-                    float aspect =
-                        vacc::isRotated90()
-                            ? (float)vacc::baseH() / (std::max)((float)vacc::baseW(), 1.0f)
-                            : (float)vacc::baseW() / (std::max)((float)vacc::baseH(), 1.0f);
-                    // 水域中心在地平线下足够深才启用 (否则全水上=现状折射关闭)
-                    if (sinWm < -0.05f && g_dx11.height > 16) {
-                        float cPx = 2.0f * (float)g_dx11.height;  // 粒子相机距离(显示域高×2)
-                        // 锚定: 贴屏浅层最近端 z=+0.14C 恰在水面 (y=0), 浅层主体(z≤0)
-                        // 沉水下~0.16·camH — 鱼域整体水下✓, 比例与分辨率无关
-                        oa[0] = 1.0f;
-                        // 视高下限2m, 与海洋渲染同源
-                        float camH = (std::max)(wp.camHeight, weather::Params::kCamHeightMin);
-                        oa[1] = camH;
-                        oa[2] = camH / (cPx * 0.86f * (-sinWm));  // k m/px
-                        oa[3] = cPx;  // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
-                        oa[4] = anchorV;   // #3016 粒子水线锚=海洋几何地平线(与渲染同源)
-                        oa[5] = fovV;
-                        oa[6] = aspect;
-                        // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;
-                        // #10287 海洋地平线锚改走粒子 b1 uOceanHorizon 独立槽)
-                        oa[7] = (std::max)(wp.waveHeight, 0.05f);
-                        // #9964 浮叶随波漂移: 主波涌向 #2293 = 水流方向 flowDir (与
-                        // FFT 谱主向/dx11_ocean CB 同源) + 峰波相速
-                        // c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT 同源)
-                        // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
-                        //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
-                        {
-                            float fd = wp.flowDir * 3.14159265f / 180.0f;
-                            oa[8] = sinf(fd);
-                            oa[9] = cosf(fd);
-                            float peakLen = (std::max)(wp.waveLength, 4.0f);
-                            oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
-                            oa[11] = 0.0f;
-                            if (wp.flowSpeed > 0.001f) {
-                                oa[10] = wp.flowSpeed;
-                                oa[11] = 1.0f;  // mode=水流
-                            }
-                        }
-                    }
-                }
-                for (int i = 0; i < 12; i++)
-                    s_oceanAlignParams[i] = oa[i];
-            }
-
-            // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
-            //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
-            //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
-            //    表现落点); 非海洋帧顺序不变(粒子仍在涟漪之上)。
-            //    纹理为本帧粒子渲染尚未更新前的上一帧内容(16ms滞后不可感)。
-            static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
+            // (#3313 C7b) oceanAlign/粒子合成/海洋段已纯搬运至本文件上方 3 函数
+            frameOceanAlignStep();
             int partOX = s_overlayX, partOY = s_overlayY;
             int partOW = s_overlayW, partOH = s_overlayH;
-            // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
-            if (partOW <= 0 || partOH <= 0) {
-                partOX = 0;
-                partOY = 0;
-                partOW = g_dx11.width;
-                partOH = g_dx11.height;
-            }
-            if (contentReady && s_particleTex && !vacc::imageHidden() &&
-                !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
-                !vacc::isVideo() && !vacc::isAnimatedGif() &&
-                // (#2804) 空载帧门控: render()无内容(雨未画+零活粒子+无lua
-                // 管线)=RT全透明, 全屏blit纯浪费; 60Hz节流跳帧保帧语义一致
-                (!particles::g_particleSystem ||
-                 particles::g_particleSystem->lastRenderHadContent())) {
-                // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
-                // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
-                float map8[8] = {};
-                ID3D11ShaderResourceView* msrv = nullptr;
-                // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
-                // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
-                dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
-                                           true, msrv, msrv ? map8 : nullptr);
-                // #2420 流光点光resolve: 能量RT(全屏)乘法blend直合成到当前
-                // 场景RT — 光照不受ImageArea粒子RT/overlay矩形裁剪, 无scene
-                // 快照依赖(当帧dst); 函数内部自判Spark链路在场
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->resolveLightToSceneDX();
-            }
-            if (doRender) gpuprof::mark("ripple");
-
-            // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
-            // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
-            // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
-            // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
-            // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
-            // DX域鱼层=RT SRV直通(顶行在前, 附录A#0) → partFlip=false
-            // (ps_ocean按GL底行数据flip; DX直通无需翻转)。
-            // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
-            if (dx11ocean::shouldRun()) {
-                static int s_noPart = -1;
-                if (s_noPart < 0) {
-                    s_noPart = 0;
-                    if (const char* e = fcc::envGet("FCC_OCEAN_NO_PART"))
-                        if (*e) s_noPart = atoi(e);
-                }
-                dx11ocean::setParticleOverlay(
-                    (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr, false,
-                    partOX, partOY, partOW, partOH);
-            }
-
-            // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
-            // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
-            // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
-            // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
-            // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
-            if (doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
-                !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
-                !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
-                dx11ocean::shouldRun()) {
-                g_curStageStr = "ocean";
-                dx11ocean::frame();
-                // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
-                // 海洋pass重绘水面mask区域覆盖先行overlay合成 → 在水面mask内再
-                // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
-                // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
-                // map8=图片放置 (与makeImageXform同公式)。
-                // (#2804) 空载帧门控: 同涟漪后blit — RT全透明时跳过水面mask
-                // 内重绘(4K masked blit); 有内容立即恢复(发射帧同帧rtContent)
-                if (s_particleTex &&
-                    (!particles::g_particleSystem ||
-                     particles::g_particleSystem->lastRenderHadContent())) {
-                    if (ID3D11ShaderResourceView* wmask =
-                            fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
-                        float scX2 = (float)g_dx11.width /
-                                     (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                        float scY2 = (float)g_dx11.height /
-                                     (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                        float rotRad = vacc::rotation() * 3.14159265f / 180.0f;
-                        float mapRow8[8] = {
-                            1.0f,
-                            0.0f,
-                            (vacc::screenW() * 0.5f + vacc::offsetX()) * scX2,
-                            (vacc::screenH() * 0.5f + vacc::offsetY()) * scY2,
-                            (std::max)(1.0f, vacc::baseW() * vacc::scale() * scX2),
-                            (std::max)(1.0f, vacc::baseH() * vacc::scale() * scY2),
-                            cosf(rotRad),
-                            sinf(rotRad)};
-                        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                                   true, true, wmask, mapRow8);
-                    }
-                }
-            }
-            if (doRender) gpuprof::mark("ocean");
-
-            // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
-            // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
-            // 粒子面板风是 per-slot 的(属粒子特效), 不作为摆动风源
-            // 挂饰gate与粒子init解耦: 挂饰为纯DX11后处理, 不依赖GL粒子系统 —
-            //   无粒子配置的图没人kickParticleInitAsync→stage永0, 若以
-            //   s_partFinishStage>=4 为条件挂饰会被永久拦截。粒子未就绪时粒子层
-            //   本就不绘制, 不存在覆盖问题.
-            const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
-                                !vacc::imageHidden() &&  // 隐藏图片时挂饰不绘制
-                                dx11orn::shouldRun();
-            // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
-            //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
-            //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
-            if (doRender && contentReady && !editor::isEditorActive() &&
-                !vacc::imageHidden() &&  // 隐藏图片时摆动后处理不绘制(暂停)
-                !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
-                !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
-                dx11sway::shouldRun()) {
-                g_curStageStr = "sway";  // 临时异常定位标记
-                dx11sway::Params sp;
-                {
-                    g_curStageStr = "sway-params";  // 临时: sp构造力源定位
-                    float wx = 0.0f, wy = 0.0f;     // 合成风矢量 (图片UV空间: +u=右, +v=下)
-                    float effTurb = 0.0f;           // 湍流 (微风/声浪脉动贡献)
-                    bool hasWind = false;
-                    float gustNorm = 0.0f;
-                    {
-                        // 1) sway 专用微风发生器 — 不用 getBreezeForce(其发生器 tick
-                        //   挂在柔体物理步进 updateSoftBody 里, 柔体门控 GPU 积压
-                        //   >150ms 时 0 步跳过 → 微风停发 → windAmp 衰减 → 树 θ 自由
-                        //   衰减 3s 停; sway 每帧跑, 自带发生器不断供)。摆动不应用微风
-                        //   "持续时间/间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机
-                        //   游走 + 1s 平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由
-                        //   内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
-                        //   #2486恒定风: 稳定分量(无包络)与间歇风矢量叠加为微风目标 —
-                        //   阵风停歇期恒定风持续驱动, 树草不再完全静止。
-                        // 方向公式(sinθ,-cosθ)=3D风向(#11549: 0=北+Z深处)的2D投影UV=(X,-Z),
-                        // 数值与旧2D语义全角度恒等 — 北风→树冠向上(深处)倾
-                        static float s_bzAmpSm = 0.0f;
-                        static float s_bzAmpTgt = 0.0f;
-                        static float s_bzDx = 0.94f, s_bzDy = -0.34f;
-                        static double s_bzLst = 0.0, s_bzWalk = 0.0;
-                        double bNowT = platformGetTime();
-                        float bDt = (s_bzLst > 0.0) ? (float)(bNowT - s_bzLst) : 0.016f;
-                        s_bzLst = bNowT;
-                        if (bDt < 0.0f) bDt = 0.0f;
-                        if (bDt > 0.1f) bDt = 0.1f;
-                        if (bNowT - s_bzWalk >= 2.0) {
-                            s_bzWalk = bNowT;
-                            if (g_config.windEnabled) {
-                                float lo = (std::min)(g_config.windForceMin, g_config.windForceMax);
-                                float hi = (std::max)(g_config.windForceMin, g_config.windForceMax);
-                                // 间歇风: 阵风幅度 = 力度min/max随机域 × forceFactor × 间歇风档位
-                                float gAmp = (lo + (hi - lo) * ((float)rand() / (float)RAND_MAX)) *
-                                             g_config.forceFactor * g_config.windStrength;
-                                float gDx = s_bzDx, gDy = s_bzDy;
-                                if (g_config.windDirection < 0.0f) {
-                                    float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
-                                    gDx = sinf(ang);
-                                    gDy = cosf(ang);
-                                } else {
-                                    float ang = g_config.windDirection * 3.14159265f / 180.0f;
-                                    gDx = sinf(ang);
-                                    gDy = -cosf(ang);
-                                }
-                                // 恒定风 (#2486): 稳定分量 = 米/秒 × kWindForcePerMps ×
-                                // forceFactor, 随机风向独立掷向; 与间歇风矢量叠加为微风目标
-                                float cAmp = g_config.windConstant * FccConfig::kWindForcePerMps *
-                                             g_config.forceFactor;
-                                float cDx = 0.0f, cDy = 0.0f;
-                                if (cAmp > 1e-9f) {
-                                    if (g_config.windDirection < 0.0f) {
-                                        float ang = (float)rand() / (float)RAND_MAX * 6.2831853f;
-                                        cDx = sinf(ang);
-                                        cDy = cosf(ang);
-                                    } else {
-                                        cDx = gDx;
-                                        cDy = gDy;
-                                    }
-                                }
-                                float vx = gDx * gAmp + cDx * cAmp;
-                                float vy = gDy * gAmp + cDy * cAmp;
-                                float vm = sqrtf(vx * vx + vy * vy);
-                                s_bzAmpTgt = vm;
-                                if (vm > 1e-9f) {
-                                    s_bzDx = vx / vm;
-                                    s_bzDy = vy / vm;
-                                }
-                            } else {
-                                s_bzAmpTgt = 0.0f;  // 微风关 → 平滑停风
-                            }
-                        }
-                        s_bzAmpSm += (s_bzAmpTgt - s_bzAmpSm) * (1.0f - expf(-bDt / 1.0f));
-                        float bx = s_bzDx * s_bzAmpSm;
-                        float by = s_bzDy * s_bzAmpSm;
-                        float bMagInst = s_bzAmpSm;  // 已平滑, 无需再低通
-                        // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
-                        //    3D风(#11549): Z=北(深处) → 2D投影 UV v=-Z (数值与旧Y全角度恒等)
-                        float ax = getDirectWindForceX() + getClothWindForceX();
-                        float az = getDirectWindForceZ() + getClothWindForceZ();
-                        // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor —
-                        //   若 bMax=windForceMax*forceFactor 分子分母同随档位缩放,
-                        //   bNorm 恒满档, 档位信息全丢; 固定量程后 bNorm=用户档位
-                        //   幅度 ∈[0,1] 线性可视
-                        float bMax = 1.0f * g_config.forceFactor;
-                        float bNorm = (bMax > 1e-9f) ? (std::min)(bMagInst / bMax, 1.0f)
-                                                     : (bMagInst > 1e-7f ? 1.0f : 0.0f);
-                        // 幅度线性跟随风力档位 — 0.001档≈静止,
-                        //   1档满摆, 全程单调可辨(无可见性底线)。
-                        if (bNorm > 1e-4f && bMagInst > 1e-9f) {
-                            wx += s_bzDx * bNorm * 6.0f;  // 微风满档 ≈ 6m/s 等效
-                            wy += s_bzDy * bNorm * 6.0f;
-                            hasWind = true;
-                        }
-                        effTurb = (std::max)(effTurb, 0.35f * bNorm);
-                        float aMag = sqrtf(ax * ax + az * az);
-                        float aNorm = tanhf(aMag * 2.5f);
-                        if (aMag > 1e-7f) {
-                            wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
-                            wy += (-az / aMag) * aNorm * 10.0f;  // Z=北 → v=-Z 向上
-                            hasWind = true;
-                        }
-                        gustNorm = aNorm;  // 声浪→阵风增强
-                        effTurb = (std::max)(effTurb, 0.5f * aNorm);
-                    }
-                    if (hasWind) {
-                        float wlen = sqrtf(wx * wx + wy * wy);
-                        if (wlen > 1e-6f) {
-                            sp.windDirX = wx / wlen;
-                            sp.windDirY = wy / wlen;
-                        }
-                    } else {
-                        sp.windDirX = 0.0f;  // 无风源时默认风向向上(底部固定摆)
-                        sp.windDirY = -1.0f;
-                    }
-                    // 无假风幅底线 — 树=有状态弹簧,
-                    //   风停(amp=0)后靠惯性继续摆动慢慢停; 假底线使树永不受"失去
-                    //   外力"(永被强制驱动), 且声浪幅值波动直接调制树摆幅=抽搐。
-                    //   草的常在活感由 shader bladeTheta 呼吸底噪提供(不乘风幅)。
-                    float wAbs = sqrtf(wx * wx + wy * wy);
-                    sp.windAmp = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
-                    sp.windSpeed = wAbs;  // 草频率档位判据 (等效风速)
-                    if (effTurb > 2.0f) effTurb = 2.0f;
-                    sp.windTurb = effTurb;
-                    sp.gustAmp = 1.5f * gustNorm;
-                }
-                // 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风
-                //   (摆动带风的帧率剖析用)
-                {
-                    char wb[16] = {};
-                    if (GetEnvironmentVariableA("FCC_WIND_AMP", wb, sizeof(wb)) && wb[0]) {
-                        float wamp = (float)atof(wb);
-                        if (wamp > 0.0f) {
-                            sp.windAmp = wamp;
-                            sp.windDirX = 0.94f;
-                            sp.windDirY = -0.34f;
-                            sp.windSpeed = 6.0f;
-                            sp.windTurb = 0.8f;
-                            sp.gustAmp = 0.6f;
-                            static bool s_wwwPrinted = false;
-                            if (!s_wwwPrinted) {
-                                s_wwwPrinted = true;
-                                cliPrint("[sway#1742] FCC_WIND_AMP 注风 amp=%.2f "
-                                         "dir=(0.94,-0.34)\n",
-                                         (double)wamp);
-                            }
-                        }
-                    }
-                }
-                g_curStageStr = "sway-frame";  // 临时: frame定位
-                dx11sway::frame(sp);
-                g_curStageStr = "sway-done";  // 临时: frame后
-            }
-            // 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
-            // 力源: 柔体最终合成风(微风+声浪direct, per-image参数,
-            // 已含sin包络 — 与柔体取同一份输出!) + 图片拖动惯性(柔体imageVel同源)
-            if (ornRun) {
-                g_curStageStr = "ornament";  // 临时异常定位标记
-                dx11orn::Params op;
-                {
-                    float wx = 0.0f, wy = 0.0f;  // 合成力矢量 (图片UV空间: +u=右, +v=下)
-                    bool hasF = false;
-                    float gustNorm = 0.0f;
-                    float effTurb = 0.0f;
-                    {
-                        // 1) 柔体最终合成风力 (g_config 已被 per-image 参数覆盖:
-                        //    有图片独立物理参数时优先用之; 力含微风+直接风+sin包络)
-                        if (isSoftBodyWindActive()) {
-                            float fx = getSoftBodyWindForceX();
-                            float fy = getSoftBodyWindForceY();
-                            float fMag = sqrtf(fx * fx + fy * fy);
-                            if (fMag > 1e-9f) {
-                                // 归一参考 = 间歇风峰值 + 恒定风 (#2486: 柔体合成力已含两者)
-                                float bMax = g_config.windForceMax * g_config.forceFactor *
-                                                 g_config.windStrength +
-                                             g_config.windConstant * FccConfig::kWindForcePerMps *
-                                                 g_config.forceFactor;
-                                float fNorm = (bMax > 1e-9f) ? (std::min)(fMag / bMax, 1.0f) : 1.0f;
-                                wx += (fx / fMag) * fNorm * 6.0f;  // 满档 ≈ 6m/s 等效
-                                wy += (fy / fMag) * fNorm * 6.0f;
-                                hasF = true;
-                                effTurb = (std::max)(effTurb, 0.35f * fNorm);
-                            }
-                        }
-                        // 2) 声浪阵风口径 (cloth通道不进主风 — 已含在柔体合成力内; 仅作阵风)
-                        //    3D风(#11549): 幅值=√(X²+Z²), 方向不用于2D挂饰
-                        float ax = getClothWindForceX();
-                        float az = getClothWindForceZ();
-                        float aMag = sqrtf(ax * ax + az * az);
-                        float aNorm = tanhf(aMag * 2.5f);
-                        gustNorm =
-                            (std::max)(aNorm, isSoftBodyWindActive()
-                                                  ? (std::min)(sqrtf(getSoftBodyWindForceX() *
-                                                                         getSoftBodyWindForceX() +
-                                                                     getSoftBodyWindForceY() *
-                                                                         getSoftBodyWindForceY()) *
-                                                                   1e4f,
-                                                               0.6f)
-                                                  : 0.0f);
-                        effTurb = (std::max)(effTurb, 0.3f * aNorm);
-                        // 3) 图片拖动惯性 (柔体 imageVel 同源):
-                        //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
-                        float ivx = getSoftBodyImageVelX();
-                        float ivy = getSoftBodyImageVelY();
-                        float ivMag = sqrtf(ivx * ivx + ivy * ivy);
-                        if (ivMag > 1e-3f) {
-                            // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
-                            float iNorm = tanhf(ivMag * 0.45f);
-                            wx -= (ivx / ivMag) * iNorm * 18.0f;  // 反向=惯性甩动
-                            wy -= (ivy / ivMag) * iNorm * 18.0f;
-                            hasF = true;
-                            gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
-                            effTurb = (std::max)(effTurb, 0.6f * iNorm);
-                        }
-                        // 声浪期间挂饰晃动幅度压档
-                        //   ×0.15
-                        if (aNorm > 0.05f) {
-                            wx *= 0.15f;
-                            wy *= 0.15f;
-                            gustNorm *= 0.15f;
-                            effTurb *= 0.15f;
-                        }
-                        // 除风向合成外, 增加独立
-                        // 冲量直驱通道 — 水平拖拽速度反向直接作为位移偏置(不经风包络),
-                        // orn内部快攻慢衰(0.10s攻/0.65s衰) → 拖拽瞬间反向鞭甩+松手回弹.
-                        // 分量式符号取反: 拖右(ivx>0)→挂饰左移(负), 满档4.5%图宽(dx11orn内)
-                        op.impulseX = -tanhf(ivx * 0.45f);
-                    }
-                    if (hasF) {
-                        float flen = sqrtf(wx * wx + wy * wy);
-                        if (flen > 1e-6f) {
-                            op.windDirX = wx / flen;
-                            op.windDirY = wy / flen;
-                            op.windAmp = tanhf(0.25f * flen);  // 0~1 力度归一
-                        }
-                    } else {
-                        // 无微风/声浪/惯性时挂饰应基本静止(挂饰≠树草, 悬垂物
-                        // 无风即静)! 仅留0.03级微颤防死板.
-                        // (sway 的 kSwayMinAmp 底线独立保留互不影响)
-                        op.windDirX = 0.0f;
-                        op.windDirY = 1.0f;
-                        op.windAmp = 0.03f;
-                    }
-                    if (effTurb > 2.0f) effTurb = 2.0f;
-                    op.windTurb = effTurb;
-                    op.gustAmp = 1.5f * gustNorm;
-                }
-                dx11orn::frame(op);
-            }
-            if (doRender) gpuprof::mark("swayorn");
+            frameParticleComposeStep(contentReady, uplwDragFreeze, doRender,
+                                     partOX, partOY, partOW, partOH);
+            frameOceanStep(doRender, contentReady, rippleEditorActive, uplwDragFreeze,
+                           dbgSkip, partOX, partOY, partOW, partOH);
+            // (#3313 C7b) 摆动/挂饰段已纯搬运至本文件上方 frameSwayOrnStep
+            // (微风发生器+声浪+拖动惯性→sway/orn参数, dx11sway/dx11orn::frame)
+            frameSwayOrnStep(doRender, contentReady, dbgSkip, uplwDragFreeze);
             tMesh = platformGetTime() - t3DStart;
 
             // 粒子系统渲染 (异步收尾完成前不碰粒子D3D, 避免出图后卡顿)
             g_curStageStr = "particle";
             double _tPartStart = platformGetTime();
-            // (s_overlayX/Y/W/H 已提升至涟漪后合成点之前 — #9657 粒子合成前移海洋下)
-            // F#2173 DX域: 帧核心=主线程g_dx11直跑, RT产出SRV直通合成(附录A#0,
-            // 零回读零interop)
-            // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
-            // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
-            // (#2550) fbx查看器豁免 — 查看器粒子是显示主体(非特效装饰),
-            // fx=0清场块每帧 killAll+销毁RT 会把刚出生的查看器粒子杀掉
-            // (出生-清场乒乓, 模型永黑), 与粒子块门(#2550修复C)同款豁免
-            if (aq::effectsDisabled() &&
-                !(vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load) &&
-                s_particleInitDone && particles::g_particleSystem &&
-                s_particleTex && !vacc::isVideo() && !vacc::isAnimatedGif()) {
-                // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
-                particles::g_particleSystem->killAllParticles();
-                if (particles::g_particleSystemFS)  // FS粒子一并清场
-                    particles::g_particleSystemFS->killAllParticles();
-                dx11DestroyTexture(s_particleTex);
-                s_particleTex = 0;
-                s_particleTexW = 0;
-                s_particleTexH = 0;
-                s_mainSrvAdopted =
-                    nullptr;      // #2281 清adopt基线,否则RT未重建时回档永不重adopt=粒子永久隐形
-                if (s_fishTex) {  // 水下层一并清理 (#9888)
-                    dx11DestroyTexture(s_fishTex);
-                    s_fishTex = 0;
-                    s_fishTexW = s_fishTexH = 0;
-                    s_fishSrvAdopted = nullptr;  // #2281 同上
-                }
-                if (s_fsParticleTex) {  // FS纹理一并清理
-                    dx11DestroyTexture(s_fsParticleTex);
-                    s_fsParticleTex = 0;
-                    s_fsParticleTexW = s_fsParticleTexH = 0;
-                    s_fsSrvAdopted = nullptr;  // #2281 同上
-                }
-                dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
-                platformFsOverlayHide();      // overlay隐藏
-            }
-            // (#2559) 进入视频/MPV-GIF模式 — 粒子更新被粒子块门控冻结
-            // (!isVideo&&!isAnimatedGif), 合成门控已同步禁显(残影不可见)。
-            // 清场只排队标志(零开销): 离开视频后首个粒子帧由renderToBoundFBO
-            // 在正确GPU时机执行killAll — 不在视频首帧主线程直跑170MB级GPU
-            // 清零/FS overlay Present(与mpv视频init叠加=驱动阻塞/TDR卡死,
-            // 风主实测birds.glb→mt.mp4卡死根因)。RT销毁由无发射器清理块
-            // (hasMainEmitters=false后)自然接管(#2281 adopt基线同步清)。
-            {
-                static bool s_videoPartClearQueued = false;
-                const bool videoMode =
-                    vacc::isVideo() || vacc::isAnimatedGif();
-                if (videoMode && !s_videoPartClearQueued) {
-                    if (s_particleInitDone && particles::g_particleUI)
-                        particles::g_particleUI->requestKillAll();
-                    if (s_fsParticleTex)  // FS overlay窗口隐藏(仅ShowWindow,无Present)
-                        platformFsOverlayHide();
-                    s_videoPartClearQueued = true;
-                } else if (!videoMode) {
-                    s_videoPartClearQueued = false;
-                }
-            }
-
-            // ===== FCC_MESH_CUT_TEST GPU mesh任意切割模块自测(#2605#12343) =====
-            // 用法: set FCC_MESH_CUT_TEST=1 & fcc.exe --log --no-exit --exit-sec 10
-            // (无需图片; 设备就绪即跑: 正确性A/B + 5000面单刀0.03ms基准)
-            {
-                static bool s_mcDone = false;
-                if (!s_mcDone && g_dx11.device && g_dx11.context) {
-                    const char* e = fcc::envGet("FCC_MESH_CUT_TEST");
-                    if (e && *e) {
-                        s_mcDone = true;
-                        particles::meshcut::selfTest();
-                    }
-                }
-            }
-
-            // ===== FCC_FISHSCENE 真实场景注入钩子 =====
-            // 离线基准(GL侧仅~2.3ms@4K)无法复现"鱼/鱼群致3000+fps暴降"类问题
-            // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe测端到端帧率。
-            //   1=鱼群fsv8鲑鱼群×60+水波emitter+全屏水mask (用户完整水景)
-            //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
-            //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
-            //   4=fsv7锦鲤群×26+fsv8×60 双群+水波+mask (用户多slot叠加场景)
-            // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
-            {
-                static int s_fsMode = -2;  // -2=env未读, -1=未设置, >0=场景号
-                static bool s_fsDone = false;
-                static int s_fsFrame = 0;  // 漂移诊断帧计数(60fps)
-                if (s_fsMode == -2) {
-                    s_fsMode = -1;
-                    if (const char* e = fcc::envGet("FCC_FISHSCENE"))
-                        if (*e) s_fsMode = atoi(e);
-                }
-                if (s_fsMode > 0 && !s_fsDone && contentReady && s_particleInitDone &&
-                    s_partFinishStage >= 4 && particles::g_particleSystem &&
-                    particles::g_particleUI) {
-                    s_fsDone = true;
-                    if (s_fsMode >= 1 && s_fsMode <= 5) {
-                        // 全屏水域mask: 鱼出生rejection+活动域限制+折射/俯视/变暗全链路
-                        // (须传真实全屏桌面矩形center/disp — (0,0,1,1)规范化参数
-                        //  在图片矩形域采样下退化为1×1矩形, waterFish判定全灭)
-                        static uint8_t s_fsWater[64 * 64];
-                        memset(s_fsWater, 255, sizeof(s_fsWater));
-                        float fsW = (float)(g_dx11.width > 0 ? g_dx11.width : 3840);
-                        float fsH = (float)(g_dx11.height > 0 ? g_dx11.height : 2160);
-                        particles::g_particleSystem->setWaterMask(
-                            s_fsWater, 64, fsW * 0.5f, fsH * 0.5f, fsW, fsH, 1.0f, 0.0f, true);
-                    }
-                    if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4 || s_fsMode == 5) {
-                        // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
-                        particles::EmitterConfig rc{};
-                        rc.type = (int)particles::ParticleType::Ripple;
-                        rc.shape = particles::EmitterShape::Box;
-                        rc.emitRate = 12.0f;
-                        rc.maxParticles = 64;
-                        rc.vfxA = 0.30f;
-                        rc.vfxB = 0.50f;
-                        rc.vfxC = 0.30f;  // getDefaultVfx(Ripple)同值
-                        rc.vfxD = particles::getDefaultVfxD(particles::ParticleType::Ripple);
-                        rc.vfxE = particles::getDefaultVfxE(particles::ParticleType::Ripple);
-                        rc.vfxF = particles::getDefaultVfxF(particles::ParticleType::Ripple);
-                        particles::g_particleSystem->addEmitter(rc);
-                    }
-                    // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
-                    auto addFishSchool = [&](int fsv, int count) {
-                        particles::EmitterConfig ec{};
-                        ec.type = (int)particles::ParticleType::Fish;
-                        ec.shape = particles::EmitterShape::Box;
-                        ec.textureIndex = fsv;  // 相对变体索引 (upload加TEX_FISH基)
-                        ec.maxParticles = count;
-                        ec.emitRate = particles::getFishEmitRate(fsv);
-                        ec.sizeOverride = 10.0f;  // getFishSizeBase统一=10
-                        ec.speedOverride = -1.0f;
-                        ec.massOverride = 0.0f;
-                        float dA, dB, dC;
-                        particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
-                        ec.vfxA = particles::getFishSwimHz(fsv);  // 尾摆频率(物种表)
-                        ec.vfxB = dB;
-                        ec.vfxC = dC;
-                        ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
-                        ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
-                        ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
-                        ec.emitPositionMode = 0;
-                        ec.posX = 0.0f;
-                        ec.posY = 0.0f;
-                        ec.posZ = 0.0f;
-                        float sw = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
-                        float sh = (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
-                        ec.sizeX = sw * 0.30f;
-                        ec.sizeY = sh * 0.30f;
-                        ec.sizeZ = 40.0f;
-                        particles::g_particleSystem->addEmitter(ec);
-                    };
-                    // 诊断: mode4固定位置/任意模式鱼注入 (透视跳变复现: 上部圆盘锦鲤群+洄游群)
-                    auto addFishAt = [&](int fsv, int count, int mode, float px, float py, float sx,
-                                         float sy) {
-                        particles::EmitterConfig ec{};
-                        ec.type = (int)particles::ParticleType::Fish;
-                        ec.shape = particles::EmitterShape::Box;
-                        ec.textureIndex = fsv;
-                        ec.maxParticles = count;
-                        ec.emitRate = particles::getFishEmitRate(fsv);
-                        ec.sizeOverride = 10.0f;
-                        ec.speedOverride = -1.0f;
-                        ec.massOverride = 0.0f;
-                        float dA, dB, dC;
-                        particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
-                        ec.vfxA = particles::getFishSwimHz(fsv);
-                        ec.vfxB = dB;
-                        ec.vfxC = dC;
-                        ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
-                        ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
-                        ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
-                        ec.emitPositionMode = mode;
-                        ec.posX = px;
-                        ec.posY = py;
-                        ec.posZ = 0.0f;
-                        ec.sizeX = sx;
-                        ec.sizeY = sy;
-                        ec.sizeZ = 40.0f;
-                        particles::g_particleSystem->addEmitter(ec);
-                    };
-                    if (s_fsMode == 1 || s_fsMode == 3) addFishSchool(8, 60);
-                    if (s_fsMode == 4) {
-                        addFishSchool(7, 26);
-                        addFishSchool(8, 60);
-                    }
-                    // 5=mode4上部圆盘锦鲤群+洄游群(UI mode4/物理mode3)+水波+全屏mask
-                    // (透视上小下大复现: 群锚Lissajous纵向游走→尺寸连续缩放, 观测跳变)
-                    if (s_fsMode == 5) {
-                        float sw5 = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
-                        float sh5 =
-                            (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
-                        addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
-                        addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
-                    }
-                    LOGD(
-                        "[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n",
-                        s_fsMode);
-                }
-                // 漂移诊断: 每300帧输出鱼群质心/平均
-                // 速度/散布 — 质心持续单向移动=整体漂移; FCC_FISHDRIFT=1独立门控
-                // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置)
-                static int s_fdMode = -2;  // -2=env未读, 0=off, 1=on
-                if (s_fdMode == -2) {
-                    s_fdMode = 0;
-                    if (const char* e = fcc::envGet("FCC_FISHDRIFT"))
-                        if (*e) s_fdMode = (atoi(e) > 0) ? 1 : 0;
-                }
-                static double s_fdT0 = -1.0;
-                if (s_fdMode > 0 && contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
-                    particles::g_particleSystem && (s_fsFrame % 300) == 0) {
-                    std::vector<float> fs;
-                    int nF = particles::g_particleSystem->readFishStates(fs, 512);
-                    if (nF > 0) {
-                        if (s_fdT0 < 0) s_fdT0 = platformGetTime();
-                        double cx = 0, cy = 0, cz = 0, mvx = 0, mvy = 0, mvz = 0;
-                        for (int i = 0; i < nF; i++) {
-                            cx += fs[i * 8 + 0];
-                            cy += fs[i * 8 + 1];
-                            cz += fs[i * 8 + 2];
-                            mvx += fs[i * 8 + 3];
-                            mvy += fs[i * 8 + 4];
-                            mvz += fs[i * 8 + 5];
-                        }
-                        cx /= nF;
-                        cy /= nF;
-                        cz /= nF;
-                        mvx /= nF;
-                        mvy /= nF;
-                        mvz /= nF;
-                        double rad = 0;
-                        for (int i = 0; i < nF; i++) {
-                            double dx = fs[i * 8 + 0] - cx, dy = fs[i * 8 + 1] - cy;
-                            rad += sqrt(dx * dx + dy * dy);
-                        }
-                        rad /= nF;
-                        LOGD(
-                            "[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
-                            platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
-                            sqrt(mvx * mvx + mvy * mvy + mvz * mvz), rad);
-                    }
-                }
-                s_fsFrame++;
-            }
-            // gate: 收尾完成(stage>=4)后粒子帧驱动开跑 — 主线程直跑直消费,
-            // 首帧即正确scope尺寸+场景路径, 鱼与出图同屏
-            // 粒子帧门控 = 发射器在场(数据在场即激活, #10227) — hasFsEmitters()/
-            // hasMainEmitters()覆盖脚本/RPC直加发射器与面板slot组两种来源；
-            // 无发射器无粒子时门控关(update不跑)语义不变。
-            const bool particleGate =
-                particles::g_particleUI && (particles::g_particleUI->hasFsEmitters() ||
-                                            particles::g_particleUI->hasMainEmitters());
-            // #2229: 贴图上传泵无条件每帧执行(0发射器/视频/编辑器暂停也泵) —
-            // set_pixels/setSlotPixelsAsync 的 pending 队列只由渲染线程 flush
-            // 消费, 下方 particleGate 在0发射器时整块跳过 → 热重载后扩展 m2p
-            // 重传贴图永不上传 → 槽收敛 uploaded 永 false → 扩展资源管线死锁
-            // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
-            // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
-            if (s_particleInitDone)
-                particles::flushAtlasUploadsForFrame();  // #2654 媒体期2槽/256KB行带流式
-            // (#2654) 媒体前台期延后的粒子重活在媒体空闲帧统一付账:
-            // 先执行让路队列(mesh库写入/骨骼上传), 再合并重传VB与morph缓冲。
-            particles::pumpParticleIdleJobs();
-            particles::flushDeferredMeshUpload();
-            if (particles::g_particleSystem) particles::g_particleSystem->flushDeferredMorph();
-            if (particles::g_particleSystemFS) particles::g_particleSystemFS->flushDeferredMorph();
-            // (#2550) 程序集换装推进无条件每帧执行 — 旧位置仅在下方粒子渲染块
-            // 首部(runParticleFrameDX), 块被任一门控跳过(特效档=无/contentReady
-            // 布料门/视频让路)时换装永不推进(ensureAdoptInitProgs 唯一消费点)
-            // → CS恒null死锁: init线程"程序集blob待主线程换装"永悬, fbx查看器
-            // 粒子批次永不出场(spawnDiag csReady=0洪流), 3D模型黑屏(yun UHD630
-            // fx=0直启glb实测20377帧恒0)。换装=程序集装载(每帧限额Create分帧),
-            // 与本帧是否渲染粒子无关; 空查询零成本(原子读)。#2229贴图泵同款
-            // "无条件推进"模式。
-            // (#2654) 媒体前台期让路: 视频/动图播放时粒子渲染已被门控暂停,
-            // shader换装(Create*Shader×N+驱动编译)是纯后台准备 → 不占前台帧。
-            if (!mediaForegroundBusy()) {
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->ensureAdoptReloadProgs();
-                if (particles::g_particleSystemFS)
-                    particles::g_particleSystemFS->ensureAdoptReloadProgs();
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->ensureAdoptInitProgs();
-                if (particles::g_particleSystemFS)
-                    particles::g_particleSystemFS->ensureAdoptInitProgs();
-            }
-            // (#2550) fbx查看器豁免特效档门 — 3D模型查看器的粒子化渲染是查看
-            // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
-            // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
-            const bool fbxViewerActive =
-                vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load;
-            if (contentReady && s_particleInitDone && particlesReadyFlag() &&
-                particles::g_particleUI && particleGate &&
-                (!aq::effectsDisabled() || fbxViewerActive) &&
-                !vacc::isVideo() && !vacc::isAnimatedGif()) {
-                int particleW = g_dx11.width;
-                int particleH = g_dx11.height;
-                if (particleW < 1) particleW = 1;
-                if (particleH < 1) particleH = 1;
-
-                // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
-                s_overlayX = 0;
-                s_overlayY = 0;
-                s_overlayW = particleW;
-                s_overlayH = particleH;
-                bool imgAreaRT = false;  // ImageArea: 帧末按最终FBO推imgContentRect
-                if (particles::g_particleUI->isImageAreaScope() && vacc::dimsLoaded()) {
-                    float l, t, r, b;
-                    particles::g_particleUI->getScopeRect(l, t, r, b);
-                    float vsx =
-                        (float)g_dx11.width / (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                    float vsy =
-                        (float)g_dx11.height / (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                    // 用同一套取整: overlay 与 RT 像素一一对应
-                    int ix = (int)floorf(l * vsx + 1e-4f);
-                    int iy = (int)floorf(t * vsy + 1e-4f);
-                    int ir = (int)ceilf(r * vsx - 1e-4f);
-                    int ib = (int)ceilf(b * vsy - 1e-4f);
-                    int iw = (std::max)(1, ir - ix);
-                    int ih = (std::max)(1, ib - iy);
-                    s_overlayX = ix;
-                    s_overlayY = iy;
-                    s_overlayW = iw;
-                    s_overlayH = ih;
-                    particleW = iw;
-                    particleH = ih;
-
-                    // RT尺寸上限+块量化 — 防放大280%+帧率断崖(4000→7fps)
-                    // 问题1: RT=图片AABB, 放大后AABB线性增长(4K图2.8x→11520x6480=7500万像素);
-                    //        每帧clear+render+lock/flush+CopyResource≈3亿B带宽, part=13~205ms
-                    // 问题2: 浮点scale微抖使RT每帧±几px → interop共享纹理每帧销毁重建+重注册
-                    //        (300MB级纹理, 单次放大过程207+次重建)
-                    // 方案A: 像素数封顶=屏幕像素×2 (2x基线179fps); 超出按sqrt等比缩小,
-                    //        overlay线性拉伸回AABB — 粒子屏幕大小=size×AABB_H/1080, 与RT尺寸
-                    //        数学无关(推导: RT像素size×RT_H/1080 × AABB/RT拉伸 = size×AABB_H/1080),
-                    //        软粒子1.5~2.5x上采样视觉近无损
-                    {
-                        const double kMaxRTPixels =
-                            (double)g_dx11.width * (double)g_dx11.height * 2.0;
-                        double px = (double)particleW * (double)particleH;
-                        if (px > kMaxRTPixels) {
-                            double s = sqrt(kMaxRTPixels / px);
-                            particleW = (std::max)(1, (int)((double)particleW * s));
-                            particleH = (std::max)(1, (int)((double)particleH * s));
-                        }
-                    }
-                    // 方案B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
-                    // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收);
-                    // 保持AABB宽高比(失真<1%)
-                    {
-                        const int kBlockW = 256, kBlockH = 64;
-                        int qw = ((particleW + kBlockW - 1) / kBlockW) * kBlockW;
-                        int qh = ((particleH + kBlockH - 1) / kBlockH) * kBlockH;
-                        static int s_rtAllocW = 0, s_rtAllocH = 0;
-                        if (s_rtAllocW > 0 && s_rtAllocH > 0) {
-                            bool grow = (qw > s_rtAllocW || qh > s_rtAllocH);
-                            bool shrinkOk = (qw * 2 <= s_rtAllocW && qh * 2 <= s_rtAllocH);
-                            if (!grow && !shrinkOk) {
-                                qw = s_rtAllocW;
-                                qh = s_rtAllocH;
-                            }
-                        }
-                        s_rtAllocW = qw;
-                        s_rtAllocH = qh;
-                        particleW = qw;
-                        particleH = qh;
-                    }
-                    // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
-                    imgAreaRT = true;
-                }
-                // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
-                // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
-                // 云雾 fragment 开销 ∝ RT像素数, 800→400 省 4×, 视觉近无损(云絮是低频柔和的)
-                // t15水波粒子与云雾同为低频体积内容(低频环纹+软折射, 无高频细节),
-                // 烟雾+水波slot共存时不降采样会: 全分辨率RT(3584x2176)×5-6层堆叠
-                // ×10步raymarch → pres 8-12ms。放行t15 → RT 1/4 → fragment 16×↓,
-                // 视觉与云雾降采样同论据(低频无损)。
-                if (particles::g_particleSystem) {
-                    bool onlyCloudFog = false;
-                    int emitterCount = particles::g_particleSystem->getEmitterCount();
-                    int activeVolEmitters = 0;
-                    for (int i = 0; i < emitterCount; i++) {
-                        const auto& em = particles::g_particleSystem->getEmitter(i);
-                        int et = (int)em.type;
-                        // (#2669)烟雾(12)移出: 已改全屏3D体积云管线, volRT自带
-                        // 档位分辨率(aq 25/58%), 旧1/4 RT降采样=二次模糊不可取;
-                        // 仅云雾(11)/水波(15)维持低频降采样
-                        bool isCloudFog = (et == 11 || et == 15);
-                        // 有活跃发射的低频体积(云雾/烟雾/水波)算一个; 其它类型出现则不降采样
-                        if (em.maxParticles > 0 && em.emitRate > 0.0f) {
-                            if (isCloudFog)
-                                activeVolEmitters++;
-                            else {
-                                activeVolEmitters = -1;
-                                break;
-                            }
-                        }
-                    }
-                    onlyCloudFog = (activeVolEmitters > 0);
-                    // 迟滞防抖: slot开关/发射率调整会让低频类型瞬时消失/重现,
-                    // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
-                    // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
-                    // 滞回仅适用于"低频缺席且无任何高频内容"的空窗 —
-                    // 高频类型(烟花/雨/流光等)在场时必须立即恢复全分辨率RT, 否则从
-                    // 云雾/水波切到烟花后前2秒烟花以1/4分辨率渲染再4x拉伸(前几秒烟花
-                    // 分辨率非常低)。高频在场→立即关, RT重建一次性成本可接受。
-                    static bool s_lowFreqDownsample = false;
-                    static double s_lastLowFreqSeen = 0.0;
-                    if (onlyCloudFog) {
-                        s_lowFreqDownsample = true;
-                        s_lastLowFreqSeen = curTime;
-                    } else if (s_lowFreqDownsample &&
-                               (activeVolEmitters < 0 || curTime - s_lastLowFreqSeen > 2.0)) {
-                        // activeVolEmitters==-1: 有活跃高频发射器(需像素清晰度) → 立即恢复
-                        // ==0: 无任何活跃发射(空窗) → 保留2秒滞回防slot开关抖动重建
-                        s_lowFreqDownsample = false;
-                    }
-                    onlyCloudFog = s_lowFreqDownsample;
-                    bool cloudRtQuartered = false;
-                    if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
-                        // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
-                        // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
-                        // 仅云/雾场景启用; 雨雪/火花等需像素清晰度, 不降采样
-                        particleW = (particleW + 3) / 4;
-                        particleH = (particleH + 3) / 4;
-                        cloudRtQuartered = true;
-                    }
-                }
-                // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC 全屏重映射 —
-                // 图片域(粒子RT=图片AABB)→屏幕域完整仿射: 平移(图片中心-屏幕中心)
-                // +缩放(AABB_px/RT_px — RT量化/cap/云雾降采样后拉伸还原), 光照圈
-                // 贴图片内容: 拖动/缩放图片光照圈精确跟随(与overlay本体同域)。
-                // ⚠ #2422符号勘误: 屏幕px=(pos·k)+图片中心px → offX=图片中心-屏幕
-                // 中心(旧=屏幕中心-图片中心, 图片右移光照圈左移=x轴反向根因;
-                // y因NDC-y向上翻转offY取屏中-图中恰好正确 — 上下原本就跟随)。
-                // 必须在 RT 最终尺寸确定后(cap/量化/云雾降采样全部生效)推送。
-                // 全屏scope: s_overlay=窗口整幅且粒子RT=同尺寸 → off=(0,0) k=(1,1)。
-                if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
-                    particles::g_particleSystem->setLightDomain(
-                        g_dx11.width, g_dx11.height,
-                        (s_overlayX + s_overlayW * 0.5f) - g_dx11.width * 0.5f,
-                        g_dx11.height * 0.5f - (s_overlayY + s_overlayH * 0.5f),
-                        s_overlayW / (float)(std::max)(1, particleW),
-                        s_overlayH / (float)(std::max)(1, particleH));
-                // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
-                // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
-                // 零重建#9501)。
-                // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的
-                // 最终尺寸)。锚点分数≡RT分数, overlay整幅RT→AABB拉伸精确逆映射 →
-                // ≡屏幕分数; 尺寸锚size=锚×imgRect.h×1080/rtH≡锚×1080出生定死,
-                // 屏上大小∝AABB_H — cap/量化滞回/窗口resize全免疫。
-                // 反例(#9513根因): imgRect若用量化前cap尺寸, 量化滞回期RT分配滞留
-                // 大于图片(实测1344 vs 668) → 锚点压至RT中央半高+屏上半尺寸, 且每次
-                // RT量化步进锚点屏上±5%跳动=缩放方块闪烁。
-                if (imgAreaRT && particles::g_particleSystem) {
-                    particles::g_particleSystem->setImgContentRect(
-                        -(float)particleW * 0.5f, -(float)particleH * 0.5f, (float)particleW,
-                        (float)particleH);
-                    // #2327 v18d: FS第二系统**不**推图片rect — 全屏模式活动域=整屏
-                    // (env回退=FS世界盒); 推rect会把FS鸟格/出图销毁钳到图片框=活动范围
-                    // 只比图片大一点点的根因(风主钦定: 全屏=满屏)
-                }
-                // #2720 世界尺度: 图片渲染高(实时, 不受RT量化滞回影响)推双系统 —
-                // 重力/坠速按"图片高=100m"缩放(坠速∝渲染高, 下落穿越图片时间与
-                // 缩放/图片大小无关)。主系统世界=屏幕px直传; FS系统世界=窗口px×vsy。
-                if (particles::g_particleSystem || particles::g_particleSystemFS) {
-                    const float vsyW = (float)g_dx11.height /
-                                       (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                    // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
-                    const float rRadW = vacc::rotation() * 3.14159265f / 180.0f;
-                    const float imgHScr = vacc::dimsLoaded()
-                        ? vacc::scale() * (vacc::baseW() * fabsf(sinf(rRadW)) +
-                                           vacc::baseH() * fabsf(cosf(rRadW)))
-                        : 0.0f;
-                    if (particles::g_particleSystem)
-                        particles::g_particleSystem->setWorldImgH(imgHScr);
-                    if (particles::g_particleSystemFS)
-                        particles::g_particleSystemFS->setWorldImgH(imgHScr * vsyW);
-                }
-
-                // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
-                static double s_particleBudget = 0;
-                static double s_particleStamp = 0;
-                if (s_particleStamp <= 0) s_particleStamp = curTime;
-                s_particleBudget += curTime - s_particleStamp;
-                s_particleStamp = curTime;
-                // (#3074) 慢帧EMA恒更新: dx11SlowGpuAdapt() 原唯一每帧调用点
-                // 是本处粒子频率判定(已改 severe 分级) — 海洋未激活期/
-                // GPU冻结期(presentedFps<0.5 不采样) EMA 停更 → 锁存永不评估。
-                // 主循环每帧调用保 EMA 收敛与锁存/解除判定恒活。
-                dx11SlowGpuAdapt();
-                // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅严重慢
-                // GPU(dx11SlowGpuAdaptSevere, EMA<30)时 30Hz(慢核显60Hz粒子链
-                // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
-                // 动效减半(风主否决)。(#3074) 95级慢帧锁存(渲染降分)不牵连粒子
-                // 频率 — 90fps 级真 GPU 场景 150fps 达标后粒子仍全速动效。
-                const double kParticleInterval = dx11SlowGpuAdaptSevere() ? (1.0 / 30.0) : (1.0 / 60.0);
-                // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
-                // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
-                // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
-                // 同样回落60Hz节流。
-                bool runParticleFrame =
-                    (s_particleBudget >= kParticleInterval) || (!s_particleTex && !s_fsParticleTex);
-
-                // 编辑器激活时: 暂停粒子效果
-                if (editor::isEditorActive()) {
-                    runParticleFrame = false;
-                    s_particleBudget = 0;
-                    s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 帧末消费会重现overlay
-                    // FS粒子overlay是DComp顶层叠加窗(悬浮于编辑器之上), 粒子帧
-                    // 冻结后残留最后呈现帧=全屏粒子不隐藏(#2584)。复用else分支
-                    // (consumeParticleFrameDX尾部)的隐藏序列: 清纹理+全透明帧
-                    // +隐藏窗口; 退出编辑后FS pass恢复渲染自动重显。
-                    if (s_fsParticleTex) {
-                        dx11DestroyTexture(s_fsParticleTex);
-                        s_fsParticleTex = 0;
-                        s_fsSrvAdopted = nullptr;
-                    }
-                    s_fsParticleTexW = 0;
-                    s_fsParticleTexH = 0;
-                    dx11FsOverlayClearPresent();
-                    platformFsOverlayHide();
-                    // 主层纹理不清理时blit残留最后帧继续叠加=粒子特效没全部
-                    // 隐藏(#2824)。一并销毁主纹理+水下层(含SRV adopt基线#2281,
-                    // 同无发射器清理路径); blit门控因s_particleTex==0自然跳过;
-                    // 退出编辑后两纹理皆空→bootstrap强制跑帧重建恢复。
-                    if (s_particleTex) {
-                        dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
-                        s_particleTex = 0;
-                        s_particleTexW = s_particleTexH = 0;
-                        s_mainSrvAdopted = nullptr;
-                        if (s_fishTex) {  // 水下层一并清理 (#9888)
-                            dx11DestroyTexture(s_fishTex);
-                            s_fishTex = 0;
-                            s_fishTexW = s_fishTexH = 0;
-                            s_fishSrvAdopted = nullptr;
-                        }
-                    }
-                }
-
-                if (runParticleFrame) {
-                    float particleDt = (float)s_particleBudget;
-                    if (particleDt <= 0.0f || particleDt > 0.25f)
-                        particleDt = (float)kParticleInterval;
-                    s_particleBudget = 0;
-
-                    // ===== 主线程直跑DX帧核心+立即消费(规范§5; D3D11 dispatch间
-                    // 隐式排序, 与本帧后续海洋/合成pass天然顺序一致) =====
-                    // 场景同步快照 (music display override像素桥; 同线程读快照路径
-                    // 与直读等价, 保留与GL链一致的覆盖切换语义)
-                    {
-                        particles::ParticleUI::SceneSnap snap;
-                        snap.valid = true;
-                        snap.source = vacc::currentSource();
-                        snap.dimsLoaded = vacc::dimsLoaded();
-                        if (plugins().isDisplayOverridden()) {
-                            snap.ovActive = true;
-                            snap.ovVer = plugins().displayOverrideVersion();
-                            int ow = 0, oh = 0;
-                            const uint8_t* op = plugins().displayOverridePixels(&ow, &oh);
-                            if (op && ow > 0 && oh > 0) {
-                                static uint64_t s_snapOvVer = 0;
-                                static std::shared_ptr<std::vector<uint8_t>> s_snapOvPx;
-                                if (snap.ovVer != s_snapOvVer || !s_snapOvPx) {
-                                    s_snapOvPx = std::make_shared<std::vector<uint8_t>>(
-                                        op, op + (size_t)ow * oh * 4);
-                                    s_snapOvVer = snap.ovVer;
-                                }
-                                snap.ovPx = s_snapOvPx;
-                                snap.ovW = ow;
-                                snap.ovH = oh;
-                            }
-                        }
-                        particles::g_particleUI->setSceneSnap(snap);
-                    }
-                    if (doRender) {  // 粒子帧核心(跳帧迭代不跑帧核心)
-                        static bool s_z6FirstPost = false;
-                        if (!s_z6FirstPost) {
-                            s_z6FirstPost = true;
-                            LOGI("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
-                                     (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
-                                     particleH);
-                        }
-                        PwResult r = runParticleFrameDX(particleW, particleH, particleDt);
-                        // (#2899) consume延迟到主链Present后: consume内的FS overlay
-                        // Present(0)触发DXGI隐式flush, 帧中部flush切断CPU-GPU流水线
-                        // (CPU等GPU完成已提交命令→GPU等CPU提交后续→双向空转)。
-                        // 后移到主链Present后=两次Present的flush点合并到帧末,
-                        // CPU全帧连续提交,GPU连续执行。纹理叠加(#9657涟漪后/海洋前)
-                        // 本就用上帧adopt的纹理, 零时序影响; FS overlay与主链均为
-                        // DComp排队, 同帧提交先后与合成无关。
-                        s_pendConsume = r;
-                        s_pendConsumeValid = true;
-                        // (#3119) mark(part)与pupd/prnd严格同频(仅粒子帧核心
-                        // 运行时发出): 原L9467处if(doRender)在非粒子doRender帧
-                        // 也发 → 频率失配使part段吸收非粒子帧整帧前缀(实测
-                        // 虚高~2.5ms)。置于帧核心返回点(其后清理代码无GPU
-                        // 命令, 段GPU时间戳语义与原位等价) → part=粒子帧
-                        // render段真实GPU(每帧摊销口径, 与prnd同)。
-                        gpuprof::mark("part");
-                    } else {
-                        // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
-                        // 时间不随渲染门控丢帧而变慢)
-                        s_particleBudget = particleDt;
-                    }
-                }  // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
-            }  // particles active
-
-            // 粒子未激活时清理残留纹理
-            // FS纹理清理+overlay隐藏
-            // 无发射器(数据在场即激活, #10227)时才清理/隐藏 — 有FS发射器禁止
-            if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
-                !particles::g_particleUI->hasFsEmitters()) {
-                s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 与overlay清理同步
-                if (s_fsParticleTex) {
-                    dx11DestroyTexture(s_fsParticleTex);
-                    s_fsParticleTex = 0;
-                    s_fsParticleTexW = s_fsParticleTexH = 0;
-                    s_fsSrvAdopted = nullptr;  // #2281 清adopt基线
-                }
-                dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
-                platformFsOverlayHide();
-            }
-            if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
-                !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
-                dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
-                s_particleTex = 0;
-                s_particleTexW = 0;
-                s_particleTexH = 0;
-                s_mainSrvAdopted = nullptr;  // #2281 清adopt基线
-                if (s_fishTex) {             // 水下层一并清理 (#9888)
-                    dx11DestroyTexture(s_fishTex);
-                    s_fishTex = 0;
-                    s_fishTexW = s_fishTexH = 0;
-                    s_fishSrvAdopted = nullptr;  // #2281 清adopt基线
-                }
-            }
+            // (#3313 C8) 粒子段已纯搬运至本文件上方 3 函数
+            // (fxOff清场/诊断钩子/运行门+泵+帧核心+未激活清理)
+            frameParticleFxOffStep();
+            frameParticleDiagHooksStep(contentReady);
+            frameParticleRunStep(contentReady, doRender, curTime);
 
             // 粒子纹理叠加已前移至涟漪后/海洋前 (#9657 鱼群水下: 海洋折射底部
             // 含粒子overlay; 旧位置=海洋之上会让鱼群"飘在海面上")
@@ -7372,227 +6792,16 @@ static int mainImpl(int argc, char** argv) {
                 }
             }
 
-            // 左右翻转 = 翻转渲染完成的FB(而非图片本身) —
-            // 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
-            // 之前镜像主RT: 水面/特效区域随内容一起镜像, 整链一致。镜像轴=图像
-            // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
-            // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
-            if (contentReady && !vacc::imageHidden() && vacc::flipH() &&
-                !editor::isEditorActive() && !uplwDragFreeze) {
-                float sxScale =
-                    (vacc::screenW() > 0.0f) ? (float)g_dx11.width / vacc::screenW() : 1.0f;
-                float cxPx = (vacc::screenW() * 0.5f + vacc::offsetX()) * sxScale;
-                if (doRender) dx11FlipFrameH(cxPx / (float)g_dx11.width);
-            }
-
-            // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
-            // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
-            g_curStageStr = "holdCapture";
-
-            if (doRender && contentReady && !editor::isEditorActive() && !vacc::imageHidden() &&
-                !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
-            {
-                gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
-                GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
-                dx11HoldFrameCapture();
-            }
-
-            // ImGui 渲染（最上层）
-            // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
-            // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
-            // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
-            // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
-            // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
-            // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
-            // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
-            // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
-            // (#2564) HDR 模式时序反转: ImGui 先画离屏 uiTex
-            // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
-            // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
-            // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
-            if (doRender && !uplwDragFreeze) {
-                gpuDbgRegister(kGpuDbgComposite, "composite");
-                GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
-                if (dx11HdrOut()) {
-                    dx11UiFrameBegin();
-                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-                    // (#2571) HDR: 反色光标画 uiTex(sRGB 显示域, blend 反色才有
-                    // 意义), 须在 composite 前落笔, 出口 blit 随 UI 上屏
-                    if (editor::isEditorActive()) editor::drawEditorCursorGPU();
-                    dx11CompositeScene();
-                } else {
-                    dx11CompositeScene();
-                    {
-                        gpuDbgRegister(kGpuDbgImgui, "imgui");
-                        GPU_DBG_SCOPE(kGpuDbgImgui);   // (#2727诊断) ImGui子段
-                        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-                    }
-                    // (#2571) LDR: 光标画呈现目标(backbuffer; UPLW/WARP 为
-                    // sceneTex, 由 dx11CursorTargetRtv 权威判定)
-                    if (editor::isEditorActive()) editor::drawEditorCursorGPU();
-                }
-                gpuprof::mark("composite");
-                g_curStageStr = "imgui";
-                gpuprof::mark("ui");
-            }
-            double _tAfterImGui = platformGetTime();
+            // (#3313 C9) 后渲染段(左右翻转/hold帧捕获/ImGui渲染)已纯搬运至本文件上方
+            // framePostRenderStep; 返回段末时间戳供下方 tImGui/t3D 推导
+            double _tAfterImGui = framePostRenderStep(contentReady, uplwDragFreeze,
+                                                      doRender, frameContentDrawn);
             tImGui = _tAfterImGui - _tAfterPart;
             t3D = _tAfterImGui - t3DStart;
 
-            double _tPresStart = platformGetTime();
-            g_curStageStr = "present";
-            // rpc截图请求消费 — 此刻backbuffer含完整帧(ImGui面板已渲染)
-            consumeShotRequest();
-            // /screenshot 区域抓帧消费 — 同一完整帧时点(BMP直出)
-            debugServerCaptureFrameTick();
-            // #2304: 录屏帧采集/收尾结果轮询 — 同一完整帧时点(仅渲染帧)
-            if (doRender) {
-                capture::tickRecording();
-                capture::tickPoll();
-            }
-            // VSync: vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
-            // (见下方帧率限制段), 不用 Present(1):
-            //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;
-            //   2. Present(1) 使帧在 GPU 队列排队至 vblank, 帧延迟管线(3帧)常满 —
-            //      粒子系统 GL↔DX 混合渲染(65536粒子SSBO+碰撞FBO+interop共享纹理)的
-            //      GL 命令提交被 GPU 队列反压阻塞(part 阶段 11.5ms vs 队列浅时0.6ms),
-            //      主线程+GL驱动线程双核占满(150%);
-            //   3. Present(0)+预睡: GPU 队列浅, GL 提交即时, 主线程在预睡中真正休眠。
-            int syncInterval = 0;
-            // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
-            // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-            if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
-            // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
-            // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
-            // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
-            // 与渲染帧(含 UI)交替 = 全部 ImGui UI 疯狂闪烁(fx=0 轻载槽位门控高频跳帧
-            // 必现; fx=1 特效档恒渲染不现 — 与实测吻合); hold 帧旧图片残影 alpha>0
-            // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
-            // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
-            // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
-            // (#2654风主令) 视频节拍门: 播放期只有"本迭代消费到新解码帧"才Present —
-            // 旧实现每迭代都Present(实测 presented=61次/s > 刷新60Hz), FLIP_DISCARD 把
-            // 还没上屏的解码帧挤掉 → 画面更新率被压到58~59(满帧率不达标真凶)。无新帧
-            // 迭代屏幕保持上次上屏画面(UI随下一个新帧一并上屏, 60fps下延迟≤16ms);
-            // 暂停期门不生效(UI需持续上屏)。
-            // (#2654满帧率根修) 本迭代是否消费到新解码帧 — 记录上屏时刻供节流派生，
-            // 无新帧迭代不Present(旧每迭代Present=61次/s>刷新60，FLIP挤掉未上屏帧)。
-            static double s_mediaFrameRenderT = 0.0;
-            const bool newMediaFrame = consumeVideoFrameFlag();
-            if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
-            // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
-            // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
-            const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
-            // (#2847风主令) 未绘制可见内容的帧不上屏 — 后备缓冲=全透明, Present
-            // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
-            // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
-            if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
-            // (#2972) 环未随本帧上屏(跳Present/冻结帧不含环) → 撤销"环在屏"标记,
-            // 帧钩子据此交还系统箭头, 避免画布上无任何光标
-            else if (doRender) editor::g_cursorState.painted = false;
-            if (uplwDragFreeze) editor::g_cursorState.painted = false;
-            // (#2899) 消费延迟的粒子帧: FS overlay Present(flush点)与主链Present
-            // 合并到帧末 — 消除帧中部flush对CPU-GPU流水线的切断(双向空转)。
-            // 无条件消费(粒子FS层内容不受presSkip/frameContentDrawn门控,
-            // 与旧时序等价: consume原本在粒子块内无条件跑)。
-            if (s_pendConsumeValid) {
-                s_pendConsumeValid = false;
-                consumeParticleFrameDX(s_pendConsume);
-                s_pendConsume = PwResult{};
-            }
-            // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
-            // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
-            // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
-            // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
-            // 矩形同帧就位, 每帧最多一次窗口重定位。
-            // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
-            // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
-            // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
-            if (vacc::isVideo()) media::widSyncWindow();
-            // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
-            // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
-            // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
-            // 无图帧/回读弃帧都不上屏), 据此打点会过早拆卸 warpboot 先行图
-            // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。
-            // (#2604) DComp 机同修: 打点须 s_gateContentValid(本帧画了有效
-            // 画面) — textureId 只证明图已加载, 4K 大图布料 mesh 未建窗口
-            // (纹理就绪→contentReady)远长于倒数 N 帧, 期间 display-gate 无
-            // hold 透明帧照常 Present 进 NV 交换链; 旧判定在首个透明帧即打
-            // 点, 倒数结束切 root 时前台仍是透明帧 = DWM 合成透明物理覆盖
-            // 先行图 → 露桌面 N 帧(闪烁)。含图/hold/语义帧才打点, 确保切
-            // root 时含图帧已稳定占前台。
-            static bool s_firstContentMarked = false;
-            if (doRender && !s_firstContentMarked && vacc::textureId() &&
-                s_gateContentValid &&
-                (!dx11UplwPresentActive() || dx11UplwContentShown())) {
-                s_firstContentMarked = true;
-                bootMark("首帧呈现含图片(视觉出图)");
-            }
-            // (#2345无缝接管) 首个含图NV帧present后**再等N帧**才切DComp root:
-            // 帧k的present返回≠已到swapchain前台(FLIP管线异步) — 立即SetRoot+
-            // Commit, DWM可能取到gate期透明帧k-1 = 露桌面一帧(实测闪烁根因)。
-            // 延后N帧(FCC_WARP_OVERLAP_FRAMES, 默认3)让含图帧稳定占前台。
-            static int s_warpSwitchN = -1;
-            if (s_firstContentMarked && s_warpSwitchN < 0)
-                s_warpSwitchN = ([] {
-                                    const char* e = fcc::envGet("FCC_WARP_OVERLAP_FRAMES");
-                                    return e ? atoi(e) : 3;
-                                })() +
-                                1;
-            if (s_warpSwitchN > 0 && doRender) {
-                s_warpSwitchN--;
-                if (s_warpSwitchN == 0 && warpboot::holdsPresentation()) {
-                    if (g_dx11.dcompVisual) {
-                        warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
-                        // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
-                        invalidateHitRegionCache();
-                        LOGI("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
-                    } else {
-                        // (#2560) UPLW(hwndSwapChain)接管: 与先行图同为
-                        // LAYERED像素流呈现, 首个含图帧已物理覆盖先行图 →
-                        // 直接拆卸WARP资源(无DComp root切换语义)
-                        warpboot::teardown();
-                        invalidateHitRegionCache();
-                        LOGI("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
-                    }
-                    // (#2785) WARP期延迟操作(右键菜单/Ctrl+E等键位动作) —
-                    // 此刻DX正式图已接管前台, 实际执行。右键菜单经
-                    // g_contextMenuTriggered 下一渲染帧 OpenPopup 弹出;
-                    // 键位动作走 queueUIAction 主路径同分发链(下一帧
-                    // processKeyboard 顶部 pump 消费)。needsUpdate 唤醒
-                    // 静止期渲染帧(250ms节拍)立即呈现。
-                    warpboot::PendingOp op;
-                    if (warpboot::consumePendingOp(&op)) {
-                        if (op.kind == warpboot::PendingOp::ContextMenu) {
-                            extern bool g_contextMenuTriggered;
-                            extern float g_contextMenuX, g_contextMenuY;
-                            extern bool g_contextMenuAtFixedPos;  // settings_ui.cpp
-                            g_contextMenuTriggered = true;
-                            g_contextMenuX = op.menuX;
-                            g_contextMenuY = op.menuY;
-                            g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
-                            vacc::markNeedsUpdate();
-                            LOGD("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
-                                     op.menuX, op.menuY);
-                        } else if (op.kind == warpboot::PendingOp::Action) {
-                            queueUIAction(op.action);
-                            vacc::markNeedsUpdate();
-                            LOGD("[warpboot] 延迟键位动作执行: %s\n",
-                                     op.action.c_str());
-                        }
-                    }
-                }
-            }
-            // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
-            // 否则visual被释放而DComp root仍指向它=画面冻结卡死。
-            static int s_warpTeardown = -1;
-            if (s_warpTeardown < 0 && warpboot::rootSwitched()) s_warpTeardown = 4;
-            if (s_warpTeardown > 0 && --s_warpTeardown == 0) {
-                warpboot::teardown();
-                invalidateHitRegionCache();  // (#2557) WARP/DX交班完成, Rgn缓存失效重设
-            }
-            if (doRender) gpuprof::frameEnd();
-            tPresent = platformGetTime() - _tPresStart;
+            // (#3313 C9) present段已纯搬运至本文件上方 framePresentStep
+            // (s_mediaFrameRenderT提升为文件级: 帧率限制段媒体合并点需读)
+            tPresent = framePresentStep(doRender, frameContentDrawn, uplwDragFreeze);
 
             // (#3114) 帧时序诊断段已纯搬运至 main_frame_diag.cpp
             // (t* 只读传值; s_prevFrameTotal 引用传出供 doRender 主链自适应物理步数)
@@ -7600,223 +6809,8 @@ static int mainImpl(int argc, char** argv) {
                           tPart, t3D, tPresent, tPump, tInput, tCursor, tPre,
                           tPending, tNav, tDxBegin, tImGui, s_prevFrameTotal);
 
-            // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
-            // 桌面背景进程硬上限 120fps
-            // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
-            // vsync=true + maxFps=1000(哨兵不限): 仅Present(1), 不额外sleep
-            // vsync=false + maxFps=60: 仅sleep限制
-            // vsync=false + maxFps=1000(哨兵不限): 无限制
-            // 视频/动图再以内容自身fps为上限(取更严者); 音乐/图片无额外上限按fpsMode
-            {
-                int fpsCap = g_config.maxFps;
-                // 视频/动图不强制锁60 — 帧率上限按 fpsMode 用户设置:
-                // 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
-                // renderToSW 先比对 m_frameVersion==m_consumedVersion, 无新帧快速
-                // 返回false, 不做重活), UI帧率提高不放大解码/渲染成本;
-                // (#2560清晰度优先) 弱机 SW 渲染能力不足时以跳帧保原生分辨率
-                // (渲染缩放降档已移除)。音乐封面走布料/粒子本就不锁。
-#ifdef _WIN32
-                if (desktopWallpaperIsActive()) {
-                    if (fpsCap <= 0 || fpsCap >= 1000 || fpsCap > 120) fpsCap = 120;
-                    // #2334 窗口覆盖率分档: >50%→≤20fps, >75%→≤10fps (降档带迟滞)
-                    int covCap = desktopWallpaperFpsCap();
-                    if (covCap > 0 && (fpsCap <= 0 || fpsCap > covCap)) fpsCap = covCap;
-                }
-#endif
-                // vsync(Present(0)+预睡)时按刷新率帧步进 — 防双核占满:
-                // 主循环满速 Present 会把 GPU 帧延迟管线(3帧)灌满; 粒子系统 GL↔DX 混合
-                // 渲染的 GL 提交被队列反压阻塞 → 主线程+GL驱动线程双核占满(150%)。
-                // 方案: vsync 时预睡到 [本帧开始 + 刷新率周期 - 2ms 余量] —
-                //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
-                //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
-                //   maxFps<1000 时取更严的 maxFps 限制(如 vsync+60=锁60)。
-                // 刷新率查询条件含媒体模式 — 媒体内容更新率 ≤ 视频帧率 ≤ 刷新率,
-                // 任何超出刷新率的主循环重绘都是纯浪费(DWM 只按刷新率合成), 且 4K 下
-                // Present(0) 本身 ~3.7ms GPU 时间, 无限制重绘会把 GPU 灌满(4090D
-                // 100%/221W), mpv GL 渲染的 fence 永远排队超时 → 视频帧全丢(4K60
-                // 无画面只有声音; 详见下方封顶注释)。
-                // 帧率治理分治 — ①视频/动图: 主循环刷新率上限=内容自身fps
-                // (内容帧到达率=内容fps, 超出的循环只是重复Present同一帧; 见下方封顶),
-                // 内容fps未知回落刷新率封顶兜底。②音乐/图片等其他模式: 不设任何
-                // 额外帧率上限, 完全按 fpsMode 用户设置(vsync=锁刷新率绿/自定义FPS上限蓝/
-                // 无限全速橙)。媒体封顶作用域仅视频/动图 — 封顶动机(Present GPU饱和→
-                // mpv fence超时)全部与mpv视频相关, 音乐封面=静态图+布料/粒子不经mpv,
-                // 恒锁刷新率会覆盖fpsMode属误伤。
-                const bool mediaMode =
-                    !desktopWallpaperIsActive() && (vacc::isVideo() || vacc::isAnimatedGif());
-                double vsyncFrameTime = 0.0;
-                if (g_config.vsync || mediaMode) {
-                    static double s_vsyncFrameTime = 0.0;
-                    static double s_lastQueryT = -1e9;
-                    if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
-                        // 首帧/每30s复查: 显示器模式可能切换(改刷新率/换屏幕)
-                        int hz = dx11RefreshRateHz();
-                        if (hz > 0) {
-                            s_vsyncFrameTime = 1.0 / (double)hz;
-                            s_lastQueryT = frameStart;
-                        }
-                    }
-                    vsyncFrameTime = s_vsyncFrameTime;
-                }
-                {
-                    double targetFrameTime = 0.0;
-                    if (vsyncFrameTime > 0.0 && g_config.vsync) {
-                        // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
-                        // 余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
-                        // maxFps<1000 时再取更严的 maxFps 限制(60=锁60)
-                        targetFrameTime = vsyncFrameTime * 0.98;
-                        if (fpsCap > 0 && fpsCap < 1000) {
-                            double capT = 1.0 / (double)fpsCap;
-                            if (capT > targetFrameTime) targetFrameTime = capT;
-                        }
-                    } else if (fpsCap > 0 && fpsCap < 1000) {
-                        targetFrameTime = 1.0 / (double)fpsCap;
-                    }
-                    // 视频/动图主循环上限=内容自身fps。内容帧到达率=内容fps,
-                    // 更快的循环只是重复 Present 同一帧白烧 GPU(4K Present 饱和
-                    // → mpv fence 超时问题同样被本封顶解决, 且比刷新率封顶更省: 24fps
-                    // 视频@60Hz屏 Present 60→24次/s)。取值(#2654): 视频用
-                    // media::contentFps() = container-fps优先(标称帧率, 稳定不
-                    // 含解码掉帧; 容器未知回落estimated-vf-fps) — 旧取纯
-                    // estimated-vf-fps(解码产出节奏, 含掉帧)时, 后台负载引发
-                    // 解码抖动→估计跌到45/30→显示帧率被锁到解码低谷, 卡顿
-                    // 持续远超诱因时长; 信息栏#12283显示实测上屏率
-                    // videoShownFps, 与本节流不同源。内置
-                    // 动画(GIF/WebP/光标/FCP/WebM)用 总帧数/总时长。仅放缓不加速(取更大
-                    // 周期): vsync/180fps 更严时自然保留其约束。估计不可用(加载中/异常值)
-                    // 回落刷新率封顶兜底, GPU 保护不缺位。
-                    double contentFps = 0.0;
-                    // 暂停期不封顶：无新内容帧到达，UI/交互按刷新率重绘(前台最高优先级)
-                    if (mediaMode && !mediaPlaybackPaused()) {
-                        if (vacc::isVideo()) {
-                            double ef = media::contentFps();
-                            if (ef > 5.0 && ef < 240.0) contentFps = ef;
-                        } else {
-                            int n = 0;
-                            double dur = 0.0;
-                            if (vacc::gif().isLoaded()) {
-                                n = vacc::gif().totalFrames();
-                                dur = vacc::gif().duration();
-                            } else if (vacc::webp().isLoaded()) {
-                                n = vacc::webp().totalFrames();
-                                dur = vacc::webp().duration();
-                            } else if (vacc::cursorAnim().isLoaded()) {
-                                n = vacc::cursorAnim().totalFrames();
-                                dur = vacc::cursorAnim().duration();
-                            } else if (vacc::fcp().isLoaded()) {
-                                n = vacc::fcp().getFrameCount();
-                                dur = vacc::fcp().duration();
-                            } else if (vacc::webm().isLoaded()) {
-                                n = vacc::webm().totalFrames();
-                                dur = vacc::webm().duration();
-                            }
-                            if (n > 1 && dur > 0.0) {
-                                double f = (double)n / dur;
-                                if (f > 5.0 && f < 240.0) contentFps = f;
-                            }
-                        }
-                    }
-                    if (contentFps > 0.0) {
-                        double capT = 1.0 / contentFps;
-                        // (#2654) 内容fps≈刷新率时不让节流严于vsync节奏: 按
-                        // 1/60=16.67ms sleep 会跨 vsync 边界抖动(实测偶发59fps),
-                        // 取 vsync 周期×0.98 让 Present 自身按刷新率对齐。
-                        if (vsyncFrameTime > 0.0 && capT < vsyncFrameTime * 1.06)
-                            capT = vsyncFrameTime * 0.98;
-                        if (capT > targetFrameTime) targetFrameTime = capT;
-                    } else if (mediaMode && vsyncFrameTime > 0.0 &&
-                               (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
-                        targetFrameTime = vsyncFrameTime * 0.98;  // 兜底(内容fps未知)
-                    // (#2678E风主令) 交互手势期解除帧率上限(预睡): 拖动/缩放/旋转/
-                    // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
-                    // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
-                    // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
-                    // (#2678风主令·实时显示) ①编辑器画布按住(画笔/橡皮/渐变/选区)
-                    // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
-                    // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
-                    // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
-                    const bool gesturePacingFree =
-                        vacc::isDragging() || vacc::zoomAnimating() ||
-                        vacc::rotAnimating() || g_overlay.isDraggingPoint ||
-                        g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
-                        (editor::isEditorActive() &&
-                         (editor::editorCanvasInteracting() ||
-                          editor::editorCursorFollowing()));
-                    if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
-                    else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
-                        // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
-                        // 被内容fps节律(如29.97→33ms)钳到~30Hz, 面板/画面跟随迟滞
-                        // 巨大(风主"拖动视频面板不实时跟随"实锤)。放宽到 vsync 节律:
-                        // wid 模式 vid 窗自播与宿主节律无关; SW 纹理路径有新帧
-                        // hpWaitUntil 即时醒零漏帧, 无新帧按 vsync 重绘 = 60Hz 跟手。
-                        // 保持 vsync 上限不归零: 媒体模式全速空转烧 CPU + Present
-                        // GPU 饱和(见 8935 注释), vsync 足够且省电。
-                        targetFrameTime = vsyncFrameTime * 0.98;
-                    }
-                    if (!mediaMode && !vacc::pendingImage().path.empty() &&
-                        vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
-                        targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
-                    // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
-                    // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
-                    // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
-                    // 门控已放行(remain=0)时仍保留900fps空转上限防全速烧一核。
-                    if (!doRender) {
-                        double dueIn = dx11RenderDueRemainSec();
-                        if (dueIn > 0.0) {
-                            double want = dueIn < 0.05 ? dueIn : 0.05;
-                            if (targetFrameTime < want) targetFrameTime = want;
-                        } else if (targetFrameTime < 1.0 / 900.0) {
-                            targetFrameTime = 1.0 / 900.0;
-                        }
-                    }
-                    // (#2654) 节流上限镜像给自适应画质: 内容被节流到30fps时
-                    // 1秒平均30fps是节流结果而非过载, 降档阈值须感知上限
-                    // (aq内部收紧为 min(kDownFps, cap×0.9))。每帧更新, 无节流
-                    // (targetFrameTime=0)自动复位为无上限。
-                    aq::setContentCapFps(targetFrameTime > 0.0 ? 1.0 / targetFrameTime : 0.0);
-                    if (targetFrameTime > 0.0) {
-                        // (#2654满帧率根修) mpv 播放期节律 = 内容帧到达节律，而不是
-                        // 固定 sleep。旧纯 deadline 睡眠被定时器超调(~1ms)支配 →
-                        // loop=57.4 < 内容到达60 → 每次缺口漏一个已解码帧(shown=56.6)。
-                        //   有未消费新帧 → 到 wakeAt(合并下限)即醒立刻渲染，绝不睡过货；
-                        //   无新帧     → 睡到 deadline，期间发布事件先到且已过合并点即醒。
-                        // 合并下限 mediaMerge = 刷新周期*0.92：内容fps>刷新率时多余帧
-                        // 按刷新率合并(迭代率≤~65/s，不超额烧CPU/GPU)。
-                        double deadline = frameStart + targetFrameTime;
-                        HANDLE mediaEvt = nullptr;
-                        if (vacc::isVideo() && !mediaPlaybackPaused()) {
-                            mediaEvt = (HANDLE)media::frameEvent();
-                            double mediaMerge = vsyncFrameTime > 0.0 ? vsyncFrameTime * 0.92
-                                                                      : targetFrameTime * 0.92;
-                            // 合并点只看「上次内容帧上屏时刻」(s_mediaFrameRenderT)，绝不用
-                            // frameStart 推导 —— 用 frameStart 会把刚到达的解码帧压到下个
-                            // deadline 之后，两次到达被合并成一次消费，旧帧从未上屏
-                            // (实测 pace s≈176/186次·3s、shown=57~59 的真凶)。
-                            double mergeAt = s_mediaFrameRenderT + mediaMerge;
-                            if (media::hasNewFrame()) {
-                                // 有货：合并点一到就渲染(下限1ms防无谓空转)
-                                hpWaitUntil(std::max(mergeAt, frameStart + 0.001),
-                                            mediaEvt, mergeAt);
-                            } else if (mediaEvt) {
-                                // 无货：睡到 deadline，期间新帧发布且已过合并点 → 立即醒渲染
-                                hpWaitUntil(deadline, mediaEvt, mergeAt);
-                            } else {
-                                hpWaitUntil(deadline);  // 老DLL无导出 → 原纯deadline
-                            }
-                        } else {
-                            hpWaitUntil(deadline);
-                        }
-                    } else if (mediaMode) {
-                        // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=1000哨兵)时
-                        // 主循环全速空转(5000+fps)——视频帧由 mpv 解码节奏发布（如
-                        // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
-                        // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转
-                        // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
-                        // (内容fps估计与刷新率查询双双失败才落到这里)
-                        Sleep(1);
-                }
-            }
-        }
+            // (#3313 C9) 帧率限制(第二层)段已纯搬运至本文件上方 frameRateLimitStep
+            frameRateLimitStep(frameStart, doRender);
         } catch (const std::exception& e) {
             LOGW(
                 "[fcc] 主循环异常: %s (阶段=%s 时序 pre=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f imgui=%.1f)\n",

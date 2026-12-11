@@ -62,3 +62,48 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                    double tPhysics, double tMesh, double tPart, double t3D, double tPresent,
                    double tPump, double tInput, double tCursor, double tPre, double tPending,
                    double tNav, double tDxBegin, double tImGui, double& s_prevFrameTotal);
+
+// ---- #3313 refine3项19第6弹: mainImpl 主循环域拆分(main_frame_*.cpp, 纯搬运) ----
+// 当前渲染阶段标记(原 mainImpl 函数级 thread_local, 拆分后跨TU共享; SEH/catch读)
+extern thread_local std::string g_curStageStr;
+// 主线程看门狗槽(main_dx11.cpp 定义; 帧头 beat 消费)
+extern int s_wdMainSlot;
+// 卡顿诊断线程快照(main_dx11.cpp 定义; 帧头卡顿诊断段消费)
+void dumpStallThreadSnapshot(double dtMs, bool force);
+// 粒子域函数(原 mainImpl 内 lambda, C1 提升为 main_dx11.cpp 文件级; 跨TU共享)
+void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int fbH);
+void pumpParticleAsync();
+// --lua/--run pump(原 main_dx11.cpp 文件级 static, 拆分后 extern 化)
+void fccLuaPumpTick(double curTime);
+void fccRunPumpTick(double curTime);
+// 主循环帧头(原 mainImpl 3433..3546, main_frame_pre.cpp): 返回true=--exit-sec
+// 到期应退出主循环(原break); frameStart/dbgSkip/t* 引用传出(后续段消费)
+bool frameLoopHeadStep(int exitSec, bool& running, double& frameStart, unsigned& dbgSkip,
+                       double& tPump, double& tHit, double& tInput, double& tCursor,
+                       double& tPre, double& tPending, double& tNav, double& tDxBegin,
+                       double& tPlugin, double& tPhysics, double& t3D, double& tPresent,
+                       double& tVideo, double& tUI, double& tMesh, double& tPart,
+                       double& tImGui);
+// pre 段(原 mainImpl 3553..3666): 目录排序/粒子泵/视频补装/MPV关联/插件格式
+void framePreStep(int fbW, int fbH, const std::string& pathArg, double& tPre);
+// plugin 段(原 mainImpl 3668..3715): 插件update/lua pump/声浪声场
+void framePluginUpdateStep(double curTime, double& tPlugin);
+// 媒体pending段(原 3469..3698, main_frame_media.cpp): 挂起图像/渐进上传/GIF/WebP
+void frameMediaPendingStep(double curTime, double& tPending);
+// 动画tick段(原 3700..3978): GIF/SVG/WebP/Cursor/FCP/WebM 动画帧更新
+void frameAnimTickStep(double curTime);
+// FBX查看器段(原 3980..4092): FBX pending/查看器/编辑器动画/字体/busy
+void frameFbxViewerStep(int fbW, int fbH, double curTime);
+// ImGui输入事件待消费标志(main_dx11.cpp WndProc写; main_frame_ui.cpp 读清)
+extern bool s_imguiInputPending;
+// UI交互/休眠门段(原 3478..3685, main_frame_ui.cpp): 返回true=跳帧(原continue);
+// frameContentChanged/dirtyWasSet/sceneSigStatic 引用传出(渲染门消费)
+bool frameUiSleepGateStep(double curTime, bool& frameContentChanged, bool& dirtyWasSet,
+                          bool& sceneSigStatic, double& s_widCompNextDueT);
+// 导航动作段(原 3687..3757): 延迟删除/改名/退出/壁纸/导航
+void frameNavActionStep(double curTime, double& tNav);
+// ImGui建帧段(原 3759..3793): renderFrame/updateViewerFrameLogic 分叉
+void frameImGuiBuildStep(double curTime, double& tUI);
+// 布料物理段(原 3800..3875): 原goto早退=函数return; physicsFixedDt/tPhysics引用传出
+void framePhysicsStep(double curTime, unsigned dbgSkip, double& physicsFixedDt,
+                      double s_prevFrameTotal, double& tPhysics);
