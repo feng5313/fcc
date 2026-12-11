@@ -89,7 +89,7 @@
 | 2~6 | s_thumbRetry/worker装甲/ocean_grid同步/mutex处置/debug_server回环 | P0 | ~2d | — | ✅ #3293(640570224)/#3294(dcb1719ad)/#3295(dbcd032a8)；**证伪**：三域kickBgCompile风暴不成立(s_bgTriedGen去重已存在) |
 | 7~9 | 静默损坏组/着色器规范化/竞争泄漏组 | P0 | 2~3d | — | ✅ #3296(0d61c8b35/c4295f84a/26bd5a828)/#3303(4b86b7f7d+a6af37984)/#3311(4f79cac91+adc2d39ff)；**证伪**：ANI rate /60.0正确(jiffie)仅修注释 |
 | 10~12 | b64/风状态机/重复家族去重 | P1 | 2~3d | — | ✅ #3301(7b37bb462)/#3300(00e15cf53)/#3307(7eac07109)；遗留：octUV(sky域)/LayerSnap/EQ弹窗/六格式动画/播放器骨架/rebuild三胞胎 |
-| 13~18 | ornament/softbody/field/shader ALU/i18n/IO | P2 | 渐进 | perf基线✅ | ✅ #3300(29.7×)/#3298(05e7511)/#3304(aa886cf3f)/#3305(8commits)；遗留：WebM端到端需AV1硬件/项16b/e/f跳过有据 |
+| 13~18 | ornament/softbody/field/shader ALU/i18n/IO | P2 | 渐进 | perf基线✅ | ✅ #3300(29.7×)/#3298(05e7511)/#3304(aa886cf3f)/#3305(8commits)/#3323(f56b9e34a项18ab编辑器继承脏门+上传脏区传播、项18c粒子UAV清零合并、WebM端到端AV1硬编+44.1k→48k重采样FFT验证440/880Hz保真)；遗留：项16b/e/f经#3323复核跳过仍成立(f0_wp_lib事件门控/warp_ps已scissor bbox/flood_fill一次性操作) |
 | 19~20 | 巨型函数续拆+editor_ui合并 | P3 | 各1~2d | 项20需#3207提交后rebase | ✅ #3306(219f4d6a1)/#3308(e0650356e+0a957c0d9)/#3309(697b2aa37+0ec6803c6)/#3310(dd023c1ef+844c4f4a6)/#3312(6e6372e55)/#3313(10commits)/#3314(beaa76824)；遗留：update@particle_system_dx11.cpp/mainImplStartup 1820/renderLeftPanel/RightPanel/frame(sky) |
 | 21~22 | 内存组(需批准)/现代化组 | P4 | 渐进 | — | ⌛ 待办（项21两项需风主批准；项22渐进） |
 
