@@ -3980,19 +3980,6 @@ void ParticleSystem::update(float dt) {
     // freeCount/maxLiveSlot[81]/liveCount[82] → defrag CS 扫描窗口
     // (语义见GL版注释: liveCount替代伪active, maxLiveSlot作窗口回落硬下限)
     tTag("pre-defrag");
-    // (#3323) anyFishBio 判定提前到帧首(defrag清零合并需要; 两清零点间
-    // [83..86]无任何读写: defrag只碰[0]/[81..82]/[502], emit只碰[2+id])
-    bool anyFishBio = false;
-    {
-        auto& regBio = ParticleRegistry::instance();
-        for (const auto& em : emitters_) {
-            if (em.type < 0) continue;
-            if (regBio.behaviorOf(em.type) == (int)ParticleType::Fish) {
-                anyFishBio = true;
-                break;
-            }
-        }
-    }
     physDefragPass(anyFishBio);
 
     luaSpawnPass();
