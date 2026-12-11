@@ -88,3 +88,9 @@ bool frameLoopHeadStep(int exitSec, bool& running, double& frameStart, unsigned&
 void framePreStep(int fbW, int fbH, const std::string& pathArg, double& tPre);
 // plugin 段(原 mainImpl 3668..3715): 插件update/lua pump/声浪声场
 void framePluginUpdateStep(double curTime, double& tPlugin);
+// 媒体pending段(原 3469..3698, main_frame_media.cpp): 挂起图像/渐进上传/GIF/WebP
+void frameMediaPendingStep(double curTime, double& tPending);
+// 动画tick段(原 3700..3978): GIF/SVG/WebP/Cursor/FCP/WebM 动画帧更新
+void frameAnimTickStep(double curTime);
+// FBX查看器段(原 3980..4092): FBX pending/查看器/编辑器动画/字体/busy
+void frameFbxViewerStep(int fbW, int fbH, double curTime);
