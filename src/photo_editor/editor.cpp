@@ -5908,6 +5908,255 @@ static void editorInitOraApplyLayerSrc(
     }
 }
 
+// (#2944/#2955) ora/fcc stack.xml逐层解析: 层标签属性提取 + src处理分发
+static void editorInitOraParseLayers(EditorContext& ctx, const std::string& path,
+                                     const std::vector<uint8_t>& fdata,
+                                     const std::vector<ZipFileEntry>& entries,
+                                     const std::string& stackXml, int canvasW, int canvasH,
+                                     bool& hasCroppedLayer, std::vector<Layer*>& animIdxLayer) {
+    size_t searchPos = 0;
+    std::set<uint32_t> restoredIds;   // (#2749) 持久化histId去重(冲突则重新分配)
+    while (true) {
+        auto layerPos = stackXml.find("<layer", searchPos);
+        if (layerPos == std::string::npos) break;
+        auto layerEnd = stackXml.find("/>", layerPos);
+        if (layerEnd == std::string::npos) break;
+        std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+        searchPos = layerEnd + 2;
+        // 提取src
+        std::string src;
+        auto srcPos = layerTag.find("src=\"");
+        if (srcPos != std::string::npos) {
+            auto srcEnd = layerTag.find('"', srcPos + 5);
+            src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
+        }
+        // 提取name
+        std::string lname = _("图层");
+        auto namePos = layerTag.find("name=\"");
+        if (namePos != std::string::npos) {
+            auto nameEnd = layerTag.find('"', namePos + 6);
+            lname = layerTag.substr(namePos + 6, nameEnd - namePos - 6);
+        }
+        // 提取opacity
+        float opacity = 1.f;
+        auto opPos = layerTag.find("opacity=\"");
+        if (opPos != std::string::npos) opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
+        // 提取visibility
+        bool visible = true;
+        if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
+        // 提取x,y offset (边界限定: 防止 y=" 误匹配 opacity="..." 尾部)
+        int offX = 0, offY = 0;
+        {
+            auto xPos = layerTag.find(" x=\"");
+            if (xPos == std::string::npos) xPos = layerTag.find("<x=\"");
+            if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 4);
+            auto yPos = layerTag.find(" y=\"");
+            if (yPos == std::string::npos) yPos = layerTag.find("<y=\"");
+            if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 4);
+        }
+        // (#3046) 图层 offset 偏移(fcc_offX/fcc_offY; 共用codec边界安全,
+        // 双缺失=默认0/0) — 合成空间附加平移, 与摆放offX/offY独立
+        float layerFccOffX = 0.f, layerFccOffY = 0.f;
+        compat::parseFccOffAttrs(layerTag, layerFccOffX, layerFccOffY);
+        // 提取fcc_type (mask/curve/curve-text/text/normal)
+        bool isMaskLayer = false, isCurveLayer = false;
+        bool isTextMask = false, isTextLayerAttr = false;
+        if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) isMaskLayer = true;
+        if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) isCurveLayer = true;
+        if (layerTag.find("fcc_type=\"curve-text\"") != std::string::npos) { isCurveLayer = true; isTextMask = true; }
+        // (#2947文本图层) fcc_type="text" + fcc_textboxes 属性串
+        // (pdftxt/editor_text 同构编码; 构建处 parse+烘焙)
+        if (layerTag.find("fcc_type=\"text\"") != std::string::npos) isTextLayerAttr = true;
+        std::string layerTextboxesAttr;
+        if (isTextLayerAttr) {
+            auto tp = layerTag.find("fcc_textboxes=\"");
+            if (tp != std::string::npos) {
+                auto e = layerTag.find('"', tp + 15);
+                layerTextboxesAttr = layerTag.substr(tp + 15, e - tp - 15);
+            }
+        }
+        // 提取fcc_locked (锁定状态: 0/1, 缺省=0)
+        bool layerLocked = false;
+        bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
+        if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
+        // (#3038) 提取 fcc_enc 图层加密密钥槽(缺省=0未加密)
+        int layerEncSlot = 0;
+        {
+            auto ep = layerTag.find("fcc_enc=\"");
+            if (ep != std::string::npos)
+                layerEncSlot = std::atoi(layerTag.c_str() + ep + 9);
+        }
+        // (#2944) 提取 fcc_page (页面归宿 0-based; 属性缺失=-1 未标注)
+        int layerPageAttr = -1;
+        {
+            auto pp = layerTag.find("fcc_page=\"");
+            if (pp != std::string::npos)
+                layerPageAttr = std::atoi(layerTag.c_str() + pp + 10);
+        }
+        // (#2944图像层) fcc_img 自有标记 + 摆放缩放/旋转
+        // (PDF 图像对象独立像素层: 原生尺寸, 不画布化)
+        bool layerIsPdfImage = layerTag.find("fcc_img=\"1\"") != std::string::npos;
+        bool layerImgEdited = layerTag.find("fcc_img_edit=\"1\"") != std::string::npos;
+        std::string layerImgHash, layerImgBbox, layerImgMat;
+        float layerScaleX = 1.f, layerScaleY = 1.f, layerRotation = 0.f;
+        {
+            auto hPos = layerTag.find("fcc_img_h=\"");
+            if (hPos != std::string::npos) {
+                auto e = layerTag.find('"', hPos + 11);
+                layerImgHash = layerTag.substr(hPos + 11, e - hPos - 11);
+            }
+            auto bPos = layerTag.find("fcc_img_bbox=\"");
+            if (bPos != std::string::npos) {
+                auto e = layerTag.find('"', bPos + 14);
+                layerImgBbox = layerTag.substr(bPos + 14, e - bPos - 14);
+            }
+            auto mPos = layerTag.find("fcc_img_m=\"");
+            if (mPos != std::string::npos) {
+                auto e = layerTag.find('"', mPos + 11);
+                layerImgMat = layerTag.substr(mPos + 11, e - mPos - 11);
+            }
+            auto sxPos = layerTag.find("fcc_scale_x=\"");
+            if (sxPos != std::string::npos)
+                layerScaleX = (float)std::atof(layerTag.c_str() + sxPos + 13);
+            auto syPos = layerTag.find("fcc_scale_y=\"");
+            if (syPos != std::string::npos)
+                layerScaleY = (float)std::atof(layerTag.c_str() + syPos + 13);
+            auto rPos = layerTag.find("fcc_rotation=\"");
+            if (rPos != std::string::npos)
+                layerRotation = (float)std::atof(layerTag.c_str() + rPos + 14);
+        }
+        // (#2952 D3/R4) 对象层锚点 fcc_objidx="csv"(顶层对象序;
+        // (#2968) 合并层=组内全部对象序csv; fcc_objsegs=curve分段表)
+        std::vector<int> layerObjIdx;
+        std::string layerObjSegs;
+        {
+            auto oPos = layerTag.find("fcc_objidx=\"");
+            if (oPos != std::string::npos) {
+                auto oEnd = layerTag.find('"', oPos + 12);
+                if (oEnd != std::string::npos) {
+                    const std::string csv =
+                        layerTag.substr(oPos + 12, oEnd - oPos - 12);
+                    size_t q = 0;
+                    while (q < csv.size()) {
+                        size_t comma = csv.find(',', q);
+                        layerObjIdx.push_back(std::atoi(csv.c_str() + q));
+                        if (comma == std::string::npos) break;
+                        q = comma + 1;
+                    }
+                }
+            }
+            // (#2968) fcc_objsegs="objIdx:曲线数|..."(仅数字/:/|, 原样透传)
+            auto sPos = layerTag.find("fcc_objsegs=\"");
+            if (sPos != std::string::npos) {
+                auto sEnd = layerTag.find('"', sPos + 13);
+                if (sEnd != std::string::npos)
+                    layerObjSegs =
+                        layerTag.substr(sPos + 13, sEnd - sPos - 13);
+            }
+        }
+        // 提取fcc_adjust (调色参数, 需求#2746: 图层数据持久化)
+        std::string layerAdjustStr;
+        {
+            auto adjPos = layerTag.find("fcc_adjust=\"");
+            if (adjPos != std::string::npos) {
+                auto adjStart = adjPos + 12;
+                auto adjEnd = layerTag.find('"', adjStart);
+                if (adjEnd != std::string::npos)
+                    layerAdjustStr = layerTag.substr(adjStart, adjEnd - adjStart);
+            }
+        }
+        // (#2749) 提取图层身份与调色范围链接: fcc_layer_id / fcc_adjust_mask / fcc_mask_invert
+        uint32_t layerId = 0;
+        std::string layerMaskStr;
+        bool layerMaskInvert = false;
+        {
+            auto idPos = layerTag.find("fcc_layer_id=\"");
+            if (idPos != std::string::npos)
+                layerId = (uint32_t)strtoul(layerTag.c_str() + idPos + 14, nullptr, 10);
+            auto mPos = layerTag.find("fcc_adjust_mask=\"");
+            if (mPos != std::string::npos) {
+                auto mStart = mPos + 17;
+                auto mEnd = layerTag.find('"', mStart);
+                if (mEnd != std::string::npos)
+                    layerMaskStr = layerTag.substr(mStart, mEnd - mStart);
+            }
+            layerMaskInvert = layerTag.find("fcc_mask_invert=\"1\"") != std::string::npos;
+        }
+        // (#3052) 图层继承目标: fcc_inherit(上游层histId; 0/缺失=不继承)
+        uint32_t layerInheritId = 0;
+        {
+            auto inhPos = layerTag.find("fcc_inherit=\"");
+            if (inhPos != std::string::npos)
+                layerInheritId = (uint32_t)strtoul(
+                    layerTag.c_str() + inhPos + 13, nullptr, 10);
+        }
+        // 动画帧图层属性 (fcp动画模式)
+        bool layerIsAnimFrame = layerTag.find("fcc_anim_frame=\"1\"") != std::string::npos;
+        int layerAnimIdx = 0;
+        double layerFrameDur = 0.1;
+        int layerFrameInterp = 0;
+        // (#3067 F5) SMIL参数集(与fcp_format.cpp读侧同口径)
+        float layerFrameSpline[4] = { 0.f, 0.f, 1.f, 1.f };
+        int layerFrameRepeat = -1;
+        int layerFrameAdditive = 0;
+        if (layerIsAnimFrame) {
+            auto idxPos = layerTag.find("fcc_anim_idx=\"");
+            if (idxPos != std::string::npos)
+                layerAnimIdx = std::atoi(layerTag.c_str() + idxPos + 14);
+            auto durPos = layerTag.find("fcc_frame_dur=\"");
+            if (durPos != std::string::npos)
+                layerFrameDur = std::atoi(layerTag.c_str() + durPos + 15) / 1000.0;
+            if (layerFrameDur <= 0) layerFrameDur = 0.1;
+            auto interpPos = layerTag.find("fcc_frame_interp=\"");
+            if (interpPos != std::string::npos)
+                // (#3063 F2) 属性串长18(含引号), 旧偏移+19越过首字符
+                // → interp≥1 被读成0(帧级插值加载从未生效)
+                layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 18);
+            // 样条keySplines(空格/逗号容错, parseNums)
+            auto splPos = layerTag.find("fcc_frame_spline=\"");
+            if (splPos != std::string::npos) {
+                auto splEnd = layerTag.find('"', splPos + 18);
+                if (splEnd != std::string::npos) {
+                    std::string sv = layerTag.substr(splPos + 18,
+                                                     splEnd - splPos - 18);
+                    std::vector<float> ns;
+                    if (svganim::parseNums(sv, ns) && ns.size() == 4)
+                        memcpy(layerFrameSpline, ns.data(),
+                               sizeof layerFrameSpline);
+                }
+            }
+            auto repPos = layerTag.find("fcc_frame_repeat=\"");
+            if (repPos != std::string::npos)
+                layerFrameRepeat = std::atoi(layerTag.c_str() + repPos + 18);
+            if (layerFrameRepeat == 0) layerFrameRepeat = -1;   // 0非法→无限
+            auto addPos = layerTag.find("fcc_frame_additive=\"");
+            if (addPos != std::string::npos)
+                layerFrameAdditive =
+                    std::atoi(layerTag.c_str() + addPos + 20) ? 1 : 0;
+        } else {
+            // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(帧图层分组
+            // 保留, 播放不渲染); 无属性=-1(公共背景层)
+            auto idxPos = layerTag.find("fcc_anim_idx=\"");
+            layerAnimIdx = idxPos != std::string::npos
+                               ? std::atoi(layerTag.c_str() + idxPos + 14)
+                               : -1;
+        }
+        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCC图层数据）
+        editorInitOraApplyLayerSrc(ctx, path, fdata, entries, src, lname,
+                canvasW, canvasH, opacity, visible, layerLocked, layerPageAttr,
+                layerEncSlot, isMaskLayer, isCurveLayer, isTextMask,
+                isTextLayerAttr, layerTextboxesAttr, layerTag, layerAdjustStr,
+                layerMaskStr, layerMaskInvert, layerId, layerInheritId,
+                layerIsAnimFrame, layerAnimIdx, layerFrameDur, layerFrameInterp,
+                layerFrameSpline, layerFrameRepeat, layerFrameAdditive, offX,
+                offY, layerFccOffX, layerFccOffY, layerScaleX, layerScaleY,
+                layerRotation, layerImgHash, layerImgBbox, layerImgMat,
+                layerImgEdited, layerIsPdfImage, layerObjIdx, layerObjSegs,
+                restoredIds, animIdxLayer, hasCroppedLayer, searchPos,
+                layerEnd);
+    }
+}
+
 bool ensureEditorInitialized() {
     auto& ctx = g_ctx;
     if (ctx.pendingImagePath.empty()) return true;
@@ -6090,247 +6339,8 @@ bool ensureEditorInitialized() {
                     // 动画帧序(fcc_anim_idx)→图层指针映射(帧级元数据分发用)
                     std::vector<Layer*> animIdxLayer;
                     // 按XML中的layer顺序加载各层
-                    size_t searchPos = 0;
-                    std::set<uint32_t> restoredIds;   // (#2749) 持久化histId去重(冲突则重新分配)
-                    while (true) {
-                        auto layerPos = stackXml.find("<layer", searchPos);
-                        if (layerPos == std::string::npos) break;
-                        auto layerEnd = stackXml.find("/>", layerPos);
-                        if (layerEnd == std::string::npos) break;
-                        std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
-                        searchPos = layerEnd + 2;
-                        // 提取src
-                        std::string src;
-                        auto srcPos = layerTag.find("src=\"");
-                        if (srcPos != std::string::npos) {
-                            auto srcEnd = layerTag.find('"', srcPos + 5);
-                            src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
-                        }
-                        // 提取name
-                        std::string lname = _("图层");
-                        auto namePos = layerTag.find("name=\"");
-                        if (namePos != std::string::npos) {
-                            auto nameEnd = layerTag.find('"', namePos + 6);
-                            lname = layerTag.substr(namePos + 6, nameEnd - namePos - 6);
-                        }
-                        // 提取opacity
-                        float opacity = 1.f;
-                        auto opPos = layerTag.find("opacity=\"");
-                        if (opPos != std::string::npos) opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
-                        // 提取visibility
-                        bool visible = true;
-                        if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
-                        // 提取x,y offset (边界限定: 防止 y=" 误匹配 opacity="..." 尾部)
-                        int offX = 0, offY = 0;
-                        {
-                            auto xPos = layerTag.find(" x=\"");
-                            if (xPos == std::string::npos) xPos = layerTag.find("<x=\"");
-                            if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 4);
-                            auto yPos = layerTag.find(" y=\"");
-                            if (yPos == std::string::npos) yPos = layerTag.find("<y=\"");
-                            if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 4);
-                        }
-                        // (#3046) 图层 offset 偏移(fcc_offX/fcc_offY; 共用codec边界安全,
-                        // 双缺失=默认0/0) — 合成空间附加平移, 与摆放offX/offY独立
-                        float layerFccOffX = 0.f, layerFccOffY = 0.f;
-                        compat::parseFccOffAttrs(layerTag, layerFccOffX, layerFccOffY);
-                        // 提取fcc_type (mask/curve/curve-text/text/normal)
-                        bool isMaskLayer = false, isCurveLayer = false;
-                        bool isTextMask = false, isTextLayerAttr = false;
-                        if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) isMaskLayer = true;
-                        if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) isCurveLayer = true;
-                        if (layerTag.find("fcc_type=\"curve-text\"") != std::string::npos) { isCurveLayer = true; isTextMask = true; }
-                        // (#2947文本图层) fcc_type="text" + fcc_textboxes 属性串
-                        // (pdftxt/editor_text 同构编码; 构建处 parse+烘焙)
-                        if (layerTag.find("fcc_type=\"text\"") != std::string::npos) isTextLayerAttr = true;
-                        std::string layerTextboxesAttr;
-                        if (isTextLayerAttr) {
-                            auto tp = layerTag.find("fcc_textboxes=\"");
-                            if (tp != std::string::npos) {
-                                auto e = layerTag.find('"', tp + 15);
-                                layerTextboxesAttr = layerTag.substr(tp + 15, e - tp - 15);
-                            }
-                        }
-                        // 提取fcc_locked (锁定状态: 0/1, 缺省=0)
-                        bool layerLocked = false;
-                        bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
-                        if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
-                        // (#3038) 提取 fcc_enc 图层加密密钥槽(缺省=0未加密)
-                        int layerEncSlot = 0;
-                        {
-                            auto ep = layerTag.find("fcc_enc=\"");
-                            if (ep != std::string::npos)
-                                layerEncSlot = std::atoi(layerTag.c_str() + ep + 9);
-                        }
-                        // (#2944) 提取 fcc_page (页面归宿 0-based; 属性缺失=-1 未标注)
-                        int layerPageAttr = -1;
-                        {
-                            auto pp = layerTag.find("fcc_page=\"");
-                            if (pp != std::string::npos)
-                                layerPageAttr = std::atoi(layerTag.c_str() + pp + 10);
-                        }
-                        // (#2944图像层) fcc_img 自有标记 + 摆放缩放/旋转
-                        // (PDF 图像对象独立像素层: 原生尺寸, 不画布化)
-                        bool layerIsPdfImage = layerTag.find("fcc_img=\"1\"") != std::string::npos;
-                        bool layerImgEdited = layerTag.find("fcc_img_edit=\"1\"") != std::string::npos;
-                        std::string layerImgHash, layerImgBbox, layerImgMat;
-                        float layerScaleX = 1.f, layerScaleY = 1.f, layerRotation = 0.f;
-                        {
-                            auto hPos = layerTag.find("fcc_img_h=\"");
-                            if (hPos != std::string::npos) {
-                                auto e = layerTag.find('"', hPos + 11);
-                                layerImgHash = layerTag.substr(hPos + 11, e - hPos - 11);
-                            }
-                            auto bPos = layerTag.find("fcc_img_bbox=\"");
-                            if (bPos != std::string::npos) {
-                                auto e = layerTag.find('"', bPos + 14);
-                                layerImgBbox = layerTag.substr(bPos + 14, e - bPos - 14);
-                            }
-                            auto mPos = layerTag.find("fcc_img_m=\"");
-                            if (mPos != std::string::npos) {
-                                auto e = layerTag.find('"', mPos + 11);
-                                layerImgMat = layerTag.substr(mPos + 11, e - mPos - 11);
-                            }
-                            auto sxPos = layerTag.find("fcc_scale_x=\"");
-                            if (sxPos != std::string::npos)
-                                layerScaleX = (float)std::atof(layerTag.c_str() + sxPos + 13);
-                            auto syPos = layerTag.find("fcc_scale_y=\"");
-                            if (syPos != std::string::npos)
-                                layerScaleY = (float)std::atof(layerTag.c_str() + syPos + 13);
-                            auto rPos = layerTag.find("fcc_rotation=\"");
-                            if (rPos != std::string::npos)
-                                layerRotation = (float)std::atof(layerTag.c_str() + rPos + 14);
-                        }
-                        // (#2952 D3/R4) 对象层锚点 fcc_objidx="csv"(顶层对象序;
-                        // (#2968) 合并层=组内全部对象序csv; fcc_objsegs=curve分段表)
-                        std::vector<int> layerObjIdx;
-                        std::string layerObjSegs;
-                        {
-                            auto oPos = layerTag.find("fcc_objidx=\"");
-                            if (oPos != std::string::npos) {
-                                auto oEnd = layerTag.find('"', oPos + 12);
-                                if (oEnd != std::string::npos) {
-                                    const std::string csv =
-                                        layerTag.substr(oPos + 12, oEnd - oPos - 12);
-                                    size_t q = 0;
-                                    while (q < csv.size()) {
-                                        size_t comma = csv.find(',', q);
-                                        layerObjIdx.push_back(std::atoi(csv.c_str() + q));
-                                        if (comma == std::string::npos) break;
-                                        q = comma + 1;
-                                    }
-                                }
-                            }
-                            // (#2968) fcc_objsegs="objIdx:曲线数|..."(仅数字/:/|, 原样透传)
-                            auto sPos = layerTag.find("fcc_objsegs=\"");
-                            if (sPos != std::string::npos) {
-                                auto sEnd = layerTag.find('"', sPos + 13);
-                                if (sEnd != std::string::npos)
-                                    layerObjSegs =
-                                        layerTag.substr(sPos + 13, sEnd - sPos - 13);
-                            }
-                        }
-                        // 提取fcc_adjust (调色参数, 需求#2746: 图层数据持久化)
-                        std::string layerAdjustStr;
-                        {
-                            auto adjPos = layerTag.find("fcc_adjust=\"");
-                            if (adjPos != std::string::npos) {
-                                auto adjStart = adjPos + 12;
-                                auto adjEnd = layerTag.find('"', adjStart);
-                                if (adjEnd != std::string::npos)
-                                    layerAdjustStr = layerTag.substr(adjStart, adjEnd - adjStart);
-                            }
-                        }
-                        // (#2749) 提取图层身份与调色范围链接: fcc_layer_id / fcc_adjust_mask / fcc_mask_invert
-                        uint32_t layerId = 0;
-                        std::string layerMaskStr;
-                        bool layerMaskInvert = false;
-                        {
-                            auto idPos = layerTag.find("fcc_layer_id=\"");
-                            if (idPos != std::string::npos)
-                                layerId = (uint32_t)strtoul(layerTag.c_str() + idPos + 14, nullptr, 10);
-                            auto mPos = layerTag.find("fcc_adjust_mask=\"");
-                            if (mPos != std::string::npos) {
-                                auto mStart = mPos + 17;
-                                auto mEnd = layerTag.find('"', mStart);
-                                if (mEnd != std::string::npos)
-                                    layerMaskStr = layerTag.substr(mStart, mEnd - mStart);
-                            }
-                            layerMaskInvert = layerTag.find("fcc_mask_invert=\"1\"") != std::string::npos;
-                        }
-                        // (#3052) 图层继承目标: fcc_inherit(上游层histId; 0/缺失=不继承)
-                        uint32_t layerInheritId = 0;
-                        {
-                            auto inhPos = layerTag.find("fcc_inherit=\"");
-                            if (inhPos != std::string::npos)
-                                layerInheritId = (uint32_t)strtoul(
-                                    layerTag.c_str() + inhPos + 13, nullptr, 10);
-                        }
-                        // 动画帧图层属性 (fcp动画模式)
-                        bool layerIsAnimFrame = layerTag.find("fcc_anim_frame=\"1\"") != std::string::npos;
-                        int layerAnimIdx = 0;
-                        double layerFrameDur = 0.1;
-                        int layerFrameInterp = 0;
-                        // (#3067 F5) SMIL参数集(与fcp_format.cpp读侧同口径)
-                        float layerFrameSpline[4] = { 0.f, 0.f, 1.f, 1.f };
-                        int layerFrameRepeat = -1;
-                        int layerFrameAdditive = 0;
-                        if (layerIsAnimFrame) {
-                            auto idxPos = layerTag.find("fcc_anim_idx=\"");
-                            if (idxPos != std::string::npos)
-                                layerAnimIdx = std::atoi(layerTag.c_str() + idxPos + 14);
-                            auto durPos = layerTag.find("fcc_frame_dur=\"");
-                            if (durPos != std::string::npos)
-                                layerFrameDur = std::atoi(layerTag.c_str() + durPos + 15) / 1000.0;
-                            if (layerFrameDur <= 0) layerFrameDur = 0.1;
-                            auto interpPos = layerTag.find("fcc_frame_interp=\"");
-                            if (interpPos != std::string::npos)
-                                // (#3063 F2) 属性串长18(含引号), 旧偏移+19越过首字符
-                                // → interp≥1 被读成0(帧级插值加载从未生效)
-                                layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 18);
-                            // 样条keySplines(空格/逗号容错, parseNums)
-                            auto splPos = layerTag.find("fcc_frame_spline=\"");
-                            if (splPos != std::string::npos) {
-                                auto splEnd = layerTag.find('"', splPos + 18);
-                                if (splEnd != std::string::npos) {
-                                    std::string sv = layerTag.substr(splPos + 18,
-                                                                     splEnd - splPos - 18);
-                                    std::vector<float> ns;
-                                    if (svganim::parseNums(sv, ns) && ns.size() == 4)
-                                        memcpy(layerFrameSpline, ns.data(),
-                                               sizeof layerFrameSpline);
-                                }
-                            }
-                            auto repPos = layerTag.find("fcc_frame_repeat=\"");
-                            if (repPos != std::string::npos)
-                                layerFrameRepeat = std::atoi(layerTag.c_str() + repPos + 18);
-                            if (layerFrameRepeat == 0) layerFrameRepeat = -1;   // 0非法→无限
-                            auto addPos = layerTag.find("fcc_frame_additive=\"");
-                            if (addPos != std::string::npos)
-                                layerFrameAdditive =
-                                    std::atoi(layerTag.c_str() + addPos + 20) ? 1 : 0;
-                        } else {
-                            // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(帧图层分组
-                            // 保留, 播放不渲染); 无属性=-1(公共背景层)
-                            auto idxPos = layerTag.find("fcc_anim_idx=\"");
-                            layerAnimIdx = idxPos != std::string::npos
-                                               ? std::atoi(layerTag.c_str() + idxPos + 14)
-                                               : -1;
-                        }
-                        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCC图层数据）
-                        editorInitOraApplyLayerSrc(ctx, path, fdata, entries, src, lname,
-                                canvasW, canvasH, opacity, visible, layerLocked, layerPageAttr,
-                                layerEncSlot, isMaskLayer, isCurveLayer, isTextMask,
-                                isTextLayerAttr, layerTextboxesAttr, layerTag, layerAdjustStr,
-                                layerMaskStr, layerMaskInvert, layerId, layerInheritId,
-                                layerIsAnimFrame, layerAnimIdx, layerFrameDur, layerFrameInterp,
-                                layerFrameSpline, layerFrameRepeat, layerFrameAdditive, offX,
-                                offY, layerFccOffX, layerFccOffY, layerScaleX, layerScaleY,
-                                layerRotation, layerImgHash, layerImgBbox, layerImgMat,
-                                layerImgEdited, layerIsPdfImage, layerObjIdx, layerObjSegs,
-                                restoredIds, animIdxLayer, hasCroppedLayer, searchPos,
-                                layerEnd);
-                    }
+                    editorInitOraParseLayers(ctx, path, fdata, entries, stackXml, canvasW,
+                                            canvasH, hasCroppedLayer, animIdxLayer);
                     editorInitOraFccPostLoad(ctx, path, fdata, entries, canvasW, canvasH,
                                              hasCroppedLayer, animIdxLayer);
 
