@@ -94,3 +94,16 @@ void frameMediaPendingStep(double curTime, double& tPending);
 void frameAnimTickStep(double curTime);
 // FBX查看器段(原 3980..4092): FBX pending/查看器/编辑器动画/字体/busy
 void frameFbxViewerStep(int fbW, int fbH, double curTime);
+// ImGui输入事件待消费标志(main_dx11.cpp WndProc写; main_frame_ui.cpp 读清)
+extern bool s_imguiInputPending;
+// UI交互/休眠门段(原 3478..3685, main_frame_ui.cpp): 返回true=跳帧(原continue);
+// frameContentChanged/dirtyWasSet/sceneSigStatic 引用传出(渲染门消费)
+bool frameUiSleepGateStep(double curTime, bool& frameContentChanged, bool& dirtyWasSet,
+                          bool& sceneSigStatic, double& s_widCompNextDueT);
+// 导航动作段(原 3687..3757): 延迟删除/改名/退出/壁纸/导航
+void frameNavActionStep(double curTime, double& tNav);
+// ImGui建帧段(原 3759..3793): renderFrame/updateViewerFrameLogic 分叉
+void frameImGuiBuildStep(double curTime, double& tUI);
+// 布料物理段(原 3800..3875): 原goto早退=函数return; physicsFixedDt/tPhysics引用传出
+void framePhysicsStep(double curTime, unsigned dbgSkip, double& physicsFixedDt,
+                      double s_prevFrameTotal, double& tPhysics);
