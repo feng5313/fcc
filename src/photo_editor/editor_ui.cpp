@@ -1665,6 +1665,23 @@ static void syncOverlayFromCurveLayers(){
     g_viewer.needsUpdate=true;
 }
 
+// (#3318) 矢量图层摆放烘焙收尾(UI链统一入口): 烘焙链执行后必须层=权威重建
+// overlay — 否则下一帧 overlay→层 锚点回写会把烘焙后的锚点覆盖回overlay旧值。
+void editorVectorBakePlacementChainSync(int layerIdx) {
+    auto&ctx=editorCtx();
+    if(layerIdx<0||layerIdx>=(int)ctx.layers.size())return;
+    Layer*l=ctx.layers[layerIdx].get();
+    if(!l||!l->isVectorLayer)return;
+    editor::editorVectorBakePlacementChain(ctx,layerIdx);
+    syncOverlayFromCurveLayers();
+}
+
+// (#3318) 层=权威重建overlay导出: 继承物化(layer.inherit RPC)等外部入口改层
+// 锚点后收尾用 — 缺此同步时每帧overlay→层回写覆盖物化结果(#3052既有洞补齐)。
+void editorSyncOverlayPublic() {
+    syncOverlayFromCurveLayers();
+}
+
 // (#2749/#2849) 锚点→eraseMask+编辑选区 — 纯GPU光栅化(rasterizeCurveAnchorsToRT,
 // #2849风主令: 矢量光栅化禁止CPU逐像素重复实现/同步回读): GPU R8 RT直接挂
 // maskTexHandle(GPU权威, 编辑范围限制/线框范围显示即刻生效), CPU持久副本
@@ -7903,6 +7920,7 @@ static void renderLeftPanel(){
             if(!selIndices.empty()){
                 Layer* al=ctx.activeLayer();
                 bool isCurve = al && al->isCurveLayer;
+                bool isVec = al && al->isVectorLayer;   // (#3318) 矢量图层=摆放变换+烘焙
                 // curve图层使用独立的累积缩放/旋转状态
                 static float s_curveScalePct = 100.f;
                 static float s_curveRotDeg = 0.f;
@@ -7932,6 +7950,9 @@ static void renderLeftPanel(){
                     o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
                     uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o);
+                    // (#3318) 释放时烘焙矢量图层摆放为自身变换(继承链下游同烘焙)
+                    if (isVec && ImGui::IsItemDeactivatedAfterEdit())
+                        editorVectorBakePlacementChainSync(ctx.activeLayerIdx);
                 }
                 if(std::abs(scalePct-prev)>0.01f){
                     float factor=scalePct/prev;
@@ -7941,14 +7962,27 @@ static void renderLeftPanel(){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
                         Layer* sl=ctx.layers[idx].get();
                         if(sl->isCurveLayer){
-                            anyCurve=true;
-                            for(auto&curvePts:sl->curveAnchors){
-                                for(auto&pt:curvePts){
-                                    pt.x = 0.5f + (pt.x - 0.5f) * factor;
-                                    pt.y = 0.5f + (pt.y - 0.5f) * factor;
+                            if(sl->isVectorLayer){
+                                // (#3318) 矢量图层: 层摆放变换(继承/动画帧经摆放对账跟随),
+                                // 释放时烘焙为矢量自身变换(锚点未动→不触发overlay同步)
+                                float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                                float px=sl->effOffX()+sl->w*0.5f-pcx;
+                                float py=sl->effOffY()+sl->h*0.5f-pcy;
+                                sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
+                                sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
+                                sl->scaleX*=factor;sl->scaleY*=factor;
+                                sl->scaleX=std::max(sl->scaleX,0.01f);
+                                sl->scaleY=std::max(sl->scaleY,0.01f);
+                            } else {
+                                anyCurve=true;
+                                for(auto&curvePts:sl->curveAnchors){
+                                    for(auto&pt:curvePts){
+                                        pt.x = 0.5f + (pt.x - 0.5f) * factor;
+                                        pt.y = 0.5f + (pt.y - 0.5f) * factor;
+                                    }
                                 }
+                                editorGradPointsScale(*sl,factor);   // (#2820/#14018) 渐变控制点同步
                             }
-                            editorGradPointsScale(*sl,factor);   // (#2820/#14018) 渐变控制点同步
                         } else {
                             // 普通图层: 以画布中心为中心缩放 (#2735: 与curve锚点缩放
                             // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
@@ -7986,6 +8020,9 @@ static void renderLeftPanel(){
                     o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
                     uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o);
+                    // (#3318) 释放时烘焙矢量图层摆放为自身变换(继承链下游同烘焙)
+                    if (isVec && ImGui::IsItemDeactivatedAfterEdit())
+                        editorVectorBakePlacementChainSync(ctx.activeLayerIdx);
                 }
                 if(std::abs(rotDeg-prevRot)>0.01f){
                     if(isCurve) s_curveRotDeg = rotDeg;
@@ -7998,17 +8035,28 @@ static void renderLeftPanel(){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
                         Layer* sl=ctx.layers[idx].get();
                         if(sl->isCurveLayer){
-                            anyCurve=true;
-                            for(auto&curvePts:sl->curveAnchors){
-                                for(auto&pt:curvePts){
-                                    // 归一化→等比坐标(补偿宽高比)→旋转→归一化
-                                    float dx=(pt.x-0.5f)*aspect;
-                                    float dy=pt.y-0.5f;
-                                    pt.x = 0.5f + (dx*cosA - dy*sinA)/aspect;
-                                    pt.y = 0.5f + dx*sinA + dy*cosA;
+                            if(sl->isVectorLayer){
+                                // (#3318) 矢量图层: 层摆放旋转(继承/动画帧经摆放对账跟随),
+                                // 释放时烘焙为矢量自身变换(锚点未动→不触发overlay同步)
+                                float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                                float px=sl->effOffX()+sl->w*0.5f-pcx;
+                                float py=sl->effOffY()+sl->h*0.5f-pcy;
+                                sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
+                                sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
+                                sl->rotation += (rotDeg - prevRot);
+                            } else {
+                                anyCurve=true;
+                                for(auto&curvePts:sl->curveAnchors){
+                                    for(auto&pt:curvePts){
+                                        // 归一化→等比坐标(补偿宽高比)→旋转→归一化
+                                        float dx=(pt.x-0.5f)*aspect;
+                                        float dy=pt.y-0.5f;
+                                        pt.x = 0.5f + (dx*cosA - dy*sinA)/aspect;
+                                        pt.y = 0.5f + dx*sinA + dy*cosA;
+                                    }
                                 }
+                                editorGradPointsRotateCenter(*sl,deltaRad,aspect);   // (#2820/#14018) 渐变控制点同步
                             }
-                            editorGradPointsRotateCenter(*sl,deltaRad,aspect);   // (#2820/#14018) 渐变控制点同步
                         } else {
                             // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
                             // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
@@ -8055,6 +8103,8 @@ static void renderLeftPanel(){
                             }
                             ctx.markDirty();
                             g_viewer.needsUpdate = true;   // 实时生效(下一帧重绘)
+                            // (#3318) 矢量图层位移烘焙为自身变换(继承链下游同烘焙)
+                            if (isVec) editorVectorBakePlacementChainSync(ctx.activeLayerIdx);
                         }
                         if (ImGui::IsItemHovered())
                             uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
@@ -8197,6 +8247,9 @@ static void renderLeftPanel(){
                         } else if (editorLayerSetInherit(ctx, li, ids[sel])) {
                             ctx.markDirty();
                             pushHistorySnapshot();
+                            // (#3318) 物化拷贝改层锚点: 须层=权威重建overlay,
+                            // 否则每帧overlay→层回写覆盖物化内容(#3052既有洞)
+                            syncOverlayFromCurveLayers();
                         }
                     }
                 }
@@ -14427,7 +14480,9 @@ void renderEditorPanels(){
     pollFrameThumbs(ctx);
     // (#3052) 图层继承每帧对账(#2921 maskVecSig幂等模式): 上游变且自身未变→跟随
     // 拷贝; 自身变→保留差异; 双方相等→恢复跟随; 目标失联→清继承(数据保留)
-    editorInheritSync(ctx);
+    // (#3318) 返回true=跟随同步发生(内容/摆放/外观): 层锚点已变 → 须层=权威重建
+    // overlay, 否则每帧overlay→层回写覆盖跟随结果
+    if(editorInheritSync(ctx)) syncOverlayFromCurveLayers();
     // (#2960/#15065) 增量页图层收割: 片段并入后层=权威 → 同步线框overlay重建
     if(pollPageLayers(ctx)) syncOverlayFromCurveLayers();
     // (#2960/#15078) 待补选页收割: 页行点击时该页无层数据(懒加载), #pgN片段并入

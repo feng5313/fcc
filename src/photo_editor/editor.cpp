@@ -2414,11 +2414,12 @@ bool editorLayerSetInherit(EditorContext& ctx, int layerIdx, uint32_t targetHist
     return true;
 }
 
-void editorInheritSync(EditorContext& ctx) {
+bool editorInheritSync(EditorContext& ctx) {
     bool any = false;
     for (auto& ul : ctx.layers)
         if (ul && ul->inheritId) { any = true; break; }
-    if (!any) return;   // 无继承层零开销
+    if (!any) return false;   // 无继承层零开销
+    bool synced = false;      // (#3318) 本轮发生跟随同步(调用方须重建overlay)
 
     for (auto& ul : ctx.layers) {
         Layer* l = ul.get();
@@ -2471,6 +2472,7 @@ void editorInheritSync(EditorContext& ctx) {
             // 上游变且自身未变 → 跟随拷贝
             inheritCopyContent(*l, *src);
             l->inheritSrcSig = l->inheritOwnSig = srcSig;
+            synced = true;
             dbgPrint("[editor] (#3052) 继承跟随: 层\"%s\"←上游histId=%u\n",
                      l->name.c_str(), l->inheritId);
             ctx.markSceneDirtyFull();
@@ -2495,6 +2497,7 @@ void editorInheritSync(EditorContext& ctx) {
                 l->scaleX = src->scaleX; l->scaleY = src->scaleY;
                 memcpy(l->inheritSrcXf, srcXf, sizeof(srcXf));
                 memcpy(l->inheritOwnXf, srcXf, sizeof(srcXf));
+                synced = true;   // (#3318) 摆放跟随=下游层变换, 调用方须重建overlay
                 ctx.markSceneDirtyFull();
                 ctx.markDirty();
                 g_viewer.needsUpdate = true;
@@ -2512,12 +2515,96 @@ void editorInheritSync(EditorContext& ctx) {
                 l->visible = src->visible;
                 l->opacity = src->opacity;
                 l->inheritSrcLook = l->inheritOwnLook = srcLook;
+                synced = true;   // (#3318) 外观跟随=下游层状态变化, 调用方须重建overlay
                 ctx.markSceneDirtyFull();
                 ctx.markDirty();
                 g_viewer.needsUpdate = true;
             }
         }
     }
+    return synced;   // (#3318) true=本轮发生跟随, 调用方须syncOverlayFromCurveLayers
+}
+
+// (#3318) 矢量图层摆放变换烘焙为矢量自身变换。变换数学与渲染quad严格一致:
+// p' = center + R·S·(p − w/2), center=(effOff+w/2, effOff+h/2); 锚点/渐变控制点
+// 画布归一化坐标同步变换, 线宽按几何平均缩放(等比精确)。烘焙后锚点超出画布
+// 范围→保留摆放(数据不丢, 显示链quad变换承载)。
+bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH) {
+    if (!l.isCurveLayer || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return false;
+    const float sx = l.scaleX, sy = l.scaleY;
+    const bool hasXf = std::abs(l.effOffX()) > 0.01f || std::abs(l.effOffY()) > 0.01f ||
+                       std::abs(l.rotation) > 0.01f ||
+                       std::abs(sx - 1.f) > 0.001f || std::abs(sy - 1.f) > 0.001f;
+    if (!hasXf) return true;   // 无变换=已烘焙
+    const float cxL = l.effOffX() + l.w * 0.5f, cyL = l.effOffY() + l.h * 0.5f;
+    const float rad = l.rotation * 3.14159265358979f / 180.f;
+    const float cosR = cosf(rad), sinR = sinf(rad);
+    // 先算烘焙后锚点bbox: 超出画布→不烘焙(保留摆放)
+    float mnX = 1e30f, mnY = 1e30f, mxX = -1e30f, mxY = -1e30f;
+    for (auto& pts : l.curveAnchors)
+        for (auto& pt : pts) {
+            float dx = (pt.x * canvasW - l.w * 0.5f) * sx;
+            float dy = (pt.y * canvasH - l.h * 0.5f) * sy;
+            float qx = cxL + dx * cosR - dy * sinR;
+            float qy = cyL + dx * sinR + dy * cosR;
+            mnX = std::min(mnX, qx); mxX = std::max(mxX, qx);
+            mnY = std::min(mnY, qy); mxY = std::max(mxY, qy);
+        }
+    if (mnX < -0.5f || mnY < -0.5f || mxX > canvasW + 0.5f || mxY > canvasH + 0.5f)
+        return false;
+    // 烘焙: 锚点+渐变控制点同公式变换, 线宽几何平均缩放
+    for (auto& pts : l.curveAnchors)
+        for (auto& pt : pts) {
+            float dx = (pt.x * canvasW - l.w * 0.5f) * sx;
+            float dy = (pt.y * canvasH - l.h * 0.5f) * sy;
+            pt.x = (cxL + dx * cosR - dy * sinR) / canvasW;
+            pt.y = (cyL + dx * sinR + dy * cosR) / canvasH;
+        }
+    const float sizeFactor = std::sqrt(std::max(sx, 0.f) * std::max(sy, 0.f));
+    for (auto& st : l.curveStyles) {
+        st.size *= sizeFactor;
+        float dx = (st.gx1 * canvasW - l.w * 0.5f) * sx;
+        float dy = (st.gy1 * canvasH - l.h * 0.5f) * sy;
+        st.gx1 = (cxL + dx * cosR - dy * sinR) / canvasW;
+        st.gy1 = (cyL + dx * sinR + dy * cosR) / canvasH;
+        dx = (st.gx2 * canvasW - l.w * 0.5f) * sx;
+        dy = (st.gy2 * canvasH - l.h * 0.5f) * sy;
+        st.gx2 = (cxL + dx * cosR - dy * sinR) / canvasW;
+        st.gy2 = (cyL + dx * sinR + dy * cosR) / canvasH;
+    }
+    // 摆放归位(恒等) + 内容签名失效(mask/矢量RT重建)
+    l.offsetX = l.offsetY = l.fccOffX = l.fccOffY = 0.f;
+    l.rotation = 0.f; l.scaleX = l.scaleY = 1.f;
+    l.maskVecSig = 0; l.vectorSig = 0; l.vectorDispSig = 0;
+    return true;
+}
+
+// (#3318) 烘焙选中矢量层+继承链下游: 先对账一次使下游摆放跟随上游变换(同帧
+// 生效), 再逐层烘焙自身摆放进自身内容(超界层保留)。
+void editorVectorBakePlacementChain(EditorContext& ctx, int layerIdx) {
+    if (layerIdx < 0 || layerIdx >= (int)ctx.layers.size()) return;
+    Layer* l = ctx.layers[layerIdx].get();
+    if (!l || !l->isVectorLayer) return;
+    // 收集继承链下游(递归: inheritId指向已收集层histId)
+    std::vector<Layer*> chain{l};
+    std::set<uint32_t> collected{l->histId};
+    for (size_t k = 0; k < chain.size(); k++) {
+        for (auto& ul : ctx.layers)
+            if (ul && ul->inheritId != 0 && collected.count(ul->inheritId) &&
+                !collected.count(ul->histId)) {
+                collected.insert(ul->histId);
+                chain.push_back(ul.get());
+            }
+    }
+    editorInheritSync(ctx);   // 下游摆放跟随上游变换(同帧生效)
+    for (Layer* cl : chain) {
+        if (!cl || !cl->isVectorLayer) continue;
+        editorVectorBakePlacement(*cl, ctx.canvasW, ctx.canvasH);
+    }
+    // 下游内容跟随烘焙后上游锚点(未偏移差异层), 随后调用方须层=权威重建overlay
+    // (editorVectorBakePlacementChainSync) — 否则每帧overlay→层回写覆盖烘焙锚点
+    editorInheritSync(ctx);
+    ctx.markDirty();
 }
 
 Layer* EditorContext::duplicateLayer(int idx) {

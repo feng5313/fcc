@@ -2041,6 +2041,8 @@ static bool rpcEditor_prefix_layer(const char* op, const json& args, json& out) 
                             return json{{"error", "inherit: target not found"}};
                         ctx.markDirty();
                         editor::pushHistorySnapshot();
+                        // (#3318) 物化拷贝改层锚点: 层=权威重建overlay(防每帧回写覆盖)
+                        editor::editorSyncOverlayPublic();
                         return json{{"ok", true}, {"inheritId", target}};
                     } else if (lop == "merge_down") {
                         if (idx <= 0)
@@ -2138,6 +2140,20 @@ static bool rpcEditor_prefix_layer(const char* op, const json& args, json& out) 
                         l->frameRepeat = std::max(-1, args["frameRepeat"].get<int>());
                     if (args.contains("frameAdditive"))
                         l->frameAdditive = args["frameAdditive"].get<int>() ? 1 : 0;
+                    // (#3318) 动画帧归宿(E2E/自动化): isAnimationFrame=渲染参与开关,
+                    // frame=帧组号(-1=公共背景) — 与UI右键"标记动画帧"同语义
+                    if (args.contains("isAnimationFrame")) {
+                        l->isAnimationFrame = args["isAnimationFrame"].get<bool>() ? 1 : 0;
+                        if (l->isAnimationFrame && l->frame < 0)
+                            l->frame = (ctx.animFrameCur >= 0 ? ctx.animFrameCur : 0);
+                        ctx.renumberFrames();   // 幂等自愈
+                    }
+                    if (args.contains("frame")) {
+                        l->frame = args["frame"].get<int>();
+                        if (l->frame >= 0 && !l->isAnimationFrame)
+                            l->isAnimationFrame = 1;
+                        ctx.renumberFrames();
+                    }
                     l->texDirty = true;
                     ctx.markDirty();
                     if (visToggled && l->isCurveLayer)
@@ -2443,6 +2459,101 @@ static bool rpcEditor_vector_set(const char* op, const json& args, json& out) {
                 res["curves"] = (int)l->curveAnchors.size();
                 res["styles"] = (int)l->curveStyles.size();
                 return res;
+            },
+            json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+}
+
+
+    // ---- vector_bake: (#3318) 矢量图层摆放烘焙为自身变换(E2E验证面板释放烘焙) ----
+    // {layer} =烘焙该层+继承链下游摆放(超界层保留)。返回烘焙前后摆放+是否烘焙。
+static bool rpcEditor_vector_bake(const char* op, const json& args, json& out) {
+        int li = args.value("layer", -1);
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "vector_bake: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (li < 0 || li >= (int)ctx.layers.size())
+                    return json{{"error", "vector_bake: bad layer"}};
+                editor::Layer* l = ctx.layers[li].get();
+                if (!l || !l->isVectorLayer)
+                    return json{{"error", "vector_bake: not vector layer"}};
+                json before{{"offsetX", l->offsetX}, {"offsetY", l->offsetY},
+                            {"fccOffX", l->fccOffX}, {"fccOffY", l->fccOffY},
+                            {"rotation", l->rotation},
+                            {"scaleX", l->scaleX}, {"scaleY", l->scaleY}};
+                editor::editorVectorBakePlacementChainSync(li);   // (#3318) 烘焙+层=权威重建overlay(防回写覆盖烘焙锚点)
+                json anchPre = json::array();
+                if (!l->curveAnchors.empty())
+                    for (const auto& pt : l->curveAnchors[0]) {
+                        anchPre.push_back(pt.x);
+                        anchPre.push_back(pt.y);
+                    }
+                editor::pushHistorySnapshot();
+                json anchNow = json::array();
+                if (!l->curveAnchors.empty())
+                    for (const auto& pt : l->curveAnchors[0]) {
+                        anchNow.push_back(pt.x);
+                        anchNow.push_back(pt.y);
+                    }
+                json after{{"offsetX", l->offsetX}, {"offsetY", l->offsetY},
+                           {"fccOffX", l->fccOffX}, {"fccOffY", l->fccOffY},
+                           {"rotation", l->rotation},
+                           {"scaleX", l->scaleX}, {"scaleY", l->scaleY}};
+                return json{{"ok", true}, {"layer", li},
+                            {"before", before}, {"after", after},
+                            {"anchorsPrePush", std::move(anchPre)},
+                            {"anchorsNow", std::move(anchNow)}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+}
+
+
+    // ---- anim_mode: (#3318) 切换fcc动画模式(与UI图层面板动画模式按钮同核心语义:
+    // 帧⇔页归属镜像/无组工程自动建帧组; E2E自动化入口) ----
+    // {on?:bool} 缺省=翻转。返回切换后animMode/帧数。
+    static bool rpcEditor_anim_mode(const char* op, const json& args, json& out) {
+        bool want = args.contains("on") ? args["on"].get<bool>() : false;
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "anim_mode: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                const bool on = args.contains("on") ? want : !ctx.animMode;
+                if (on == ctx.animMode) {
+                    return json{{"ok", true}, {"animMode", ctx.animMode},
+                                {"frames", ctx.animFrameCount()},
+                                {"note", "no change"}};
+                }
+                ctx.animMode = on;
+                if (on) {
+                    if (!ctx.hasPageStructure()) {
+                        // 无组工程开启动画: 普通图像层为分隔自动建帧组(#3178)
+                        ctx.buildFramesFromPixelLayers();
+                    } else {
+                        // 页→帧改名: 组归属镜像(page=权威)
+                        for (auto& l : ctx.layers)
+                            if (l) l->frame = (l->page >= 0 ? l->page : -1);
+                        ctx.renumberFrames();
+                    }
+                    if (ctx.animFrameCur < 0 && ctx.animFrameCount() > 0)
+                        ctx.animFrameCur = 0;
+                } else {
+                    // 帧→页改名: 组归属镜像(frame=权威)
+                    for (auto& l : ctx.layers)
+                        if (l) l->page = (l->frame >= 0 ? l->frame : -1);
+                }
+                ctx.markDirty();
+                return json{{"ok", true}, {"animMode", ctx.animMode},
+                            {"frames", ctx.animFrameCount()}};
             },
             json());
         if (r.is_null()) { out["error"] = "main thread busy (timeout)"; return true; }
@@ -3253,6 +3364,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         {"adjust", rpcEditor_adjust},
         {"filter", rpcEditor_filter},
         {"vector_set", rpcEditor_vector_set},
+        {"vector_bake", rpcEditor_vector_bake},
+        {"anim_mode", rpcEditor_anim_mode},
         {"vector_bind", rpcEditor_vector_bind},
         {"get_pixels", rpcEditor_get_pixels},
         {"set_pixels", rpcEditor_set_pixels},

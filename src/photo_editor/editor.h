@@ -1131,8 +1131,22 @@ bool editorLayerSetInherit(EditorContext& ctx, int layerIdx, uint32_t targetHist
 // (#3052) 继承每帧对账(挂renderEditorPanels poll链): 上游变且自身未变→跟随
 // 拷贝; 自身变→保留差异; 双方相等→恢复跟随; 目标失联→清inheritId(数据保留)。
 // 链式继承(A→B→C)逐层独立对账; 环防护=沿链向上回到自身或深>64跳过。
-void editorInheritSync(EditorContext& ctx);
+// 返回true=本轮发生跟随拷贝/摆放同步(调用方须层=权威重建overlay, 防回写覆盖)。
+bool editorInheritSync(EditorContext& ctx);
 
+// (#3318) 矢量图层摆放变换烘焙为矢量自身变换: 层offset/rotation/scale → 锚点+
+// 渐变控制点+线宽(几何平均); 烘焙后锚点超出画布范围→保留摆放(数据不丢)。
+// 返回true=已烘焙(摆放归位恒等)/false=超界保留。
+bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH);
+// (#3318) 烘焙选中矢量层+继承链下游(先对账一次使下游摆放跟随上游变换;
+// 各层自身摆放烘焙进自身内容; 超界层保留摆放)。
+void editorVectorBakePlacementChain(EditorContext& ctx, int layerIdx);
+// (#3318) 烘焙UI链统一入口(editor_ui实现): 烘焙链+层=权威重建overlay —
+// 缺后者时每帧overlay→层锚点回写会把烘焙锚点覆盖回overlay旧值。
+void editorVectorBakePlacementChainSync(int layerIdx);
+// (#3318) 层=权威重建overlay导出(editor_ui实现): 继承物化/跟随同步等改层锚点
+// 的外部入口(RPC/调试)收尾用, 同 syncOverlayFromCurveLayers 全语义。
+void editorSyncOverlayPublic();
 // (#2757/#13502,#13505) 图层可见性批量操作 (editor_ui.cpp 实现, 右键菜单与
 // RPC editor.layer.hide_others/show_all 共用): editorHideOtherLayers=隐藏未选中
 // 图层(已选中层可见性不动), editorShowAllLayers=所有图层设为可见;
