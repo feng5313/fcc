@@ -5053,6 +5053,10 @@ bool ParticleUI::particleUiRenderColorAniso(bool isRipple) {
   }
   if (rbLockC)
     ImGui::EndDisabled(); // 彩虹: 各向异性+法线贴图禁用结束
+  ImGui::EndDisabled(); // 收口4918 BeginDisabled(isRipple)禁用域(丢失致泄漏:
+                        // NewFrame重置ItemFlagsStack使was_disabled恒false,
+                        // isRipple=true时Style.Alpha每帧*=DisabledAlpha指数
+                        // 衰减至0 → imgui 8259 全部窗口Hidden → 全UI隐形)
   return colorEnabled;
 }
 
