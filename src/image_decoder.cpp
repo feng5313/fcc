@@ -2748,70 +2748,62 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
              };
              for (size_t ai = 0; ai < out.anims.size(); ai++) {
                  auto& tr = out.anims[ai];
-                 if (tr.keys.empty()) continue;
-                  float selfT[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
-                  float A[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};   // (#3158根修) 祖先链·S
-                  bool hasHost = false;
-                  if (ai < (int)animRaw.size()) {           // 独立轨道: 宿主=父容器
-                      float invP[6];
-                      nsvg__xformInverse(invP, animRaw[ai].parentXf);
-                      memcpy(selfT, invP, 24);
-                      nsvg__xformMultiply(selfT, animRaw[ai].hostXf);   // selfT=parent⁻¹·host
-                      // (#3158根修) 祖先链=parentXf(宿主父累积变换)。nanosvg烘焙基础
-                      // 锚点=p·selfT·ancestor·S(selfT最内层先应用), replace后=p·M·ancestor·S
-                      // → 修正X=A⁻¹·selfT⁻¹·M·A(A=ancestor·S)共轭搬运到元素中心。旧
-                      // hostR=S漏祖先相消→rotate绕画布原点(辐条/曲柄全局原点翻滚根因)。
-                      memcpy(A, animRaw[ai].parentXf, 24);
-                      nsvg__xformMultiply(A, S);            // A=parentXf·S
-                      hasHost = true;
-                  } else if (!tr.hostElem.empty()) {        // 内嵌轨道: 宿主=shape
-                      std::string tstr;
-                      if (svgExtractAttr(tr.hostElem, "transform", tstr) && !tstr.empty())
-                          nsvg__parseTransform(selfT, tstr.c_str());
-                      // 内嵌轨道祖先链: 宿主shape累积clipChain=parent_cum·selfT →
-                      // ancestor=clipChain·selfT⁻¹, A=clipChain·selfT⁻¹·S。
-                      float clip[6];
-                      if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], clip)) {
-                          float invSelf[6];
-                          nsvg__xformInverse(invSelf, selfT);
-                          memcpy(A, clip, 24);
-                          nsvg__xformMultiply(A, invSelf);  // A=clipChain·selfT⁻¹
-                          nsvg__xformMultiply(A, S);        // A=clipChain·selfT⁻¹·S
-                      } else {
-                          memcpy(A, S, 24);                 // 无目标曲线→祖先不可得(轨不应用)
-                      }
-                      hasHost = true;
-                  }
-                   if (hasHost && !tr.isCss && isXformAttr(tr.attribute)) {
-                       float L[6];
-                       if (tr.additive == 1) {
-                           memcpy(L, A, 24);                 // sum: hostL=A
-                       } else {                              // replace: hostL=selfT·A
-                           memcpy(L, selfT, 24);
-                           nsvg__xformMultiply(L, A);
+                  if (tr.keys.empty() && !tr.isMotion) continue;   // (#3332) motion 轨无 keys
+                   float selfT[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                   float P[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};   // (#3332) 祖先链·viewBox(S·parentXf 列向量域)
+                   bool hasHost = false;
+                   bool useHost = false;
+                   float useXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                   if (ai < (int)animRaw.size()) {           // 独立轨道: 宿主=父容器
+                       float invP[6];
+                       nsvg__xformInverse(invP, animRaw[ai].parentXf);
+                       memcpy(selfT, invP, 24);
+                       nsvg__xformMultiply(selfT, animRaw[ai].hostXf);   // selfT=parent⁻¹·host
+                       // (#3332根修) 烘焙锚点 p_base=S·parentXf·selfT·p(nanosvg 探针实证:
+                       // S 最外、selfT 最内先应用)。P=S·parentXf; 旧 A=parentXf·S 序反。
+                       memcpy(P, S, 24);
+                       nsvg__xformMultiply(P, animRaw[ai].parentXf);     // P=S·parentXf
+                       useHost = animRaw[ai].useHost;
+                       memcpy(useXf, animRaw[ai].useXf, 24);
+                       hasHost = true;
+                   } else if (!tr.hostElem.empty()) {        // 内嵌轨道: 宿主=shape
+                       std::string tstr;
+                       if (svgExtractAttr(tr.hostElem, "transform", tstr) && !tstr.empty())
+                           nsvg__parseTransform(selfT, tstr.c_str());
+                       // 内嵌轨道: clipChain=parent_cum·selfT → P=S·clipChain·selfT⁻¹=S·祖先链。
+                       float clip[6];
+                       if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], clip)) {
+                           float invSelf[6];
+                           nsvg__xformInverse(invSelf, selfT);
+                           memcpy(P, S, 24);
+                           nsvg__xformMultiply(P, clip);      // P=S·clipChain
+                           nsvg__xformMultiply(P, invSelf);   // P=S·clipChain·selfT⁻¹
+                       } else {
+                           memcpy(P, S, 24);                 // 无目标曲线→祖先不可得(轨不应用)
                        }
-                       memcpy(tr.hostL, L, 24);
-                       memcpy(tr.hostR, A, 24);
-                       // (#3278) use 展开宿主补偿: use 的 x/y 与 symbol viewBox 缩放
-                       // 不属于 transform 属性(SMIL replace/sum 作用域之外), 重写
-                       // 烘焙进 selfT 的 use 语义成分需在域修正中保留(浏览器语义,
-                       // A=ancestor·S, U=原 use transform, selfT=U·Txy·[scale]):
-                       //   replace: 最终=q·M·Txy·[scale]·A → hostR=U⁻¹·selfT·A
-                       //   sum:    最终=q·U·M·Txy·[scale]·A → hostL=hostR=U⁻¹·selfT·A
-                       // 无补偿时 replace 把 Txy 一并消去: use 实例动画错位到画布
-                       // 原点(路边小树消失根因)。
-                       if (ai < (int)animRaw.size() && animRaw[ai].useHost) {
-                           float invU[6];
-                           nsvg__xformInverse(invU, animRaw[ai].useXf);
-                           float R[6];
-                           memcpy(R, invU, 24);
-                           nsvg__xformMultiply(R, selfT);     // U⁻¹·selfT
-                           nsvg__xformMultiply(R, A);         // R=U⁻¹·selfT·A
-                           if (tr.additive == 1) memcpy(tr.hostL, R, 24);
-                           memcpy(tr.hostR, R, 24);
-                       }
-                       tr.hasDom = true;
+                       hasHost = true;
                    }
+                    if (hasHost && !tr.isCss && (isXformAttr(tr.attribute) || tr.isMotion)) {
+                        // (#3332根修) 域修正公式(列向量域, out=hostL·M·hostR⁻¹):
+                        // Q=P·transform属性成分。普通宿主 Q=P·selfT(=S·frameXf 全烘焙);
+                        // use 宿主 Q=P·U(x/y 与 viewBox 缩放在 transform 属性作用域外,
+                        // replace/sum 仅作用 U, #3278 语义保持)。
+                        //   replace: X=P·M·Q⁻¹(selfT 被 M 替换) → hostL=P, hostR=Q
+                        //   sum:     X=Q·M·Q⁻¹(全烘焙共轭→绕元素局部原点旋转) → hostL=hostR=Q
+                        // 旧式 hostL=hostR=A 漏 selfT 共轭→selfT≠I 时 rotate 绕画布
+                        // 原点乱飞(r.svg 车轮 additive=sum 根因; #3290 仅修 selfT=I 情形)。
+                        float Q[6];
+                        memcpy(Q, P, 24);
+                        nsvg__xformMultiply(Q, useHost ? useXf : selfT);
+                        if (tr.additive == 1) {
+                            memcpy(tr.hostL, Q, 24);
+                            memcpy(tr.hostR, Q, 24);
+                        } else {
+                            memcpy(tr.hostL, P, 24);
+                            memcpy(tr.hostR, Q, 24);
+                        }
+                        tr.hasDom = true;
+                    }
                     if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
                        float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
                        if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG)) {
@@ -2833,9 +2825,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
          // (#3158) 轨道装载摘要(诊断): 轨道数/目标命中/域修正/几何物化
          {
              int nTrk = 0, nHit = 0, nDom = 0, nGeo = 0, nGeoPts = 0;
-             for (const auto& tr : out.anims) {
-                 if (tr.keys.empty()) continue;
-                 nTrk++;
+              for (const auto& tr : out.anims) {
+                  if (tr.keys.empty() && !tr.isMotion) continue;   // (#3332) motion 轨无 keys
+                  nTrk++;
                  if (!tr.targetCurves.empty()) nHit++;
                  if (tr.hasDom) nDom++;
                  if (!tr.geoKeys.empty()) {

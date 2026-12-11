@@ -88,6 +88,218 @@ static bool isAnimTag(const std::string& n) {
     return n == "animate" || n == "animateTransform" || n == "set" || n == "animateMotion";
 }
 
+// (#3332) animateMotion 路径扁平化: SVG path d → 折线+累计弧长表。
+// 曲线(C/S/Q/T)与圆弧(A)固定细分; 数字扫描容错(空白/逗号分隔、符号作分隔、指数)。
+namespace {
+constexpr float kMPi = 3.14159265358979323846f;
+
+bool mpNum(const std::string& s, size_t& p, float& out) {
+    while (p < s.size() && (s[p] == ' ' || s[p] == ',' || s[p] == '\t' ||
+                            s[p] == '\n' || s[p] == '\r')) p++;
+    if (p >= s.size()) return false;
+    size_t start = p;
+    if (s[p] == '+' || s[p] == '-') p++;
+    while (p < s.size() && isdigit((unsigned char)s[p])) p++;
+    if (p < s.size() && s[p] == '.') { p++; while (p < s.size() && isdigit((unsigned char)s[p])) p++; }
+    if (p < s.size() && (s[p] == 'e' || s[p] == 'E')) {
+        size_t save = p; p++;
+        if (p < s.size() && (s[p] == '+' || s[p] == '-')) p++;
+        while (p < s.size() && isdigit((unsigned char)s[p])) p++;
+        if (p <= save + 1) p = save;                     // 非法指数回退
+    }
+    if (p == start) return false;
+    out = (float)atof(s.substr(start, p - start).c_str());
+    return true;
+}
+
+void mpAddPt(std::vector<float>& pts, std::vector<float>& cum, float x, float y) {
+    if (!pts.empty()) {
+        float dx = x - pts[pts.size() - 2], dy = y - pts[pts.size() - 1];
+        cum.push_back(cum.back() + std::sqrt(dx * dx + dy * dy));
+    } else {
+        cum.push_back(0.f);
+    }
+    pts.push_back(x); pts.push_back(y);
+}
+
+void mpBez(float x0, float y0, float c1x, float c1y, float c2x, float c2y,
+           float x1, float y1, int n, std::vector<float>& pts, std::vector<float>& cum) {
+    for (int i = 1; i <= n; i++) {
+        float t = (float)i / n, mt = 1.f - t;
+        float a = mt * mt * mt, b = 3.f * mt * mt * t, c = 3.f * mt * t * t, d = t * t * t;
+        mpAddPt(pts, cum, a * x0 + b * c1x + c * c2x + d * x1,
+                        a * y0 + b * c1y + c * c2y + d * y1);
+    }
+}
+
+// 圆弧端点→中心参数化(SVG 规范 F.6.6) + 角度细分
+void mpArc(float x1, float y1, float rx, float ry, float angDeg, int fA, int fS,
+           float x2, float y2, int n, std::vector<float>& pts, std::vector<float>& cum) {
+    rx = std::fabs(rx); ry = std::fabs(ry);
+    if (rx < 1e-6f || ry < 1e-6f ||
+        (std::fabs(x1 - x2) < 1e-9f && std::fabs(y1 - y2) < 1e-9f)) {
+        mpAddPt(pts, cum, x2, y2);
+        return;
+    }
+    float ph = angDeg * (kMPi / 180.f), cp = std::cos(ph), sp = std::sin(ph);
+    float dx2 = (x1 - x2) * 0.5f, dy2 = (y1 - y2) * 0.5f;
+    float x1p = cp * dx2 + sp * dy2, y1p = -sp * dx2 + cp * dy2;
+    float lam = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
+    if (lam > 1.f) { float s = std::sqrt(lam); rx *= s; ry *= s; }
+    float num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+    float den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    float co = 0.f;
+    if (den > 1e-12f) {
+        float q = num / den; if (q < 0.f) q = 0.f;
+        co = std::sqrt(q);
+        if (fA == fS) co = -co;                          // 规范: fA≠fS 取正根
+    }
+    float cxp = co * rx * y1p / ry, cyp = -co * ry * x1p / rx;
+    float cx = cp * cxp - sp * cyp + (x1 + x2) * 0.5f;
+    float cy = sp * cxp + cp * cyp + (y1 + y2) * 0.5f;
+    float ux = (x1 - cx) / rx, uy = (y1 - cy) / ry;
+    float vx = (x2 - cx) / rx, vy = (y2 - cy) / ry;
+    float th1 = std::atan2(uy, ux), dth = std::atan2(vy, vx) - th1;
+    if (fS) { while (dth <= 0.f) dth += 2.f * kMPi; }    // sweep=1 正向
+    else    { while (dth >= 0.f) dth -= 2.f * kMPi; }    // sweep=0 负向
+    for (int i = 1; i <= n; i++) {
+        float t = th1 + dth * ((float)i / n);
+        mpAddPt(pts, cum, cx + rx * std::cos(t), cy + ry * std::sin(t));
+    }
+}
+} // namespace
+
+// path d → 折线+累计弧长(曲线细分16/圆弧细分按扫掠角≥8段每90°)
+static void buildMotionPath(const std::string& d, std::vector<float>& pts,
+                            std::vector<float>& cum, float& total) {
+    pts.clear(); cum.clear(); total = 0.f;
+    if (d.empty()) return;
+    size_t p = 0;
+    float cx = 0.f, cy = 0.f;          // 当前点
+    float sx = 0.f, sy = 0.f;          // 子路径起点(Z 回连)
+    float lcx = 0.f, lcy = 0.f;        // 上一控制点(S/T 反射用)
+    char prevCmd = 0;
+    while (p < d.size()) {
+        while (p < d.size() && (isspace((unsigned char)d[p]) || d[p] == ',')) p++;
+        if (p >= d.size()) break;
+        char cmd = d[p];
+        if (!isalpha((unsigned char)cmd)) { if (prevCmd) { p++; continue; } break; }
+        p++;
+        bool rel = (cmd >= 'a' && cmd <= 'z');
+        char uc = (char)toupper((unsigned char)cmd);
+        float a, b, c2, dd, e, f;
+        switch (uc) {
+        case 'M': {
+            if (!mpNum(d, p, a) || !mpNum(d, p, b)) return;
+            if (rel) { a += cx; b += cy; }
+            cx = a; cy = b; sx = a; sy = b;
+            mpAddPt(pts, cum, cx, cy);
+            prevCmd = uc;
+            break;
+        }
+        case 'L': {
+            if (!mpNum(d, p, a) || !mpNum(d, p, b)) return;
+            if (rel) { a += cx; b += cy; }
+            mpAddPt(pts, cum, a, b); cx = a; cy = b; prevCmd = uc;
+            break;
+        }
+        case 'H': {
+            if (!mpNum(d, p, a)) return;
+            if (rel) a += cx;
+            mpAddPt(pts, cum, a, cy); cx = a; prevCmd = uc;
+            break;
+        }
+        case 'V': {
+            if (!mpNum(d, p, a)) return;
+            if (rel) a += cy;
+            mpAddPt(pts, cum, cx, a); cy = a; prevCmd = uc;
+            break;
+        }
+        case 'C': {
+            if (!mpNum(d, p, a) || !mpNum(d, p, b) || !mpNum(d, p, c2) ||
+                !mpNum(d, p, dd) || !mpNum(d, p, e) || !mpNum(d, p, f)) return;
+            if (rel) { a += cx; b += cy; c2 += cx; dd += cy; e += cx; f += cy; }
+            mpBez(cx, cy, a, b, c2, dd, e, f, 16, pts, cum);
+            lcx = c2; lcy = dd; cx = e; cy = f; prevCmd = uc;
+            break;
+        }
+        case 'S': {
+            if (!mpNum(d, p, c2) || !mpNum(d, p, dd) || !mpNum(d, p, e) || !mpNum(d, p, f)) return;
+            if (rel) { c2 += cx; dd += cy; e += cx; f += cy; }
+            float rx2 = (prevCmd == 'C' || prevCmd == 'S') ? 2.f * cx - lcx : cx;
+            float ry2 = (prevCmd == 'C' || prevCmd == 'S') ? 2.f * cy - lcy : cy;
+            mpBez(cx, cy, rx2, ry2, c2, dd, e, f, 16, pts, cum);
+            lcx = c2; lcy = dd; cx = e; cy = f; prevCmd = uc;
+            break;
+        }
+        case 'Q': {
+            if (!mpNum(d, p, a) || !mpNum(d, p, b) || !mpNum(d, p, c2) || !mpNum(d, p, dd)) return;
+            if (rel) { a += cx; b += cy; c2 += cx; dd += cy; }
+            // 二次→三次升阶: C1=P0+2/3(Q-P0), C2=P1+2/3(Q-P1)
+            mpBez(cx, cy, cx + 2.f / 3.f * (a - cx), cy + 2.f / 3.f * (b - cy),
+                  c2 + 2.f / 3.f * (a - c2), dd + 2.f / 3.f * (b - dd), c2, dd, 12, pts, cum);
+            lcx = a; lcy = b; cx = c2; cy = dd; prevCmd = uc;
+            break;
+        }
+        case 'T': {
+            if (!mpNum(d, p, c2) || !mpNum(d, p, dd)) return;
+            if (rel) { c2 += cx; dd += cy; }
+            float qx = (prevCmd == 'Q' || prevCmd == 'T') ? 2.f * cx - lcx : cx;
+            float qy = (prevCmd == 'Q' || prevCmd == 'T') ? 2.f * cy - lcy : cy;
+            mpBez(cx, cy, cx + 2.f / 3.f * (qx - cx), cy + 2.f / 3.f * (qy - cy),
+                  c2 + 2.f / 3.f * (qx - c2), dd + 2.f / 3.f * (qy - dd), c2, dd, 12, pts, cum);
+            lcx = qx; lcy = qy; cx = c2; cy = dd; prevCmd = uc;
+            break;
+        }
+        case 'A': {
+            // A: rx ry x-axis-rotation large-arc-flag sweep-flag x y (7数)
+            float g;
+            if (!mpNum(d, p, a) || !mpNum(d, p, b) || !mpNum(d, p, c2) ||
+                !mpNum(d, p, dd) || !mpNum(d, p, e) || !mpNum(d, p, f) ||
+                !mpNum(d, p, g)) return;
+            if (rel) { f += cx; g += cy; }
+            int fA = (int)dd, fS = (int)e;
+            mpArc(cx, cy, a, b, c2, fA, fS, f, g, 16, pts, cum);   // 固定16细分
+            cx = f; cy = g; prevCmd = uc;
+            break;
+        }
+        case 'Z': {
+            mpAddPt(pts, cum, sx, sy); cx = sx; cy = sy; prevCmd = uc;
+            break;
+        }
+        default: return;               // 未知命令→截断(保守)
+        }
+    }
+    total = cum.empty() ? 0.f : cum.back();
+}
+
+bool motionPointAt(const Track& tr, float u, float& px, float& py, float& tangentDeg) {
+    const size_t n = tr.motionPts.size() / 2;
+    if (n < 2 || tr.motionLen <= 1e-6f || tr.motionCum.size() != n) return false;
+    u = std::clamp(u, 0.f, 1.f);
+    float target = u * tr.motionLen;
+    // 二分: 最大 i 使 cum[i] <= target
+    int lo = 0, hi = (int)n - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (tr.motionCum[mid] <= target) lo = mid; else hi = mid - 1;
+    }
+    int i = lo;
+    if (i >= (int)n - 1) {           // 末点
+        px = tr.motionPts[(n - 1) * 2]; py = tr.motionPts[(n - 1) * 2 + 1];
+        float dx = px - tr.motionPts[(n - 2) * 2], dy = py - tr.motionPts[(n - 2) * 2 + 1];
+        tangentDeg = std::atan2(dy, dx) * 180.f / kMPi;
+        return true;
+    }
+    float x0 = tr.motionPts[i * 2], y0 = tr.motionPts[i * 2 + 1];
+    float x1 = tr.motionPts[(i + 1) * 2], y1 = tr.motionPts[(i + 1) * 2 + 1];
+    float segLen = tr.motionCum[i + 1] - tr.motionCum[i];
+    float f = segLen > 1e-9f ? (target - tr.motionCum[i]) / segLen : 0.f;
+    px = x0 + (x1 - x0) * f; py = y0 + (y1 - y0) * f;
+    tangentDeg = std::atan2(y1 - y0, x1 - x0) * 180.f / kMPi;
+    return true;
+}
+
 Track parseSmilTrack(const std::string& raw, const std::string& href,
                      const std::string& parentId) {
     Track tr;
@@ -123,6 +335,26 @@ Track parseSmilTrack(const std::string& raw, const std::string& href,
     if (tag == "animateTransform") {
         std::string type;
         if (xattr(raw, "type", type) && !type.empty()) tr.attribute = type;   // translate/scale/rotate/skewX/skewY
+    }
+    // (#3332) animateMotion: path 属性运动路径 + rotate(auto/数值角)。attribute=
+    // 内部标记"motion"(applyTarget motion 分支); keys 恒空(trackTiming 放行);
+    // 时间属性(dur/begin/repeatCount/…)走下方通用解析。mpath/keyPoints 不支持。
+    if (tag == "animateMotion") {
+        tr.isMotion = true;
+        tr.attribute = "motion";
+        xattr(raw, "path", tr.motionPath);
+        std::string rot;
+        if (xattr(raw, "rotate", rot)) {
+            std::string r = trim(rot);
+            if (r == "auto") tr.motionRotateMode = 1;
+            else {
+                std::vector<float> ns;
+                if (parseNums(r, ns) && !ns.empty()) {
+                    tr.motionRotateMode = 2; tr.motionRotateDeg = ns[0];
+                }
+            }
+        }
+        buildMotionPath(tr.motionPath, tr.motionPts, tr.motionCum, tr.motionLen);
     }
     // (#3065 F4) S4 渐变帧轨道标记: fcc-stop=0/1(渐变双 stop 的 stop-color 轨道
     // → fill-g1/fill-g2 内部 attr); fcc-gpos(渐变端点轨道→fill-gpos)。
@@ -479,6 +711,28 @@ static bool cssParseAnimDecl(const std::string& decl, AnimBinding& b) {
 // 轨道 → SMIL 元素串(编辑后载体/导出注入权威; CSS=合成 animate)。attributeName
 // 含 transform 类型时输出 animateTransform type="…"(translate/scale/rotate/…)。
 std::string synthSmilElement(const Track& tr) {
+    // (#3332) motion 轨道重生成: animateMotion path + rotate + 时间属性全字段保真
+    if (tr.isMotion) {
+        std::string s = "<animateMotion path=\"" + tr.motionPath + "\"";
+        if (tr.motionRotateMode == 1) s += " rotate=\"auto\"";
+        else if (tr.motionRotateMode == 2) {
+            char bf[32]; snprintf(bf, sizeof bf, " rotate=\"%g\"", (double)tr.motionRotateDeg); s += bf;
+        }
+        s += " dur=\""; { char bf[32]; snprintf(bf, sizeof bf, "%gs", (double)tr.dur); s += bf; }
+        s += "\"";
+        if (tr.repeatCount < 0) s += " repeatCount=\"indefinite\"";
+        else if (tr.repeatCount > 1) { char bf[32]; snprintf(bf, sizeof bf, " repeatCount=\"%d\"", tr.repeatCount); s += bf; }
+        if (tr.begin > 0.f) { char bf[32]; snprintf(bf, sizeof bf, " begin=\"%gs\"", (double)tr.begin); s += bf; }
+        if (tr.end >= 0.f) { char bf[32]; snprintf(bf, sizeof bf, " end=\"%gs\"", (double)tr.end); s += bf; }
+        if (tr.repeatDur > 0.f) { char bf[32]; snprintf(bf, sizeof bf, " repeatDur=\"%gs\"", (double)tr.repeatDur); s += bf; }
+        if (tr.additive == 1) s += " additive=\"sum\"";
+        else if (tr.additive == 2) s += " additive=\"base\"";
+        if (tr.accumulate) s += " accumulate=\"sum\"";
+        if (tr.freeze) s += " fill=\"freeze\"";
+        if (!tr.targetId.empty() && tr.targetId[0] != '@') s += " href=\"#" + tr.targetId + "\"";
+        s += "/>";
+        return s;
+    }
     bool isXform = tr.attribute == "translate" || tr.attribute == "scale" ||
                    tr.attribute == "rotate" || tr.attribute == "skewX" ||
                    tr.attribute == "skewY";
@@ -910,6 +1164,7 @@ static bool buildVals(const Track& tr, EvalCache& c) {
 // 段内插值(u∈[0,1] 全局归一化时间) — calcMode 分派 + paced 距离映射
 static void interpAt(const Track& tr, double u, Value& out) {
     int n = (int)tr.keys.size();
+    if (n == 0) { out.kind = Value::None; return; }   // (#3332) 防御: 空 keys(motion 轨)
     if (n == 1) { out.kind = Value::None; valueFromKey(tr.keys[0].value, out); return; }
     const Key& k0 = tr.keys[0];
     if (k0.calcMode == 1) {           // discrete: u 达到第 j+1 帧 keyTime 即切换该帧值
@@ -945,7 +1200,7 @@ static void interpAt(const Track& tr, double u, Value& out) {
 // 时间轴求值(与值域无关): 激活状态 + 循环内进度 u(方向处理后) + 已完成轮数 iter。
 // SMIL: begin/dur/repeatCount/repeatDur/end/freeze; CSS: direction/fill-mode。
 static bool trackTiming(const Track& tr, double t, float& u, int& iter) {
-    if (tr.keys.empty() || tr.dur <= 0.f) return false;
+    if ((tr.keys.empty() && !tr.isMotion) || tr.dur <= 0.f) return false;   // (#3332) motion 轨无 keys
     double rel = t - tr.begin;
     double activeDur;
     if (tr.repeatDur > 0.f) activeDur = tr.repeatDur;
@@ -975,6 +1230,7 @@ static bool trackTiming(const Track& tr, double t, float& u, int& iter) {
 
 bool evalTrack(const Track& tr, double t, Value& out, float* outU, int* outIter) {
     out.kind = Value::None;
+    if (tr.isMotion) return false;   // (#3332) motion 轨非值轨(applyTarget motion 分支专用)
     float u = 0.f; int iter = 0;
     if (!trackTiming(tr, t, u, iter)) return false;
     if (outU) *outU = u;
@@ -1157,6 +1413,34 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
     for (const Track* tp : tracks) {
         const Track& tr = *tp;
         Value v; float u = 0.f; int iter = 0;
+        // (#3332) animateMotion: trackTiming→弧长分数插值→translate(pos)·rotate(角)
+        // 矩阵(列向量域 T·R=R 先作用), 同 transform 轨域修正/累积管线。
+        if (tr.isMotion) {
+            if (!trackTiming(tr, t, u, iter)) continue;
+            float px = 0.f, py = 0.f, tang = 0.f;
+            if (!motionPointAt(tr, u, px, py, tang)) continue;
+            float m0[6]; xfIdentity(m0);
+            m0[4] = px; m0[5] = py;
+            float angRad = (tr.motionRotateMode == 1) ? tang * (kMPi / 180.f)
+                         : (tr.motionRotateMode == 2) ? tr.motionRotateDeg * (kMPi / 180.f)
+                                                      : 0.f;
+            if (angRad != 0.f) {
+                float r[6]; xfIdentity(r);
+                float c = std::cos(angRad), s = std::sin(angRad);
+                r[0] = c; r[1] = s; r[2] = -s; r[3] = c;
+                float t2[6]; xfMul(m0, r, t2);   // T·R(旋转先作用于元素局部域)
+                memcpy(m0, t2, 24);
+            }
+            if (tr.hasDom) {
+                float adj[6];
+                xformDomAdjust(tr.hostL, tr.hostR, m0, adj);
+                memcpy(m0, adj, 24);
+            }
+            float acc[6];
+            xfMul(ovr.xform, m0, acc); memcpy(ovr.xform, acc, 24);
+            ovr.xformSet = true;
+            continue;
+        }
         // transform 类: attribute∈{translate,scale,rotate,skewX,skewY} 或列表串型
         bool isXform = tr.attribute == "translate" || tr.attribute == "scale" ||
                        tr.attribute == "rotate" || tr.attribute == "skewX" ||

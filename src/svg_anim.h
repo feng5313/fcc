@@ -67,6 +67,17 @@ struct Track {
     std::vector<std::vector<std::vector<float>>> geoKeys;
     // geoSubOf 与 targetCurves 平行: 该目标曲线对应的子路径号(-1=未标定/不应用)。
     std::vector<int> geoSubOf;
+    // (#3332) animateMotion 轨道: path 属性运动路径 + rotate(auto/数值角)。
+    // isMotion → applyTarget 走 motion 分支: trackTiming→弧长插值→translate·rotate
+    // 矩阵, 与 transform 轨同域修正/累积管线。motionPts/motionCum=解析期构建的
+    // 扁平化折线+累计弧长表(求值按弧长分数插值; paced=等速即弧长参数化)。
+    bool isMotion = false;
+    std::string motionPath;         // path 属性原文(mpath 子引用不支持)
+    int motionRotateMode = 0;       // 0=无 1=auto(切线角) 2=数值角(度)
+    float motionRotateDeg = 0.f;
+    std::vector<float> motionPts;   // 扁平化折线 flat xy(路径局部域)
+    std::vector<float> motionCum;   // 各点累计弧长(与 motionPts/2 平行)
+    float motionLen = 0.f;          // 总弧长(0=无效路径)
 };
 
 // ── SMIL 解析 ──
@@ -118,6 +129,10 @@ bool evalTrack(const Track& tr, double t, Value& out, float* outU = nullptr,
 // flat xy)。keyTimes/calcMode/discrete 语义同 interpAt; 表间结构不一致(子路径数
 // 或点数变化)退化为离散帧切换。false=非几何轨道/无该曲线映射/物化缺失。
 bool evalTrackGeo(const Track& tr, double t, int curveIdx, std::vector<float>& outPts);
+
+// (#3332) motion 轨道求值: u∈[0,1] 弧长分数 → 路径点(px,py)+切线角(度)。
+// false=路径无效/未构建。rotate=auto 用切线角, 数值角用 motionRotateDeg。
+bool motionPointAt(const Track& tr, float u, float& px, float& py, float& tangentDeg);
 
 // (#3158) transform 轨道域修正: m'=hostL⁻¹·m·hostR(行向量)。宿主局部域动画
 // 矩阵 → 画布锚点域(基础锚点含祖先+自身 transform 烘焙)。恒等时原样返回。
