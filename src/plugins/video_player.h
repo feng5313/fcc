@@ -788,6 +788,21 @@ private:
     void startRenderThread();
     void stopRenderThread();
     void renderThreadFunc();
+    // ── refine3项19 Z2拆分: renderThreadFunc 巨函数按域拆出的私有成员函数
+    // (纯搬运, 返回true=渲染循环本轮continue) ──
+    bool renderThreadWidPump();                 // (#2665) wid嵌入事件泵
+    bool renderThreadRcRebuildReq(int wdSlot);  // (#2431) rc类型重建请求消费
+    void renderThreadGpuModeReq(int wdSlot);    // GPU interop 升/降级请求消费+首帧让路
+    void renderThreadWarmupHwdec();             // (#2608/#2431) 预热软解→硬解切换
+    void renderThreadHeartbeat();               // 渲染线程心跳诊断(每~5s)
+    void renderThreadGlWatchdogs();             // frame-step断言+GPU秒切+首帧看门狗
+    bool renderThreadRenderGatesOk();           // 三道渲染闸门(loaded/reconfig/path)
+    bool renderThreadResolveRenderSize(int& w, int& h);  // 渲染尺寸裁定(GPU显示矩形/SW)
+    bool renderThreadRenderFrame(int w, int h, FrameBuf& fb, int writeIdx);  // 三路渲染分派(GPU/lite/SW)
+    bool renderThreadPublishGateOk(std::string& curPath);  // 发布前路径/basename闸门(输出curPath)
+    void renderThreadPublishFrame(int w, int h, FrameBuf& fb, int writeIdx,
+                                  const std::string& curPath);  // 帧发布+追踪+GPU率
+    void renderThreadSwDiag();                  // SW渲染1s评估窗口诊断
     // ── 渲染线程内执行的 GPU interop 升/降级（GL 上下文与 mpv 均由
     // 渲染线程独占，主线程只发原子请求不碰 GL/mpv — promote 在主线程
     // 同步执行 upgradeNv/downgrade（首次 probe 含 D3D 设备创建+OpenDevice，
