@@ -6836,15 +6836,21 @@ static int mainImpl(int argc, char** argv) {
     }
 
     // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
+    // (#3335) 退出守卫: 主循环 break 后的串行收尾链最长可 ~40s(粒子排空30s
+    // +热重载8s), 某步挂死时守卫兜底终止; 各步骤前 extend 续期合法预算。
+    watchdog::armExitGuard(0, 45000);
     capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装), 避免半截MP4
+    watchdog::extendExitGuard(6000);   // watchdog::stop: join ≤1s(守卫armed时线程detach保留)
     watchdog::stop();                // #9707 停看门狗线程(join≤1s; 此后主线程不再beat也不误报)
+    watchdog::extendExitGuard(32000);  // 粒子init线程排空预算(30s参数+余量)
     drainParticleInitThread("main兜底退出", 30.0);  // #2247 排空后force-exit
+    watchdog::extendExitGuard(10000);  // 热重载/插件/网络收尾链预算
     hotreload::shutdown();                          // 停watcher/GL后台线程(先于粒子GL worker销毁)
     fpk::shutdown();
     platformFsOverlayShutdown();  // 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)
     llm::shutdown();              // AI助手agent worker取消+join(先于debug-server停止)
     debugServerStop();            // 关闭调试服务socket+线程(优雅退出)
-    fccForceExitNow(0, 200);
+    fccForceExitNow(0, 200);      // (#3335) fccForceExitNow 重新武装(12s+步骤续期)
 }
 
 // (#2635) 顶层异常诊断: 未捕获 C++ 异常先打印 what() 再原样重抛

@@ -113,6 +113,19 @@ void setPopupAvoidRectHook(bool (*hook)(RECT& outScreen));  // 弹窗避让矩�
 /// 冻结主线程卡死检测(退出路径调用 — fccPreExitHook 排空/落盘可慢, 不误报)。
 void suspendMainThreadCheck();
 
+/// 退出守卫 (#3335): 退出请求一经发出, "退出"必须兑现 — 主线程卡死(驱动
+/// 内核等待/解码/锁)或退出清理某步骤挂死时, WM_CLOSE/shouldExit 永不被消费,
+/// 进程僵死到被外部杀或看门狗弹窗(~11s)+人工点强退。守卫把该路径收敛为
+/// 有界超时: arm 在退出请求入口/退出函数开头武装(budget=兜底预算); 退出清
+/// 理的每个慢步骤(录制收尾/fcp落盘/joinAll)前 extend 续期(步骤合法耗时);
+/// 超预算=真挂死 → 看门狗 TerminateProcess(exitCode)。与
+/// suspendMainThreadCheck 独立: 退出期主线程检测静默(防误报), 守卫恒生效。
+void armExitGuard(int exitCode, uint32_t budgetMs);
+/// 慢清理步骤前续期(仅已武装时生效; 未武装 no-op)。
+void extendExitGuard(uint32_t budgetMs);
+/// 解除守卫(正常退出测试/取消退出场景用; 常规退出无需 — 进程终止即解除)。
+void disarmExitGuard();
+
 /// 主线程模态系统对话框进入/退出(与 ModalDialogGuard 配对; 亦可手动调用)。
 /// IFileSaveDialog/GetOpenFileNameW/SHBrowseForFolder 等模态对话框在主线程
 /// 跑自己的消息泵, 帧循环暂停 → 心跳停 → 误报"卡死"。enter 安装线程定时器

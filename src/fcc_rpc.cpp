@@ -40,6 +40,7 @@
 #include <string>
 
 #include "viewer.h"   // g_viewer.shouldExit (app.exit 安全异步退出)
+#include "watchdog.h"   // (#3335) app.exit 退出守卫 armExitGuard
 #include "i18n.h"     // app.i18n 翻译查询(trIn)
 #include "log.h"
 #include "dx11_context.h" // (#2281 C2) dx11ShaderCreateGateStats (perf.stats)
@@ -407,7 +408,10 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "exit")) {
         // 安全异步退出: 置标志由主循环走正常清理路径(HTTP/lua 线程禁止
         // 直接 ExitProcess — 会跳过 GL/DX 资源回收与配置落盘)
+        // (#3335) 退出守卫: HTTP线程武装 — 主循环卡死时 shouldExit 无人
+        // 消费, 8s 后看门狗硬终止兑现退出。
         g_viewer.shouldExit = true;
+        watchdog::armExitGuard(0, 8000);
         out["ok"] = true;
         return true;
     }

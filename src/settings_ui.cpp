@@ -2694,29 +2694,40 @@ FccPreExitFn g_fccPreExitHook = nullptr;
 
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
   dbgPrint("[退出] fccForceExitNow exitCode=%d waitMs=%d\n", exitCode, waitMs);
+  // (#3335) 退出守卫: 退出必须兑现 — 任一清理步骤挂死(写盘/驱动/锁)超
+  // 预算时由看门狗硬终止; 各步骤前 extend 按合法耗时续期。
+  watchdog::armExitGuard(exitCode, 12000);
   // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
   upd::requestCancel();
   // #9707: 冻结看门狗主线程卡死检测 — 排空钩子(--lua结果)/配置落盘可慢,
-  // 不应误报"主线程卡死"弹窗
+  // 不应误报"主线程卡死"弹窗(退出守卫独立于该静默, 恒生效)
   watchdog::suspendMainThreadCheck();
   // 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
   // 走钩子 — 排干待打印的 --lua 结果, 保证 fcc_cli 单命令输出不丢。
   if (g_fccPreExitHook) {
+    watchdog::extendExitGuard(5000);   // --lua 结果排水预算
     try { g_fccPreExitHook(); } catch (...) { LOGW("[退出] preExitHook异常(强制退出路径, --lua结果可能未排干)\n"); }
     g_fccPreExitHook = nullptr;  // 只跑一次(防重入/递归退出)
   }
   // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
+  watchdog::extendExitGuard(90000);   // 录制收尾预算(排空+封装MP4可长)
   capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装MP4), TerminateProcess前最后机会
+  watchdog::extendExitGuard(3000);
   try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 强制退出路径)\n"); }
   // (#3058) .fcc容器元数据内存overlay兜底: 终止进程前同步落盘(防丢旋转/调色等)
+  watchdog::extendExitGuard(6000);   // fcc元数据落盘预算(5s参数+0.5余量)
   try { fcp::flushFcpMetaWrites(5000); } catch (...) { LOGW("[退出] flushFcpMetaWrites异常(fcc元数据可能未落盘)\n"); }
-  if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
+  if (fileWriteInFlight().load(std::memory_order_acquire) > 0) {
+    watchdog::extendExitGuard(1000);   // 在途文件写等待预算
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
+  }
   // (#3115) 线程生命周期屏障：命名注册表内的 detached 线程统一 wake + 有界 join，
   // 退出期不再让无主线程访问已析构对象（插件 DLL / 缓存静态 / backend）。
   // 超时=线程卡在驱动/IO 无应答 → detach，交由下面的 TerminateProcess 硬杀。
+  watchdog::extendExitGuard(2000);   // 纹理上传worker回收预算
   texUploadShutdown(1500);
+  watchdog::extendExitGuard(2500);   // 命名线程join预算
   int thLeft = fcc::threads::joinAll(2000);
   if (thLeft > 0)
     LOGW("[退出] %d 个命名线程未在预算内退出(驱动/IO挂死)，已detach进程终止兜底\n", thLeft);
@@ -2733,19 +2744,26 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   // NV 驱动(nvoglv64)在 detach 时把本进程编译的 GL 程序 SASS
   // 写入 GLCache 磁盘桶; TerminateProcess 全部丢弃(实测 gen 会话
   // 0 字节落盘, 正常退出会话 79.5MB)。
+  watchdog::armExitGuard(exitCode, 15000);   // (#3335) 退出守卫(ExitProcess路径)
   upd::requestCancel();
   watchdog::suspendMainThreadCheck();
   if (g_fccPreExitHook) {
+    watchdog::extendExitGuard(5000);
     try { g_fccPreExitHook(); } catch (...) { LOGW("[退出] preExitHook异常(优雅退出路径, --lua结果可能未排干)\n"); }
     g_fccPreExitHook = nullptr;
   }
+  watchdog::extendExitGuard(90000);   // 录制收尾预算
   capture::shutdownIfRecording();  // #2304: 录制中退出同步收尾(同force路径)
+  watchdog::extendExitGuard(3000);
   try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 优雅退出路径)\n"); }
   // (#3058) .fcc容器元数据内存overlay兜底: ExitProcess前同步落盘(防丢旋转/调色等)
+  watchdog::extendExitGuard(6000);
   try { fcp::flushFcpMetaWrites(5000); } catch (...) { LOGW("[退出] flushFcpMetaWrites异常(fcc元数据可能未落盘)\n"); }
   // (#3115) 优雅退出同样先回收命名 detached 线程 — ExitProcess 会跑 DLL_PROCESS_DETACH
   // 与静态析构，未 join 的线程此时访问已析构对象 = use-after-free。
+  watchdog::extendExitGuard(2000);
   texUploadShutdown(1500);
+  watchdog::extendExitGuard(2500);
   int thLeft = fcc::threads::joinAll(2000);
   if (thLeft > 0)
     LOGW("[退出] %d 个命名线程未在预算内退出，ExitProcess 前已detach(静态析构期风险)\n", thLeft);

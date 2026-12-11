@@ -11,6 +11,7 @@
 // ============================================================================
 #include "viewer.h"
 #include "viewer_geom.h"
+#include "watchdog.h"   // (#3335) requestExit 退出守卫(armExitGuard)
 
 namespace vacc {
 
@@ -294,7 +295,13 @@ inline void setStartTime(double t) {
     g_viewer.startTime = t;
     g_viewer.currentTime = t;
 }
-inline void requestExit() { g_viewer.shouldExit = true; }
+// (#3335) 退出请求: 置位同时武装看门狗退出守卫 — 非主线程调用点(watchdog
+// 弹窗重启/RPC/share 接管)在主线程卡死时 shouldExit 永不被消费, 守卫兜底
+// 8s 后硬终止; 主线程正常消费则 fccForceExitNow 重新按步骤续期。
+inline void requestExit() {
+    g_viewer.shouldExit = true;
+    watchdog::armExitGuard(0, 8000);
+}
 
 // ---- 导航消费(主循环帧头; 原子exchange语义与旧直引一致) ----
 inline bool navPending() {

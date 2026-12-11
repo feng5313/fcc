@@ -61,6 +61,43 @@ static std::atomic<uint64_t> g_suspendAllUntil{0};
 // #9711: 看门狗卡死伪异常码(崩溃报告 exc_code 行; 与真实异常码区隔)
 inline constexpr uint32_t kStallExcCode = 0xe00d0001;
 
+// ── #3335 退出守卫 ───────────────────────────────────────────────────────
+// 退出请求一经发出, "退出"必须兑现: 主线程卡死时 WM_CLOSE/shouldExit 排队
+// 永不被消费(进程僵死/弹窗+人工强退), 退出清理步骤挂死时同样无人救援
+// (suspendMainThreadCheck 已把主线程检测静默)。守卫=退出路径的递进式
+// deadline: 入口 arm, 慢步骤 extend, 超预算由看门狗线程硬终止。
+static std::atomic<uint64_t> g_exitDeadline{0};   // 0=未武装
+static std::atomic<int> g_exitCode{0};
+
+void armExitGuard(int exitCode, uint32_t budgetMs) {
+    g_exitCode.store(exitCode, std::memory_order_relaxed);
+    g_exitDeadline.store(GetTickCount64() + (budgetMs ? budgetMs : 8000),
+                         std::memory_order_release);
+}
+
+void extendExitGuard(uint32_t budgetMs) {
+    uint64_t d = g_exitDeadline.load(std::memory_order_acquire);
+    if (!d) return;   // 未武装: 守卫只在退出路径生效
+    g_exitDeadline.store(GetTickCount64() + (budgetMs ? budgetMs : 8000),
+                         std::memory_order_release);
+}
+
+void disarmExitGuard() { g_exitDeadline.store(0, std::memory_order_release); }
+
+// 看门狗主循环每轮调用(独立于 suspendAll — 退出期检测静默但守卫恒生效)。
+static void exitGuardTick() {
+    uint64_t d = g_exitDeadline.load(std::memory_order_acquire);
+    if (!d) return;
+    uint64_t now = GetTickCount64();
+    if (now <= d) return;
+    int code = g_exitCode.load(std::memory_order_relaxed);
+    LOGW("[watchdog] 退出守卫: 退出请求后超预算(主线程卡死/清理步骤挂死), "
+         "强制终止进程 exitCode=%d\n",
+         code);
+    dbgPrint("[watchdog] 退出守卫: 退出请求后超预算, 强制终止进程 exitCode=%d\n", code);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+}
+
 int registerThread(const char* name, const char* entry, uint32_t timeoutMs) {
     int idx = g_slotCount.fetch_add(1, std::memory_order_acq_rel);
     if (idx >= kMaxThreads) {
@@ -812,6 +849,9 @@ void watchdogMain() {
     while (!g_stopReq.load(std::memory_order_acquire)) {
         Sleep(250);
         if (g_stopReq.load(std::memory_order_acquire)) break;
+        // #3335 退出守卫: 独立于全局静默窗口 — 退出期检测静默(防误报)但
+        // 守卫恒生效(退出请求超预算=挂死, 终止是唯一出路)
+        exitGuardTick();
         // 全局暂停窗口(热重载/Shader编译): 到期恢复, 卡死仅延迟检出
         if (GetTickCount64() <
             g_suspendAllUntil.load(std::memory_order_acquire))
@@ -889,6 +929,15 @@ void start() {
 
 void stop() {
     if (!g_running.exchange(false, std::memory_order_acq_rel)) return;
+    // (#3335) 退出守卫武装中: 看门狗线程必须活着(守卫靠它兑现"退出必须
+    // 兑现"), detach 保留至进程终止; 兜底路径的慢步骤(粒子排空/热重载
+    // shutdown 等)自行 extendExitGuard 续期预算。
+    if (g_exitDeadline.load(std::memory_order_acquire) != 0) {
+        LOGI("[watchdog] 退出守卫活跃, 看门狗线程保留至进程终止\n");
+        g_stopReq.store(false, std::memory_order_release);
+        if (g_thread.joinable()) g_thread.detach();
+        return;
+    }
     g_stopReq.store(true, std::memory_order_release);
     if (g_thread.joinable()) g_thread.join();
 }
