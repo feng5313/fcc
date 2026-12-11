@@ -5,21 +5,30 @@ cbuffer CB : register(b0) {
     float4 p2;   // invScale, gridDiv, physDiv, pad
     float4 p3;   // fullMeshMode, particleCount, sbScale, pad3
 };
-cbuffer CBPBD : register(b1) {
-    float g_kcorr;           // 全图布料 Muller stiffness correction
-    float g_kcorrCurve;      // 布料 Muller stiffness correction
-    float g_maxStretchSB;    // 布料最大拉伸倍率
-    float g_maxStretchCloth; // 全图布料最大拉伸倍率
-    uint g_startIdx;         // 起始约束索引
-    uint g_count;            // 约束数量
+// (#3298 refine3项14) CBPBD cbuffer→StructuredBuffer批量化: 每色描述符一次上传,
+// 宿主按色绑FirstElement视图, shader恒读[0] — 消除每(iter×color)一次Map
+struct PBDDesc {
+    float kcorr;           // 全图布料 Muller stiffness correction
+    float kcorrCurve;      // 布料 Muller stiffness correction
+    float maxStretchSB;    // 布料最大拉伸倍率
+    float maxStretchCloth; // 全图布料最大拉伸倍率
+    uint startIdx;         // 起始约束索引
+    uint count;            // 约束数量
+    uint pad0, pad1;
 };
+StructuredBuffer<PBDDesc> g_pbdColors : register(t1);
 StructuredBuffer<float4> bufCon : register(t0); // x=p0, y=p1, z=restLength, w=0
 RWStructuredBuffer<float4> bufPos : register(u0); // xy=pos, z=bf, w=invMass
 
-[numthreads(64,1,1)]
+[numthreads(256,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
-    uint ci = g_startIdx + tid.x;
-    if (tid.x >= g_count) return;
+    PBDDesc pd = g_pbdColors[0];
+    uint ci = pd.startIdx + tid.x;
+    if (tid.x >= pd.count) return;
+    float g_kcorr = pd.kcorr;
+    float g_kcorrCurve = pd.kcorrCurve;
+    float g_maxStretchSB = pd.maxStretchSB;
+    float g_maxStretchCloth = pd.maxStretchCloth;
 
     float4 con = bufCon[ci];
     uint ia = (uint)con.x;

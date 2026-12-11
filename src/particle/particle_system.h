@@ -1690,6 +1690,9 @@ private:
         Buf atlasPages;  // int[512] t14 (槽→页号; render消费, 子任务E)
         Buf slotNormal;  // int[512] t22 #2662 (槽→器物法线槽; render消费)
         Buf hullParams;  // float4[64*256] t23 #2990 (变体浮力船体包围盒; cs_physics消费)
+        // (#3298 refine3项15) 电场槽位紧凑索引表: RW列表+计数counter缓冲
+        Buf fieldList;       // uint[N] t51 (cs_phys_field_list append构建)
+        Buf fieldListCount;  // uint[1] t52 (append计数, 显式counter)
 
         // ---- 常量缓冲 (b0=Env; b1=各shader Params, 结构见 bindings 2C) ----
         ID3D11Buffer* cbEnv = nullptr;           // b0 (EnvParams, 832B)
@@ -1702,6 +1705,7 @@ private:
         ID3D11Buffer* cbCompact = nullptr;       // b1 cs_compact
         ID3D11Buffer* cbSort = nullptr;          // b1 cs_mesh_sort/cs_bb_sort共用
         ID3D11Buffer* cbFillSentinel = nullptr;  // b1 cs_fill_sentinel
+        ID3D11Buffer* cbFieldList = nullptr;     // b2 cs_phys_field_list (容量守卫)
 
         // ---- 计算着色器 (D域; 源自 hlsl/particle/cs_*.hlsl) ----
         // (#2595拆分/#2587收官) 物理8单元 csPhys[pre|bird|fish|insect|mid|vol|fw|post]
@@ -1710,6 +1714,8 @@ private:
         // (旧单体cs_physics.hlsl已退役#2587: include全物种段的双宿主=热重载
         // 巨无霸重编根因, 金标准通过后回退通道拆除)
         ID3D11ComputeShader* csPhys[8] = {};
+        // (#3298 refine3项15) 电场索引表构建CS (物理8单元前独立dispatch)
+        ID3D11ComputeShader* csFieldList = nullptr;
         // (#2597拆分§3.1) 发射7单元 csEmitUnit[gen|spark|bird|fish|snow|fire|fw]
         // (顺序=每帧dispatch序; 表kEmitUnitRel/行为域kEmitUnitBehavior见
         // dx11.cpp) — 唯一路径(旧单体cs_emit.hlsl已退役#2587, 同上);

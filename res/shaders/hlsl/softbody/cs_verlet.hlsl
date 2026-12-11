@@ -16,6 +16,9 @@ RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
 RWStructuredBuffer<float4> bufPz   : register(u2); // x=curZ, y=prevZ (3D Verlet)
 StructuredBuffer<float4> bufParticlePhys : register(t2); // springK, dampRate, gravity, active (rebuild烘焙)
 StructuredBuffer<float> bufDomeZ  : register(t3);  // per-particle domeZ (rest z)
+// (#3298 refine3项14) stepIndex经SRV视图批量化(宿主按substep绑FirstElement视图),
+// 消除每substep一次params CB Map
+StructuredBuffer<uint> g_stepIdx : register(t4);
 
 // ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
 float2 hash22(float2 p) {
@@ -50,9 +53,10 @@ float windRippleFactor(float2 restXY, float wavelength, float freq,
     return 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
 }
 
-[numthreads(64,1,1)]
+[numthreads(128,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.x;
+    uint stepIdx = g_stepIdx[0];
     if (idx >= (uint)p2.w) return; // particleCount
     float4 pos = bufPos[idx];
     if (pos.w <= 0.0) return; // fixed or inactive
@@ -221,7 +225,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (areaCode == 0 && isCurveParticle && absBf > 0.6) allowInteract = false;
     }
 
-    if (allowInteract && p6.w < 0.5) { // 只在第一个substep施加冲量
+    if (allowInteract && stepIdx == 0u) { // 只在第一个substep施加冲量
         int baseType = iType % 10;
         float pu = pos.x * p2.x * 0.5 + 0.5;
         float pv = pos.y * p2.x * 0.5 + 0.5;

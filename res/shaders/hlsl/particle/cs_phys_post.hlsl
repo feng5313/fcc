@@ -4,7 +4,10 @@
 // §4.5帧首快照禁重读); d3内部return=终点语义; isVolWx经RECOMPUTE纯派生获得(值≡vol段值),
 // sparkPin4/ep0经UNPACK提供。
 // ============================================================================
-// build-bump 2919-19: shader缓存键=FNV(入口源文本), 改 physics/species/field.hlsl 须递增本行才重编
+// build-bump 2919-20: shader缓存键=FNV(入口源文本), 改 physics/species/field.hlsl 须递增本行才重编
+// (#3298 refine3项15) 电场索引表SRV: t51=槽位idx列表, t52=append计数(counter缓冲)
+StructuredBuffer<uint> fieldList : register(t51);
+StructuredBuffer<uint> fieldListCount : register(t52);
 
 #include "hlsl/particle/physics/decl_core.hlsl"
     // 烟花子粒子分配器(星尘分配, d3消费)

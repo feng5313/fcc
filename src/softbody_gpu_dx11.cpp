@@ -97,7 +97,12 @@ static ID3D11UnorderedAccessView *s_uavPz = nullptr;
 static ID3D11ShaderResourceView *s_srvPz = nullptr;
 
 static ID3D11Buffer *s_cbufParams = nullptr;
-static ID3D11Buffer *s_cbufPBD = nullptr;
+// (#3298 refine3项14) PBD每色描述符批量化缓冲 + stepIndex SRV视图批量化 —
+// 消除每(iter×color)/(substep)一次Map
+static ID3D11Buffer *s_bufPBDColors = nullptr;
+static ID3D11ShaderResourceView *s_srvPBDColors[16] = {};
+static ID3D11Buffer *s_bufStepIdx = nullptr;
+static ID3D11ShaderResourceView *s_srvStep[16] = {};
 
 static int s_maxParticles = 0;
 static int s_maxConstraints = 0;
@@ -204,9 +209,39 @@ static void initGPUImpl() {
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
   cbd.ByteWidth = 160; // 10 float4 (p0~p9)
   g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
-  cbd.ByteWidth =
-      32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
-  g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
+
+  // (#3298 refine3项14) PBD每色描述符缓冲(16色×32B, DEFAULT+SRV, 每帧
+  // UpdateSubresource一次) + 按色FirstElement视图(shader恒读[0])
+  {
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 16 * 32;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 32;
+    g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufPBDColors);
+    for (int c = 0; c < 16 && s_bufPBDColors; c++) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+      sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+      sd.Buffer.FirstElement = c;
+      sd.Buffer.NumElements = 1;
+      g_dx11.device->CreateShaderResourceView(s_bufPBDColors, &sd, &s_srvPBDColors[c]);
+    }
+    // stepIndex常量缓冲(0..15) + 按substep FirstElement视图
+    UINT stepInit[16];
+    for (int i = 0; i < 16; i++) stepInit[i] = (UINT)i;
+    bd.ByteWidth = 16 * 4;
+    bd.StructureByteStride = 4;
+    D3D11_SUBRESOURCE_DATA sd0 = {stepInit, 0, 0};
+    g_dx11.device->CreateBuffer(&bd, &sd0, &s_bufStepIdx);
+    for (int i = 0; i < 16 && s_bufStepIdx; i++) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+      svd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+      svd.Buffer.FirstElement = i;
+      svd.Buffer.NumElements = 1;
+      g_dx11.device->CreateShaderResourceView(s_bufStepIdx, &svd, &s_srvStep[i]);
+    }
+  }
 
   // 绑定区累加缓冲 (int × 64区 × 5: dx,dy,vx,vy,count)
   {
@@ -722,7 +757,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p6[0] = (float)params.domeCount;
   cb.p6[1] = params.curveDamping;
   cb.p6[2] = params.imgAspect;
-  cb.p6[3] = 0; // stepIndex, updated per substep
+  cb.p6[3] = 0; // stepIndex(已迁SRV视图, 此槽保留布局占位)
   cb.p7[0] = params.windForceX;
   cb.p7[1] = params.windForceY;
   cb.p7[2] = params.windActive;
@@ -747,16 +782,33 @@ void stepPhysics(const GPUPhysicsParams &params) {
 
   D3D11_MAPPED_SUBRESOURCE mp;
 
+  // (#3298 refine3项14) PBD每色描述符批量化: 每帧一次UpdateSubresource上传
+  // 全部颜色槽位 — 消除每(iter×color)一次Map
+  if (!params.clothRigid && s_bufPBDColors) {
+    struct PBDDescCpu {
+      float kcorr, kcorrCurve, maxStretchSB, maxStretchCloth;
+      uint32_t start, count, pad0, pad1;
+    } descs[16] = {};
+    for (int c = 0; c < s_numColors && c < 16; c++) {
+      descs[c].kcorr = kcorr;
+      descs[c].kcorrCurve = kcorrCurve;
+      descs[c].maxStretchSB = params.maxStretchSB;
+      descs[c].maxStretchCloth = params.maxStretchCloth;
+      descs[c].start = s_colorStarts[c];
+      descs[c].count = s_colorCounts[c];
+    }
+    ctx->UpdateSubresource(s_bufPBDColors, 0, nullptr, descs, 0, 0);
+  }
+
   // clothRigid: 跳过所有物理计算, 直接渲染rest位置
   if (!params.clothRigid) {
+    // params CB每帧一次上传(stepIndex已迁SRV视图, substep间无变化)
+    if (SUCCEEDED(
+            ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+      memcpy(mp.pData, &cb, sizeof(cb));
+      ctx->Unmap(s_cbufParams, 0);
+    }
     for (int step = 0; step < params.substeps; step++) {
-      // 更新stepIndex到cbuffer (0=第一个substep, 冲量只在此步施加)
-      cb.p6[3] = (float)step;
-      if (SUCCEEDED(
-              ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-        memcpy(mp.pData, &cb, sizeof(cb));
-        ctx->Unmap(s_cbufParams, 0);
-      }
       // === Verlet ===
       ctx->CSSetShader(s_csVerlet, nullptr, 0);
       ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
@@ -769,7 +821,10 @@ void stepPhysics(const GPUPhysicsParams &params) {
       ID3D11ShaderResourceView *srvDomeZ = s_srvDomeZ;
       if (srvDomeZ)
         ctx->CSSetShaderResources(3, 1, &srvDomeZ);
-      ctx->Dispatch((params.particleCount + 63) / 64, 1, 1);
+      // (#3298) stepIndex经按substep FirstElement视图绑定(t4)
+      if (s_bufStepIdx)
+        ctx->CSSetShaderResources(4, 1, &s_srvStep[std::min(step, 15)]);
+      ctx->Dispatch((params.particleCount + 127) / 128, 1, 1);
       ID3D11UnorderedAccessView *nullUAVs3[] = {nullptr, nullptr, nullptr};
       ctx->CSSetUnorderedAccessViews(0, 3, nullUAVs3, nullptr);
       ID3D11ShaderResourceView *nullSRVs2[] = {nullptr, nullptr};
@@ -781,34 +836,15 @@ void stepPhysics(const GPUPhysicsParams &params) {
           if (cnt == 0)
             continue;
 
-          struct CBPBD {
-            float kcorr;
-            float kcorrCurve;
-            float maxStretchSB;
-            float maxStretchCloth;
-            uint32_t start;
-            uint32_t count;
-            float pad[2];
-          } pbdc;
-          pbdc.kcorr = kcorr;
-          pbdc.kcorrCurve = kcorrCurve;
-          pbdc.maxStretchSB = params.maxStretchSB;
-          pbdc.maxStretchCloth = params.maxStretchCloth;
-          pbdc.start = s_colorStarts[c];
-          pbdc.count = cnt;
-          if (SUCCEEDED(
-                  ctx->Map(s_cbufPBD, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-            memcpy(mp.pData, &pbdc, sizeof(pbdc));
-            ctx->Unmap(s_cbufPBD, 0);
-          }
-
           ctx->CSSetShader(s_csPBD, nullptr, 0);
           ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
-          ctx->CSSetConstantBuffers(1, 1, &s_cbufPBD);
           ctx->CSSetShaderResources(0, 1, &s_srvCon);
+          // (#3298) 每色描述符经按色FirstElement视图绑定(t1), 无Map
+          if (s_srvPBDColors[c])
+            ctx->CSSetShaderResources(1, 1, &s_srvPBDColors[c]);
           ID3D11UnorderedAccessView *uav1[] = {s_uavPos};
           ctx->CSSetUnorderedAccessViews(0, 1, uav1, nullptr);
-          ctx->Dispatch((cnt + 63) / 64, 1, 1);
+          ctx->Dispatch((cnt + 255) / 256, 1, 1);
           ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
         }
       }
@@ -904,7 +940,12 @@ void shutdownGPU() {
   REL(s_srvPz);
   REL(s_srvParticlePhys);
   REL(s_cbufParams);
-  REL(s_cbufPBD);
+  REL(s_bufPBDColors);
+  for (int c = 0; c < 16; c++) {
+    if (s_srvPBDColors[c]) { s_srvPBDColors[c]->Release(); s_srvPBDColors[c] = nullptr; }
+    if (s_srvStep[c]) { s_srvStep[c]->Release(); s_srvStep[c] = nullptr; }
+  }
+  REL(s_bufStepIdx);
   if (s_stagingBuf) {
     s_stagingBuf->Release();
     s_stagingBuf = nullptr;
