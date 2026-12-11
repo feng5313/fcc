@@ -513,13 +513,13 @@ static void bootPrimaryPhysSize(int* outW, int* outH) {
     *outH = h;
 }
 
+
 // ============================================================================
-// (#2635/#3114) mainImplStartup: 原 mainImpl 启动段(纯搬运, 行为零变更)。
-// 覆盖: AppX剥离/自校验/D3D早期创建/WARP先行/崩溃捕获/CLI子命令/参数解析/
-// 安装预热/单实例/debug-server/截屏热键/MPV检查/目录扫描/图像列表。
-// 返回后 mainImpl 继续"屏幕尺寸"段(原3621行)。
+// (#3320 refine3项19) mainImplStartup按启动管线域拆分 — 纯搬运, 行为零变更
 // ============================================================================
-void mainImplStartup(int argc, char** argv, MainStartupState& st) {
+
+// 早期启动域: AppX剥离/自校验/D3D早期创建/WARP先行/媒体early-kick
+static void startupEarlyBoot(int& argc, char** argv) {
     // #2523: AppX(MSIX)/COM 激活的进程命令行被系统注入 "-ServerName:
     // App.AppX...mca" 宿主参数(非用户意图) — 最早期从 argv 剥离, 否则
     // 参数解析报 Unknown argument 直接退出(向导无法弹出)。
@@ -531,7 +531,6 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         }
         argc = keep;
     }
-    backward::SignalHandling sh;
 #ifdef FCC_SELF_SEAL
     // #2413(风主令): Release 运行期自校验 — 基础 exe 代码段 MD5 封印比对
     // (构建期 selfseal 工具追加) + 安装/分享尾部 CRC 严格化(尾部 magic 命中
@@ -687,6 +686,513 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             }
         }
     }
+}
+
+
+// shader缓存生成域: --gen-shader-cache/--shader_cache 全量/核心子集预编译
+static void startupGenShaderCache(int argc, char** argv) {
+    // 安装/构建: 预编译全部 HLSL → DXBC 磁盘缓存（无需窗口/设备）
+    // --shader_cache 是 --gen-shader-cache 的无参数别名（生成到 exe 旁 shader_cache）
+    // (#2260-R2 修正) 安装期 gen 恒全量(57+38条) — 保证安装后首跑零编译
+    // (含 sky/ocean/oceanfft/contour/照片编辑器/mesh粒子对); 安装程序预览
+    // 运行期的"只编所需"由运行时域裁剪实现(见 main 预热段), 与 gen 无关。
+    // `=core` 后缀=核心子集(7+34条, 调试/特殊裁剪用; 非安装默认)。
+    for (int i = 1; i < argc; i++) {
+        bool isAlias = false;
+        bool genCore = false;
+        if (strcmp(argv[i], "--gen-shader-cache") == 0) {
+            // 下一参数为可选输出目录; `--gen-shader-cache core` / `=core`=核心子集
+            if (i + 1 < argc && strcmp(argv[i + 1], "core") == 0) {
+                genCore = true;
+                i++;  // 消费掉 "core" (其后仍可跟输出目录)
+            }
+        } else if (strcmp(argv[i], "--gen-shader-cache=core") == 0) {
+            genCore = true;
+        } else if (strcmp(argv[i], "--gen-shader-cache=all") == 0) {
+            // 兼容历史R1参数: 现默认即全量, no-op
+        } else if (strcmp(argv[i], "--shader_cache") == 0) {
+            isAlias = true;
+        } else {
+            continue;
+        }
+        const char* outDir = nullptr;
+        if (!isAlias && i + 1 < argc && argv[i + 1][0] != '-') outDir = argv[i + 1];
+
+        char bundled[MAX_PATH] = {};
+        if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled))) outDir = bundled;
+
+        if (outDir && outDir[0]) dx11SetShaderCacheWriteDir(outDir);
+
+        if (!dx11EnsureShaderCompiler()) {
+            // ASCII-only CLI diagnostics: these messages flow through
+            // MSBuild POST_BUILD pipes where the decoding code page is not
+            // controllable — localized text renders as mojibake (same policy as
+            // VSLANG=1033 / ASCII-only COMMENT in CMakeLists).
+            cliPrint("Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n");
+            fccForceExitNow(1);
+        }
+
+        // #2203 安装期全量暖机装载(settingsInit/shaderMgr/插件/无窗口设备+编译JIT
+        // 钩子) — 先于编译段, 使全部条目建对象时收驱动 DXBC→ISA JIT 账;
+        // 无 GPU = 返回2, 容错跳暖机(维持纯编译现状, #1708)。
+        int warmRv = genwarm::setup(argc, argv);
+
+        cliPrint("Building shader cache (%s set) -> %s\n", genCore ? "core" : "full",
+                 outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
+        double t0 = platformGetTime();
+        // (#2424) 组内并行化: 各组 precompileShaders 内部经
+        // dx11PrecompileTasksParallel 并行(单池≤min(hw-1,8)线程满载)。旧版
+        // "9组各1线程、组内串行循环"的组间并行已无收益且线程超订(9×池),
+        // 改为顺序派发 — 每组串行收集+并行编译, 冷编译临界路径从"最慢组
+        // 串行总时长"降为"单条最慢编译"。
+        dx11SetCompileNotifyHook(genCompileNotify);  // (#2219/#2424) 编译段+泵期全程
+        s_genHlslPhase = 0;
+        // 默认全量(安装期必须全量预热, 安装后首跑零编译); =core 裁剪惰性集
+        // (sky/ocean/oceanfft/contour — 仅调试用)。
+        int nRender = 0, nSoft = 0, nRipple = 0, nSway = 0, nOrn = 0;
+        int nSky = 0, nOcean = 0, nFft = 0, nContour = 0;
+        {
+            nRender = dx11PrecompileRenderShaders(genCore);
+            nSoft = sbgpu::precompileShaders();
+            nRipple = dx11ripples::precompileShaders();
+            nSway = dx11sway::precompileShaders();
+            nOrn = dx11orn::precompileShaders();
+            if (!genCore) {
+                nSky = dx11sky::precompileShaders();
+                nOcean = dx11ocean::precompileShaders();
+                nFft = dx11oceanfft::precompileShaders();
+                nContour = contourGpu::precompileShaders();
+            }
+        }
+        double ms = (platformGetTime() - t0) * 1000.0;
+        // (#2613) expect 硬编码计数退役 — 清单各域演进后静态期望必然漂移
+        // (79/77 WARNING 即此类误报)。改为结构性校验: 全量模式编译总数为 0
+        // 才是异常(组清单/源目录部署错误)。
+        const int expect = 0;
+        int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean + nFft + nContour;
+        cliPrint(
+            "Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d, %.0f ms)\n",
+            nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft, nContour, got, ms);
+        // (#3133) 编译事实显式化 — "Done"只报条目数(命中与新编不分), 曾被误读
+        // 为"源内容变了却没编译"; hits/misses 直接给出 D3DCompile 实编数
+        int shHits = 0, shMisses = 0, shErrs = 0;
+        dx11CompileStats(&shHits, &shMisses, &shErrs);
+        cliPrint("Compile facts (hlsl groups): cache-hit %d, D3DCompile %d, errors %d\n",
+                 shHits, shMisses, shErrs);
+
+        // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
+        // 缓存; F#2173: GL程序缓存已随GL链移除)
+        // (#2613) 枚举=组文件自动扫描(种子集; mesh对等懒登记文件由暖机链
+        // 末尾 group_sweep 全集兜底); 进度计数自动钳制无硬编码依赖。
+        // (#2260) parallel: 函数内部多线程编译(大文件并行收益显著)。
+        s_genHlslPhase = 1;  // (#2219) 粒子域段
+        s_genHlslTotalHlsl = genCore ? 23 : 53;   // (#2613) 仅进度显示基数(单调钳制), 非清单期望
+        s_genHlslTotalPart = genCore ? 34 : 38;
+        s_genHlslBase = dx11CompileProgressCount();  // 段内计数基线
+        genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
+        int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true,
+                                               /*injected=*/false);  // (#2349)
+        // gen编译段结束: 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁
+        // 互踢风险)。编译通知钩子保持注册 — 泵期注入重建的 GENFILE 照常上报
+        // (计数型 GENPROG 被 genProgress 单调保护丢弃, 无害)。
+        int nPendingJit = dx11FlushParallelJit();
+        if (nPendingJit > 0)
+            cliPrint("Parallel compile done, driver JIT flushed: %d entries\n", nPendingJit);
+        // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
+        // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
+        int chainRv = genwarm::particleChain();
+        genwarm::finish();
+        // (#2235) 缓存自校验: 逐条核对本次落盘文件仍在(防并发安装清目录/写
+        // 失败的"日志完成但文件缺失"半热缓存)。缺失=不打印终态done行+退出码4
+        // → 安装器/build.bat 按不完备增量重试(缓存内容寻址, 已编条目秒级HIT)。
+        int cacheMissing = dx11VerifyCacheFiles();
+        dx11WriteCacheManifest();   // (#11678) 键清单: 安装器GC区分陈旧键/运行期变体键
+        if (cacheMissing == 0) {
+            genwarm::genProgress(1.0, "done");  // (#2219) 无设备/容错路径补终点(单调保护)
+        } else {
+            cliPrint("WARNING: %d shader cache file(s) missing after gen "
+                     "(concurrent cache wipe or write failure)\n",
+                     cacheMissing);
+        }
+        if (partRv == 3 || chainRv == 3) fccGracefulExitNow(3);  // 真实HLSL错误 → 阻断构建/安装
+        // (#2613) 全自动发现 sweep — 各域 precompileShaders 的形态表是
+        // "编译形态知识"(entry 约定/宏变体)但文件覆盖靠人肉清单必漂移。
+        // fpk VFS 全量枚举 res/shaders/hlsl 下 .hlsl(磁盘优先+包内兜底):
+        // 粒子组由组扫描全覆盖(跳过), 其余文件逐个先 peek 探测(已编键
+        // 零成本跳过), MISS 才按前缀候选 entry 序尝试编译 — 新增 shader
+        // 文件自动纳入安装缓存; 无入口的 include 片段/纯宏变体源(如
+        // cs_ocean_fft 无宏版)全候选失败按正常跳过。零硬编码清单, 与域
+        // 函数正交(域表条目此处必 HIT)。
+        // 位置注意: 必须在暖机链 chainRv 判定之后 — 宏变体源的预期编译
+        // 失败会计入全局 err 统计, 先于此处会让暖机链 errors>0 误判 rv=3。
+        if (!genCore) {
+            // 两阶段: ①forEachFile+peek探测(轻量)收集MISS任务 ②并行编译 —
+            // 大CS的D3DCompile深递归须64MB编译线程(#2595), 主线程直编必栈
+            // 溢出(8MB)。entry候选序[Main,main]两轮。
+            int swCovered = 0, swNoEntry = 0, swSrcFail = 0, swCompiled = 0;
+            struct SwItem { std::string rel, src; const char* target; };
+            std::vector<SwItem> swItems;
+            fpk::forEachFile([&](const fpk::FileInfo& fi) {
+                if (fi.virt.size() < 23 ||
+                    fi.virt.compare(fi.virt.size() - 5, 5, ".hlsl") != 0 ||
+                    fi.virt.compare(0, 17, "res/shaders/hlsl/") != 0)
+                    return;
+                std::string rel = fi.virt.substr(11);   // "hlsl/..."
+                // 规范化: virt 可能携带中缀双斜杠(vfsListDir 磁盘/包合并
+                // 拼接产物) — 去前导杠+折叠双杠, 否则前缀排除失效会把
+                // type/ 等纯 include 片段当独立 shader 编译(巨展开风险)
+                while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+                for (size_t dd; (dd = rel.find("//")) != std::string::npos;)
+                    rel.erase(dd, 1);
+                if (rel.compare(0, 13, "hlsl/particle") == 0 &&
+                    (rel.size() == 13 || rel[13] == '/'))
+                    return;   // 粒子组全域(F4 组扫描全覆盖)
+                size_t sl = rel.find_last_of('/');
+                std::string base = (sl == std::string::npos) ? rel : rel.substr(sl + 1);
+                const char *e1, *t1;
+                if (base.rfind("vs_", 0) == 0) { e1 = "VSMain"; t1 = "vs_5_0"; }
+                else if (base.rfind("fs_", 0) == 0 || base.rfind("ps_", 0) == 0) { e1 = "PSMain"; t1 = "ps_5_0"; }
+                else if (base.rfind("cs_", 0) == 0) { e1 = "CSMain"; t1 = "cs_5_0"; }
+                else { swNoEntry++; return; }   // 非 shader 形态命名(脚本/数据)
+                // 组名=hlsl 一级子目录(backend/sky/...; 根下散文件统一
+                // "gen-sweep") — 防把非粒子域文件拉进 particles 热重载组
+                std::string grp = "gen-sweep";
+                {
+                    size_t g0 = rel.find('/');
+                    size_t g1 = (g0 == std::string::npos)
+                                    ? std::string::npos
+                                    : rel.find('/', g0 + 1);
+                    if (g1 != std::string::npos) grp = rel.substr(g0 + 1, g1 - g0 - 1);
+                }
+                std::string src;
+                if (!shaderMgr::getSourceCopyBase(rel.c_str(), src, grp.c_str())) {
+                    swSrcFail++;
+                    return;
+                }
+                // 候选 entry 逐个探测: 命中即已覆盖; 全 MISS 收集待编
+                const char* entries[2] = { e1, "main" };   // 粒子族 Main, render/backend 族 main
+                for (int ei = 0; ei < 2; ei++) {
+                    if (dx11ShaderCachePeek(src.c_str(), entries[ei], t1, 0)) {
+                        swCovered++; return;   // 域函数已编/上轮已落盘
+                    }
+                }
+                swItems.push_back({std::move(rel), std::move(src), t1});
+            });
+            // 两轮编译: 主候选失败再试副候选(main) — 并行(64MB栈线程)
+            for (int round = 0; round < 2 && !swItems.empty(); round++) {
+                std::vector<Dx11ShTask> swTasks;
+                std::vector<SwItem> retry;
+                for (auto& it : swItems) {
+                    const char* entry =
+                        (it.target[0] == 'v') ? (round == 0 ? "VSMain" : "main")
+                        : (it.target[0] == 'p') ? (round == 0 ? "PSMain" : "main")
+                                                : (round == 0 ? "CSMain" : "main");
+                    Dx11ShTask t;
+                    t.src = it.src;
+                    t.entry = entry;
+                    t.target = it.target;
+                    t.flags = 0;
+                    t.label = it.rel;   // (#2424) GENFILE 文件级标签
+                    swTasks.push_back(std::move(t));
+                }
+                std::vector<ID3DBlob*> blobs;
+                dx11CompileShadersParallel(swTasks, blobs);
+                for (size_t i = 0; i < blobs.size(); i++) {
+                    if (blobs[i]) { blobs[i]->Release(); swCompiled++; }
+                    else if (round == 0) retry.push_back(swItems[i]);   // 主候选败→副候选轮
+                }
+                swItems = std::move(retry);
+            }
+            cliPrint("Auto sweep fallback: %d covered (already compiled by domain "
+                     "tables/earlier passes), %d newly compiled, %d non-shader, %d srcfail\n",
+                     swCovered, swCompiled, swNoEntry, swSrcFail);
+            // (#2661) sweep 条目补录清单 — dx11WriteCacheManifest 在 Auto sweep
+            // 之前执行(main 出口顺序), sweep 搬运/新编落盘条目漏出 gen_keys.txt
+            // (xin 实测 scene 组 3 条) → 安装器 GC 的"上次清单"判据失准 + 下次
+            // 升级增量判定看不到。幂等重写(含全部 s_cachePathsWritten)。
+            dx11WriteCacheManifest();
+        }
+        // (#3133) 终态编译事实(含粒子段/收敛泵/sweep) — 判定本轮是否真有新内容编译
+        dx11CompileStats(&shHits, &shMisses, &shErrs);
+        cliPrint("Compile facts (total incl. particles/pump/sweep): cache-hit %d, D3DCompile %d, errors %d\n",
+                 shHits, shMisses, shErrs);
+        if (got == expect)   // (#2613) expect=0: 全量模式零编译=部署/组清单异常
+            cliPrint("WARNING: precompile count 0 (shader source dirs missing?)\n");
+        // 退出码: 0=成功 | 2=容错(设备在但粒子 init 失败, 运行期按需现编, #1708)
+        //          4=缓存不完备(#2235, 调用方应增量重试)
+        fccGracefulExitNow(cacheMissing > 0 ? 4 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
+    }
+}
+
+// 文件关联CLI域: --associate_file_types/--pay-uninstall-event/--unassociate/--set-auto-associate
+static void startupAssocCli(int argc, char** argv) {
+    // 安装时使用: 注册媒体文件类型关联，然后退出
+    // 支持 --associate_file_types（全部）或 --associate_file_types=jpg,png,...（指定）
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--associate_file_types", 22) != 0) continue;
+        // 检查是否有 =ext1,ext2,... 参数
+        const char* eq = strchr(argv[i], '=');
+        std::string exePath = getFccExePath();
+        cliPrint(_("注册文件类型关联...\n"));
+        std::vector<std::string> regd;  // 本轮注册的扩展名(带点)
+        if (eq) {
+            // 选择性注册：解析逗号分隔的扩展名列表
+            std::string extList(eq + 1);
+            std::string cur;
+            for (size_t j = 0; j <= extList.size(); j++) {
+                if (j == extList.size() || extList[j] == ',') {
+                    if (!cur.empty())
+                        regd.push_back((cur[0] != '.') ? ("." + cur) : cur);
+                    cur.clear();
+                } else {
+                    cur += extList[j];
+                }
+            }
+        } else {
+            // 全部注册
+            regd.insert(regd.end(), getImageExts().begin(), getImageExts().end());
+            regd.insert(regd.end(), getVideoExts().begin(), getVideoExts().end());
+            regd.insert(regd.end(), getMusicExts().begin(), getMusicExts().end());
+        }
+        // 整批一次性写入 + 整批一次壳广播 + 闭环重写重试(修掉被系统自愈回系统默认
+        // 的项)。旧逐项写入/逐项广播让 Explorer 关联监视器的自愈撞上我们的写入窗口，
+        // 每次安装都有若干项被判为未生效 → 弹「系统设置→默认应用」页(根因)。
+        // (#13455 复发根修) CLI 子进程是无人值守场景: 即使闭环后仍有真残余
+        // (并发安装/多 fcc 实例活动时的竞态残余, 21:37 实测 pending=1)也
+        // **绝不拉起系统设置页** — 无用户交互的进程不应弹系统窗口。残余交由
+        // ①首启 ensureFileAssociations(非交互闭环)自动补全 ②设置面板关联区块
+        // 显示状态并由用户主动引导(registerOneExtension interactive 路保留)。
+        int pending = registerExtensionsForInstall(exePath, regd);
+        // ASCII 观测行(安装器把本子进程 stdout 重定向到 assoc.log，供事后诊断)
+        cliPrint("assoc: total=%u pending=%u guided=0\n",
+                 (unsigned)regd.size(), (unsigned)pending);
+        cliPrint(_("文件类型关联完成\n"));
+        fccForceExitNow(0);
+    }
+
+    // 付费卸载事件（fcc_uninstaller RunCmd 触发；无 UI 无输出）：由 pay_core
+    // （P2 起 *.cpp.enc 密文入库）写 unl=now、counter++ 并同步三副本后立即退出。
+    // 明文侧仅此触发点，不含任何金额/资格语义（docs/pay.md §4.1.3）。
+    // 注：声明而非 include pay_core.h —— 明文模块禁止触碰密文模块内部头（§3.1）。
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--pay-uninstall-event") != 0) continue;
+        pay::notifyUninstallEvent();
+        fccForceExitNow(0);
+    }
+
+    // 卸载时使用: 取消所有支持的媒体文件类型关联，然后退出
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--unassociate_file_types") != 0) continue;
+        cliPrint(_("取消文件类型关联...\n"));
+        for (const auto& ext : getImageExts())
+            unregisterOneExtension(ext);
+        for (const auto& ext : getVideoExts())
+            unregisterOneExtension(ext);
+        for (const auto& ext : getMusicExts())
+            unregisterOneExtension(ext);
+        cliPrint(_("文件类型关联已取消\n"));
+        fccForceExitNow(0);
+    }
+
+#ifdef _WIN32
+    // 安装器使用: 写 fcc.json 的 association.auto_associate 后退出。
+    // --set-auto-associate=0 → 安装时未勾选"关联文件类型": 关闭自动关联并
+    // 清 associate_* 标志(首启 ensureFileAssociations 不再补全);
+    // =1 → 恢复自动关联。
+    // 经 fcc 自身 settingsInit/settingsSaveNow 处理: 与 fcc.json 键名/合并
+    // 语义完全一致, 既有其他用户设置无损保留。
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--set-auto-associate=", 21) != 0) continue;
+        bool enable = atoi(argv[i] + 21) != 0;
+        wchar_t exePathBufW[MAX_PATH];
+        if (GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH) > 0) {
+            fs::path exeDirPathW(exePathBufW);
+            exeDirPathW = exeDirPathW.parent_path();
+            std::wstring ws = exeDirPathW.wstring();
+            int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                std::string exeDir(len - 1, '\0');
+                WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, exeDir.data(), len, nullptr,
+                                    nullptr);
+                settingsInit(exeDir);
+                g_config.autoAssociate = enable;
+                if (!enable) {
+                    g_config.associateImages = false;
+                    g_config.associateVideos = false;
+                    g_config.associateMusic = false;
+                }
+                settingsSaveNow();
+            }
+        }
+        fccForceExitNow(0);
+    }
+#endif
+}
+
+// 图像列表域: MPV可用性检查/always-clothes门控/目录扫描/插件格式同步/空列表回退
+static void startupImageList(std::string& pathArg, bool alwaysClothesCli, bool& inputIsMusicOut) {
+    if (pathArg.empty() || pathArg == "embedded://fcc.jpg" || pathArg == "__embedded__") {
+        vacc::setEmbeddedStartup();
+        pathArg = fpk::factoryImagePath();
+        LOGI("[fcc] 显示 %s\n", pathArg.c_str());
+    }
+
+    // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
+    bool mpvPluginAvailable = false;
+    if (g_config.mpvPluginEnabled) {
+        // 安装程序版: fcc_mpv_plugin.dll 在 exe 尾部文件表中(插件扫描时
+        // 提取到 %TEMP%\fcc_self\plugins 加载), exe 同目录必然不存在 →
+        // 先查尾部文件表, 命中即视为可用(否则视频/音乐被误判不可播放直接退出,
+        // 右键菜单"打开"媒体文件失败!)
+        if (selfinst::g_installerMode && selfinst::hasTailFile("plugins/fcc_mpv_plugin.dll")) {
+            mpvPluginAvailable = true;
+        } else {
+            wchar_t exeDirBufW[MAX_PATH];
+            if (GetModuleFileNameW(nullptr, exeDirBufW, MAX_PATH) > 0) {
+                fs::path exeDirW(exeDirBufW);
+                exeDirW = exeDirW.parent_path();
+                fs::path dllPath1 = exeDirW / "fcc_mpv_plugin.dll";
+                fs::path dllPath2 = exeDirW / "plugins" / "fcc_mpv_plugin.dll";
+                mpvPluginAvailable =
+                    (GetFileAttributesW(dllPath1.wstring().c_str()) != INVALID_FILE_ATTRIBUTES ||
+                     GetFileAttributesW(dllPath2.wstring().c_str()) != INVALID_FILE_ATTRIBUTES);
+            }
+        }
+    }
+    // --always-clothes: 必须在目录扫描前生效
+    if (alwaysClothesCli) {
+        setAlwaysClothes(true);
+        ImageList::setClothOnlyImages(true);
+        g_config.clothEnabled = true;
+        if (g_config.airwaveIdleMult < 1.0f) g_config.airwaveIdleMult = 1.0f;
+        LOGD("[--always-clothes] 仅静止图 + 强制全图布料; "
+                 "布料未就绪绝不 Present 平面图\n");
+    }
+
+    ImageList::setIncludeVideos(alwaysClothesCli ? false : mpvPluginAvailable);
+    // 音乐文件：仅当命令行参数是音乐文件时才加入列表
+    bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
+    inputIsMusicOut = inputIsMusic;
+    if (alwaysClothesCli && inputIsMusic) {
+        cliPrint(_("错误: --always-clothes 不支持音乐文件: %s\n"), pathArg.c_str());
+        fccForceExitNow(1);
+    }
+    ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic && !alwaysClothesCli);
+    // 音乐独占模式：不添加图片/视频到列表
+    // 仅当MPV可用时才启用音乐独占模式，否则会导致音乐文件无法播放却卡死
+    ImageList::setMusicOnly(inputIsMusic && mpvPluginAvailable && !alwaysClothesCli);
+
+    if (alwaysClothesCli && ImageList::isVideoFile(utf8ToPath(pathArg))) {
+        cliPrint(_("错误: --always-clothes 不支持视频文件: %s\n"), pathArg.c_str());
+        fccForceExitNow(1);
+    }
+    {
+        std::string ext = utf8ToPath(pathArg).extension().string();
+        for (char& c : ext)
+            c = (char)tolower((unsigned char)c);
+        if (alwaysClothesCli && ext == ".gif") {
+            cliPrint(_("错误: --always-clothes 不支持动图 GIF: %s\n"), pathArg.c_str());
+            fccForceExitNow(1);
+        }
+    }
+
+    // 如果输入是媒体文件但MPV不可用，直接退出
+    if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) || inputIsMusic)) {
+        cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
+                   "请在设置中启用MPV插件后重启程序。\n"),
+                 pathArg.c_str());
+        fccForceExitNow(1);
+    }
+
+    // (#2930) 插件格式启动准入同步（通用机制，零格式硬编码）：
+    // PluginHost::load() 的后台扫描线程对插件自声明格式(register_format →
+    // isPluginImageFormat 运行期动态查询)的注册可能晚于 build() 的目录扫描，
+    // 命令行/文件关联打开插件格式文件会被漏掉 → 列表空，误报"未找到图片"
+    // 提前退出（主循环 addPluginFiles 补扫已到不了）。仅当列表为空且插件
+    // 扫描仍在进行时同步等待（有界超时防插件装载挂死），注册完成后用同一
+    // 输入重建列表；常规启动（列表非空/扫描已完/未请求装载）零等待。
+    // 主体对格式的知识完全来自插件运行时自声明，任何插件格式通用受益。
+    auto syncPluginFormatsForStartup = [](auto&& rebuild) {
+        if (!vacc::images().empty() || vacc::embeddedDisplay())
+            return;
+        if (!plugins().isScanning())
+            return;
+        const double tSync = platformGetTime();
+        plugins().waitForScanDone(10000);   // 序14(#3116): 条件变量等扫描完成（即时醒），超时兜底不变
+        if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
+            vacc::images().empty()) {
+            LOGI("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
+                     (platformGetTime() - tSync) * 1000.0);
+            rebuild();
+        }
+    };
+
+    // ---- 图像列表 ----
+    double tDirStart = platformGetTime();
+#ifdef _WIN32
+    {
+        // 直接用宽字符API构造path，确保中文路径正确
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, nullptr, 0);
+        std::wstring wpath(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
+        if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
+        // 无参数启动（内嵌图片）只加载单文件，不扫描临时目录
+        if (vacc::embeddedDisplay())
+            vacc::images().buildSingle(fs::path(wpath));
+        else {
+            vacc::images().build(fs::path(wpath));
+            syncPluginFormatsForStartup(
+                [&] { vacc::images().build(fs::path(wpath)); });
+        }
+    }
+#else
+    if (vacc::embeddedDisplay())
+        vacc::images().buildSingle(utf8ToPath(pathArg));
+    else {
+        vacc::images().build(utf8ToPath(pathArg));
+        syncPluginFormatsForStartup(
+            [&] { vacc::images().build(utf8ToPath(pathArg)); });
+    }
+#endif
+    double tDirEnd = platformGetTime();
+    if (vacc::images().empty()) {
+        // 如果输入是视频文件且MPV不可用，给出明确提示
+        if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
+                                    ImageList::isMusicFile(utf8ToPath(pathArg))))
+            cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"), pathArg.c_str());
+        else if (alwaysClothesCli)
+            cliPrint(_("错误: --always-clothes 未找到可做全图布料的静止图 "
+                       "(已排除视频/音乐/GIF): %s\n"),
+                     pathArg.c_str());
+        else if (!s_luaCode.empty()) {
+            // --lua 模式图片列表为空(路径无效/目录无图) → 回退内嵌图
+            // 继续执行 lua(与无图启动一致, 显示 fcc.jpg), 不再静默退出
+            cliPrint(_("[fcc] 未找到图片: %s — 回退内嵌图继续执行 --lua\n"), pathArg.c_str());
+            vacc::setEmbeddedDisplay(true);
+            pathArg = fpk::factoryImagePath();
+            vacc::images().buildSingle(utf8ToPath(pathArg));
+        } else {
+            LOGW("未找到图片\n");
+            fccForceExitNow(1);
+        }
+    }
+    LOGI("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), vacc::images().currentIndex(),
+             vacc::images().empty()
+                 ? "(无图)"
+                 : vacc::images().source(vacc::images().currentIndex()).c_str());
+    LOGI("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
+             (tDirEnd - tDirStart) * 1000, vacc::images().size());
+}
+
+// ============================================================================
+// (#2635/#3114) mainImplStartup: 原 mainImpl 启动段(纯搬运, 行为零变更)。
+// 覆盖: AppX剥离/自校验/D3D早期创建/WARP先行/崩溃捕获/CLI子命令/参数解析/
+// 安装预热/单实例/debug-server/截屏热键/MPV检查/目录扫描/图像列表。
+// 返回后 mainImpl 继续"屏幕尺寸"段(原3621行)。
+// ============================================================================
+void mainImplStartup(int argc, char** argv, MainStartupState& st) {
+    startupEarlyBoot(argc, argv);
+    backward::SignalHandling sh;
     // 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
     // WM_QUIT/shouldExit检查/错误退出)统一先排干待打印的 --lua 结果
     g_fccPreExitHook = fccLuaPumpDrainOnExit;
@@ -1132,237 +1638,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         }
     }
 
-    // 安装/构建: 预编译全部 HLSL → DXBC 磁盘缓存（无需窗口/设备）
-    // --shader_cache 是 --gen-shader-cache 的无参数别名（生成到 exe 旁 shader_cache）
-    // (#2260-R2 修正) 安装期 gen 恒全量(57+38条) — 保证安装后首跑零编译
-    // (含 sky/ocean/oceanfft/contour/照片编辑器/mesh粒子对); 安装程序预览
-    // 运行期的"只编所需"由运行时域裁剪实现(见 main 预热段), 与 gen 无关。
-    // `=core` 后缀=核心子集(7+34条, 调试/特殊裁剪用; 非安装默认)。
-    for (int i = 1; i < argc; i++) {
-        bool isAlias = false;
-        bool genCore = false;
-        if (strcmp(argv[i], "--gen-shader-cache") == 0) {
-            // 下一参数为可选输出目录; `--gen-shader-cache core` / `=core`=核心子集
-            if (i + 1 < argc && strcmp(argv[i + 1], "core") == 0) {
-                genCore = true;
-                i++;  // 消费掉 "core" (其后仍可跟输出目录)
-            }
-        } else if (strcmp(argv[i], "--gen-shader-cache=core") == 0) {
-            genCore = true;
-        } else if (strcmp(argv[i], "--gen-shader-cache=all") == 0) {
-            // 兼容历史R1参数: 现默认即全量, no-op
-        } else if (strcmp(argv[i], "--shader_cache") == 0) {
-            isAlias = true;
-        } else {
-            continue;
-        }
-        const char* outDir = nullptr;
-        if (!isAlias && i + 1 < argc && argv[i + 1][0] != '-') outDir = argv[i + 1];
-
-        char bundled[MAX_PATH] = {};
-        if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled))) outDir = bundled;
-
-        if (outDir && outDir[0]) dx11SetShaderCacheWriteDir(outDir);
-
-        if (!dx11EnsureShaderCompiler()) {
-            // ASCII-only CLI diagnostics: these messages flow through
-            // MSBuild POST_BUILD pipes where the decoding code page is not
-            // controllable — localized text renders as mojibake (same policy as
-            // VSLANG=1033 / ASCII-only COMMENT in CMakeLists).
-            cliPrint("Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n");
-            fccForceExitNow(1);
-        }
-
-        // #2203 安装期全量暖机装载(settingsInit/shaderMgr/插件/无窗口设备+编译JIT
-        // 钩子) — 先于编译段, 使全部条目建对象时收驱动 DXBC→ISA JIT 账;
-        // 无 GPU = 返回2, 容错跳暖机(维持纯编译现状, #1708)。
-        int warmRv = genwarm::setup(argc, argv);
-
-        cliPrint("Building shader cache (%s set) -> %s\n", genCore ? "core" : "full",
-                 outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
-        double t0 = platformGetTime();
-        // (#2424) 组内并行化: 各组 precompileShaders 内部经
-        // dx11PrecompileTasksParallel 并行(单池≤min(hw-1,8)线程满载)。旧版
-        // "9组各1线程、组内串行循环"的组间并行已无收益且线程超订(9×池),
-        // 改为顺序派发 — 每组串行收集+并行编译, 冷编译临界路径从"最慢组
-        // 串行总时长"降为"单条最慢编译"。
-        dx11SetCompileNotifyHook(genCompileNotify);  // (#2219/#2424) 编译段+泵期全程
-        s_genHlslPhase = 0;
-        // 默认全量(安装期必须全量预热, 安装后首跑零编译); =core 裁剪惰性集
-        // (sky/ocean/oceanfft/contour — 仅调试用)。
-        int nRender = 0, nSoft = 0, nRipple = 0, nSway = 0, nOrn = 0;
-        int nSky = 0, nOcean = 0, nFft = 0, nContour = 0;
-        {
-            nRender = dx11PrecompileRenderShaders(genCore);
-            nSoft = sbgpu::precompileShaders();
-            nRipple = dx11ripples::precompileShaders();
-            nSway = dx11sway::precompileShaders();
-            nOrn = dx11orn::precompileShaders();
-            if (!genCore) {
-                nSky = dx11sky::precompileShaders();
-                nOcean = dx11ocean::precompileShaders();
-                nFft = dx11oceanfft::precompileShaders();
-                nContour = contourGpu::precompileShaders();
-            }
-        }
-        double ms = (platformGetTime() - t0) * 1000.0;
-        // (#2613) expect 硬编码计数退役 — 清单各域演进后静态期望必然漂移
-        // (79/77 WARNING 即此类误报)。改为结构性校验: 全量模式编译总数为 0
-        // 才是异常(组清单/源目录部署错误)。
-        const int expect = 0;
-        int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean + nFft + nContour;
-        cliPrint(
-            "Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d, %.0f ms)\n",
-            nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft, nContour, got, ms);
-        // (#3133) 编译事实显式化 — "Done"只报条目数(命中与新编不分), 曾被误读
-        // 为"源内容变了却没编译"; hits/misses 直接给出 D3DCompile 实编数
-        int shHits = 0, shMisses = 0, shErrs = 0;
-        dx11CompileStats(&shHits, &shMisses, &shErrs);
-        cliPrint("Compile facts (hlsl groups): cache-hit %d, D3DCompile %d, errors %d\n",
-                 shHits, shMisses, shErrs);
-
-        // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
-        // 缓存; F#2173: GL程序缓存已随GL链移除)
-        // (#2613) 枚举=组文件自动扫描(种子集; mesh对等懒登记文件由暖机链
-        // 末尾 group_sweep 全集兜底); 进度计数自动钳制无硬编码依赖。
-        // (#2260) parallel: 函数内部多线程编译(大文件并行收益显著)。
-        s_genHlslPhase = 1;  // (#2219) 粒子域段
-        s_genHlslTotalHlsl = genCore ? 23 : 53;   // (#2613) 仅进度显示基数(单调钳制), 非清单期望
-        s_genHlslTotalPart = genCore ? 34 : 38;
-        s_genHlslBase = dx11CompileProgressCount();  // 段内计数基线
-        genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
-        int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true,
-                                               /*injected=*/false);  // (#2349)
-        // gen编译段结束: 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁
-        // 互踢风险)。编译通知钩子保持注册 — 泵期注入重建的 GENFILE 照常上报
-        // (计数型 GENPROG 被 genProgress 单调保护丢弃, 无害)。
-        int nPendingJit = dx11FlushParallelJit();
-        if (nPendingJit > 0)
-            cliPrint("Parallel compile done, driver JIT flushed: %d entries\n", nPendingJit);
-        // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
-        // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
-        int chainRv = genwarm::particleChain();
-        genwarm::finish();
-        // (#2235) 缓存自校验: 逐条核对本次落盘文件仍在(防并发安装清目录/写
-        // 失败的"日志完成但文件缺失"半热缓存)。缺失=不打印终态done行+退出码4
-        // → 安装器/build.bat 按不完备增量重试(缓存内容寻址, 已编条目秒级HIT)。
-        int cacheMissing = dx11VerifyCacheFiles();
-        dx11WriteCacheManifest();   // (#11678) 键清单: 安装器GC区分陈旧键/运行期变体键
-        if (cacheMissing == 0) {
-            genwarm::genProgress(1.0, "done");  // (#2219) 无设备/容错路径补终点(单调保护)
-        } else {
-            cliPrint("WARNING: %d shader cache file(s) missing after gen "
-                     "(concurrent cache wipe or write failure)\n",
-                     cacheMissing);
-        }
-        if (partRv == 3 || chainRv == 3) fccGracefulExitNow(3);  // 真实HLSL错误 → 阻断构建/安装
-        // (#2613) 全自动发现 sweep — 各域 precompileShaders 的形态表是
-        // "编译形态知识"(entry 约定/宏变体)但文件覆盖靠人肉清单必漂移。
-        // fpk VFS 全量枚举 res/shaders/hlsl 下 .hlsl(磁盘优先+包内兜底):
-        // 粒子组由组扫描全覆盖(跳过), 其余文件逐个先 peek 探测(已编键
-        // 零成本跳过), MISS 才按前缀候选 entry 序尝试编译 — 新增 shader
-        // 文件自动纳入安装缓存; 无入口的 include 片段/纯宏变体源(如
-        // cs_ocean_fft 无宏版)全候选失败按正常跳过。零硬编码清单, 与域
-        // 函数正交(域表条目此处必 HIT)。
-        // 位置注意: 必须在暖机链 chainRv 判定之后 — 宏变体源的预期编译
-        // 失败会计入全局 err 统计, 先于此处会让暖机链 errors>0 误判 rv=3。
-        if (!genCore) {
-            // 两阶段: ①forEachFile+peek探测(轻量)收集MISS任务 ②并行编译 —
-            // 大CS的D3DCompile深递归须64MB编译线程(#2595), 主线程直编必栈
-            // 溢出(8MB)。entry候选序[Main,main]两轮。
-            int swCovered = 0, swNoEntry = 0, swSrcFail = 0, swCompiled = 0;
-            struct SwItem { std::string rel, src; const char* target; };
-            std::vector<SwItem> swItems;
-            fpk::forEachFile([&](const fpk::FileInfo& fi) {
-                if (fi.virt.size() < 23 ||
-                    fi.virt.compare(fi.virt.size() - 5, 5, ".hlsl") != 0 ||
-                    fi.virt.compare(0, 17, "res/shaders/hlsl/") != 0)
-                    return;
-                std::string rel = fi.virt.substr(11);   // "hlsl/..."
-                // 规范化: virt 可能携带中缀双斜杠(vfsListDir 磁盘/包合并
-                // 拼接产物) — 去前导杠+折叠双杠, 否则前缀排除失效会把
-                // type/ 等纯 include 片段当独立 shader 编译(巨展开风险)
-                while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
-                for (size_t dd; (dd = rel.find("//")) != std::string::npos;)
-                    rel.erase(dd, 1);
-                if (rel.compare(0, 13, "hlsl/particle") == 0 &&
-                    (rel.size() == 13 || rel[13] == '/'))
-                    return;   // 粒子组全域(F4 组扫描全覆盖)
-                size_t sl = rel.find_last_of('/');
-                std::string base = (sl == std::string::npos) ? rel : rel.substr(sl + 1);
-                const char *e1, *t1;
-                if (base.rfind("vs_", 0) == 0) { e1 = "VSMain"; t1 = "vs_5_0"; }
-                else if (base.rfind("fs_", 0) == 0 || base.rfind("ps_", 0) == 0) { e1 = "PSMain"; t1 = "ps_5_0"; }
-                else if (base.rfind("cs_", 0) == 0) { e1 = "CSMain"; t1 = "cs_5_0"; }
-                else { swNoEntry++; return; }   // 非 shader 形态命名(脚本/数据)
-                // 组名=hlsl 一级子目录(backend/sky/...; 根下散文件统一
-                // "gen-sweep") — 防把非粒子域文件拉进 particles 热重载组
-                std::string grp = "gen-sweep";
-                {
-                    size_t g0 = rel.find('/');
-                    size_t g1 = (g0 == std::string::npos)
-                                    ? std::string::npos
-                                    : rel.find('/', g0 + 1);
-                    if (g1 != std::string::npos) grp = rel.substr(g0 + 1, g1 - g0 - 1);
-                }
-                std::string src;
-                if (!shaderMgr::getSourceCopyBase(rel.c_str(), src, grp.c_str())) {
-                    swSrcFail++;
-                    return;
-                }
-                // 候选 entry 逐个探测: 命中即已覆盖; 全 MISS 收集待编
-                const char* entries[2] = { e1, "main" };   // 粒子族 Main, render/backend 族 main
-                for (int ei = 0; ei < 2; ei++) {
-                    if (dx11ShaderCachePeek(src.c_str(), entries[ei], t1, 0)) {
-                        swCovered++; return;   // 域函数已编/上轮已落盘
-                    }
-                }
-                swItems.push_back({std::move(rel), std::move(src), t1});
-            });
-            // 两轮编译: 主候选失败再试副候选(main) — 并行(64MB栈线程)
-            for (int round = 0; round < 2 && !swItems.empty(); round++) {
-                std::vector<Dx11ShTask> swTasks;
-                std::vector<SwItem> retry;
-                for (auto& it : swItems) {
-                    const char* entry =
-                        (it.target[0] == 'v') ? (round == 0 ? "VSMain" : "main")
-                        : (it.target[0] == 'p') ? (round == 0 ? "PSMain" : "main")
-                                                : (round == 0 ? "CSMain" : "main");
-                    Dx11ShTask t;
-                    t.src = it.src;
-                    t.entry = entry;
-                    t.target = it.target;
-                    t.flags = 0;
-                    t.label = it.rel;   // (#2424) GENFILE 文件级标签
-                    swTasks.push_back(std::move(t));
-                }
-                std::vector<ID3DBlob*> blobs;
-                dx11CompileShadersParallel(swTasks, blobs);
-                for (size_t i = 0; i < blobs.size(); i++) {
-                    if (blobs[i]) { blobs[i]->Release(); swCompiled++; }
-                    else if (round == 0) retry.push_back(swItems[i]);   // 主候选败→副候选轮
-                }
-                swItems = std::move(retry);
-            }
-            cliPrint("Auto sweep fallback: %d covered (already compiled by domain "
-                     "tables/earlier passes), %d newly compiled, %d non-shader, %d srcfail\n",
-                     swCovered, swCompiled, swNoEntry, swSrcFail);
-            // (#2661) sweep 条目补录清单 — dx11WriteCacheManifest 在 Auto sweep
-            // 之前执行(main 出口顺序), sweep 搬运/新编落盘条目漏出 gen_keys.txt
-            // (xin 实测 scene 组 3 条) → 安装器 GC 的"上次清单"判据失准 + 下次
-            // 升级增量判定看不到。幂等重写(含全部 s_cachePathsWritten)。
-            dx11WriteCacheManifest();
-        }
-        // (#3133) 终态编译事实(含粒子段/收敛泵/sweep) — 判定本轮是否真有新内容编译
-        dx11CompileStats(&shHits, &shMisses, &shErrs);
-        cliPrint("Compile facts (total incl. particles/pump/sweep): cache-hit %d, D3DCompile %d, errors %d\n",
-                 shHits, shMisses, shErrs);
-        if (got == expect)   // (#2613) expect=0: 全量模式零编译=部署/组清单异常
-            cliPrint("WARNING: precompile count 0 (shader source dirs missing?)\n");
-        // 退出码: 0=成功 | 2=容错(设备在但粒子 init 失败, 运行期按需现编, #1708)
-        //          4=缓存不完备(#2235, 调用方应增量重试)
-        fccGracefulExitNow(cacheMissing > 0 ? 4 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
-    }
+    startupGenShaderCache(argc, argv);
 
     // --gen-gl-shader-cache [目录]: 仅预编译粒子域 shader
     // (与 --gen-shader-cache 中的粒子段等价, 但跳过其它HLSL组, 用于单独刷新
@@ -1403,107 +1679,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             partRv == 3 ? 3 : (cacheMissing > 0 ? 4 : ((warmRv == 0 && chainRv == 2) ? 2 : 0)));
     }
 
-    // 安装时使用: 注册媒体文件类型关联，然后退出
-    // 支持 --associate_file_types（全部）或 --associate_file_types=jpg,png,...（指定）
-    for (int i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "--associate_file_types", 22) != 0) continue;
-        // 检查是否有 =ext1,ext2,... 参数
-        const char* eq = strchr(argv[i], '=');
-        std::string exePath = getFccExePath();
-        cliPrint(_("注册文件类型关联...\n"));
-        std::vector<std::string> regd;  // 本轮注册的扩展名(带点)
-        if (eq) {
-            // 选择性注册：解析逗号分隔的扩展名列表
-            std::string extList(eq + 1);
-            std::string cur;
-            for (size_t j = 0; j <= extList.size(); j++) {
-                if (j == extList.size() || extList[j] == ',') {
-                    if (!cur.empty())
-                        regd.push_back((cur[0] != '.') ? ("." + cur) : cur);
-                    cur.clear();
-                } else {
-                    cur += extList[j];
-                }
-            }
-        } else {
-            // 全部注册
-            regd.insert(regd.end(), getImageExts().begin(), getImageExts().end());
-            regd.insert(regd.end(), getVideoExts().begin(), getVideoExts().end());
-            regd.insert(regd.end(), getMusicExts().begin(), getMusicExts().end());
-        }
-        // 整批一次性写入 + 整批一次壳广播 + 闭环重写重试(修掉被系统自愈回系统默认
-        // 的项)。旧逐项写入/逐项广播让 Explorer 关联监视器的自愈撞上我们的写入窗口，
-        // 每次安装都有若干项被判为未生效 → 弹「系统设置→默认应用」页(根因)。
-        // (#13455 复发根修) CLI 子进程是无人值守场景: 即使闭环后仍有真残余
-        // (并发安装/多 fcc 实例活动时的竞态残余, 21:37 实测 pending=1)也
-        // **绝不拉起系统设置页** — 无用户交互的进程不应弹系统窗口。残余交由
-        // ①首启 ensureFileAssociations(非交互闭环)自动补全 ②设置面板关联区块
-        // 显示状态并由用户主动引导(registerOneExtension interactive 路保留)。
-        int pending = registerExtensionsForInstall(exePath, regd);
-        // ASCII 观测行(安装器把本子进程 stdout 重定向到 assoc.log，供事后诊断)
-        cliPrint("assoc: total=%u pending=%u guided=0\n",
-                 (unsigned)regd.size(), (unsigned)pending);
-        cliPrint(_("文件类型关联完成\n"));
-        fccForceExitNow(0);
-    }
-
-    // 付费卸载事件（fcc_uninstaller RunCmd 触发；无 UI 无输出）：由 pay_core
-    // （P2 起 *.cpp.enc 密文入库）写 unl=now、counter++ 并同步三副本后立即退出。
-    // 明文侧仅此触发点，不含任何金额/资格语义（docs/pay.md §4.1.3）。
-    // 注：声明而非 include pay_core.h —— 明文模块禁止触碰密文模块内部头（§3.1）。
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--pay-uninstall-event") != 0) continue;
-        pay::notifyUninstallEvent();
-        fccForceExitNow(0);
-    }
-
-    // 卸载时使用: 取消所有支持的媒体文件类型关联，然后退出
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--unassociate_file_types") != 0) continue;
-        cliPrint(_("取消文件类型关联...\n"));
-        for (const auto& ext : getImageExts())
-            unregisterOneExtension(ext);
-        for (const auto& ext : getVideoExts())
-            unregisterOneExtension(ext);
-        for (const auto& ext : getMusicExts())
-            unregisterOneExtension(ext);
-        cliPrint(_("文件类型关联已取消\n"));
-        fccForceExitNow(0);
-    }
-
-#ifdef _WIN32
-    // 安装器使用: 写 fcc.json 的 association.auto_associate 后退出。
-    // --set-auto-associate=0 → 安装时未勾选"关联文件类型": 关闭自动关联并
-    // 清 associate_* 标志(首启 ensureFileAssociations 不再补全);
-    // =1 → 恢复自动关联。
-    // 经 fcc 自身 settingsInit/settingsSaveNow 处理: 与 fcc.json 键名/合并
-    // 语义完全一致, 既有其他用户设置无损保留。
-    for (int i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "--set-auto-associate=", 21) != 0) continue;
-        bool enable = atoi(argv[i] + 21) != 0;
-        wchar_t exePathBufW[MAX_PATH];
-        if (GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH) > 0) {
-            fs::path exeDirPathW(exePathBufW);
-            exeDirPathW = exeDirPathW.parent_path();
-            std::wstring ws = exeDirPathW.wstring();
-            int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-            if (len > 0) {
-                std::string exeDir(len - 1, '\0');
-                WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, exeDir.data(), len, nullptr,
-                                    nullptr);
-                settingsInit(exeDir);
-                g_config.autoAssociate = enable;
-                if (!enable) {
-                    g_config.associateImages = false;
-                    g_config.associateVideos = false;
-                    g_config.associateMusic = false;
-                }
-                settingsSaveNow();
-            }
-        }
-        fccForceExitNow(0);
-    }
-#endif
+    startupAssocCli(argc, argv);
 
 #ifdef _WIN32
     // --gen-thumb 无头缩略图生成（资源管理器 FccThumb.dll Shell 扩展
@@ -2156,156 +2332,8 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     }
 #endif
 
-    if (pathArg.empty() || pathArg == "embedded://fcc.jpg" || pathArg == "__embedded__") {
-        vacc::setEmbeddedStartup();
-        pathArg = fpk::factoryImagePath();
-        LOGI("[fcc] 显示 %s\n", pathArg.c_str());
-    }
-
-    // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
-    bool mpvPluginAvailable = false;
-    if (g_config.mpvPluginEnabled) {
-        // 安装程序版: fcc_mpv_plugin.dll 在 exe 尾部文件表中(插件扫描时
-        // 提取到 %TEMP%\fcc_self\plugins 加载), exe 同目录必然不存在 →
-        // 先查尾部文件表, 命中即视为可用(否则视频/音乐被误判不可播放直接退出,
-        // 右键菜单"打开"媒体文件失败!)
-        if (selfinst::g_installerMode && selfinst::hasTailFile("plugins/fcc_mpv_plugin.dll")) {
-            mpvPluginAvailable = true;
-        } else {
-            wchar_t exeDirBufW[MAX_PATH];
-            if (GetModuleFileNameW(nullptr, exeDirBufW, MAX_PATH) > 0) {
-                fs::path exeDirW(exeDirBufW);
-                exeDirW = exeDirW.parent_path();
-                fs::path dllPath1 = exeDirW / "fcc_mpv_plugin.dll";
-                fs::path dllPath2 = exeDirW / "plugins" / "fcc_mpv_plugin.dll";
-                mpvPluginAvailable =
-                    (GetFileAttributesW(dllPath1.wstring().c_str()) != INVALID_FILE_ATTRIBUTES ||
-                     GetFileAttributesW(dllPath2.wstring().c_str()) != INVALID_FILE_ATTRIBUTES);
-            }
-        }
-    }
-    // --always-clothes: 必须在目录扫描前生效
-    if (alwaysClothesCli) {
-        setAlwaysClothes(true);
-        ImageList::setClothOnlyImages(true);
-        g_config.clothEnabled = true;
-        if (g_config.airwaveIdleMult < 1.0f) g_config.airwaveIdleMult = 1.0f;
-        LOGD("[--always-clothes] 仅静止图 + 强制全图布料; "
-                 "布料未就绪绝不 Present 平面图\n");
-    }
-
-    ImageList::setIncludeVideos(alwaysClothesCli ? false : mpvPluginAvailable);
-    // 音乐文件：仅当命令行参数是音乐文件时才加入列表
-    bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
-    if (alwaysClothesCli && inputIsMusic) {
-        cliPrint(_("错误: --always-clothes 不支持音乐文件: %s\n"), pathArg.c_str());
-        fccForceExitNow(1);
-    }
-    ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic && !alwaysClothesCli);
-    // 音乐独占模式：不添加图片/视频到列表
-    // 仅当MPV可用时才启用音乐独占模式，否则会导致音乐文件无法播放却卡死
-    ImageList::setMusicOnly(inputIsMusic && mpvPluginAvailable && !alwaysClothesCli);
-
-    if (alwaysClothesCli && ImageList::isVideoFile(utf8ToPath(pathArg))) {
-        cliPrint(_("错误: --always-clothes 不支持视频文件: %s\n"), pathArg.c_str());
-        fccForceExitNow(1);
-    }
-    {
-        std::string ext = utf8ToPath(pathArg).extension().string();
-        for (char& c : ext)
-            c = (char)tolower((unsigned char)c);
-        if (alwaysClothesCli && ext == ".gif") {
-            cliPrint(_("错误: --always-clothes 不支持动图 GIF: %s\n"), pathArg.c_str());
-            fccForceExitNow(1);
-        }
-    }
-
-    // 如果输入是媒体文件但MPV不可用，直接退出
-    if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) || inputIsMusic)) {
-        cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
-                   "请在设置中启用MPV插件后重启程序。\n"),
-                 pathArg.c_str());
-        fccForceExitNow(1);
-    }
-
-    // (#2930) 插件格式启动准入同步（通用机制，零格式硬编码）：
-    // PluginHost::load() 的后台扫描线程对插件自声明格式(register_format →
-    // isPluginImageFormat 运行期动态查询)的注册可能晚于 build() 的目录扫描，
-    // 命令行/文件关联打开插件格式文件会被漏掉 → 列表空，误报"未找到图片"
-    // 提前退出（主循环 addPluginFiles 补扫已到不了）。仅当列表为空且插件
-    // 扫描仍在进行时同步等待（有界超时防插件装载挂死），注册完成后用同一
-    // 输入重建列表；常规启动（列表非空/扫描已完/未请求装载）零等待。
-    // 主体对格式的知识完全来自插件运行时自声明，任何插件格式通用受益。
-    auto syncPluginFormatsForStartup = [](auto&& rebuild) {
-        if (!vacc::images().empty() || vacc::embeddedDisplay())
-            return;
-        if (!plugins().isScanning())
-            return;
-        const double tSync = platformGetTime();
-        plugins().waitForScanDone(10000);   // 序14(#3116): 条件变量等扫描完成（即时醒），超时兜底不变
-        if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
-            vacc::images().empty()) {
-            LOGI("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
-                     (platformGetTime() - tSync) * 1000.0);
-            rebuild();
-        }
-    };
-
-    // ---- 图像列表 ----
-    double tDirStart = platformGetTime();
-#ifdef _WIN32
-    {
-        // 直接用宽字符API构造path，确保中文路径正确
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, nullptr, 0);
-        std::wstring wpath(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
-        if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
-        // 无参数启动（内嵌图片）只加载单文件，不扫描临时目录
-        if (vacc::embeddedDisplay())
-            vacc::images().buildSingle(fs::path(wpath));
-        else {
-            vacc::images().build(fs::path(wpath));
-            syncPluginFormatsForStartup(
-                [&] { vacc::images().build(fs::path(wpath)); });
-        }
-    }
-#else
-    if (vacc::embeddedDisplay())
-        vacc::images().buildSingle(utf8ToPath(pathArg));
-    else {
-        vacc::images().build(utf8ToPath(pathArg));
-        syncPluginFormatsForStartup(
-            [&] { vacc::images().build(utf8ToPath(pathArg)); });
-    }
-#endif
-    double tDirEnd = platformGetTime();
-    if (vacc::images().empty()) {
-        // 如果输入是视频文件且MPV不可用，给出明确提示
-        if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
-                                    ImageList::isMusicFile(utf8ToPath(pathArg))))
-            cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"), pathArg.c_str());
-        else if (alwaysClothesCli)
-            cliPrint(_("错误: --always-clothes 未找到可做全图布料的静止图 "
-                       "(已排除视频/音乐/GIF): %s\n"),
-                     pathArg.c_str());
-        else if (!s_luaCode.empty()) {
-            // --lua 模式图片列表为空(路径无效/目录无图) → 回退内嵌图
-            // 继续执行 lua(与无图启动一致, 显示 fcc.jpg), 不再静默退出
-            cliPrint(_("[fcc] 未找到图片: %s — 回退内嵌图继续执行 --lua\n"), pathArg.c_str());
-            vacc::setEmbeddedDisplay(true);
-            pathArg = fpk::factoryImagePath();
-            vacc::images().buildSingle(utf8ToPath(pathArg));
-        } else {
-            LOGW("未找到图片\n");
-            fccForceExitNow(1);
-        }
-    }
-    LOGI("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), vacc::images().currentIndex(),
-             vacc::images().empty()
-                 ? "(无图)"
-                 : vacc::images().source(vacc::images().currentIndex()).c_str());
-    LOGI("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
-             (tDirEnd - tDirStart) * 1000, vacc::images().size());
+    bool inputIsMusic = false;
+    startupImageList(pathArg, alwaysClothesCli, inputIsMusic);
 
     // ---- (#3044) 打开的图片文件为0字节(如"新建..."未保存产物/外部空文件)
     // → 直接进入编辑模式(ensureEditorInitialized 新建 1920x1080 白画布);
