@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>            // (#3322) evictOldest 物化块缓存
 #include <set>            // (#2952 D3/R4) s_textRebakeAfterRestore
 
 namespace editor {
@@ -23,6 +24,11 @@ static bool g_justRestored = false; // undo/redo恢复后置true, 供UI层读取
 // 迭代物化下链深只影响undo的replay次数(每层=区域memcpy),
 // 32层×典型笔迹160KB≈5MB拷贝≈2ms无感; 换取全量锚间隔从9笔→33笔
 static const int kMaxChain = 32;
+
+// (#3322 refine3项21b) undo 历史字节预算: 超限从最旧侧逐出快照(链基物化)。
+// 512MB ≈ 4K 全量锚×15: 典型笔划补丁(~160KB)远达不到, 只有长会话大画布
+// 才触发; 逐出保底 ≥2 快照(至少保留1步undo)。
+static const size_t kHistoryByteBudget = 512ULL << 20;
 
 // 从 OverlayState 提取曲线快照(含物体属性)
 static CurveSnap snapshotCurves() {
@@ -169,7 +175,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
             // 无任何有效补丁内容(如mask型层无mask变化) → 按无变化处理
             if (ls.pixelPatch || ls.maskPatch) {
                 ls.fullValid = false;
-                ls.prevIdx = sameLayer ? m_currentIdx : -1;
+                ls.prevIdx = sameLayer ? (m_currentIdx + m_baseOff) : -1;   // (#3322) 绝对快照号
                 ls.layerIdx = (int)i;
                 ls.px0=x0; ls.py0=y0; ls.px1=x1; ls.py1=y1;
                 ls.chainDepth = baseDepth + 1;
@@ -228,6 +234,54 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     snap.seq = ++m_seq;   // (#2952 R8) 全局序列号(与文本步比较决定回退时序)
     m_snapshots.push_back(std::move(snap));
     m_currentIdx=(int)m_snapshots.size()-1;
+    // (#3322) 预算物化: 超限逐出最旧快照(链基物化保全, 深度从最旧侧收缩)。
+    // 逐出到 3/4 预算(滞回): 典型笔划补丁 ~160KB → 腾出 ~128MB ≈ 800 步
+    // 余量, 逐出路径不被每次 push 触发
+    const size_t evictTarget = kHistoryByteBudget - kHistoryByteBudget / 4;
+    while (m_snapshots.size() > 2 && historyBytes() > evictTarget)
+        evictOldest();
+}
+
+// (#3322) 历史总字节(预算口径): 共享数据块只在唯一持有时计入 — 补丁/锚的
+// 增长分量被完整捕获, 多快照共享的基线块为有界分量(每层一份)
+size_t HistoryManager::historyBytes() const {
+    size_t t = 0;
+    for (const auto& s : m_snapshots) t += s.memorySize();
+    return t;
+}
+
+// (#3322) 丢最旧快照(向量下标0 = 绝对号 m_baseOff):
+//  1. 以本快照为链基(last-change)的补丁层全部物化为全量锚 — 内容跨后续
+//     快照恒同(继承零拷贝), 物化块共享一份; 链基在更早快照的补丁不受影响
+//     (它们的链完整保留)。
+//  2. erase 头部, m_baseOff++ 使后续绝对号引用继续有效; m_currentIdx 平移。
+void HistoryManager::evictOldest() {
+    if (m_snapshots.size() <= 2) return;   // 保底: 至少1步undo
+    const int evicted = m_baseOff;         // 被逐出的绝对快照号
+    // 物化块缓存(链基层号 → {px, mask}); 键 = 层在链基快照内的下标(补丁链
+    // 同索引传递, 见 inheritBase/ls.layerIdx 语义)
+    std::map<int, std::pair<std::shared_ptr<const std::vector<uint8_t>>,
+                            std::shared_ptr<const std::vector<uint8_t>>>> fixed;
+    for (size_t j = 1; j < m_snapshots.size(); j++) {
+        for (size_t li = 0; li < m_snapshots[j].layers.size(); li++) {
+            auto& ls = m_snapshots[j].layers[li];
+            if (ls.fullValid || ls.prevIdx != evicted) continue;
+            auto& f = fixed[ls.layerIdx];
+            if (!f.first && !f.second) {
+                f.first = materialize((int)j, (int)li, false);
+                f.second = materialize((int)j, (int)li, true);
+            }
+            ls.pixels = f.first;
+            ls.eraseMask = f.second;
+            ls.fullValid = true;
+            ls.prevIdx = ls.layerIdx = -1;
+            ls.pixelPatch = ls.maskPatch = false;
+            ls.chainDepth = 0;
+        }
+    }
+    m_snapshots.erase(m_snapshots.begin());
+    m_baseOff++;
+    if (m_currentIdx >= 0) m_currentIdx--;
 }
 
 // 物化层全量数据: fullValid直接返回; 补丁→沿链迭代到锚+顺序replay
@@ -245,7 +299,8 @@ HistoryManager::materialize(int snapIdx, int layerIdx, bool mask) const {
         if (ls.fullValid) break; // 全量锚: 链头
         chain[n++] = &ls;
         if (ls.prevIdx < 0) break; // 空基准(新层首推): 基准=全零
-        si = ls.prevIdx; li = ls.layerIdx;
+        si = ls.prevIdx - m_baseOff;   // (#3322) 绝对快照号 → 向量下标
+        li = ls.layerIdx;
     }
     const auto& head = m_snapshots[si].layers[li];
     size_t fullSz = mask ? (size_t)head.w*head.h : (size_t)head.w*head.h*4;
@@ -541,6 +596,7 @@ bool popTextHistory(uint32_t layerHistId, int item) {
 size_t textHistoryCount() { return g_history ? g_history->textOpCount() : 0; }
 int textHistoryAppliedIdx() { return g_history ? g_history->textAppliedIdx() : -1; }
 size_t historySnapshotCount() { return g_history ? g_history->snapshotCount() : 0; }
+size_t historyMemoryBytes() { return g_history ? g_history->historyBytes() : 0; }   // (#3322)
 bool isHistoryJustRestored() { bool v=g_justRestored; g_justRestored=false; return v; }
 void clearHistoryRestoredFlag() { g_justRestored=false; }
 

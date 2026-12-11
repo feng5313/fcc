@@ -425,7 +425,7 @@ static bool  cb_viewer_get_is_music() { return g_viewer.isMusic; }
 static const uint8_t* cb_get_texture_pixels(int* w, int* h) {
     if (w) *w = g_fboW;
     if (h) *h = g_fboH;
-    return g_pixelBuffer;
+    return ensurePixelBuffer();   // (#3322) 懒分配: 无消费者时零常驻
 }
 // DX11 texture creation — forward declarations
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);

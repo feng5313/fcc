@@ -129,7 +129,7 @@ static const float G_ACC = 9.81;
 
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
-Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, 图片UV各向异性空间)
+Texture2D rippleTex : register(t2);   // 交互波高度场 (R16G16F: R=height, 图片UV各向异性空间)
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)

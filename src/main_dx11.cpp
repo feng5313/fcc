@@ -6391,8 +6391,8 @@ static int mainImpl(int argc, char** argv) {
         }
     }
 
-    // 像素缓冲（测试截图用）
-    g_pixelBuffer = new unsigned char[fbW * fbH * 4];
+    // 像素缓冲（测试截图用）— (#3322) 4K 常驻 66MB 且全仓无写入者:
+    // 只记录尺寸, 缓冲本体由 ensurePixelBuffer() 首次消费时懒分配
     g_fboW = fbW;
     g_fboH = fbH;
 

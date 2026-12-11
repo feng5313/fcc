@@ -8,6 +8,12 @@
 // ============================================================================
 
 inline int g_maxTextureSize = 16384;   // D3D11 纹理上限，解码降采样基准
-inline int g_fboW = 0;                 // 回读像素缓冲宽（main_dx11 启动时分配）
+inline int g_fboW = 0;                 // 回读像素缓冲宽（main_dx11 启动时记录）
 inline int g_fboH = 0;                 // 回读像素缓冲高
 inline unsigned char* g_pixelBuffer = nullptr;   // 回读像素缓冲(RGBA8)
+// (#3322) 4K 常驻 66MB 无写入者 → 懒分配: 首次被插件回调消费时才分配。
+inline unsigned char* ensurePixelBuffer() {
+    if (!g_pixelBuffer && g_fboW > 0 && g_fboH > 0)
+        g_pixelBuffer = new unsigned char[(size_t)g_fboW * g_fboH * 4];
+    return g_pixelBuffer;
+}

@@ -163,10 +163,12 @@ public:
     bool canUndo() const { return m_textIdx >= 0 || m_currentIdx > 0; }
     bool canRedo() const { return (m_textIdx + 1 < (int)m_textOps.size()) ||
                                    (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size() - 1); }
-    void clear() { m_snapshots.clear(); m_currentIdx = -1; m_textOps.clear(); m_textIdx = -1; }
+    void clear() { m_snapshots.clear(); m_currentIdx = -1; m_textOps.clear(); m_textIdx = -1; m_baseOff = 0; }
     // 测试/调试接口
     size_t snapshotCount() const { return m_snapshots.size(); }
     size_t snapshotMemoryAt(int i) const { return m_snapshots[i].memorySize(); }
+    // (#3322) 历史总字节(预算口径, 共享块只计唯一持有方)
+    size_t historyBytes() const;
     // (#2952 R8) 文本栈观测(验收断言: 文字编辑不入像素快照)
     size_t textOpCount() const { return m_textOps.size(); }
     int textAppliedIdx() const { return m_textIdx; }
@@ -178,8 +180,14 @@ public:
     materialize(int snapIdx, int layerIdx, bool mask) const;
 private:
     void restoreLayers(EditorContext& ctx, int snapIdx);
+    // (#3322 refine3项21b) 预算逐出: 丢最旧快照; 引用它的补丁层先物化为
+    // 全量锚(共享块)保全 — undo 深度从最旧侧收缩, 新步不受影响
+    void evictOldest();
     std::vector<Snapshot> m_snapshots;
     int m_currentIdx = -1;
+    // (#3322) 被逐出快照数(绝对快照号 = 向量下标 + m_baseOff; 补丁链 prevIdx
+    // 存绝对号, 逐出后无需全栈改写)
+    int m_baseOff = 0;
 
     // (#2952 R8) 文本增量操作栈: {item, oldText/newText, oldParams/newParams}
     // (+新建/删除项、新建文本层的结构步)。与图层快照共用全局序列号 m_seq,
@@ -198,6 +206,7 @@ bool popTextHistory(uint32_t layerHistId, int item);
 size_t textHistoryCount();
 int textHistoryAppliedIdx();   // 已应用的最后文本步(-1=无)
 size_t historySnapshotCount(); // (#2952 R8 验收) 像素快照数(文字编辑不得增加)
+size_t historyMemoryBytes();   // (#3322) undo 历史总字节(预算口径, 诊断/验收)
 // (#2678) 无冲刷核心版: 异步笔画回读完成路径专用(公共版=先flush再core;
 // flush内部再调公共版会无限递归)
 void pushHistorySnapshotCore();

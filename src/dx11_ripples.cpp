@@ -758,7 +758,10 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32_FLOAT; // 只用 r=height,g=velocity; 1:1时带宽/显存减半
+        td.Format = DXGI_FORMAT_R16G16_FLOAT; // r=height,g=velocity; 16F 对波幅/速度
+                                               // 精度足够(#3322): 4K 1:1 档显存/带宽
+                                               // 再减半 (2×4096²×4B≈134MB)
+
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -773,7 +776,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32_FLOAT; // 与高度场一致 (RG32F)
+        td.Format = DXGI_FORMAT_R16G16_FLOAT; // 与高度场一致 (R16G16F, CopyResource 同格式)
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -799,19 +802,32 @@ bool ensureHeight(int res) {
 }
 
 // 回读高度场峰值 → 屏幕像素, 验证 GPU 落点是否跟鼠标一致
+// (#3322) 高度场 RG32F→R16G16F: staging 映射为半精度, 逐 texel 转 float
+static float rippleH2F(unsigned short h) {
+    unsigned s = (unsigned)(h >> 15) << 31;
+    unsigned e = (h >> 10) & 0x1F;
+    unsigned m = h & 0x3FF;
+    unsigned f;
+    if (e == 0) f = m << 13;                        // 次正规/0
+    else if (e == 31) f = 0x7F800000 | (m << 13);   // inf/nan
+    else f = ((e + 112) << 23) | (m << 13);         // 规格数
+    f |= s;
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
 void logGpuPeak(float expectX, float expectY, float elW, float elH, float expectU, float expectV) {
     if (!s_heightStaging || !s_heightTex[s_read]) return;
     g_dx11.context->CopyResource(s_heightStaging, s_heightTex[s_read]);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(g_dx11.context->Map(s_heightStaging, 0, D3D11_MAP_READ, 0, &mapped))) return;
-    const float* row0 = (const float*)mapped.pData;
-    (void)row0;
     int bestX = 0, bestY = 0;
     float best = -1e30f;
     for (int y = 0; y < s_res; y++) {
-        const float* row = (const float*)((const char*)mapped.pData + y * mapped.RowPitch);
+        const unsigned short* row =
+            (const unsigned short*)((const char*)mapped.pData + y * mapped.RowPitch);
         for (int x = 0; x < s_res; x++) {
-            float h = row[x * 2]; // R = height (RG32F 步长2)
+            float h = rippleH2F(row[x * 2]); // R = height (R16G16F 步长2)
             if (h > best) { best = h; bestX = x; bestY = y; }
         }
     }
@@ -2920,8 +2936,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 子步上限: 每子步是整张 RTV pass; res≤1024 档 4→12 (#9745十四轮b:
     // 海洋模式 HF 封顶 1024 后波速对齐典型需 ~5.4 子步, 极端参数封顶 12;
     // 12×1024²×16B×60fps ≈ 12GB/s, 可接受), 常见档(≤1.6)完全不受影响。
-    // 1:1 像素对齐档(res>1024)保持 8: 非海洋滑条语义不变 (RG32F 每子步
-    // 整张 RTV pass, 8×3=24 pass/帧, 且纹理带宽已减半)。
+    // 1:1 像素对齐档(res>1024)保持 8: 非海洋滑条语义不变 (R16G16F 每子步
+    // 整张 RTV pass, 8×3=24 pass/帧, 纹理带宽 8B/texel(#3322 自 RG32F 再减半))。
     const int kMaxSubSteps = s_res > 1024 ? 8 : 12;
     if (!lowSimSkip) {
     if (analyticSim) {
