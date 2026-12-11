@@ -1121,7 +1121,7 @@ public:
     void update(float dt);
 
     // (#3320 refine3项19) update()按物理管线域拆分(纯搬运):
-    void physDefragPass();                                  // Pass0 freeList重建
+    void physDefragPass(bool anyFishBio);                // Pass0 freeList重建(#3323清零合并传anyFishBio)
     void luaSpawnPass();                                    // Pass0b Lua批出生
     void luaSetStatePass();                                 // Pass0c Lua属性批更新
     int  physWindowCalc(int& fwBurstCapOut);                // CS窗口快升慢降+烟花爆发预置

@@ -1125,6 +1125,13 @@ struct EditorContext {
     // backupDirty置真计数(运行时追踪谁在保存后又置脏)
     // markDirty经宏展开→自动携带调用方file:function(实现于editor.cpp)
     unsigned long long dirtyCount = 0;
+    // (#3323) 内容变更代数: markDirtyFrom每次自增(任何编辑/结构变化必经统一
+    // 入口)。editorInheritSync据此跳过无变化帧(旧实现静止期仍每帧双向全幅
+    // FNV哈希~48MB/层); inheritSyncGen=已对账到的代数, inheritSyncLastT=上次
+    // 对账时刻(编辑期200ms节流窗, 跟随延迟≤200ms, 摆放/外观组不受节流)。
+    unsigned long long contentGen = 0;
+    unsigned long long inheritSyncGen = 0;
+    double inheritSyncLastT = 0.0;
     void markDirtyFrom(const char* site);
 #define markDirty() markDirtyFrom(__FILE__ ":" __FUNCTION__)
     void initCanvas(int w, int h);
