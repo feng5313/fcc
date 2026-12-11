@@ -2561,9 +2561,10 @@ bool editorInheritSync(EditorContext& ctx) {
 }
 
 // (#3318) 矢量图层摆放变换烘焙为矢量自身变换。变换数学与渲染quad严格一致:
-// p' = center + R·S·(p − w/2), center=(effOff+w/2, effOff+h/2); 锚点/渐变控制点
-// 画布归一化坐标同步变换, 线宽按几何平均缩放(等比精确)。烘焙后锚点超出画布
-// 范围→保留摆放(数据不丢, 显示链quad变换承载)。
+// p' = C + R·S·(p − C), C=(effOffX+w/2, effOffY+h/2)=画布空间层中心(旋转缩放
+// 绕层中心, 与buildCanvasLayerShowMVP/drawVectorLayerQuad同数学); 锚点/渐变
+// 控制点画布归一化坐标同步变换, 线宽按几何平均缩放(等比精确)。烘焙后锚点
+// 超出画布范围→保留摆放(数据不丢, 显示链quad变换承载)。
 bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH) {
     if (!l.isCurveLayer || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return false;
     const float sx = l.scaleX, sy = l.scaleY;
@@ -2574,14 +2575,19 @@ bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH) {
     const float cxL = l.effOffX() + l.w * 0.5f, cyL = l.effOffY() + l.h * 0.5f;
     const float rad = l.rotation * 3.14159265358979f / 180.f;
     const float cosR = cosf(rad), sinR = sinf(rad);
+    // 变换到画布空间(含偏移) — 与显示quad正向变换逐点一致
+    auto xfCanvas = [&](float nx, float ny, float& qx, float& qy) {
+        float dx = (nx * canvasW - cxL) * sx;
+        float dy = (ny * canvasH - cyL) * sy;
+        qx = cxL + dx * cosR - dy * sinR;
+        qy = cyL + dx * sinR + dy * cosR;
+    };
     // 先算烘焙后锚点bbox: 超出画布→不烘焙(保留摆放)
     float mnX = 1e30f, mnY = 1e30f, mxX = -1e30f, mxY = -1e30f;
     for (auto& pts : l.curveAnchors)
         for (auto& pt : pts) {
-            float dx = (pt.x * canvasW - l.w * 0.5f) * sx;
-            float dy = (pt.y * canvasH - l.h * 0.5f) * sy;
-            float qx = cxL + dx * cosR - dy * sinR;
-            float qy = cyL + dx * sinR + dy * cosR;
+            float qx, qy;
+            xfCanvas(pt.x, pt.y, qx, qy);
             mnX = std::min(mnX, qx); mxX = std::max(mxX, qx);
             mnY = std::min(mnY, qy); mxY = std::max(mxY, qy);
         }
@@ -2590,22 +2596,19 @@ bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH) {
     // 烘焙: 锚点+渐变控制点同公式变换, 线宽几何平均缩放
     for (auto& pts : l.curveAnchors)
         for (auto& pt : pts) {
-            float dx = (pt.x * canvasW - l.w * 0.5f) * sx;
-            float dy = (pt.y * canvasH - l.h * 0.5f) * sy;
-            pt.x = (cxL + dx * cosR - dy * sinR) / canvasW;
-            pt.y = (cyL + dx * sinR + dy * cosR) / canvasH;
+            float qx, qy;
+            xfCanvas(pt.x, pt.y, qx, qy);
+            pt.x = qx / canvasW;
+            pt.y = qy / canvasH;
         }
     const float sizeFactor = std::sqrt(std::max(sx, 0.f) * std::max(sy, 0.f));
     for (auto& st : l.curveStyles) {
         st.size *= sizeFactor;
-        float dx = (st.gx1 * canvasW - l.w * 0.5f) * sx;
-        float dy = (st.gy1 * canvasH - l.h * 0.5f) * sy;
-        st.gx1 = (cxL + dx * cosR - dy * sinR) / canvasW;
-        st.gy1 = (cyL + dx * sinR + dy * cosR) / canvasH;
-        dx = (st.gx2 * canvasW - l.w * 0.5f) * sx;
-        dy = (st.gy2 * canvasH - l.h * 0.5f) * sy;
-        st.gx2 = (cxL + dx * cosR - dy * sinR) / canvasW;
-        st.gy2 = (cyL + dx * sinR + dy * cosR) / canvasH;
+        float qx, qy;
+        xfCanvas(st.gx1, st.gy1, qx, qy);
+        st.gx1 = qx / canvasW; st.gy1 = qy / canvasH;
+        xfCanvas(st.gx2, st.gy2, qx, qy);
+        st.gx2 = qx / canvasW; st.gy2 = qy / canvasH;
     }
     // 摆放归位(恒等) + 内容签名失效(mask/矢量RT重建)
     l.offsetX = l.offsetY = l.fccOffX = l.fccOffY = 0.f;
@@ -2613,7 +2616,6 @@ bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH) {
     l.maskVecSig = 0; l.vectorSig = 0; l.vectorDispSig = 0;
     return true;
 }
-
 // (#3318) 烘焙选中矢量层+继承链下游: 先对账一次使下游摆放跟随上游变换(同帧
 // 生效), 再逐层烘焙自身摆放进自身内容(超界层保留)。
 void editorVectorBakePlacementChain(EditorContext& ctx, int layerIdx) {
@@ -3484,13 +3486,25 @@ static bool editorGpuCompositeFrameGroup(const std::vector<Layer*>& group,
     B->setBlendMode(0);
     B->setNearestFilter(true);       // 与CPU最近邻取样一致
     for (Layer* layer : group) {
-        if (!layer || layer->pixels.empty()) continue;   // 惰性层(未载入像素)不参与
+        if (!layer) continue;
         if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
+        // (#3318) 矢量帧层: GPU矢量RT(锚点光栅化,画布1:1) + buildLayerRelMVP
+        // (含层摆放变换) — 摆放变换在动画帧中以矢量自身变换等效渲染;
+        // premulSample=2与显示链/全层合成同口径(#3003)
+        uint32_t vecTex = 0;
+        if (layer->isCurveLayer) {
+            if (!layer->isVectorLayer) continue;   // 普通线框层不参与帧画面
+            ensureLayerVectorTexture(*layer, g_ctx.canvasW, g_ctx.canvasH);
+            vecTex = layer->vectorTexHandle;
+            if (!vecTex) continue;
+        } else if (layer->pixels.empty()) continue;   // 惰性像素层(未载入)不参与
         if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
-        if (!layer->texHandle) continue;
+        if (!vecTex && !layer->texHandle) continue;
         render::Mat4 mvp;
         buildLayerRelMVP(mvp, layer, layer->effOffX(), layer->effOffY(), rtW, rtH);
-        B->renderMesh(mesh, (render::TexHandle)layer->texHandle, mvp, layer->opacity, 0, 0, 0);
+        B->renderMesh(mesh, vecTex ? (render::TexHandle)vecTex
+                                   : (render::TexHandle)layer->texHandle,
+                      mvp, layer->opacity, 0, 0, 0, vecTex ? 2 : 0);
     }
     B->setNearestFilter(false);
     B->endPaintTarget();
@@ -8079,8 +8093,12 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
         for (size_t i = 0; i < ctx.layers.size(); i++) {
             const auto& l = ctx.layers[i];
             if (!l || !l->isAnimationFrame || l->frame < 0) continue;
-            if (l->isMaskLayer || l->isCurveLayer) continue;
-            if (l->pixels.empty() || l->w <= 0 || l->h <= 0) continue;
+            if (l->isMaskLayer) continue;
+            // (#3318) 矢量帧图层参与动画(GPU合成路径渲染矢量RT+层摆放变换,
+            // =矢量自身变换等效表现); 普通线框层仍不参与
+            if (l->isCurveLayer && !l->isVectorLayer) continue;
+            if (!l->isVectorLayer && (l->pixels.empty() || l->w <= 0 || l->h <= 0))
+                continue;   // 惰性像素层; 矢量层无pixels语义不检查
             frameGroups[l->frame].push_back((int)i);
         }
         bool any = false;
@@ -8098,8 +8116,10 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
             bool done = gpuUsable && editorGpuCompositeFrameGroup(grp, bgTex, acc.data());
             if (!done) {
                 // CPU回退: 画布化快照(无变换快路径/变换逆映射) + 组内层级联over
+                // (#3318) 矢量层仅GPU路径承载(RT光栅化); CPU回退跳过(无像素语义)
                 if (hasBg) memcpy(acc.data(), bg.data(), acc.size());
                 for (Layer* l : grp) {
+                    if (l->isCurveLayer) continue;
                     std::vector<uint8_t> snap((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
                     float sc = l->scaleX;
                     bool hasRot = std::abs(l->rotation) > 0.01f;
@@ -9229,9 +9249,23 @@ static std::string editorBuildSvgDocument() {
             }
             std::string gattr;
             if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
-            // (#3046) 导出位置=有效偏移(effOff含offset平移, 所见即所得)
-            if (std::abs(l->effOffX()) > 0.01f || std::abs(l->effOffY()) > 0.01f)
+            // (#3318) 图层变换(位移+旋转+缩放)→SVG transform, 与渲染quad同数学:
+            // 有旋转/缩放=绕层中心C=(effOff+w/2, effOff+h/2)的 T(C)·R·S·T(-C);
+            // 纯位移=translate(effOff)。导出所见即所得(变换表现进矢量输出)。
+            const bool hasRot = std::abs(l->rotation) > 0.01f;
+            const bool hasScale = std::abs(l->scaleX - 1.f) > 0.001f ||
+                                  std::abs(l->scaleY - 1.f) > 0.001f;
+            const bool hasOff = std::abs(l->effOffX()) > 0.01f ||
+                                std::abs(l->effOffY()) > 0.01f;
+            if (hasRot || hasScale) {
+                float cx = l->effOffX() + l->w * 0.5f, cy = l->effOffY() + l->h * 0.5f;
+                gattr += " transform=\"translate(" + svgNum(cx) + "," + svgNum(cy) + ")"
+                       + (hasRot ? " rotate(" + svgNum(l->rotation) + ")" : "")
+                       + (hasScale ? " scale(" + svgNum(l->scaleX) + "," + svgNum(l->scaleY) + ")" : "")
+                       + " translate(" + svgNum(-cx) + "," + svgNum(-cy) + ")\"";
+            } else if (hasOff) {
                 gattr += " transform=\"translate(" + svgNum(l->effOffX()) + "," + svgNum(l->effOffY()) + ")\"";
+            }
             if (!items.empty()) {
                 // (#3042 S3) SVG来源层动画轨道全量重生成(全重生成路径已丢弃
                 // svgSourceRaw → ctx.svgAnims 为权威表): 目标本层曲线的轨道=
@@ -9297,9 +9331,23 @@ static std::string editorBuildSvgDocument() {
             // fcc 特有(SVG 无对等属性, svg-todo X5 系)。图层 opacity/offset→g。
             std::string gattr;
             if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
-            // (#3046) 导出位置=有效偏移(effOff含offset平移, 所见即所得)
-            if (std::abs(l->effOffX()) > 0.01f || std::abs(l->effOffY()) > 0.01f)
+            // (#3318) 图层变换(位移+旋转+缩放)→SVG transform, 与渲染quad同数学:
+            // 有旋转/缩放=绕层中心C=(effOff+w/2, effOff+h/2)的 T(C)·R·S·T(-C);
+            // 纯位移=translate(effOff)。导出所见即所得(变换表现进矢量输出)。
+            const bool hasRot = std::abs(l->rotation) > 0.01f;
+            const bool hasScale = std::abs(l->scaleX - 1.f) > 0.001f ||
+                                  std::abs(l->scaleY - 1.f) > 0.001f;
+            const bool hasOff = std::abs(l->effOffX()) > 0.01f ||
+                                std::abs(l->effOffY()) > 0.01f;
+            if (hasRot || hasScale) {
+                float cx = l->effOffX() + l->w * 0.5f, cy = l->effOffY() + l->h * 0.5f;
+                gattr += " transform=\"translate(" + svgNum(cx) + "," + svgNum(cy) + ")"
+                       + (hasRot ? " rotate(" + svgNum(l->rotation) + ")" : "")
+                       + (hasScale ? " scale(" + svgNum(l->scaleX) + "," + svgNum(l->scaleY) + ")" : "")
+                       + " translate(" + svgNum(-cx) + "," + svgNum(-cy) + ")\"";
+            } else if (hasOff) {
                 gattr += " transform=\"translate(" + svgNum(l->effOffX()) + "," + svgNum(l->effOffY()) + ")\"";
+            }
             // S4 (#3055): 素材帧差异轨道(opacity/translate/display)注入 <g> 子级;
             // 有轨道时恒包 <g>(gattr 空=裸 <g>)作宿主(多 textItem 须整层受控)
             const std::string* hostAnim = nullptr;
@@ -10164,57 +10212,76 @@ void editorEnterPreviewMode() {
         for (size_t i = 0; i < ctx.layers.size(); i++) {
             auto& l = ctx.layers[i];
             if (!l || !l->isAnimationFrame || l->frame < 0) continue;
-            if (l->w <= 0 || l->h <= 0 || l->pixels.size() < (size_t)l->w * l->h * 4) continue;
+            if (l->isMaskLayer) continue;
+            // (#3318) 矢量帧图层参与动画(GPU合成渲染矢量RT+层摆放变换, =矢量
+            // 自身变换等效表现); 普通线框层不参与; 像素层须有像素
+            if (l->isCurveLayer) {
+                if (!l->isVectorLayer) continue;
+            } else if (l->w <= 0 || l->h <= 0 ||
+                       l->pixels.size() < (size_t)l->w * l->h * 4) continue;
             frameGroups[l->frame].push_back((int)i);
         }
+        // (#3318) GPU帧组合成: 矢量层RT+摆放变换渲染(与导出collectLayersAsFrames
+        // 同管线editorGpuCompositeFrameGroup); 失败回退CPU像素级联(无矢量承载)
+        const bool gpuUsable = render::g_backend && g_editorMesh != render::INVALID_MESH &&
+                               ctx.canvasW > 0 && ctx.canvasH > 0;
         for (auto& kv : frameGroups) {
             std::vector<uint8_t> acc((size_t)ctx.canvasW * ctx.canvasH * 4, 0); // 组累积(透明底)
             Layer* firstLayer = nullptr;
+            std::vector<Layer*> grp;
             for (int li : kv.second) {
                 auto& l = ctx.layers[li];
                 if (!l) continue;
                 if (!firstLayer) firstLayer = l.get();
-                // 画布化: 图层像素 → 画布大小快照(透明填充, 按offX/offY/缩放放置)
-                std::vector<uint8_t> snap((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-                {
-                    // 目标区域(图层变换后的画布范围, 与渲染变换一致: 中心缩放旋转)
-                    float sc = l->scaleX;
-                    bool hasRot = std::abs(l->rotation) > 0.01f;
-                    if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
-                    if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
-                        // 常见快路径: 无变换 → 有效偏移左上角放置
-                        int dX0 = std::max(0, (int)l->effOffX()), dY0 = std::max(0, (int)l->effOffY());   // (#3046)
-                        int dX1 = std::min(ctx.canvasW, (int)l->effOffX() + l->w);
-                        int dY1 = std::min(ctx.canvasH, (int)l->effOffY() + l->h);
-                        for (int y = dY0; y < dY1; y++) {
-                            const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->effOffY()) * l->w * 4 + (size_t)dX0 * 4;
-                            uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
-                            memcpy(d, s, (size_t)(dX1 - dX0) * 4);
-                        }
-                    } else {
-                        // 变换帧: 逆映射采样(最近邻, 中心锚点)
-                        float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046)
-                        float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
-                        float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
-                        float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
-                        for (int y = 0; y < ctx.canvasH; y++) {
-                            uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
-                            for (int x = 0; x < ctx.canvasW; x++) {
-                                float dx = x - cxL, dy = y - cyL;
-                                // 逆旋转+逆缩放
-                                float lx = (dx * cosR + dy * sinR) * inv + l->w * 0.5f;
-                                float ly = (-dx * sinR + dy * cosR) * inv + l->h * 0.5f;
-                                int sx = (int)(lx + 0.5f), sy = (int)(ly + 0.5f);
-                                if (sx < 0 || sy < 0 || sx >= l->w || sy >= l->h) continue;
-                                const uint8_t* s = l->pixels.data() + ((size_t)sy * l->w + sx) * 4;
-                                d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+                grp.push_back(l.get());
+            }
+            bool done = gpuUsable &&
+                        editorGpuCompositeFrameGroup(grp, render::INVALID_TEX, acc.data());
+            if (!done) {
+                for (Layer* l : grp) {
+                    if (l->isCurveLayer) continue;   // 矢量层仅GPU路径承载
+                    // 画布化: 图层像素 → 画布大小快照(透明填充, 按offX/offY/缩放放置)
+                    std::vector<uint8_t> snap((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+                    {
+                        // 目标区域(图层变换后的画布范围, 与渲染变换一致: 中心缩放旋转)
+                        float sc = l->scaleX;
+                        bool hasRot = std::abs(l->rotation) > 0.01f;
+                        if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
+                        if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
+                            // 常见快路径: 无变换 → 有效偏移左上角放置
+                            int dX0 = std::max(0, (int)l->effOffX()), dY0 = std::max(0, (int)l->effOffY());   // (#3046)
+                            int dX1 = std::min(ctx.canvasW, (int)l->effOffX() + l->w);
+                            int dY1 = std::min(ctx.canvasH, (int)l->effOffY() + l->h);
+                            for (int y = dY0; y < dY1; y++) {
+                                const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->effOffY()) * l->w * 4 + (size_t)dX0 * 4;
+                                uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
+                                memcpy(d, s, (size_t)(dX1 - dX0) * 4);
+                            }
+                        } else {
+                            // 变换帧: 逆映射采样(最近邻, 中心锚点)
+                            float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046)
+                            float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
+                            float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
+                            float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
+                            for (int y = 0; y < ctx.canvasH; y++) {
+                                uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
+                                for (int x = 0; x < ctx.canvasW; x++) {
+                                    float dx = x - cxL, dy = y - cyL;
+                                    // 逆旋转+逆缩放
+                                    float lx = (dx * cosR + dy * sinR) * inv + l->w * 0.5f;
+                                    float ly = (-dx * sinR + dy * cosR) * inv + l->h * 0.5f;
+                                    int sx = (int)(lx + 0.5f), sy = (int)(ly + 0.5f);
+                                    if (sx < 0 || sy < 0 || sx >= l->w || sy >= l->h) continue;
+                                    const uint8_t* s = l->pixels.data() + ((size_t)sy * l->w + sx) * 4;
+                                    d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+                                }
                             }
                         }
                     }
+                    overRgba(acc, snap, l->opacity);   // (#2974) 组内层级联
                 }
-                overRgba(acc, snap, l->opacity);   // (#2974) 组内层级联
-                animSeqOfIdx[li] = (int)frames.size();   // 组内所有层→同帧序
             }
+            for (int li : kv.second) animSeqOfIdx[li] = (int)frames.size();   // 组内所有层→同帧序
             if (!firstLayer) continue;   // 组内无有效层(容错)
             FcpAnimPlayer::MemLayer mf;
             frameStaging.push_back(std::move(acc)); // 组累积=帧rgba(保持所有权)
@@ -10370,6 +10437,8 @@ bool editorBuildFrameAnimCtx(const fcp::FcpLayerSet& ls, EditorContext& out,
         nl->opacity = r.opacity;
         nl->offsetX = (float)r.offX;
         nl->offsetY = (float)r.offY;
+        // (#3318) 图层摆放变换(旋转/缩放)随临时Layer — 看图统一链渲染应用(与编辑同数学)
+        nl->scaleX = r.scaleX; nl->scaleY = r.scaleY; nl->rotation = r.rotation;
         nl->w = r.w > 0 ? r.w : ls.canvasW;
         nl->h = r.h > 0 ? r.h : ls.canvasH;
         nl->frameDelay = (float)r.frameDurationSec;

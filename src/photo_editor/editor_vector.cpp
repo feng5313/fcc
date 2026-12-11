@@ -1747,11 +1747,17 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
     auto* B = render::g_backend;
     if (!B || tex == render::INVALID_TEX || mesh == render::INVALID_MESH) return;
     render::Mat4 mvp;
-    if (warpMvp) {
+    // (#3318) 图层有旋转/缩放变换时恒走整层口径buildCanvasLayerShowMVP(含变换):
+    // warpMvp/regionQuad快路径丢弃layerRot/layerSX/layerSY — 看图mesh载体
+    // (warpMvp非空)亦应用图层变换, 与编辑模式共用同一变换数学。
+    const bool hasLayerXf = std::abs(layerRot) > 0.01f ||
+                            std::abs(layerSX - 1.f) > 0.001f ||
+                            std::abs(layerSY - 1.f) > 0.001f;
+    if (warpMvp && !hasLayerXf) {
         // WARP/mesh载体: 主图mvp(含阴影缩放, 变形位移与图内容同一映射);
         // UV映射由uvRect完成(顶点UV→RT子区域texel, pad已复合)
         memcpy(mvp, *warpMvp, sizeof(mvp));
-    } else if (regionQuad) {
+    } else if (regionQuad && !hasLayerXf) {
         // 子区域RT: quad覆盖该画布子区域(画布对齐层内容=画布坐标)
         buildCanvasLayerShowMVP(mvp, region.x1 - region.x0, region.y1 - region.y0,
                                 region.x0, region.y0, 0.0f, 1.0f, 1.0f,

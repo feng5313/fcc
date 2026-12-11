@@ -383,6 +383,8 @@ struct FcpLayerRaw {
     float frameSpline[4] = {0.f, 0.f, 1.f, 1.f};
     int frameRepeat = -1;
     int frameAdditive = 0;
+    // (#3318) 图层摆放变换(旋转/缩放): 看图统一链矢量帧层渲染应用(与编辑同数学)
+    float scaleX = 1.f, scaleY = 1.f, rotation = 0.f;
 };
 
 // ============================================================================

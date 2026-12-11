@@ -1505,6 +1505,8 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         memcpy(r.frameSpline, l.frameSpline, sizeof r.frameSpline);
         r.frameRepeat = l.frameRepeat;
         r.frameAdditive = l.frameAdditive;
+        // (#3318) 图层摆放变换(旋转/缩放)随缓存层登记 — 看图统一链矢量帧层渲染应用
+        r.scaleX = l.scaleX; r.scaleY = l.scaleY; r.rotation = l.rotation;
         raws.push_back(std::move(r));
     }
     cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws), &doc.canvas);
@@ -2021,6 +2023,14 @@ bool buildFcpEntries(int canvasW, int canvasH,
                          l.opacity, l.offX, l.offY);
                 tag += tbuf;
                 tag += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046) 帧层offset
+                // (#3318) 矢量帧层摆放变换(旋转/缩放)持久化 — 看图统一链/重载应用(与1956普通层分支同格式)
+                if (l.scaleX != 1.f || l.scaleY != 1.f || l.rotation != 0.f) {
+                    char sbuf[128];
+                    snprintf(sbuf, sizeof(sbuf),
+                             " fcc_scale_x=\"%.9g\" fcc_scale_y=\"%.9g\" fcc_rotation=\"%.9g\"",
+                             l.scaleX, l.scaleY, l.rotation);
+                    tag += sbuf;
+                }
                 tag += "/>\n";
                 stackXml += tag;
                 done++;

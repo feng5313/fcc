@@ -1347,7 +1347,12 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
             editor::VectorDisplayRegion reg;
             bool quadRegion = false;
-            const bool aligned2 = (l.w == ls.canvasW && l.h == ls.canvasH &&
+            // (#3318) 图层有旋转/缩放变换时禁用画布对齐quadRegion快路径(该路径
+            // drawVectorLayerQuad硬编码rot=0/scale=1丢弃变换) — 走全层路径应用变换
+            const bool hasXf = std::abs(hl->rotation) > 0.01f ||
+                               std::abs(hl->scaleX - 1.f) > 0.001f ||
+                               std::abs(hl->scaleY - 1.f) > 0.001f;
+            const bool aligned2 = !hasXf && (l.w == ls.canvasW && l.h == ls.canvasH &&
                                    l.offX == 0 && l.offY == 0);
             if (aligned2) {
                 if (!editor::vectorDisplayRegion(ls.canvasW, ls.canvasH, rs2, viewRot,
@@ -1364,8 +1369,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 reg.H = (int)std::lround(ls.canvasH * (double)sc);
                 if (reg.W <= 0 || reg.H <= 0) continue;
             }
+            // (#3318) allowHand=true: 统一链轨道=编辑器合成帧差异轨道
+            // (svgFrameDiffTracks内核, 宿主层可为手绘帧层), 与编辑播放装载态
+            // (editor.cpp播放链)同参一致 — 漏传则手绘矢量层(fcc_curves无srcXml)
+            // 在ensureSvgAnimVectorDisplay内被svgOrigin守卫旁路回静态纹理
+            // =看图模式矢量帧动画冻结(风主#16251"完全不动"根因)。
             uint32_t tex = editor::ensureSvgAnimVectorDisplay(
-                *hl, ls.canvasW, ls.canvasH, reg, kv.second, tSvg);
+                *hl, ls.canvasW, ls.canvasH, reg, kv.second, tSvg, true);
             if (!tex) continue;
             float ur[4]; const float* uvRect = nullptr;
             if (meshCarrier && quadRegion && reg.W > 0 && reg.H > 0) {
@@ -1383,7 +1393,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
                 fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
                 (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
-                0.0f, 1.0f, 1.0f,
+                hl->rotation, hl->scaleX, hl->scaleY,   // (#3318) 图层变换(旋转/缩放)应用 — 与编辑渲染quad同数学
                 mesh, warpMvp, uvRect, l.opacity);
         }
     };
@@ -1414,7 +1424,12 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#2847风主令) 光栅区域与编辑模式同口径: 画布对齐层=可见子区域×显示像素比
         // → 任意放大都清晰且内存由视口有界(旧"画布×ss≤16.7M像素"护栏=放大到一定
         // 比例矢量不再变清晰的根因); 非对齐层回退整幅画布+护栏系数
-        const bool aligned = (l.w == ls.canvasW && l.h == ls.canvasH &&
+        // (#3318) 图层有旋转/缩放变换时禁用画布对齐快路径(丢弃layerRot/layerSX/
+        // layerSY) — 走整层口径应用变换, 与帧动画宿主路径同数学
+        const bool hasXf = std::abs(l.rotation) > 0.01f ||
+                           std::abs(l.scaleX - 1.f) > 0.001f ||
+                           std::abs(l.scaleY - 1.f) > 0.001f;
+        const bool aligned = !hasXf && (l.w == ls.canvasW && l.h == ls.canvasH &&
                               l.offX == 0 && l.offY == 0);
         // 光栅系数封顶(与编辑同一口径): 不超过当前实际显示比 → RT内存由视口有界
         const float rs = editor::vectorDisplayRasterScale(ss, showScale);
@@ -1466,13 +1481,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             uvRect = ur;
         }
         // (#2878十轮·风主令) 唯一上屏函数drawVectorLayerQuad: MVP数学+premul
-        // 采样收敛(编辑/看图/WARP同一实现, 同一张RT); fcp层无变换字段 →
-        // 层变换0/1/1(与编辑模式保存后数据同一几何)
+        // 采样收敛(编辑/看图/WARP同一实现, 同一张RT); (#3318) fcp层变换字段
+        // (fcc_scale_x/y/rotation)传入 — 图层变换在看图模式应用(与编辑同数学)
         editor::drawVectorLayerQuad(
             (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
             fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
             (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
-            0.0f, 1.0f, 1.0f,
+            l.rotation, l.scaleX, l.scaleY,
             mesh, warpMvp, uvRect, l.opacity);
     }
     // (#3085 F11) 统一链激活时时钟键归统一链: 静态层的 anyAnim=false 不得
