@@ -8,7 +8,7 @@
         float4 p5;  // vintageAmount, scratchSeed, pad, pad
         // refine3 项16c: 复古损伤 uniform 哈希 CPU 预计算(免每像素 iqhash)
         float4 scrA[84]; // sa.xy, (sb-sa).xy
-        float4 scrB[84]; // bright, pad
+        float4 scrB[84]; // bright, invLen2(项16遗留#3343b: 1/max(|sb-sa|²,1)CPU预计算, 免分支内uniform常量逐像素重算)
         float4 spotA[5]; // cx, cy, rad, ct
     };
     Texture2D srcTex : register(t0);
@@ -250,9 +250,9 @@
             [loop] for (int i = 0; i < 84; i++) {
                 if (i >= nScr) break;
                 float2 sa = scrA[i].xy;
-                float2 sb = sa + scrA[i].zw;
-                float2 pa = ppx - sa, ba = sb - sa;
-                float t = saturate(dot(pa, ba) / max(dot(ba, ba), 1.0));
+                float2 ba = scrA[i].zw;   // sb-sa=zw纯冗余(scrA存的就是差向量, 项16遗留#3343b)
+                float2 pa = ppx - sa;
+                float t = saturate(dot(pa, ba) * scrB[i].y); // invLen2 CPU预计算(原/max(dot(ba,ba),1.0))
                 float d = length(pa - ba * t);
                 float w = 0.5;                       // 半宽0.5px = 1px细线
                 if (d < w) {

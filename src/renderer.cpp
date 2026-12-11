@@ -2890,12 +2890,1047 @@ static void drawTipPanel(const std::string& text, float anchorX, float anchorY,
     }
 }
 
+// ============================================================================
+// renderFrame 域拆分(#3114 规矩; refine3项19 第2弹, 子事务#3308): 按渲染管线
+// 域/段拆为独立小函数, renderFrame 保留管线编排。纯搬运不改逻辑:
+// 搬运段以"别名引用"绑定原局部名(正文零改动), ViewerState 以参数传递
+// (不新增 g_viewer 直接引用, AGENTS.md 规矩)。
+// ============================================================================
+static void rfImGuiNewFrame(ViewerState& v);        // ImGui帧开始(io尺寸/键态校正/uia泵)
+static ImFont* rfThemeBegin();                      // 主题/字号/字体栈(g_rfStage=rf.theme)
+static void rfMainWindowBegin(ViewerState& v);      // ##fcc 全屏窗口 Begin(g_rfStage=rf.imgwin)
+static void rfImageOverlay(ViewerState& v);         // 图片占位+贝塞尔overlay
+static void rfCrossCursorOverlay();                 // (#2963) 十字光标覆盖
+static void rfInfoBar(ViewerState& v);              // 信息栏域(准备/布局/分段绘制)
+static void rfImgCornerBtns(ViewerState& v);        // 图片右上角最小化/关闭按钮
+static void rfToastAndHoverTips(ViewerState& v);    // 引导提示/toast/hover提示域
+static void rfPopups(ViewerState& v);               // 弹窗/覆盖层域
+static void rfPanels(ViewerState& v);               // 顶层窗口面板域
+static void rfTick(ViewerState& v);                 // 每帧tick域
+static void rfTickEditorEntry(ViewerState& v);      // tick域: 编辑器进入分发
+static void rfTickAudioHeal();                      // tick域: 音频会话音量自愈
+static void rfTickPersist();                        // tick域: 音量/均衡器持久化
+static void rfImGuiRenderEnd(ImFont* uiFont);       // 帧结束(字体弹出/快照/Render/回放)
+
 void renderFrame() {
     g_rfStage = "rf.logic";
     updateViewerFrameLogic();
 
     auto& v = g_viewer;
 
+    rfImGuiNewFrame(v);   // ImGui帧开始(io尺寸/键态物理校正/uia泵)
+    ImFont* uiFont = rfThemeBegin();   // 主题/字号/字体栈
+
+    rfMainWindowBegin(v);   // ##fcc 全屏窗口 Begin
+
+    rfImageOverlay(v);   // 图片占位+贝塞尔曲线overlay
+
+    rfCrossCursorOverlay();   // (#2963) 十字光标
+
+    rfInfoBar(v);   // 信息栏域(准备/布局/分段绘制)
+
+    rfImgCornerBtns(v);   // 图片右上角最小化/关闭按钮
+
+    rfToastAndHoverTips(v);   // 引导提示/toast/hover提示域(g_rfStage=rf.toast)
+
+    rfPopups(v);   // 弹窗/覆盖层域(##fcc End)
+
+    rfPanels(v);   // 顶层窗口面板域
+
+    rfTick(v);   // 每帧tick域(设置落盘/更新/崩溃报告/编辑器进入/音频自愈/持久化)
+
+    rfImGuiRenderEnd(uiFont);   // 帧结束(字体弹出/快照/Render/lua回放)
+}
+// ============================================================================
+// 信息栏域(#3114 拆分): InfoBarCtx 每帧栈上上下文 + 分段函数(纯搬运)
+// ============================================================================
+struct InfoBarCtx {
+    float alpha = 1.0f;
+    int idx = 0;
+    std::string fn;
+    char info[512];
+    char fpsStr[64];
+    char suffixStr[128];
+    const char* appName = "";
+    const char* ver = "";
+    char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128], multiInstHint[128];
+    const std::string* leftInfoPtr = nullptr;
+    float baseSize = 0, centerFontH = 0;
+    float appW = 0, verW = 0, spacerW = 0, nameVerGap = 0;
+    float infoW = 0, fpsW = 0, suffixW = 0, wheelW = 0, hideW = 0;
+    float topmostW = 0, residentW = 0, multiInstW = 0, fxW = 0;
+    const char* fxLabels[5] = {};
+    int fxMode = 0;
+    float kFxGap = 20.0f, kSwGap = 14.0f;
+    float kNavBtnS = 0, kNavBtnGap = 2.0f, kNavBtnsW = 0, kNavInfoGap = 10.0f;
+    float startX = 0;
+    ImVec2 mousePos;
+};
+
+// (#2876) 信息栏内 hover 提示统一走 toast 面板(原 renderFrame lambda, 纯搬运)
+static void infoBarTooltip(const char* text) { uiTip("%s", text); }
+
+// ── 信息栏准备: alpha/idx/文件名/info/fps/suffix/EXIF/应用名/开关文案 ──
+static void rfInfoBarPrepare(ViewerState& v, InfoBarCtx& c) {
+    float& alpha = c.alpha;
+    alpha = 1.0f;
+    float rem = (float)(v.infoBarHideTime - v.currentTime);
+    if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
+    int& idx = c.idx;
+    idx = v.images.currentIndex();
+    // 文件名/路径仅(索引,path)变化时重建 — 避免每帧
+    // pathFilenameToUtf8+wstring→UTF-8 转换共 2 次堆分配
+    struct CurImgCache {
+        std::wstring native;  // key: entry(idx).path.native()
+        int idx = -2;         // key: 列表索引
+        std::string fnUtf8;   // 文件名(信息栏最左)
+        std::string pathUtf8; // 完整路径 UTF-8 (EXIF 缓存键)
+    };
+    static CurImgCache s_curImg;
+    static std::string s_fnEditor;     // 编辑器模式文件名(独立缓存)
+    static std::string s_fnEditorKey;  // key: sourceImagePath
+    static bool s_fnEditorActive = false;
+
+    std::string& fn = c.fn;
+    if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty()) {
+        const std::string& p = editor::editorCtx().sourceImagePath;
+        if (!s_fnEditorActive || p != s_fnEditorKey) {
+            s_fnEditorActive = true;
+            s_fnEditorKey = p;
+            // (#2635) sourceImagePath 是 UTF-8 — 经 utf8ToPath 中转
+            // (隐式 fs::path(char*) 按 ACP 解释会在 GBK 系统中文路径抛异常)
+            s_fnEditor = pathFilenameToUtf8(fcc::utf8ToPath(p));
+        }
+        fn = s_fnEditor;
+    } else {
+        s_fnEditorActive = false;
+        // 先验索引 — 列表空/重排瞬态不走 entry() 回退路径(避免每帧OOB诊断)
+        if (idx >= 0 && idx < (int)v.images.size()) {
+            const fs::path& fp = v.images.entry(idx).path;
+            const std::wstring& nat = fp.native();
+            if (idx != s_curImg.idx || nat != s_curImg.native) {
+                s_curImg.idx = idx;
+                s_curImg.native = nat;
+                s_curImg.fnUtf8 = pathFilenameToUtf8(fp);
+                s_curImg.pathUtf8 = [&fp]() {
+                    #ifdef _WIN32
+                    std::string out;
+                    int len = WideCharToMultiByte(CP_UTF8, 0, fp.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                    if (len > 0) {
+                        out.resize(len - 1);
+                        WideCharToMultiByte(CP_UTF8, 0, fp.c_str(), -1, out.data(), len, nullptr, nullptr);
+                    }
+                    return out;
+                    #else
+                    return fp.string();
+                    #endif
+                }();
+            }
+            fn = s_curImg.fnUtf8;
+        }
+    }
+    char (&info)[512] = c.info;
+    const char* typeTag = "";
+    char volStr[32] = "";
+    if (v.isVideo) { typeTag = _(" [视频]"); }
+    else if (v.isAnimatedGif) { typeTag = _(" [动图]"); }
+    if ((v.isVideo || v.isAnimatedGif) && media::available() && media::hasAudio()) {
+        snprintf(volStr, sizeof(volStr), _("  音量:%d%%"), v.videoVolume);
+    }
+    char posStr[64] = "";
+    if ((v.isVideo || v.isAnimatedGif) && media::available()) {
+        double pos = media::position();
+        double dur = media::duration();
+        if (dur > 0) {
+            int pct = (int)(pos / dur * 100);
+            if (pct < 0) pct = 0; if (pct > 100) pct = 100;
+            snprintf(posStr, sizeof(posStr), _("  %.1f/%.1f秒 (%d%%)"), pos, dur, pct);
+        }
+        double spd = media::speed();
+        if (std::abs(spd - 1.0) > 0.01) {
+            char spdStr[32]; snprintf(spdStr, sizeof(spdStr), _("  速度:%.0f%%"), spd * 100);
+            strncat_s(posStr, sizeof(posStr), spdStr, _TRUNCATE);
+        }
+    }
+    // 计算实际缩放百分比：显示像素 / 原始像素 × 100
+    // baseW = origW * fitRatio, 显示宽度 = baseW * scale
+    // 所以实际缩放 = fitRatio * scale = (baseW / currentNaturalW) * scale
+    // (#2847风主令) 无限放大时 scale*100 远超 int 范围(实测scale=1.3e9 →
+    // (int)溢出显示为负数): double计算, 溢出区间用浮点格式显示
+    double zoomPct = (v.currentNaturalW > 0 && v.baseW > 0)
+        ? (double)v.baseW / (double)v.currentNaturalW * (double)v.scale * 100.0
+        : (double)v.scale * 100.0;
+    char zoomStr[32];
+    if (zoomPct > 2100000.0 || zoomPct < -2100000.0)
+        snprintf(zoomStr, sizeof(zoomStr), _("%.2g%%"), zoomPct);
+    else
+        snprintf(zoomStr, sizeof(zoomStr), "%d%%", (int)std::round(zoomPct));
+
+    // 尺寸显示：只显示原始尺寸（不显示降采样/小分辨率提示）
+    // (#2957 #15079) 编辑器画布旋转90°/270°: 信息栏分辨率=显示尺寸宽高互换
+    // (数据画布不变, 渲染GPU侧旋转 — 与主画面所见一致)
+    char dimStr[64];
+    int dnW = v.currentNaturalW, dnH = v.currentNaturalH;
+    if (editor::isEditorActive() && editor::editorCtx().edViewRotated90())
+        std::swap(dnW, dnH);
+    snprintf(dimStr, sizeof(dimStr), "%dx%d", dnW, dnH);
+
+    // FPS 始终显示（可点击切换模式）
+    // suffix = volStr + posStr（FPS 之后的部分）
+    char (&suffixStr)[128] = c.suffixStr;
+    suffixStr[0] = '\0';
+    if (volStr[0]) strncat_s(suffixStr, sizeof(suffixStr), volStr, _TRUNCATE);
+    if (posStr[0]) strncat_s(suffixStr, sizeof(suffixStr), posStr, _TRUNCATE);
+    // 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
+    // 中间段 info 仅保留 序号/类型/尺寸/缩放（其余布局不变）
+    if (typeTag[0])
+        snprintf(info, sizeof(info), "%d / %zu  %s  %s  %s  ",
+                 idx + 1, v.images.size(), typeTag, dimStr, zoomStr);
+    else
+        snprintf(info, sizeof(info), "%d / %zu  %s  %s  ",
+                 idx + 1, v.images.size(), dimStr, zoomStr);
+    // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
+    // FPS 文字独立渲染（带颜色），便于点击检测
+    char (&fpsStr)[64] = c.fpsStr;
+    // 视频/动图模式显示"画面真实上屏帧率"（#12283: 主循环消费到新视频帧
+    // 并写入显示纹理的实测节奏, 见 videoShownFps）。mpv estimated-vf-fps
+    // 是解码产出估计: 节流跳帧/暂停时与画面实际更新不符(暂停保持旧值),
+    // 已弃用。主循环迭代率在媒体模式可达数千 fps（无新帧快速空转），
+    // 对用户无意义。
+    // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
+    {
+        // (#2678) fps 显示文本节流≤2Hz: 数字逐帧抖动会让 dx11ScreenStatic()
+        // 的 memcmp 恒判"屏幕变化"→UPLW 静态场景门永不闭合(低配机每帧白耗
+        // 渲染+回读)。仅节流显示缓存; 测量口径(dx11GetPresentedFps/
+        // videoShownFps)不受影响。0.5s 刷新率对帧率读数足够。
+        static char s_fpsText[32] = "";
+        static double s_fpsTextAt = -1e9;
+        double nowT = ImGui::GetTime();
+        if (nowT - s_fpsTextAt >= 0.5) {
+            s_fpsTextAt = nowT;
+            float shownFps;
+            if ((v.isVideo || v.isAnimatedGif) && media::available()) {
+                if (v.isVideo && media::widEmbed()) {
+                    // (#2665) wid直通: mpv自呈现, 宿主收不到新帧消费
+                    // 事件, videoShownFps 恒0 — 改用 mpv 侧输出帧率:
+                    // estimated-vf-fps(mpv呈现管线实测节奏, 含掉帧)
+                    // 优先, 0(尚无估计)回落 contentFps(容器标称帧率)。
+                    // 暂停显示0保持诚实。
+                    double vf = media::estimatedFps();
+                    shownFps = media::isPaused() ? 0.0f
+                        : (float)(vf > 0.5 ? vf : media::contentFps());
+                } else {
+                    shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
+                }
+                snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
+            } else {
+                // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
+                // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
+                // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
+                // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
+                // (#2955风主令) 静止省电态: 上屏率≈醒帧(<5fps)且主循环健康
+                // (>60) → 显示"待机"(程序活着, 画面无变化不渲染);
+                // 低上屏率但主循环也低 = 真卡顿, 仍显示真实上屏率(诚实口径)。
+                extern double dx11GetPresentedFps();
+                extern double dx11GetLoopFps();
+                double pf = dx11GetPresentedFps();
+                if (pf < 5.0 && dx11GetLoopFps() > 60.0) {
+                    snprintf(s_fpsText, sizeof(s_fpsText), "%s", _("待机"));
+                } else {
+                    shownFps = (float)pf;
+                    snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
+                }
+            }
+        }
+        snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
+    }
+    // 编辑器模式: 追加编辑器状态到信息栏
+    if (editor::isEditorActive()) {
+        auto& ectx = editor::editorCtx();
+        const char* tn = "?";
+        switch (ectx.currentTool) {
+            case editor::Tool::Brush: tn = _("画笔"); break;
+            case editor::Tool::Eraser: tn = _("橡皮"); break;
+            case editor::Tool::Fill: tn = _("填充"); break;
+            case editor::Tool::Gradient: tn = _("渐变"); break;
+            case editor::Tool::Text: tn = _("文字"); break;
+            case editor::Tool::Eyedropper: tn = _("取色"); break;
+            case editor::Tool::SelectRect: tn = _("矩形"); break;
+            case editor::Tool::SelectEllipse: tn = _("椭圆"); break;
+            case editor::Tool::SelectLasso: tn = _("套索"); break;
+            case editor::Tool::SelectMagic: tn = _("魔术棒"); break;
+            case editor::Tool::Move: tn = _("移动"); break;
+            case editor::Tool::Hand: tn = _("平移"); break;
+            case editor::Tool::Zoom: tn = _("缩放"); break;
+            default: break;
+        }
+        char edInfo[256];
+        // (#2957 #15079) 画布分辨率显示: 旋转90°/270°宽高互换(显示口径)
+        int dispCW = ectx.canvasW, dispCH = ectx.canvasH;
+        if (ectx.edViewRotated90()) std::swap(dispCW, dispCH);
+        snprintf(edInfo, sizeof(edInfo), _("  [编辑] %s | %s:%dx%d | %s:%zu"),
+                 tn, _("画布"), dispCW, dispCH, _("图层"), ectx.layers.size());
+        strncat_s(info, sizeof(info), edInfo, _TRUNCATE);
+    }
+    // (#2581) 超大字体自适应：信息栏高度随主字体行高(文字y=3起+底部余量)，
+    // 背景与热区判定(input_handler)共用 g_infoBarH，确保文字完整落在背景内。
+    g_infoBarH = (std::max)(32.0f, ImGui::GetStyle().FontSizeBase + 10.0f);
+    ImGui::GetForegroundDrawList()->AddRectFilled(
+        ImVec2(0, 0), ImVec2(v.screenW, g_infoBarH),
+        IM_COL32(0, 0, 0, (int)(180 * alpha)));
+
+    // ── EXIF 数据准备（绘制于下方"最左组"文件名右侧）──
+    // 音乐模式/内嵌图片(无真实文件)跳过 EXIF 读取
+    // (#2351) WIC 读取已后台化（exifRequestBackground）：渲染路径零阻塞。
+    // LRU miss 时投递后台读取，本帧信息栏暂无 EXIF 段；完成队列每帧
+    // 消费，到货后插 LRU 并 needsUpdate 刷新信息栏（~百 ms，视觉无损）。
+    static const std::string s_leftInfoEmpty;
+    const std::string*& leftInfoPtr = c.leftInfoPtr;
+    leftInfoPtr = &s_leftInfoEmpty;
+    bool isEmbeddedPath = v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/";
+    if (!v.isMusic && !isEmbeddedPath)
+    {
+        // 消费后台完成队列（仅主线程）
+        {
+            std::vector<ExifEntry> done;
+            {
+                std::lock_guard<std::mutex> lk(s_exifBgMu);
+                if (!s_exifBgDone.empty()) done.swap(s_exifBgDone);
+            }
+            for (auto& e : done) {
+                // 防重复：先移除同 key 旧条目再插队首
+                for (size_t i = 0; i < s_exifLru.size();) {
+                    if (s_exifLru[i].pathNative == e.pathNative)
+                        s_exifLru.erase(s_exifLru.begin() + (long)i);
+                    else ++i;
+                }
+                s_exifLru.insert(s_exifLru.begin(), std::move(e));
+                v.needsUpdate = true;   // 信息栏刷新显示 EXIF
+            }
+            if (s_exifLru.size() > 8) s_exifLru.resize(8);
+        }
+
+        const auto& filePath = v.images.entry(idx).path;
+
+        // LRU 查找(仅命中/未命中; 命中非队首时提升为 MRU)
+        size_t lruHit = SIZE_MAX;
+        for (size_t i = 0; i < s_exifLru.size(); i++) {
+            if (s_exifLru[i].pathNative == filePath.native()) { lruHit = i; break; }
+        }
+        if (lruHit == SIZE_MAX) {
+            // miss：投递后台读取（在飞去重），本帧用空 leftInfo
+            exifRequestBackground(filePath.native());
+        } else if (lruHit != 0) {
+            ExifEntry entry = std::move(s_exifLru[lruHit]);
+            s_exifLru.erase(s_exifLru.begin() + (long)lruHit);
+            s_exifLru.insert(s_exifLru.begin(), std::move(entry));
+        }
+        if (!s_exifLru.empty() &&
+            s_exifLru.front().pathNative == filePath.native())
+            leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
+        // 绘制于下方"最左组"（文件名右侧）
+    }
+
+    // 应用名（中文风吹吹/非中文FCC，绿色，字体15）
+    std::string code = I18n::instance().currentLanguageCode();
+    const char*& appName = c.appName;
+    if (code == "zh_CN") appName = "风吹吹";
+    else appName = "FCC";
+
+    // 版本号（蓝色，字体12）
+    const char*& ver = c.ver;
+    ver = FCC_VERSION_STR;
+
+    // 信息提示：分为 info + 滚轮模式 + 隐藏开关 + 顶置开关 + 速退模式 五段
+    // 提示栈缓冲(避免每帧 3 个 std::string 拼接堆分配)
+    // #2281 防误触: 开关组热区间用 kSwGap 真实间隙分隔(旧版前导空格
+    // 计入自身热区=相邻热区零间隙, 连点时鼠标抖动1px即跨按钮 — 误触
+    // "隐藏"开关致图片消失; 且组内文字宽度动态变化(FPS位数/suffix/档位
+    // 名)使按钮位置漂移, 放大误触概率)
+    char (&wheelHint)[128] = c.wheelHint;
+    char (&hideHint)[128] = c.hideHint;
+    char (&topmostHint)[128] = c.topmostHint;
+    char (&residentHint)[128] = c.residentHint;
+    char (&multiInstHint)[128] = c.multiInstHint;
+    snprintf(wheelHint, sizeof(wheelHint), "%s",
+             _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
+    // 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
+    snprintf(hideHint, sizeof(hideHint), "%s",
+             _(v.imageHidden ? "隐藏: 开" : "隐藏: 关"));
+    // 顶置开关文字（可点击切换；显示有效值 — 本图“设置”
+    // 覆盖(settingsActive)优先，否则全局，与窗口实际z-order一致）
+    snprintf(topmostHint, sizeof(topmostHint), "%s",
+             _(imageAlwaysOnTop() ? "顶置: 开" : "顶置: 关"));
+    // 速退模式文字（可点击切换）
+    snprintf(residentHint, sizeof(residentHint), "%s",
+             _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
+    // 多实例开关文字（可点击切换设置窗口"允许多开"）
+    snprintf(multiInstHint, sizeof(multiInstHint), "%s",
+             _(g_config.allowMultiInstance ? "多实例: 开" : "多实例: 关"));
+}
+
+// ── 信息栏布局: 各段宽度/导航按钮槽位/中心起点 ──
+static void rfInfoBarLayout(ViewerState& v, InfoBarCtx& c) {
+    const char* appName = c.appName;
+    const char* ver = c.ver;
+    const char* info = c.info;
+    const char* fpsStr = c.fpsStr;
+    const char* suffixStr = c.suffixStr;
+    // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + topmostHint + residentHint
+    float& baseSize = c.baseSize;
+    baseSize = ImGui::GetStyle().FontSizeBase;
+    ImGui::PushFont(nullptr, baseSize);
+    float& appW = c.appW; appW = ImGui::CalcTextSize(appName).x;
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, baseSize * 0.8f);
+    float& verW = c.verW; verW = ImGui::CalcTextSize(ver).x;
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, baseSize * 0.93f);
+    float& infoW = c.infoW; infoW = ImGui::CalcTextSize(info).x;
+    float& fpsW = c.fpsW; fpsW = ImGui::CalcTextSize(fpsStr).x;
+    float& suffixW = c.suffixW; suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
+    float& wheelW = c.wheelW; wheelW = ImGui::CalcTextSize(c.wheelHint).x;
+    float& hideW = c.hideW; hideW = ImGui::CalcTextSize(c.hideHint).x; // 隐藏开关
+    float& topmostW = c.topmostW; topmostW = ImGui::CalcTextSize(c.topmostHint).x;
+    float& residentW = c.residentW; residentW = ImGui::CalcTextSize(c.residentHint).x;
+    float& multiInstW = c.multiInstW; multiInstW = ImGui::CalcTextSize(c.multiInstHint).x;
+    // 特效级别开关(FPS左侧, 左右各20px间隔)
+    // 禁止static缓存_()结果 — static数组仅首次执行时初始化,
+    // 之后语言切换/翻译异步加载完成都不再更新(信息栏特效档位恒显启动时语言);
+    // 每帧查表(5次hash查询)开销可忽略, 与信息栏其他文案(snvprintf+_())同模式
+    const char* (&fxLabels)[5] = c.fxLabels;
+    fxLabels[0] = _("特效:无"); fxLabels[1] = _("特效:低"); fxLabels[2] = _("特效:中");
+    fxLabels[3] = _("特效:高"); fxLabels[4] = _("特效:自动");
+    int& fxMode = c.fxMode;
+    fxMode = aq::mode();
+    // 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
+    // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)
+    if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
+    float& fxW = c.fxW; fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
+    float& kFxGap = c.kFxGap; kFxGap = 20.0f; // 左右间隔(像素)
+    float& kSwGap = c.kSwGap; kSwGap = 14.0f; // #2281 开关组(fps..多实例)热区间真实间隙
+    ImGui::PopFont();
+    float& spacerW = c.spacerW; spacerW = ImGui::CalcTextSize("    ").x;
+    float& nameVerGap = c.nameVerGap; nameVerGap = ImGui::CalcTextSize(" ").x;
+    // 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
+    // （文件名单独绘制于信息栏最左侧，见下方最左组）
+    // (#2581) 超大字体自适应：导航图标按钮随主字体放大(24px基准)，不顶满信息栏
+    float& kNavBtnS = c.kNavBtnS;
+    kNavBtnS = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 4.0f);
+    float& kNavBtnGap = c.kNavBtnGap; kNavBtnGap = 2.0f;
+    float& kNavBtnsW = c.kNavBtnsW; kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
+    float& kNavInfoGap = c.kNavInfoGap; kNavInfoGap = 10.0f;
+    float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
+    float totalW = appW + nameVerGap + verW + spacerW + centerW;
+    float& startX = c.startX; startX = (v.screenW - totalW) * 0.5f;
+
+    // 鼠标位置（用于检测 hover 变色）
+    c.mousePos = ImGui::GetIO().MousePos;
+}
+// ── 信息栏绘制·左段: 应用名/版本(悬浮特效) + 最左组(文件名+EXIF) ──
+static void rfInfoBarDrawLeft(ViewerState& v, InfoBarCtx& c, float& curX) {
+    const float alpha = c.alpha;
+    const float baseSize = c.baseSize;
+    const float appW = c.appW, nameVerGap = c.nameVerGap, verW = c.verW;
+    const float spacerW = c.spacerW, startX = c.startX;
+    const ImVec2 mousePos = c.mousePos;
+    const std::string& fn = c.fn;
+    const std::string* leftInfoPtr = c.leftInfoPtr;
+
+    // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + info(白) + 滚轮模式 + 速退模式
+    // #10882: appName+ver 可点击打开设置「关于」页(仅登记热区;
+    // #15561 风主令: 悬浮不改变底色, 反馈由彩虹/波浪特效呈现)
+    bool infoAboutHov = false;
+    {
+        float appLineH;
+        ImGui::PushFont(nullptr, baseSize);
+        appLineH = ImGui::GetTextLineHeight();
+        ImGui::PopFont();
+        float abX2 = startX + appW + nameVerGap + verW;
+        float abY2 = 3.0f + appLineH;
+        infoAboutHov = (mousePos.x >= startX && mousePos.x <= abX2 &&
+                        mousePos.y >= 2.0f && mousePos.y <= abY2);
+        g_infoBarAboutBtn.x1 = startX;
+        g_infoBarAboutBtn.y1 = 2.0f;
+        g_infoBarAboutBtn.x2 = abX2;
+        g_infoBarAboutBtn.y2 = abY2;
+        g_infoBarAboutBtn.valid = true;
+    }
+    // #15561(风主令): 信息栏「风吹吹+版本号」加随机悬浮特效(彩虹/波浪二选一) —
+    // 式样不变(baseSize 绿粗体名 + baseSize*0.8 蓝版本), 与左下角徽标/面板/关于页同源
+    curX = cornerabout::drawNameVersion(ImGui::GetForegroundDrawList(), ImGui::GetTime(),
+                                        curX, 3.0f, baseSize, baseSize * 0.8f, alpha,
+                                        infoAboutHov, cornerabout::kSlotInfoBar);
+    curX += verW + spacerW;
+
+    // center 区（字体 0.93）
+    ImGui::PushFont(nullptr, baseSize * 0.93f);
+    float& centerFontH = c.centerFontH;
+    centerFontH = ImGui::GetTextLineHeight();
+
+    // ── 最左组: 文件名 + EXIF（文件名在信息栏最左侧, EXIF 在其右侧）──
+    {
+        constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        // 文件名（白色 0.93 字号；长文件名尾部省略号截断防与中间段重叠）
+        // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算 —
+        // 避免每帧执行(信息栏可见时长文件名可达百次字形测量/帧)
+        const char* fnStr = fn.c_str();
+        float actualFnW = 0.0f;
+        {
+            ImFont* fi = ImGui::GetFont();
+            float fis = ImGui::GetFontSize();
+            float maxW = startX - kLeftMargin - 10.0f; // 距中间段(appName起点)留10px
+            if (maxW < 40.0f) maxW = 40.0f;            // 极窄屏兜底：至少可读
+            static std::string s_fnTruncIn, s_fnTruncDisp;
+            static float s_fnTruncMaxW = -1.0f, s_fnTruncW = 0.0f, s_fnTruncSize = 0.0f;
+            static const ImFont* s_fnTruncFont = nullptr;
+            if (s_fnTruncIn != fnStr || s_fnTruncMaxW != maxW ||
+                s_fnTruncFont != fi || s_fnTruncSize != fis) {
+                s_fnTruncIn = fnStr; s_fnTruncMaxW = maxW;
+                s_fnTruncFont = fi; s_fnTruncSize = fis;
+                ImVec2 tsz = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, fnStr);
+                if (tsz.x <= maxW) {
+                    s_fnTruncDisp = fnStr;
+                } else {
+                    float ellW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, "...").x;
+                    float avail = maxW - ellW;
+                    int len = (int)strlen(fnStr), cutBytes = 0;
+                    for (int i = 0; i < len;) {
+                        unsigned char c = (unsigned char)fnStr[i]; int cl = 1;
+                        if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
+                        if (i + cl > len) break;
+                        char tmp[512]; memcpy(tmp, fnStr, i + cl); tmp[i + cl] = 0;
+                        if (fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, tmp).x > avail) break;
+                        cutBytes = i + cl; i += cl;
+                    }
+                    char disp[512];
+                    snprintf(disp, sizeof(disp), "%.*s...", cutBytes, fnStr);
+                    s_fnTruncDisp = disp;
+                }
+                s_fnTruncW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, s_fnTruncDisp.c_str()).x;
+            }
+            actualFnW = s_fnTruncW;
+            dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
+                        IM_COL32(255, 255, 255, (int)(255 * alpha)), s_fnTruncDisp.c_str());
+        }
+        float fnEnd = kLeftMargin + actualFnW;
+
+        // EXIF（浅灰小字0.72，文件名右侧，垂直中心对齐；尾部截断防与中间段重叠）
+        if (!leftInfoPtr->empty()) {
+            ImGui::PushFont(nullptr, baseSize * 0.72f);
+            float exifLineH = ImGui::GetTextLineHeight();
+            float exifY = 4.0f + centerFontH * 0.5f - exifLineH * 0.5f;
+            float exifX = fnEnd + 16.0f;
+            float maxW = startX - exifX - 10.0f;
+            if (maxW > 30.0f) {
+                ImFont* ef = ImGui::GetFont();
+                float efs = ImGui::GetFontSize();
+                const char* leftInfo = leftInfoPtr->c_str();
+                // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算
+                static std::string s_exTruncIn, s_exTruncDisp;
+                static float s_exTruncMaxW = -1.0f, s_exTruncW = 0.0f, s_exTruncSize = 0.0f;
+                static const ImFont* s_exTruncFont = nullptr;
+                if (s_exTruncIn != leftInfo || s_exTruncMaxW != maxW ||
+                    s_exTruncFont != ef || s_exTruncSize != efs) {
+                    s_exTruncIn = leftInfo; s_exTruncMaxW = maxW;
+                    s_exTruncFont = ef; s_exTruncSize = efs;
+                    ImVec2 tsz = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, leftInfo);
+                    if (tsz.x <= maxW) {
+                        s_exTruncDisp = leftInfo;
+                    } else {
+                        float ellW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, "...").x;
+                        float avail = maxW - ellW;
+                        int len = (int)strlen(leftInfo), cutBytes = 0;
+                        for (int i = 0; i < len;) {
+                            unsigned char c = (unsigned char)leftInfo[i]; int cl = 1;
+                            if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
+                            if (i + cl > len) break;
+                            char tmp[512]; memcpy(tmp, leftInfo, i + cl); tmp[i + cl] = 0;
+                            if (ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, tmp).x > avail) break;
+                            cutBytes = i + cl; i += cl;
+                        }
+                        char disp[512];
+                        snprintf(disp, sizeof(disp), "%.*s...", cutBytes, leftInfo);
+                        s_exTruncDisp = disp;
+                    }
+                    s_exTruncW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, s_exTruncDisp.c_str()).x;
+                }
+                (void)s_exTruncW;
+                ImU32 exifCol = IM_COL32(190, 190, 190, (int)(220 * alpha));
+                dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, s_exTruncDisp.c_str());
+            }
+            ImGui::PopFont();
+        }
+    }
+}
+
+// ── 信息栏绘制·导航三按钮 + info 文本 ──
+static void rfInfoBarDrawNav(ViewerState& v, InfoBarCtx& c, float& curX) {
+    const float alpha = c.alpha;
+    const float centerFontH = c.centerFontH;
+    const char* info = c.info;
+
+    // ── 导航三按钮（左切换/播放暂停/右切换）─ ver之后 info(序号/类型/尺寸)之前 ──
+    // 按钮样式参照音乐控制面板 iconBtn：hover 半透明高亮底 + 主题图标色；
+    // 形状复用音乐面板 IC_Prev/IC_Play/IC_Pause/IC_Next。
+    // 点击处理在 input_handler.cpp（矩形经 g_infoBarXxxBtn 传递）。
+    // 垂直对齐: 按钮中心 = info 文字中心（文字 y=4 起、行高 centerFontH），
+    // 尺寸随主字体放大(#2581)，若上下溢出信息栏(0~g_infoBarH)则按中心自适应缩小。
+    {
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        ImVec2 mp = ImGui::GetIO().MousePos;
+        float textCY = 4.0f + centerFontH * 0.5f; // info 文字垂直中心
+        float btnS = std::min(c.kNavBtnS,
+            std::min(textCY - 1.0f, g_infoBarH - 1.0f - textCY) * 2.0f); // 完整落入栏内
+        if (btnS < 10.0f) btnS = 10.0f;                       // 最小可点击尺寸
+        float by1 = textCY - btnS * 0.5f;
+        float by2 = textCY + btnS * 0.5f;
+        int a8 = (int)(255 * alpha);
+        // 播放/暂停语义（与点击行为严格对齐，见 input_handler.cpp）：
+        // 媒体上下文=mpv视频/动图/音乐、fcp内嵌音频、动画fcp → 反映实际播放状态；
+        // 纯图片模式（含内置GIF/WebP/Cursor/FBX看图动画）= 幻灯片开关状态
+        bool mediaCtx = media::available() &&
+            (v.isVideo || v.isAnimatedGif || v.isMusic ||
+             v.fcpAudioActive || v.fcpAudioAnimMode);
+        bool showPauseIcon;
+        if (v.fcpAudioActive && media::available())
+            showPauseIcon = !media::isPaused();         // fcp音频播放状态
+        else if (v.fcpAudioAnimMode && v.fcpPlayer.isLoaded())
+            showPauseIcon = !v.fcpPlayer.isPaused();    // 动画fcp播放状态
+        else if (mediaCtx)
+            showPauseIcon = !media::isPaused();         // mpv媒体播放状态
+        else
+            showPauseIcon = v.slideshowActive;          // 图片模式=幻灯片开关
+
+        // 单个按钮绘制（kind: 0=左切换 1=播放暂停 2=右切换）
+        auto drawNavBtn = [&](InfoBarClickRect* rect, float bx1, int kind) {
+            float bx2 = bx1 + btnS;
+            float cx = (bx1 + bx2) * 0.5f, cy = (by1 + by2) * 0.5f;
+            bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
+            if (hov) {
+                dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
+                                  mpHov(a8), 4.0f);
+                const char* tip;
+                switch (kind) {
+                    case 0: tip = _("上一张"); break;
+                    case 2: tip = _("下一张"); break;
+                    default: tip = mediaCtx ? _("播放/暂停") : _("幻灯片"); break;
+                }
+                infoBarTooltip(tip);
+            }
+            ImU32 col = hov ? mpIconHi(a8) : mpIcon((int)(230 * alpha));
+            // 图标几何（与音乐面板 iconBtn 完全一致的三角/竖条形状）
+            float s = btnS * 0.35f;
+            float h = s * 0.75f;
+            auto tri = [&](float ox, bool right) {
+                if (right) dl->AddTriangleFilled({ox - s * 0.5f, cy - h},
+                                                 {ox - s * 0.5f, cy + h},
+                                                 {ox + s * 0.6f, cy}, col);
+                else dl->AddTriangleFilled({ox + s * 0.5f, cy - h},
+                                           {ox + s * 0.5f, cy + h},
+                                           {ox - s * 0.6f, cy}, col);
+            };
+            auto vb = [&](float x) { // 竖条：半高s*0.6 半宽s*0.075
+                dl->AddRectFilled({x - s * 0.075f, cy - s * 0.6f},
+                                  {x + s * 0.075f, cy + s * 0.6f}, col);
+            };
+            switch (kind) {
+                case 0: vb(cx - s * 0.6f); tri(cx + s * 0.2f, false); break; // ◀|
+                case 1:
+                    if (showPauseIcon) { vb(cx - s * 0.3f); vb(cx + s * 0.3f); } // ⏸
+                    else tri(cx, true);                                            // ▶
+                    break;
+                case 2: tri(cx - s * 0.2f, true); vb(cx + s * 0.6f); break;      // |▶
+            }
+            rect->x1 = bx1; rect->y1 = by1;
+            rect->x2 = bx2; rect->y2 = by2;
+            rect->valid = true;
+        };
+
+        // 实际按钮组宽 < 布局槽位(kNavBtnsW)时整组水平居中（间距均匀）
+        float navStart = curX + (c.kNavBtnsW - (btnS * 3.0f + c.kNavBtnGap * 2.0f)) * 0.5f;
+        drawNavBtn(&g_infoBarPrevBtn, navStart, 0);
+        drawNavBtn(&g_infoBarPlayBtn, navStart + btnS + c.kNavBtnGap, 1);
+        drawNavBtn(&g_infoBarNextBtn, navStart + (btnS + c.kNavBtnGap) * 2.0f, 2);
+        curX += c.kNavBtnsW + c.kNavInfoGap;
+    }
+
+    // info 部分（序号/类型/尺寸/缩放，白色；文件名在最左组）
+    ImGui::GetForegroundDrawList()->AddText(
+        ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+        IM_COL32(255, 255, 255, (int)(255 * alpha)), info);
+    curX += c.infoW;
+}
+// ── 信息栏绘制·开关组: 特效/FPS/suffix/滚轮/隐藏/顶置/速退/多实例 ──
+static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
+    const float alpha = c.alpha;
+    const ImVec2 mousePos = c.mousePos;
+    const float centerFontH = c.centerFontH;
+
+    // 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
+    // #10892 安装程序版: 纯展示 — 无hover高亮/tooltip/点击热区
+    curX += c.kFxGap;
+    {
+        const bool fxInteractive = !selfinst::g_installerMode;
+        float fx1 = curX, fy1 = 4.0f, fx2 = curX + c.fxW, fy2 = 4.0f + centerFontH;
+        bool fxHov = fxInteractive &&
+                     (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
+        // 档位基色: 无=灰 低=红 中=橙 高=绿 自动=青蓝
+        ImU32 fxBasic;
+        switch ((aq::Mode)c.fxMode) {
+            case aq::Mode::None: fxBasic = IM_COL32(150, 150, 150, (int)(255 * alpha)); break;
+            case aq::Mode::Low:  fxBasic = IM_COL32(255, 90, 90, (int)(255 * alpha)); break;
+            case aq::Mode::Mid:  fxBasic = IM_COL32(255, 165, 30, (int)(255 * alpha)); break;
+            case aq::Mode::High: fxBasic = IM_COL32(80, 220, 80, (int)(255 * alpha)); break;
+            default:             fxBasic = IM_COL32(80, 200, 255, (int)(255 * alpha)); break; // 自动
+        }
+        ImU32 fxCol = fxHov
+            ? IM_COL32(255, 235, 120, (int)(255 * alpha))
+            : fxBasic;
+        if (fxHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(fx1, fy1), ImVec2(fx2, fy2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突);
+            // 特效锁定时不显示悬浮提示(点击给toast)
+            if (!aq::fxSwitchLocked() && (aq::Mode)c.fxMode == aq::Mode::Auto) {
+                int lv = aq::currentLevel();
+                const char* tip = (lv == 0) ? _("当前:高")
+                                 : (lv <= 4) ? _("当前:中")
+                                 : (lv <= 11) ? _("当前:低") : _("当前:无");
+                // 来回调节固定后追加"已固定"(#2344)
+                if (aq::autoFixed()) {
+                    char tipFx[96];
+                    snprintf(tipFx, sizeof(tipFx), "%s (%s)", tip,
+                             _("已固定"));
+                    infoBarTooltip(tipFx);
+                } else {
+                    infoBarTooltip(tip);
+                }
+            }
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            fxCol, c.fxLabels[c.fxMode]);
+        // 记录点击区域(仅可交互版; 安装程序版保持 invalid,
+        // input_handler 的 onFx 恒 false → 点击不触发切换)
+        if (fxInteractive) {
+            g_infoBarFxBtn.x1 = fx1; g_infoBarFxBtn.y1 = fy1;
+            g_infoBarFxBtn.x2 = fx2; g_infoBarFxBtn.y2 = fy2;
+            g_infoBarFxBtn.valid = true;
+        }
+    }
+    curX += c.fxW + c.kFxGap;
+
+    // FPS 部分（可点击，根据模式着色：0=绿, 1=蓝, 2=橙）
+    {
+        float fx1 = curX, fy1 = 4.0f, fx2 = curX + c.fpsW, fy2 = 4.0f + centerFontH;
+        bool fpsHov = (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
+        // 根据 fpsMode 选择基色
+        ImU32 fpsBaseCol;
+        switch (g_config.fpsMode) {
+            case 0: // 垂直同步 → 绿色
+                fpsBaseCol = IM_COL32(80, 220, 80, (int)(255 * alpha));
+                break;
+            case 1: // 自定义FPS上限 → 蓝色
+                fpsBaseCol = IM_COL32(80, 160, 255, (int)(255 * alpha));
+                break;
+            case 2: // 无限制 → 橙色
+            default:
+                fpsBaseCol = IM_COL32(255, 165, 30, (int)(255 * alpha));
+                break;
+        }
+        // hover 时高亮加亮
+        ImU32 fpsCol = fpsHov
+            ? IM_COL32(255, 235, 120, (int)(255 * alpha))
+            : fpsBaseCol;
+        if (fpsHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(fx1, fy1), ImVec2(fx2, fy2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            // hover tooltip: 当前限帧模式(模式名与点击切换toast一致,
+            // 自定义上限附具体值)
+            const char* modeName = (g_config.fpsMode == 0) ? _("垂直同步")
+                                 : (g_config.fpsMode == 1) ? _("自定义FPS上限")
+                                                            : _("无限制");
+            char tip[128];
+            if (g_config.fpsMode == 1)
+                snprintf(tip, sizeof(tip), "%s: %s %d", _("FPS模式"),
+                         modeName, g_config.customFpsCap);
+            else
+                snprintf(tip, sizeof(tip), "%s: %s", _("FPS模式"), modeName);
+            infoBarTooltip(tip);
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            fpsCol, c.fpsStr);
+        // 记录点击区域
+        g_infoBarFpsBtn.x1 = fx1; g_infoBarFpsBtn.y1 = fy1;
+        g_infoBarFpsBtn.x2 = fx2; g_infoBarFpsBtn.y2 = fy2;
+        g_infoBarFpsBtn.valid = true;
+    }
+    curX += c.fpsW;
+
+    // suffix 部分（白色: 音量/进度等, 紧跟FPS的状态文字, 无热区）
+    if (c.suffixStr[0]) {
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            IM_COL32(255, 255, 255, (int)(255 * alpha)), c.suffixStr);
+        curX += c.suffixW;
+    }
+    curX += c.kSwGap;
+
+    // 滚轮模式部分（可点击，hover 变色）
+    {
+        float wx1 = curX, wy1 = 4.0f, wx2 = curX + c.wheelW, wy2 = 4.0f + centerFontH;
+        bool wheelHov = (mousePos.x >= wx1 && mousePos.x <= wx2 && mousePos.y >= wy1 && mousePos.y <= wy2);
+        // hover 时黄色，否则白色
+        ImU32 wheelCol = wheelHov
+            ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+            : IM_COL32(255, 255, 255, (int)(255 * alpha));
+        // hover 时半透明高亮背景
+        if (wheelHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(wx1, wy1), ImVec2(wx2, wy2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            // (#3030 风主令) hover 提示: 当前滚轮模式 + 按住 Alt 临时交换
+            infoBarTooltip(v.wheelMode == WheelMode::Zoom
+                               ? _("滚轮缩放，Alt+滚轮切换")
+                               : _("滚轮切换，Alt+滚轮缩放"));
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            wheelCol, c.wheelHint);
+        // 记录点击区域
+        g_infoBarWheelModeBtn.x1 = wx1; g_infoBarWheelModeBtn.y1 = wy1;
+        g_infoBarWheelModeBtn.x2 = wx2; g_infoBarWheelModeBtn.y2 = wy2;
+        g_infoBarWheelModeBtn.valid = true;
+    }
+    curX += c.wheelW + c.kSwGap;
+
+    // 隐藏开关部分（可点击，hover 变色；隐藏中=橙色，显示中=白色，
+    // 同顶置配色。点击切换图片隐藏状态，处理在 input_handler.cpp）
+    {
+        float hx1 = curX, hy1 = 4.0f, hx2 = curX + c.hideW, hy2 = 4.0f + centerFontH;
+        bool hideHov = (mousePos.x >= hx1 && mousePos.x <= hx2 && mousePos.y >= hy1 && mousePos.y <= hy2);
+        ImU32 hideCol = hideHov
+            ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+            : (v.imageHidden
+                   ? IM_COL32(255, 165, 30, (int)(255 * alpha))
+                   : IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        if (hideHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(hx1, hy1), ImVec2(hx2, hy2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            // tooltip: 动作说明 + 当前键位(toggle_image_hidden默认H, 键鼠设置可改绑)
+            std::string scHide =
+                keybinds().shortcutForAction("toggle_image_hidden");
+            std::string tipHide = _s("图片隐藏开关");
+            if (!scHide.empty())
+                tipHide += " (" + scHide + ")";
+            infoBarTooltip(tipHide.c_str());
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            hideCol, c.hideHint);
+        // 记录点击区域
+        g_infoBarHideBtn.x1 = hx1; g_infoBarHideBtn.y1 = hy1;
+        g_infoBarHideBtn.x2 = hx2; g_infoBarHideBtn.y2 = hy2;
+        g_infoBarHideBtn.valid = true;
+    }
+    curX += c.hideW + c.kSwGap;
+
+    // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色）
+    {
+        float tx1 = curX, ty1 = 4.0f, tx2 = curX + c.topmostW, ty2 = 4.0f + centerFontH;
+        bool topHov = (mousePos.x >= tx1 && mousePos.x <= tx2 && mousePos.y >= ty1 && mousePos.y <= ty2);
+        // hover 时黄色；开启时橙色，关闭时白色（有效值=本图覆盖优先）
+        ImU32 topCol = topHov
+            ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+            : (imageAlwaysOnTop()
+                   ? IM_COL32(255, 165, 30, (int)(255 * alpha))
+                   : IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        if (topHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(tx1, ty1), ImVec2(tx2, ty2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            topCol, c.topmostHint);
+        // 记录点击区域
+        g_infoBarTopMostBtn.x1 = tx1; g_infoBarTopMostBtn.y1 = ty1;
+        g_infoBarTopMostBtn.x2 = tx2; g_infoBarTopMostBtn.y2 = ty2;
+        g_infoBarTopMostBtn.valid = true;
+    }
+    curX += c.topmostW + c.kSwGap;
+
+    // 速退模式部分（可点击，hover 变色）
+    {
+        float rx1 = curX, ry1 = 4.0f, rx2 = curX + c.residentW, ry2 = 4.0f + centerFontH;
+        bool resHov = (mousePos.x >= rx1 && mousePos.x <= rx2 && mousePos.y >= ry1 && mousePos.y <= ry2);
+        ImU32 resCol = resHov
+            ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+            : IM_COL32(255, 255, 255, (int)(255 * alpha));
+        if (resHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(rx1, ry1), ImVec2(rx2, ry2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            resCol, c.residentHint);
+        // 记录点击区域
+        g_infoBarResidentBtn.x1 = rx1; g_infoBarResidentBtn.y1 = ry1;
+        g_infoBarResidentBtn.x2 = rx2; g_infoBarResidentBtn.y2 = ry2;
+        g_infoBarResidentBtn.valid = true;
+    }
+
+    curX += c.residentW + c.kSwGap;
+
+    // 多实例开关部分（可点击切换设置窗口"允许多开"；开=橙色，关=白色）
+    // 单实例检查只在启动时执行 → 本开关只写配置并持久化，对之后
+    // 新启动的实例生效（当前实例行为不变）
+    {
+        const bool miInteractive = !selfinst::g_installerMode;
+        float mi1 = curX, my1 = 4.0f, mi2 = curX + c.multiInstW,
+              my2 = 4.0f + centerFontH;
+        bool miHov = miInteractive && (mousePos.x >= mi1 && mousePos.x <= mi2 &&
+                                       mousePos.y >= my1 && mousePos.y <= my2);
+        ImU32 miCol = miHov
+            ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+            : (g_config.allowMultiInstance
+                   ? IM_COL32(255, 165, 30, (int)(255 * alpha))
+                   : IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        if (miHov) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(
+                ImVec2(mi1, my1), ImVec2(mi2, my2),
+                IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+        }
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            miCol, c.multiInstHint);
+        // 安装程序版不发布热区(同特效项)，点击不触发切换
+        if (miInteractive) {
+            g_infoBarMultiInstBtn.x1 = mi1; g_infoBarMultiInstBtn.y1 = my1;
+            g_infoBarMultiInstBtn.x2 = mi2; g_infoBarMultiInstBtn.y2 = my2;
+            g_infoBarMultiInstBtn.valid = true;
+        }
+    }
+
+    ImGui::PopFont(); // 0.93f
+}
+
+// ── 信息栏绘制·右上角最小化/关闭按钮 ──
+static void rfInfoBarDrawCornerBtns(ViewerState& v, const InfoBarCtx& c) {
+    const float alpha = c.alpha;
+
+    // 右上角"最小化"按钮（—）：紧邻关闭按钮左侧
+    {
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        // (#2581) 超大字体自适应：按钮随主字体放大(24px基准)，垂直居中于自适应信息栏
+        float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
+        float cx2 = v.screenW;                   // 关闭按钮右边缘 = 屏幕右边缘
+        float cy2 = g_infoBarH * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
+        // 最小化按钮在关闭按钮左侧
+        float bx2 = cx2 - btnSize;
+        float by2 = cy2;
+        float bx1 = bx2 - btnSize;
+        float by1 = by2 - btnSize;
+        ImVec2 mp = ImGui::GetIO().MousePos;
+        bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
+        if (hov) {
+            dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
+                              IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+        }
+        // "—" 横线图标（浅灰白色，悬停时加亮）
+        ImU32 minCol = hov ? IM_COL32(255, 255, 255, (int)(255 * alpha))
+                           : IM_COL32(210, 210, 210, (int)(230 * alpha));
+        float inset = btnSize * 0.28f;
+        float tk = std::max(1.5f, btnSize * 0.09f);
+        float midY = (by1 + by2) * 0.5f;
+        dl->AddLine(ImVec2(bx1 + inset, midY),
+                    ImVec2(bx2 - inset, midY), minCol, tk);
+        g_infoBarMinBtn.x1 = bx1; g_infoBarMinBtn.y1 = by1;
+        g_infoBarMinBtn.x2 = bx2; g_infoBarMinBtn.y2 = by2;
+        g_infoBarMinBtn.valid = true;
+    }
+
+    // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
+    // 按钮右侧与信息栏右边缘对齐
+    {
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        // 按钮尺寸跟随信息栏高度(#2581 自适应，24px基准)，垂直居中于信息栏
+        float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
+        float bx2 = v.screenW;                   // 右边贴齐信息栏右边缘
+        float by2 = g_infoBarH * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
+        float bx1 = bx2 - btnSize;
+        float by1 = by2 - btnSize;
+        // 悬停检测：使用 imgui 的全局鼠标位置（不受 NoInputs 影响）
+        ImVec2 mp = ImGui::GetIO().MousePos;
+        bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
+        // 背景：悬停时半透明白底
+        if (hov) {
+            dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
+                              IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+        }
+        // X 图标（红色，悬停时加亮）
+        ImU32 xCol = hov ? IM_COL32(255, 110, 110, (int)(255 * alpha))
+                         : IM_COL32(220, 90, 90, (int)(230 * alpha));
+        float inset = btnSize * 0.28f;
+        float tk = std::max(1.5f, btnSize * 0.09f);
+        dl->AddLine(ImVec2(bx1 + inset, by1 + inset),
+                    ImVec2(bx2 - inset, by2 - inset), xCol, tk);
+        dl->AddLine(ImVec2(bx2 - inset, by1 + inset),
+                    ImVec2(bx1 + inset, by2 - inset), xCol, tk);
+        // 记录按钮矩形（屏幕坐标）供 input_handler.cpp 检测点击
+        g_infoBarCloseBtn.x1 = bx1; g_infoBarCloseBtn.y1 = by1;
+        g_infoBarCloseBtn.x2 = bx2; g_infoBarCloseBtn.y2 = by2;
+        g_infoBarCloseBtn.valid = true;
+    }
+}
+
+// ── 信息栏隐藏时按钮矩形无效 ──
+static void rfInfoBarInvalidRects() {
+    // 信息栏隐藏时按钮矩形无效
+    g_infoBarCloseBtn.valid = false;
+    g_infoBarMinBtn.valid = false;
+    g_infoBarWheelModeBtn.valid = false;
+    g_infoBarTopMostBtn.valid = false;
+    g_infoBarResidentBtn.valid = false;
+    g_infoBarFpsBtn.valid = false;
+    g_infoBarFxBtn.valid = false;
+    g_infoBarMultiInstBtn.valid = false;
+    g_infoBarAboutBtn.valid = false;
+    // 导航三按钮
+    g_infoBarPrevBtn.valid = false;
+    g_infoBarPlayBtn.valid = false;
+    g_infoBarNextBtn.valid = false;
+}
+
+// ── 信息栏域编排 ──
+static void rfInfoBar(ViewerState& v) {
+    g_rfStage = "rf.infobar";
+    if (v.infoBarVisible && !desktopWallpaperIsActive()) {
+        InfoBarCtx c;
+        rfInfoBarPrepare(v, c);
+        rfInfoBarLayout(v, c);
+        float curX = c.startX;
+        rfInfoBarDrawLeft(v, c, curX);
+        rfInfoBarDrawNav(v, c, curX);
+        rfInfoBarDrawSwitches(v, c, curX);
+        rfInfoBarDrawCornerBtns(v, c);
+    } else {
+        rfInfoBarInvalidRects();
+    }
+}
+// ============================================================================
+// renderFrame 管线域函数(#3114 拆分, 纯搬运)
+// ============================================================================
+
+// ── ImGui帧开始: io尺寸/键态物理校正/uia泵 ──
+static void rfImGuiNewFrame(ViewerState& v) {
     // ImGui 帧
     extern void ImGui_ImplWin32_NewFrame();
     extern void ImGui_ImplDX11_NewFrame();
@@ -2927,6 +3962,10 @@ void renderFrame() {
 #endif
     uia::pumpEvents();   // 通用UI自动化: 到期注入事件发射(官方io事件队列)
     ImGui::NewFrame();
+}
+
+// ── 主题/字号/字体栈; 返回全局UI字体指针 ──
+static ImFont* rfThemeBegin() {
     g_rfStage = "rf.theme";
 
     // #2220: 消费Esc弹窗关闭请求 — 必须在所有BeginPopup之前 → 当帧即关
@@ -2945,7 +3984,11 @@ void renderFrame() {
     ImFont* uiFont = getUIFont();
     if (uiFont)
         ImGui::PushFont(uiFont, uiSize);
+    return uiFont;
+}
 
+// ── ##fcc 全屏窗口 Begin ──
+static void rfMainWindowBegin(ViewerState& v) {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
@@ -2961,7 +4004,10 @@ void renderFrame() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##fcc", nullptr, flags);
     g_rfStage = "rf.imgwin";
+}
 
+// ── 图片占位 + 贝塞尔曲线overlay ──
+static void rfImageOverlay(ViewerState& v) {
     if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId &&
         !v.imageHidden) { // 隐藏模式不建 ##img 占位/不画曲线overlay
         float imgX = (v.screenW - v.baseW) * 0.5f;
@@ -2988,7 +4034,10 @@ void renderFrame() {
                         editor::editorOverlayFlipH());
         }
     }
+}
 
+// ── (#2963) 十字光标(全局) ──
+static void rfCrossCursorOverlay() {
     // (#2963) 十字光标(全局): 勾选且鼠标在画布上时(不限工具), 显示贯穿全图
     // 的单像素宽横竖参考线; 反色渲染同非矢量图线框(#14837): 白色+关线AA+
     // invertBlendOn/OffCb回调(result=1-dst)。画在##fcc层(后Begin的面板窗口
@@ -3019,906 +4068,9 @@ void renderFrame() {
             }
         }
     }
-
-    // 信息栏（桌面壁纸模式不显示；音乐封面不显示）
-    // (#风主令) 绘制走 ForegroundDrawList(前景层, 位于所有 ImGui 窗口/面板
-    // 之上): 原画在 ##fcc 窗口层, 后 Begin 的面板窗口(设置/音乐·视频控制/
-    // 编辑器等)会盖住信息栏。文字经 AddText 直绘(同 Toast/busy 先例)。
-    g_rfStage = "rf.infobar";
-    if (v.infoBarVisible && !desktopWallpaperIsActive()) {
-        float alpha = 1.0f;
-        float rem = (float)(v.infoBarHideTime - v.currentTime);
-        if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
-        int idx = v.images.currentIndex();
-        // 文件名/路径仅(索引,path)变化时重建 — 避免每帧
-        // pathFilenameToUtf8+wstring→UTF-8 转换共 2 次堆分配
-        struct CurImgCache {
-            std::wstring native;  // key: entry(idx).path.native()
-            int idx = -2;         // key: 列表索引
-            std::string fnUtf8;   // 文件名(信息栏最左)
-            std::string pathUtf8; // 完整路径 UTF-8 (EXIF 缓存键)
-        };
-        static CurImgCache s_curImg;
-        static std::string s_fnEditor;     // 编辑器模式文件名(独立缓存)
-        static std::string s_fnEditorKey;  // key: sourceImagePath
-        static bool s_fnEditorActive = false;
-
-        std::string fn;
-        if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty()) {
-            const std::string& p = editor::editorCtx().sourceImagePath;
-            if (!s_fnEditorActive || p != s_fnEditorKey) {
-                s_fnEditorActive = true;
-                s_fnEditorKey = p;
-                // (#2635) sourceImagePath 是 UTF-8 — 经 utf8ToPath 中转
-                // (隐式 fs::path(char*) 按 ACP 解释会在 GBK 系统中文路径抛异常)
-                s_fnEditor = pathFilenameToUtf8(fcc::utf8ToPath(p));
-            }
-            fn = s_fnEditor;
-        } else {
-            s_fnEditorActive = false;
-            // 先验索引 — 列表空/重排瞬态不走 entry() 回退路径(避免每帧OOB诊断)
-            if (idx >= 0 && idx < (int)v.images.size()) {
-                const fs::path& fp = v.images.entry(idx).path;
-                const std::wstring& nat = fp.native();
-                if (idx != s_curImg.idx || nat != s_curImg.native) {
-                    s_curImg.idx = idx;
-                    s_curImg.native = nat;
-                    s_curImg.fnUtf8 = pathFilenameToUtf8(fp);
-                    s_curImg.pathUtf8 = [&fp]() {
-                        #ifdef _WIN32
-                        std::string out;
-                        int len = WideCharToMultiByte(CP_UTF8, 0, fp.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                        if (len > 0) {
-                            out.resize(len - 1);
-                            WideCharToMultiByte(CP_UTF8, 0, fp.c_str(), -1, out.data(), len, nullptr, nullptr);
-                        }
-                        return out;
-                        #else
-                        return fp.string();
-                        #endif
-                    }();
-                }
-                fn = s_curImg.fnUtf8;
-            }
-        }
-        char info[512];
-        const char* typeTag = "";
-        char volStr[32] = "";
-        if (v.isVideo) { typeTag = _(" [视频]"); }
-        else if (v.isAnimatedGif) { typeTag = _(" [动图]"); }
-        if ((v.isVideo || v.isAnimatedGif) && media::available() && media::hasAudio()) {
-            snprintf(volStr, sizeof(volStr), _("  音量:%d%%"), v.videoVolume);
-        }
-        char posStr[64] = "";
-        if ((v.isVideo || v.isAnimatedGif) && media::available()) {
-            double pos = media::position();
-            double dur = media::duration();
-            if (dur > 0) {
-                int pct = (int)(pos / dur * 100);
-                if (pct < 0) pct = 0; if (pct > 100) pct = 100;
-                snprintf(posStr, sizeof(posStr), _("  %.1f/%.1f秒 (%d%%)"), pos, dur, pct);
-            }
-            double spd = media::speed();
-            if (std::abs(spd - 1.0) > 0.01) {
-                char spdStr[32]; snprintf(spdStr, sizeof(spdStr), _("  速度:%.0f%%"), spd * 100);
-                strncat_s(posStr, sizeof(posStr), spdStr, _TRUNCATE);
-            }
-        }
-        // 计算实际缩放百分比：显示像素 / 原始像素 × 100
-        // baseW = origW * fitRatio, 显示宽度 = baseW * scale
-        // 所以实际缩放 = fitRatio * scale = (baseW / currentNaturalW) * scale
-        // (#2847风主令) 无限放大时 scale*100 远超 int 范围(实测scale=1.3e9 →
-        // (int)溢出显示为负数): double计算, 溢出区间用浮点格式显示
-        double zoomPct = (v.currentNaturalW > 0 && v.baseW > 0)
-            ? (double)v.baseW / (double)v.currentNaturalW * (double)v.scale * 100.0
-            : (double)v.scale * 100.0;
-        char zoomStr[32];
-        if (zoomPct > 2100000.0 || zoomPct < -2100000.0)
-            snprintf(zoomStr, sizeof(zoomStr), _("%.2g%%"), zoomPct);
-        else
-            snprintf(zoomStr, sizeof(zoomStr), "%d%%", (int)std::round(zoomPct));
-
-        // 尺寸显示：只显示原始尺寸（不显示降采样/小分辨率提示）
-        // (#2957 #15079) 编辑器画布旋转90°/270°: 信息栏分辨率=显示尺寸宽高互换
-        // (数据画布不变, 渲染GPU侧旋转 — 与主画面所见一致)
-        char dimStr[64];
-        int dnW = v.currentNaturalW, dnH = v.currentNaturalH;
-        if (editor::isEditorActive() && editor::editorCtx().edViewRotated90())
-            std::swap(dnW, dnH);
-        snprintf(dimStr, sizeof(dimStr), "%dx%d", dnW, dnH);
-
-        // FPS 始终显示（可点击切换模式）
-        // suffix = volStr + posStr（FPS 之后的部分）
-        char suffixStr[128] = "";
-        if (volStr[0]) strncat_s(suffixStr, sizeof(suffixStr), volStr, _TRUNCATE);
-        if (posStr[0]) strncat_s(suffixStr, sizeof(suffixStr), posStr, _TRUNCATE);
-        // 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
-        // 中间段 info 仅保留 序号/类型/尺寸/缩放（其余布局不变）
-        if (typeTag[0])
-            snprintf(info, sizeof(info), "%d / %zu  %s  %s  %s  ",
-                     idx + 1, v.images.size(), typeTag, dimStr, zoomStr);
-        else
-            snprintf(info, sizeof(info), "%d / %zu  %s  %s  ",
-                     idx + 1, v.images.size(), dimStr, zoomStr);
-        // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
-        // FPS 文字独立渲染（带颜色），便于点击检测
-        char fpsStr[64];
-        // 视频/动图模式显示"画面真实上屏帧率"（#12283: 主循环消费到新视频帧
-        // 并写入显示纹理的实测节奏, 见 videoShownFps）。mpv estimated-vf-fps
-        // 是解码产出估计: 节流跳帧/暂停时与画面实际更新不符(暂停保持旧值),
-        // 已弃用。主循环迭代率在媒体模式可达数千 fps（无新帧快速空转），
-        // 对用户无意义。
-        // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
-        {
-            // (#2678) fps 显示文本节流≤2Hz: 数字逐帧抖动会让 dx11ScreenStatic()
-            // 的 memcmp 恒判"屏幕变化"→UPLW 静态场景门永不闭合(低配机每帧白耗
-            // 渲染+回读)。仅节流显示缓存; 测量口径(dx11GetPresentedFps/
-            // videoShownFps)不受影响。0.5s 刷新率对帧率读数足够。
-            static char s_fpsText[32] = "";
-            static double s_fpsTextAt = -1e9;
-            double nowT = ImGui::GetTime();
-            if (nowT - s_fpsTextAt >= 0.5) {
-                s_fpsTextAt = nowT;
-                float shownFps;
-                if ((v.isVideo || v.isAnimatedGif) && media::available()) {
-                    if (v.isVideo && media::widEmbed()) {
-                        // (#2665) wid直通: mpv自呈现, 宿主收不到新帧消费
-                        // 事件, videoShownFps 恒0 — 改用 mpv 侧输出帧率:
-                        // estimated-vf-fps(mpv呈现管线实测节奏, 含掉帧)
-                        // 优先, 0(尚无估计)回落 contentFps(容器标称帧率)。
-                        // 暂停显示0保持诚实。
-                        double vf = media::estimatedFps();
-                        shownFps = media::isPaused() ? 0.0f
-                            : (float)(vf > 0.5 ? vf : media::contentFps());
-                    } else {
-                        shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
-                    }
-                    snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
-                } else {
-                    // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
-                    // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
-                    // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
-                    // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
-                    // (#2955风主令) 静止省电态: 上屏率≈醒帧(<5fps)且主循环健康
-                    // (>60) → 显示"待机"(程序活着, 画面无变化不渲染);
-                    // 低上屏率但主循环也低 = 真卡顿, 仍显示真实上屏率(诚实口径)。
-                    extern double dx11GetPresentedFps();
-                    extern double dx11GetLoopFps();
-                    double pf = dx11GetPresentedFps();
-                    if (pf < 5.0 && dx11GetLoopFps() > 60.0) {
-                        snprintf(s_fpsText, sizeof(s_fpsText), "%s", _("待机"));
-                    } else {
-                        shownFps = (float)pf;
-                        snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
-                    }
-                }
-            }
-            snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
-        }
-        // 编辑器模式: 追加编辑器状态到信息栏
-        if (editor::isEditorActive()) {
-            auto& ectx = editor::editorCtx();
-            const char* tn = "?";
-            switch (ectx.currentTool) {
-                case editor::Tool::Brush: tn = _("画笔"); break;
-                case editor::Tool::Eraser: tn = _("橡皮"); break;
-                case editor::Tool::Fill: tn = _("填充"); break;
-                case editor::Tool::Gradient: tn = _("渐变"); break;
-                case editor::Tool::Text: tn = _("文字"); break;
-                case editor::Tool::Eyedropper: tn = _("取色"); break;
-                case editor::Tool::SelectRect: tn = _("矩形"); break;
-                case editor::Tool::SelectEllipse: tn = _("椭圆"); break;
-                case editor::Tool::SelectLasso: tn = _("套索"); break;
-                case editor::Tool::SelectMagic: tn = _("魔术棒"); break;
-                case editor::Tool::Move: tn = _("移动"); break;
-                case editor::Tool::Hand: tn = _("平移"); break;
-                case editor::Tool::Zoom: tn = _("缩放"); break;
-                default: break;
-            }
-            char edInfo[256];
-            // (#2957 #15079) 画布分辨率显示: 旋转90°/270°宽高互换(显示口径)
-            int dispCW = ectx.canvasW, dispCH = ectx.canvasH;
-            if (ectx.edViewRotated90()) std::swap(dispCW, dispCH);
-            snprintf(edInfo, sizeof(edInfo), _("  [编辑] %s | %s:%dx%d | %s:%zu"),
-                     tn, _("画布"), dispCW, dispCH, _("图层"), ectx.layers.size());
-            strncat_s(info, sizeof(info), edInfo, _TRUNCATE);
-        }
-        // (#2581) 超大字体自适应：信息栏高度随主字体行高(文字y=3起+底部余量)，
-        // 背景与热区判定(input_handler)共用 g_infoBarH，确保文字完整落在背景内。
-        g_infoBarH = (std::max)(32.0f, ImGui::GetStyle().FontSizeBase + 10.0f);
-        ImGui::GetForegroundDrawList()->AddRectFilled(
-            ImVec2(0, 0), ImVec2(v.screenW, g_infoBarH),
-            IM_COL32(0, 0, 0, (int)(180 * alpha)));
-
-        // ── EXIF 数据准备（绘制于下方"最左组"文件名右侧）──
-        // 音乐模式/内嵌图片(无真实文件)跳过 EXIF 读取
-        // (#2351) WIC 读取已后台化（exifRequestBackground）：渲染路径零阻塞。
-        // LRU miss 时投递后台读取，本帧信息栏暂无 EXIF 段；完成队列每帧
-        // 消费，到货后插 LRU 并 needsUpdate 刷新信息栏（~百 ms，视觉无损）。
-        static const std::string s_leftInfoEmpty;
-        const std::string* leftInfoPtr = &s_leftInfoEmpty;
-        bool isEmbeddedPath = v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/";
-        if (!v.isMusic && !isEmbeddedPath)
-        {
-            // 消费后台完成队列（仅主线程）
-            {
-                std::vector<ExifEntry> done;
-                {
-                    std::lock_guard<std::mutex> lk(s_exifBgMu);
-                    if (!s_exifBgDone.empty()) done.swap(s_exifBgDone);
-                }
-                for (auto& e : done) {
-                    // 防重复：先移除同 key 旧条目再插队首
-                    for (size_t i = 0; i < s_exifLru.size();) {
-                        if (s_exifLru[i].pathNative == e.pathNative)
-                            s_exifLru.erase(s_exifLru.begin() + (long)i);
-                        else ++i;
-                    }
-                    s_exifLru.insert(s_exifLru.begin(), std::move(e));
-                    v.needsUpdate = true;   // 信息栏刷新显示 EXIF
-                }
-                if (s_exifLru.size() > 8) s_exifLru.resize(8);
-            }
-
-            const auto& filePath = v.images.entry(idx).path;
-
-            // LRU 查找(仅命中/未命中; 命中非队首时提升为 MRU)
-            size_t lruHit = SIZE_MAX;
-            for (size_t i = 0; i < s_exifLru.size(); i++) {
-                if (s_exifLru[i].pathNative == filePath.native()) { lruHit = i; break; }
-            }
-            if (lruHit == SIZE_MAX) {
-                // miss：投递后台读取（在飞去重），本帧用空 leftInfo
-                exifRequestBackground(filePath.native());
-            } else if (lruHit != 0) {
-                ExifEntry entry = std::move(s_exifLru[lruHit]);
-                s_exifLru.erase(s_exifLru.begin() + (long)lruHit);
-                s_exifLru.insert(s_exifLru.begin(), std::move(entry));
-            }
-            if (!s_exifLru.empty() &&
-                s_exifLru.front().pathNative == filePath.native())
-                leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
-            // 绘制于下方"最左组"（文件名右侧）
-        }
-
-        // 应用名（中文风吹吹/非中文FCC，绿色，字体15）
-        std::string code = I18n::instance().currentLanguageCode();
-        const char* appName;
-        if (code == "zh_CN") appName = "风吹吹";
-        else appName = "FCC";
-
-        // 版本号（蓝色，字体12）
-        const char* ver = FCC_VERSION_STR;
-
-        // 信息提示：分为 info + 滚轮模式 + 隐藏开关 + 顶置开关 + 速退模式 五段
-        // 提示栈缓冲(避免每帧 3 个 std::string 拼接堆分配)
-        // #2281 防误触: 开关组热区间用 kSwGap 真实间隙分隔(旧版前导空格
-        // 计入自身热区=相邻热区零间隙, 连点时鼠标抖动1px即跨按钮 — 误触
-        // "隐藏"开关致图片消失; 且组内文字宽度动态变化(FPS位数/suffix/档位
-        // 名)使按钮位置漂移, 放大误触概率)
-        char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128],
-             multiInstHint[128];
-        snprintf(wheelHint, sizeof(wheelHint), "%s",
-                 _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
-        // 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
-        snprintf(hideHint, sizeof(hideHint), "%s",
-                 _(v.imageHidden ? "隐藏: 开" : "隐藏: 关"));
-        // 顶置开关文字（可点击切换；显示有效值 — 本图“设置”
-        // 覆盖(settingsActive)优先，否则全局，与窗口实际z-order一致）
-        snprintf(topmostHint, sizeof(topmostHint), "%s",
-                 _(imageAlwaysOnTop() ? "顶置: 开" : "顶置: 关"));
-        // 速退模式文字（可点击切换）
-        snprintf(residentHint, sizeof(residentHint), "%s",
-                 _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
-        // 多实例开关文字（可点击切换设置窗口"允许多开"）
-        snprintf(multiInstHint, sizeof(multiInstHint), "%s",
-                 _(g_config.allowMultiInstance ? "多实例: 开" : "多实例: 关"));
-
-        // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + topmostHint + residentHint
-        float baseSize = ImGui::GetStyle().FontSizeBase;
-        ImGui::PushFont(nullptr, baseSize);
-        float appW = ImGui::CalcTextSize(appName).x;
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, baseSize * 0.8f);
-        float verW = ImGui::CalcTextSize(ver).x;
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, baseSize * 0.93f);
-        float infoW = ImGui::CalcTextSize(info).x;
-        float fpsW = ImGui::CalcTextSize(fpsStr).x;
-        float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
-        float wheelW = ImGui::CalcTextSize(wheelHint).x;
-        float hideW = ImGui::CalcTextSize(hideHint).x; // 隐藏开关
-        float topmostW = ImGui::CalcTextSize(topmostHint).x;
-        float residentW = ImGui::CalcTextSize(residentHint).x;
-        float multiInstW = ImGui::CalcTextSize(multiInstHint).x;
-        // 特效级别开关(FPS左侧, 左右各20px间隔)
-        // 禁止static缓存_()结果 — static数组仅首次执行时初始化,
-        // 之后语言切换/翻译异步加载完成都不再更新(信息栏特效档位恒显启动时语言);
-        // 每帧查表(5次hash查询)开销可忽略, 与信息栏其他文案(snvprintf+_())同模式
-        const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
-                                   _("特效:高"), _("特效:自动")};
-        int fxMode = aq::mode();
-        // 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
-        // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)
-        if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
-        float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
-        constexpr float kFxGap = 20.0f; // 左右间隔(像素)
-        constexpr float kSwGap = 14.0f; // #2281 开关组(fps..多实例)热区间真实间隙
-        ImGui::PopFont();
-        float spacerW = ImGui::CalcTextSize("    ").x;
-        float nameVerGap = ImGui::CalcTextSize(" ").x;
-        // 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
-        // （文件名单独绘制于信息栏最左侧，见下方最左组）
-        // (#2581) 超大字体自适应：导航图标按钮随主字体放大(24px基准)，不顶满信息栏
-        const float kNavBtnS =
-            ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 4.0f);
-        const float kNavBtnGap = 2.0f;
-        const float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
-        constexpr float kNavInfoGap = 10.0f;
-        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
-        float totalW = appW + nameVerGap + verW + spacerW + centerW;
-        float startX = (v.screenW - totalW) * 0.5f;
-
-        // 鼠标位置（用于检测 hover 变色）
-        ImVec2 mousePos = ImGui::GetIO().MousePos;
-
-        // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + info(白) + 滚轮模式 + 速退模式
-        float curX = startX;
-        // #10882: appName+ver 可点击打开设置「关于」页(仅登记热区;
-        // #15561 风主令: 悬浮不改变底色, 反馈由彩虹/波浪特效呈现)
-        bool infoAboutHov = false;
-        {
-            float appLineH;
-            ImGui::PushFont(nullptr, baseSize);
-            appLineH = ImGui::GetTextLineHeight();
-            ImGui::PopFont();
-            float abX2 = startX + appW + nameVerGap + verW;
-            float abY2 = 3.0f + appLineH;
-            infoAboutHov = (mousePos.x >= startX && mousePos.x <= abX2 &&
-                            mousePos.y >= 2.0f && mousePos.y <= abY2);
-            g_infoBarAboutBtn.x1 = startX;
-            g_infoBarAboutBtn.y1 = 2.0f;
-            g_infoBarAboutBtn.x2 = abX2;
-            g_infoBarAboutBtn.y2 = abY2;
-            g_infoBarAboutBtn.valid = true;
-        }
-        // #15561(风主令): 信息栏「风吹吹+版本号」加随机悬浮特效(彩虹/波浪二选一) —
-        // 式样不变(baseSize 绿粗体名 + baseSize*0.8 蓝版本), 与左下角徽标/面板/关于页同源
-        curX = cornerabout::drawNameVersion(ImGui::GetForegroundDrawList(), ImGui::GetTime(),
-                                            curX, 3.0f, baseSize, baseSize * 0.8f, alpha,
-                                            infoAboutHov, cornerabout::kSlotInfoBar);
-        curX += verW + spacerW;
-
-        // center 区（字体 0.93）
-        ImGui::PushFont(nullptr, baseSize * 0.93f);
-        float centerFontH = ImGui::GetTextLineHeight();
-
-        // 信息栏内 hover 提示(#2876 起统一走 toast 面板, 不再创建 ImGui
-        // tooltip 窗口, 无零内边距裁剪问题)
-        auto infoBarTooltip = [](const char* text) {
-            uiTip("%s", text);
-        };
-
-        // ── 最左组: 文件名 + EXIF（文件名在信息栏最左侧, EXIF 在其右侧）──
-        {
-            constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
-            ImDrawList* dl = ImGui::GetForegroundDrawList();
-            // 文件名（白色 0.93 字号；长文件名尾部省略号截断防与中间段重叠）
-            // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算 —
-            // 避免每帧执行(信息栏可见时长文件名可达百次字形测量/帧)
-            const char* fnStr = fn.c_str();
-            float actualFnW = 0.0f;
-            {
-                ImFont* fi = ImGui::GetFont();
-                float fis = ImGui::GetFontSize();
-                float maxW = startX - kLeftMargin - 10.0f; // 距中间段(appName起点)留10px
-                if (maxW < 40.0f) maxW = 40.0f;            // 极窄屏兜底：至少可读
-                static std::string s_fnTruncIn, s_fnTruncDisp;
-                static float s_fnTruncMaxW = -1.0f, s_fnTruncW = 0.0f, s_fnTruncSize = 0.0f;
-                static const ImFont* s_fnTruncFont = nullptr;
-                if (s_fnTruncIn != fnStr || s_fnTruncMaxW != maxW ||
-                    s_fnTruncFont != fi || s_fnTruncSize != fis) {
-                    s_fnTruncIn = fnStr; s_fnTruncMaxW = maxW;
-                    s_fnTruncFont = fi; s_fnTruncSize = fis;
-                    ImVec2 tsz = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, fnStr);
-                    if (tsz.x <= maxW) {
-                        s_fnTruncDisp = fnStr;
-                    } else {
-                        float ellW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, "...").x;
-                        float avail = maxW - ellW;
-                        int len = (int)strlen(fnStr), cutBytes = 0;
-                        for (int i = 0; i < len;) {
-                            unsigned char c = (unsigned char)fnStr[i]; int cl = 1;
-                            if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
-                            if (i + cl > len) break;
-                            char tmp[512]; memcpy(tmp, fnStr, i + cl); tmp[i + cl] = 0;
-                            if (fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, tmp).x > avail) break;
-                            cutBytes = i + cl; i += cl;
-                        }
-                        char disp[512];
-                        snprintf(disp, sizeof(disp), "%.*s...", cutBytes, fnStr);
-                        s_fnTruncDisp = disp;
-                    }
-                    s_fnTruncW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, s_fnTruncDisp.c_str()).x;
-                }
-                actualFnW = s_fnTruncW;
-                dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
-                            IM_COL32(255, 255, 255, (int)(255 * alpha)), s_fnTruncDisp.c_str());
-            }
-            float fnEnd = kLeftMargin + actualFnW;
-
-            // EXIF（浅灰小字0.72，文件名右侧，垂直中心对齐；尾部截断防与中间段重叠）
-            if (!leftInfoPtr->empty()) {
-                ImGui::PushFont(nullptr, baseSize * 0.72f);
-                float exifLineH = ImGui::GetTextLineHeight();
-                float exifY = 4.0f + centerFontH * 0.5f - exifLineH * 0.5f;
-                float exifX = fnEnd + 16.0f;
-                float maxW = startX - exifX - 10.0f;
-                if (maxW > 30.0f) {
-                    ImFont* ef = ImGui::GetFont();
-                    float efs = ImGui::GetFontSize();
-                    const char* leftInfo = leftInfoPtr->c_str();
-                    // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算
-                    static std::string s_exTruncIn, s_exTruncDisp;
-                    static float s_exTruncMaxW = -1.0f, s_exTruncW = 0.0f, s_exTruncSize = 0.0f;
-                    static const ImFont* s_exTruncFont = nullptr;
-                    if (s_exTruncIn != leftInfo || s_exTruncMaxW != maxW ||
-                        s_exTruncFont != ef || s_exTruncSize != efs) {
-                        s_exTruncIn = leftInfo; s_exTruncMaxW = maxW;
-                        s_exTruncFont = ef; s_exTruncSize = efs;
-                        ImVec2 tsz = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, leftInfo);
-                        if (tsz.x <= maxW) {
-                            s_exTruncDisp = leftInfo;
-                        } else {
-                            float ellW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, "...").x;
-                            float avail = maxW - ellW;
-                            int len = (int)strlen(leftInfo), cutBytes = 0;
-                            for (int i = 0; i < len;) {
-                                unsigned char c = (unsigned char)leftInfo[i]; int cl = 1;
-                                if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
-                                if (i + cl > len) break;
-                                char tmp[512]; memcpy(tmp, leftInfo, i + cl); tmp[i + cl] = 0;
-                                if (ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, tmp).x > avail) break;
-                                cutBytes = i + cl; i += cl;
-                            }
-                            char disp[512];
-                            snprintf(disp, sizeof(disp), "%.*s...", cutBytes, leftInfo);
-                            s_exTruncDisp = disp;
-                        }
-                        s_exTruncW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, s_exTruncDisp.c_str()).x;
-                    }
-                    (void)s_exTruncW;
-                    ImU32 exifCol = IM_COL32(190, 190, 190, (int)(220 * alpha));
-                    dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, s_exTruncDisp.c_str());
-                }
-                ImGui::PopFont();
-            }
-        }
-
-        // ── 导航三按钮（左切换/播放暂停/右切换）─ ver之后 info(序号/类型/尺寸)之前 ──
-        // 按钮样式参照音乐控制面板 iconBtn：hover 半透明高亮底 + 主题图标色；
-        // 形状复用音乐面板 IC_Prev/IC_Play/IC_Pause/IC_Next。
-        // 点击处理在 input_handler.cpp（矩形经 g_infoBarXxxBtn 传递）。
-        // 垂直对齐: 按钮中心 = info 文字中心（文字 y=4 起、行高 centerFontH），
-        // 尺寸随主字体放大(#2581)，若上下溢出信息栏(0~g_infoBarH)则按中心自适应缩小。
-        {
-            ImDrawList* dl = ImGui::GetForegroundDrawList();
-            ImVec2 mp = ImGui::GetIO().MousePos;
-            float textCY = 4.0f + centerFontH * 0.5f; // info 文字垂直中心
-            float btnS = std::min(kNavBtnS,
-                std::min(textCY - 1.0f, g_infoBarH - 1.0f - textCY) * 2.0f); // 完整落入栏内
-            if (btnS < 10.0f) btnS = 10.0f;                       // 最小可点击尺寸
-            float by1 = textCY - btnS * 0.5f;
-            float by2 = textCY + btnS * 0.5f;
-            int a8 = (int)(255 * alpha);
-            // 播放/暂停语义（与点击行为严格对齐，见 input_handler.cpp）：
-            // 媒体上下文=mpv视频/动图/音乐、fcp内嵌音频、动画fcp → 反映实际播放状态；
-            // 纯图片模式（含内置GIF/WebP/Cursor/FBX看图动画）= 幻灯片开关状态
-            bool mediaCtx = media::available() &&
-                (v.isVideo || v.isAnimatedGif || v.isMusic ||
-                 v.fcpAudioActive || v.fcpAudioAnimMode);
-            bool showPauseIcon;
-            if (v.fcpAudioActive && media::available())
-                showPauseIcon = !media::isPaused();         // fcp音频播放状态
-            else if (v.fcpAudioAnimMode && v.fcpPlayer.isLoaded())
-                showPauseIcon = !v.fcpPlayer.isPaused();    // 动画fcp播放状态
-            else if (mediaCtx)
-                showPauseIcon = !media::isPaused();         // mpv媒体播放状态
-            else
-                showPauseIcon = v.slideshowActive;          // 图片模式=幻灯片开关
-
-            // 单个按钮绘制（kind: 0=左切换 1=播放暂停 2=右切换）
-            auto drawNavBtn = [&](InfoBarClickRect* rect, float bx1, int kind) {
-                float bx2 = bx1 + btnS;
-                float cx = (bx1 + bx2) * 0.5f, cy = (by1 + by2) * 0.5f;
-                bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
-                if (hov) {
-                    dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
-                                      mpHov(a8), 4.0f);
-                    const char* tip;
-                    switch (kind) {
-                        case 0: tip = _("上一张"); break;
-                        case 2: tip = _("下一张"); break;
-                        default: tip = mediaCtx ? _("播放/暂停") : _("幻灯片"); break;
-                    }
-                    infoBarTooltip(tip);
-                }
-                ImU32 col = hov ? mpIconHi(a8) : mpIcon((int)(230 * alpha));
-                // 图标几何（与音乐面板 iconBtn 完全一致的三角/竖条形状）
-                float s = btnS * 0.35f;
-                float h = s * 0.75f;
-                auto tri = [&](float ox, bool right) {
-                    if (right) dl->AddTriangleFilled({ox - s * 0.5f, cy - h},
-                                                     {ox - s * 0.5f, cy + h},
-                                                     {ox + s * 0.6f, cy}, col);
-                    else dl->AddTriangleFilled({ox + s * 0.5f, cy - h},
-                                               {ox + s * 0.5f, cy + h},
-                                               {ox - s * 0.6f, cy}, col);
-                };
-                auto vb = [&](float x) { // 竖条：半高s*0.6 半宽s*0.075
-                    dl->AddRectFilled({x - s * 0.075f, cy - s * 0.6f},
-                                      {x + s * 0.075f, cy + s * 0.6f}, col);
-                };
-                switch (kind) {
-                    case 0: vb(cx - s * 0.6f); tri(cx + s * 0.2f, false); break; // ◀|
-                    case 1:
-                        if (showPauseIcon) { vb(cx - s * 0.3f); vb(cx + s * 0.3f); } // ⏸
-                        else tri(cx, true);                                            // ▶
-                        break;
-                    case 2: tri(cx - s * 0.2f, true); vb(cx + s * 0.6f); break;      // |▶
-                }
-                rect->x1 = bx1; rect->y1 = by1;
-                rect->x2 = bx2; rect->y2 = by2;
-                rect->valid = true;
-            };
-
-            // 实际按钮组宽 < 布局槽位(kNavBtnsW)时整组水平居中（间距均匀）
-            float navStart = curX + (kNavBtnsW - (btnS * 3.0f + kNavBtnGap * 2.0f)) * 0.5f;
-            drawNavBtn(&g_infoBarPrevBtn, navStart, 0);
-            drawNavBtn(&g_infoBarPlayBtn, navStart + btnS + kNavBtnGap, 1);
-            drawNavBtn(&g_infoBarNextBtn, navStart + (btnS + kNavBtnGap) * 2.0f, 2);
-            curX += kNavBtnsW + kNavInfoGap;
-        }
-
-        // info 部分（序号/类型/尺寸/缩放，白色；文件名在最左组）
-        ImGui::GetForegroundDrawList()->AddText(
-            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-            IM_COL32(255, 255, 255, (int)(255 * alpha)), info);
-        curX += infoW;
-
-        // 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
-        // #10892 安装程序版: 纯展示 — 无hover高亮/tooltip/点击热区
-        curX += kFxGap;
-        {
-            const bool fxInteractive = !selfinst::g_installerMode;
-            float fx1 = curX, fy1 = 4.0f, fx2 = curX + fxW, fy2 = 4.0f + centerFontH;
-            bool fxHov = fxInteractive &&
-                         (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
-            // 档位基色: 无=灰 低=红 中=橙 高=绿 自动=青蓝
-            ImU32 fxBasic;
-            switch ((aq::Mode)fxMode) {
-                case aq::Mode::None: fxBasic = IM_COL32(150, 150, 150, (int)(255 * alpha)); break;
-                case aq::Mode::Low:  fxBasic = IM_COL32(255, 90, 90, (int)(255 * alpha)); break;
-                case aq::Mode::Mid:  fxBasic = IM_COL32(255, 165, 30, (int)(255 * alpha)); break;
-                case aq::Mode::High: fxBasic = IM_COL32(80, 220, 80, (int)(255 * alpha)); break;
-                default:             fxBasic = IM_COL32(80, 200, 255, (int)(255 * alpha)); break; // 自动
-            }
-            ImU32 fxCol = fxHov
-                ? IM_COL32(255, 235, 120, (int)(255 * alpha))
-                : fxBasic;
-            if (fxHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(fx1, fy1), ImVec2(fx2, fy2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突);
-                // 特效锁定时不显示悬浮提示(点击给toast)
-                if (!aq::fxSwitchLocked() && (aq::Mode)fxMode == aq::Mode::Auto) {
-                    int lv = aq::currentLevel();
-                    const char* tip = (lv == 0) ? _("当前:高")
-                                     : (lv <= 4) ? _("当前:中")
-                                     : (lv <= 11) ? _("当前:低") : _("当前:无");
-                    // 来回调节固定后追加"已固定"(#2344)
-                    if (aq::autoFixed()) {
-                        char tipFx[96];
-                        snprintf(tipFx, sizeof(tipFx), "%s (%s)", tip,
-                                 _("已固定"));
-                        infoBarTooltip(tipFx);
-                    } else {
-                        infoBarTooltip(tip);
-                    }
-                }
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                fxCol, fxLabels[fxMode]);
-            // 记录点击区域(仅可交互版; 安装程序版保持 invalid,
-            // input_handler 的 onFx 恒 false → 点击不触发切换)
-            if (fxInteractive) {
-                g_infoBarFxBtn.x1 = fx1; g_infoBarFxBtn.y1 = fy1;
-                g_infoBarFxBtn.x2 = fx2; g_infoBarFxBtn.y2 = fy2;
-                g_infoBarFxBtn.valid = true;
-            }
-        }
-        curX += fxW + kFxGap;
-
-        // FPS 部分（可点击，根据模式着色：0=绿, 1=蓝, 2=橙）
-        {
-            float fx1 = curX, fy1 = 4.0f, fx2 = curX + fpsW, fy2 = 4.0f + centerFontH;
-            bool fpsHov = (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
-            // 根据 fpsMode 选择基色
-            ImU32 fpsBaseCol;
-            switch (g_config.fpsMode) {
-                case 0: // 垂直同步 → 绿色
-                    fpsBaseCol = IM_COL32(80, 220, 80, (int)(255 * alpha));
-                    break;
-                case 1: // 自定义FPS上限 → 蓝色
-                    fpsBaseCol = IM_COL32(80, 160, 255, (int)(255 * alpha));
-                    break;
-                case 2: // 无限制 → 橙色
-                default:
-                    fpsBaseCol = IM_COL32(255, 165, 30, (int)(255 * alpha));
-                    break;
-            }
-            // hover 时高亮加亮
-            ImU32 fpsCol = fpsHov
-                ? IM_COL32(255, 235, 120, (int)(255 * alpha))
-                : fpsBaseCol;
-            if (fpsHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(fx1, fy1), ImVec2(fx2, fy2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                // hover tooltip: 当前限帧模式(模式名与点击切换toast一致,
-                // 自定义上限附具体值)
-                const char* modeName = (g_config.fpsMode == 0) ? _("垂直同步")
-                                     : (g_config.fpsMode == 1) ? _("自定义FPS上限")
-                                                               : _("无限制");
-                char tip[128];
-                if (g_config.fpsMode == 1)
-                    snprintf(tip, sizeof(tip), "%s: %s %d", _("FPS模式"),
-                             modeName, g_config.customFpsCap);
-                else
-                    snprintf(tip, sizeof(tip), "%s: %s", _("FPS模式"), modeName);
-                infoBarTooltip(tip);
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                fpsCol, fpsStr);
-            // 记录点击区域
-            g_infoBarFpsBtn.x1 = fx1; g_infoBarFpsBtn.y1 = fy1;
-            g_infoBarFpsBtn.x2 = fx2; g_infoBarFpsBtn.y2 = fy2;
-            g_infoBarFpsBtn.valid = true;
-        }
-        curX += fpsW;
-
-        // suffix 部分（白色: 音量/进度等, 紧跟FPS的状态文字, 无热区）
-        if (suffixStr[0]) {
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                IM_COL32(255, 255, 255, (int)(255 * alpha)), suffixStr);
-            curX += suffixW;
-        }
-        curX += kSwGap;
-
-        // 滚轮模式部分（可点击，hover 变色）
-        {
-            float wx1 = curX, wy1 = 4.0f, wx2 = curX + wheelW, wy2 = 4.0f + centerFontH;
-            bool wheelHov = (mousePos.x >= wx1 && mousePos.x <= wx2 && mousePos.y >= wy1 && mousePos.y <= wy2);
-            // hover 时黄色，否则白色
-            ImU32 wheelCol = wheelHov
-                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-                : IM_COL32(255, 255, 255, (int)(255 * alpha));
-            // hover 时半透明高亮背景
-            if (wheelHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(wx1, wy1), ImVec2(wx2, wy2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                // (#3030 风主令) hover 提示: 当前滚轮模式 + 按住 Alt 临时交换
-                infoBarTooltip(v.wheelMode == WheelMode::Zoom
-                                   ? _("滚轮缩放，Alt+滚轮切换")
-                                   : _("滚轮切换，Alt+滚轮缩放"));
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                wheelCol, wheelHint);
-            // 记录点击区域
-            g_infoBarWheelModeBtn.x1 = wx1; g_infoBarWheelModeBtn.y1 = wy1;
-            g_infoBarWheelModeBtn.x2 = wx2; g_infoBarWheelModeBtn.y2 = wy2;
-            g_infoBarWheelModeBtn.valid = true;
-        }
-        curX += wheelW + kSwGap;
-
-        // 隐藏开关部分（可点击，hover 变色；隐藏中=橙色，显示中=白色，
-        // 同顶置配色。点击切换图片隐藏状态，处理在 input_handler.cpp）
-        {
-            float hx1 = curX, hy1 = 4.0f, hx2 = curX + hideW, hy2 = 4.0f + centerFontH;
-            bool hideHov = (mousePos.x >= hx1 && mousePos.x <= hx2 && mousePos.y >= hy1 && mousePos.y <= hy2);
-            ImU32 hideCol = hideHov
-                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-                : (v.imageHidden
-                       ? IM_COL32(255, 165, 30, (int)(255 * alpha))
-                       : IM_COL32(255, 255, 255, (int)(255 * alpha)));
-            if (hideHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(hx1, hy1), ImVec2(hx2, hy2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                // tooltip: 动作说明 + 当前键位(toggle_image_hidden默认H, 键鼠设置可改绑)
-                std::string scHide =
-                    keybinds().shortcutForAction("toggle_image_hidden");
-                std::string tipHide = _s("图片隐藏开关");
-                if (!scHide.empty())
-                    tipHide += " (" + scHide + ")";
-                infoBarTooltip(tipHide.c_str());
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                hideCol, hideHint);
-            // 记录点击区域
-            g_infoBarHideBtn.x1 = hx1; g_infoBarHideBtn.y1 = hy1;
-            g_infoBarHideBtn.x2 = hx2; g_infoBarHideBtn.y2 = hy2;
-            g_infoBarHideBtn.valid = true;
-        }
-        curX += hideW + kSwGap;
-
-        // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色）
-        {
-            float tx1 = curX, ty1 = 4.0f, tx2 = curX + topmostW, ty2 = 4.0f + centerFontH;
-            bool topHov = (mousePos.x >= tx1 && mousePos.x <= tx2 && mousePos.y >= ty1 && mousePos.y <= ty2);
-            // hover 时黄色；开启时橙色，关闭时白色（有效值=本图覆盖优先）
-            ImU32 topCol = topHov
-                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-                : (imageAlwaysOnTop()
-                       ? IM_COL32(255, 165, 30, (int)(255 * alpha))
-                       : IM_COL32(255, 255, 255, (int)(255 * alpha)));
-            if (topHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(tx1, ty1), ImVec2(tx2, ty2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                topCol, topmostHint);
-            // 记录点击区域
-            g_infoBarTopMostBtn.x1 = tx1; g_infoBarTopMostBtn.y1 = ty1;
-            g_infoBarTopMostBtn.x2 = tx2; g_infoBarTopMostBtn.y2 = ty2;
-            g_infoBarTopMostBtn.valid = true;
-        }
-        curX += topmostW + kSwGap;
-
-        // 速退模式部分（可点击，hover 变色）
-        {
-            float rx1 = curX, ry1 = 4.0f, rx2 = curX + residentW, ry2 = 4.0f + centerFontH;
-            bool resHov = (mousePos.x >= rx1 && mousePos.x <= rx2 && mousePos.y >= ry1 && mousePos.y <= ry2);
-            ImU32 resCol = resHov
-                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-                : IM_COL32(255, 255, 255, (int)(255 * alpha));
-            if (resHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(rx1, ry1), ImVec2(rx2, ry2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                resCol, residentHint);
-            // 记录点击区域
-            g_infoBarResidentBtn.x1 = rx1; g_infoBarResidentBtn.y1 = ry1;
-            g_infoBarResidentBtn.x2 = rx2; g_infoBarResidentBtn.y2 = ry2;
-            g_infoBarResidentBtn.valid = true;
-        }
-
-        curX += residentW + kSwGap;
-
-        // 多实例开关部分（可点击切换设置窗口"允许多开"；开=橙色，关=白色）
-        // 单实例检查只在启动时执行 → 本开关只写配置并持久化，对之后
-        // 新启动的实例生效（当前实例行为不变）
-        {
-            const bool miInteractive = !selfinst::g_installerMode;
-            float mi1 = curX, my1 = 4.0f, mi2 = curX + multiInstW,
-                  my2 = 4.0f + centerFontH;
-            bool miHov = miInteractive && (mousePos.x >= mi1 && mousePos.x <= mi2 &&
-                                           mousePos.y >= my1 && mousePos.y <= my2);
-            ImU32 miCol = miHov
-                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-                : (g_config.allowMultiInstance
-                       ? IM_COL32(255, 165, 30, (int)(255 * alpha))
-                       : IM_COL32(255, 255, 255, (int)(255 * alpha)));
-            if (miHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(mi1, my1), ImVec2(mi2, my2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-            }
-            ImGui::GetForegroundDrawList()->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-                miCol, multiInstHint);
-            // 安装程序版不发布热区(同特效项)，点击不触发切换
-            if (miInteractive) {
-                g_infoBarMultiInstBtn.x1 = mi1; g_infoBarMultiInstBtn.y1 = my1;
-                g_infoBarMultiInstBtn.x2 = mi2; g_infoBarMultiInstBtn.y2 = my2;
-                g_infoBarMultiInstBtn.valid = true;
-            }
-        }
-
-        ImGui::PopFont(); // 0.93f
-
-        // 右上角"最小化"按钮（—）：紧邻关闭按钮左侧
-        {
-            ImDrawList* dl = ImGui::GetForegroundDrawList();
-            // (#2581) 超大字体自适应：按钮随主字体放大(24px基准)，垂直居中于自适应信息栏
-            float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
-            float cx2 = v.screenW;                   // 关闭按钮右边缘 = 屏幕右边缘
-            float cy2 = g_infoBarH * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
-            // 最小化按钮在关闭按钮左侧
-            float bx2 = cx2 - btnSize;
-            float by2 = cy2;
-            float bx1 = bx2 - btnSize;
-            float by1 = by2 - btnSize;
-            ImVec2 mp = ImGui::GetIO().MousePos;
-            bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
-            if (hov) {
-                dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
-                                  IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
-            }
-            // "—" 横线图标（浅灰白色，悬停时加亮）
-            ImU32 minCol = hov ? IM_COL32(255, 255, 255, (int)(255 * alpha))
-                               : IM_COL32(210, 210, 210, (int)(230 * alpha));
-            float inset = btnSize * 0.28f;
-            float tk = std::max(1.5f, btnSize * 0.09f);
-            float midY = (by1 + by2) * 0.5f;
-            dl->AddLine(ImVec2(bx1 + inset, midY),
-                        ImVec2(bx2 - inset, midY), minCol, tk);
-            g_infoBarMinBtn.x1 = bx1; g_infoBarMinBtn.y1 = by1;
-            g_infoBarMinBtn.x2 = bx2; g_infoBarMinBtn.y2 = by2;
-            g_infoBarMinBtn.valid = true;
-        }
-
-        // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
-        // 按钮右侧与信息栏右边缘对齐
-        {
-            ImDrawList* dl = ImGui::GetForegroundDrawList();
-            // 按钮尺寸跟随信息栏高度(#2581 自适应，24px基准)，垂直居中于信息栏
-            float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
-            float bx2 = v.screenW;                   // 右边贴齐信息栏右边缘
-            float by2 = g_infoBarH * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
-            float bx1 = bx2 - btnSize;
-            float by1 = by2 - btnSize;
-            // 悬停检测：使用 imgui 的全局鼠标位置（不受 NoInputs 影响）
-            ImVec2 mp = ImGui::GetIO().MousePos;
-            bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
-            // 背景：悬停时半透明白底
-            if (hov) {
-                dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
-                                  IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
-            }
-            // X 图标（红色，悬停时加亮）
-            ImU32 xCol = hov ? IM_COL32(255, 110, 110, (int)(255 * alpha))
-                             : IM_COL32(220, 90, 90, (int)(230 * alpha));
-            float inset = btnSize * 0.28f;
-            float tk = std::max(1.5f, btnSize * 0.09f);
-            dl->AddLine(ImVec2(bx1 + inset, by1 + inset),
-                        ImVec2(bx2 - inset, by2 - inset), xCol, tk);
-            dl->AddLine(ImVec2(bx2 - inset, by1 + inset),
-                        ImVec2(bx1 + inset, by2 - inset), xCol, tk);
-            // 记录按钮矩形（屏幕坐标）供 input_handler.cpp 检测点击
-            g_infoBarCloseBtn.x1 = bx1; g_infoBarCloseBtn.y1 = by1;
-            g_infoBarCloseBtn.x2 = bx2; g_infoBarCloseBtn.y2 = by2;
-            g_infoBarCloseBtn.valid = true;
-        }
-    } else {
-        // 信息栏隐藏时按钮矩形无效
-        g_infoBarCloseBtn.valid = false;
-        g_infoBarMinBtn.valid = false;
-        g_infoBarWheelModeBtn.valid = false;
-        g_infoBarTopMostBtn.valid = false;
-        g_infoBarResidentBtn.valid = false;
-        g_infoBarFpsBtn.valid = false;
-        g_infoBarFxBtn.valid = false;
-        g_infoBarMultiInstBtn.valid = false;
-        g_infoBarAboutBtn.valid = false;
-        // 导航三按钮
-        g_infoBarPrevBtn.valid = false;
-        g_infoBarPlayBtn.valid = false;
-        g_infoBarNextBtn.valid = false;
-    }
-
+}
+// ── 图片区域右上角"最小化/关闭"按钮 ──
+static void rfImgCornerBtns(ViewerState& v) {
     // 图片区域右上角"最小化/关闭"按钮 — 同信息栏右侧图标样式，
     // 默认隐藏，鼠标悬浮图片右上角触发区时淡入显示（见 computeImgCornerBtnGeom）。
     // 信息栏可见时不绘制（屏幕右上已有同款按钮，避免重叠）。
@@ -3980,7 +4132,10 @@ void renderFrame() {
             g_imgCornerCloseBtn.valid = false;
         }
     }
+}
 
+// ── 引导提示 + toast + hover提示域 ──
+static void rfToastAndHoverTips(ViewerState& v) {
     // (#3022 风主令#15341) 「按鼠标右键查看功能菜单。」引导 toast —
     // WARP 先行期 DX 帧不在前台(弹了看不见), 接管后才弹; 次数配额/每进程去重
     // 见 onboardMenuHintTick(settings_ui.cpp)。
@@ -4082,7 +4237,9 @@ void renderFrame() {
             tipToastCloseRectSet(TipCloseRect());   // (#2998) 红叉命中区同步失效
         }
     }
-
+}
+// ── 弹窗/覆盖层域(##fcc End) ──
+static void rfPopups(ViewerState& v) {
     g_rfStage = "rf.popups";
     // 后台忙碌提示(#2103) — 图片左下角黑边黄字(热重载/编译Shader/插件/
     // 扩展/预加载图片/视频/缩略图)。前景绘制(最上层, 不被面板遮挡)。
@@ -4141,7 +4298,10 @@ void renderFrame() {
 
     ImGui::End();
     ImGui::PopStyleVar(2);
+}
 
+// ── 顶层窗口面板域 ──
+static void rfPanels(ViewerState& v) {
     g_rfStage = "rf.panels";
     // 安装向导窗口(##fcc End 之后作为独立顶层窗口, 需要交互!)
     selfInstWizardHook();
@@ -4248,7 +4408,9 @@ void renderFrame() {
         extern HWND g_hwnd;   // platform_win32.cpp
         if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
     }
-
+}
+// ── 每帧tick域: 设置落盘/更新/崩溃报告/粒子UI/截屏面板 ──
+static void rfTick(ViewerState& v) {
     g_rfStage = "rf.tick";
     // 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
     // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 为纯置脏）。
@@ -4273,6 +4435,13 @@ void renderFrame() {
     // 截屏录屏设置面板(#2304, 每帧调用; 录制指示器独立于面板可见性)
     capture::renderPanel();
 
+    rfTickEditorEntry(v);
+    rfTickAudioHeal();
+    rfTickPersist();
+}
+
+// ── tick域: 编辑器进入分发 + 编辑器面板 + 画笔光标钩子 ──
+static void rfTickEditorEntry(ViewerState& v) {
     // 照片编辑器面板 (在renderFrame内渲染, 非全屏模式)
     // 混合撤销/重做: 帧行末观察粒子持久化数据变化 —
     // imageParticles[currentImage]相对观察基准有变化时把"变化前状态"入栈。
@@ -4327,7 +4496,10 @@ void renderFrame() {
         // 操作。钩子内部自清残留状态并恢复箭头(转换帧显式SetCursor)。
         editor::editorUpdateBrushCursorFrame();
     }
+}
 
+// ── tick域: 音频会话音量自愈(#2154) ──
+static void rfTickAudioHeal() {
     // 音频会话音量自愈(#2154): Windows音量混合器按应用**记忆**会话音量,
     // 被调低后 fcc 内部音量拉满实际输出仍偏小且用户难以自查(旧版仅一次性
     // toast 诊断 #2118, 不解决问题)。改为自动恢复100% — 输出音量完全由
@@ -4382,7 +4554,10 @@ void renderFrame() {
             }
         }
     }
+}
 
+// ── tick域: 音量/均衡器持久化(异步节流保存) ──
+static void rfTickPersist() {
     // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {
         g_config.mediaVolume = g_viewer.videoVolume;
@@ -4414,7 +4589,10 @@ void renderFrame() {
             memcpy(s_lastSavedGains, g_config.eqGains, sizeof(s_lastSavedGains));
         }
     }
+}
 
+// ── 帧结束: 字体弹出/快照/ImGui Render/lua回放 ──
+static void rfImGuiRenderEnd(ImFont* uiFont) {
     g_rfStage = "rf.render";
     // 弹出全局UI字体
     if (uiFont)
