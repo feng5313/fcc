@@ -197,13 +197,13 @@ static ID3D11UnorderedAccessView* fullUavFor(ID3D11Buffer* buf, UINT stride) {
 // 同步UHD620上实测85ms×3次/帧=255ms → fps=2)。后台线程纯D3DCompile落盘
 // (不建对象), 下次调用磁盘HIT主线程自建CS对象。
 static std::atomic<bool> s_clearRangeBgInflight{false};
-static void kickBgClearRangeCS() {
+static void kickBgClearRangeCS(const char* src) {
     bool idle = false;
     if (!s_clearRangeBgInflight.compare_exchange_strong(idle, true)) return;
-    std::thread([] {
+    std::thread([src] {
         dx11ApplyBgCompilePriority();   // bg编译线程降优先级(#11678后续令)
         ID3DBlob* b = nullptr;
-        if (dx11CompileShaderEx(kCSClearRangeSrc, "CSMain", "cs_5_0", 0, &b) &&
+        if (dx11CompileShaderEx(src, "CSMain", "cs_5_0", 0, &b) &&
             b) {
             b->Release();   // 仅编译+落盘, 产物不持有
         } else {
@@ -243,7 +243,7 @@ static void clearUavRangeDX(ID3D11Buffer* buf, UINT stride, UINT firstElem, UINT
             if (!s_crFailLogged.exchange(true))
                 LOGW("[particles] clear-range CS未就绪: %s — CPU清零回退\n",
                          dx11LastShaderError());
-            kickBgClearRangeCS();   // 后台编译落盘, 下次调用磁盘HIT自建(#2343同构)
+            kickBgClearRangeCS(kCSClearRangeSrc);   // 后台编译落盘, 下次调用磁盘HIT自建(#2343同构)
             // CPU等价清零(counters为DEFAULT堆, updSub走STAGING补丁路径);
             // counters≤416B读改写代价微小, 仅CS冷启动首帧
             D3D11_BUFFER_DESC bd = {};
@@ -280,6 +280,100 @@ static void clearUavRangeDX(ID3D11Buffer* buf, UINT stride, UINT firstElem, UINT
     g_dx11.context->CSSetConstantBuffers(0, 1, &s_cb);
     g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
     g_dx11.context->Dispatch((numElem + 63) / 64, 1, 1);
+    ID3D11UnorderedAccessView* nullUav = nullptr;
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    g_dx11.context->CSSetShader(nullptr, nullptr, 0);
+}
+// (#3323) 多段清零CS — 一次dispatch清≤4段(同族kCSClearRangeSrc单段版):
+// 帧首counters三段清零/逐发射器alive清零合并为单dispatch, 减少Map+dispatch
+// 序列(与#2540同构: 全量UAV视图FirstElement=0, 偏移由shader常量承载)。
+// 线程内t按段长度递减寻址, 落空段=直接退出(段数≤4硬编码unroll)。
+static const char kCSClearRangesSrc[] =
+    "RWStructuredBuffer<uint> cbuf : register(u0);\n"
+    "cbuffer b0 { uint4 gR0; uint4 gR1; uint4 gR2; uint4 gR3; }\n"
+    "[numthreads(64,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {\n"
+    "    uint t = id.x;\n"
+    "    if (t < gR0.y) { cbuf[gR0.x + t] = 0u; return; }\n"
+    "    t -= gR0.y;\n"
+    "    if (t < gR1.y) { cbuf[gR1.x + t] = 0u; return; }\n"
+    "    t -= gR1.y;\n"
+    "    if (t < gR2.y) { cbuf[gR2.x + t] = 0u; return; }\n"
+    "    t -= gR2.y;\n"
+    "    if (t < gR3.y) { cbuf[gR3.x + t] = 0u; return; }\n"
+    "}\n";
+// ranges[i]={firstElem,numElem}(≤4段, num=0段自动跳过) — 同缓冲多段单dispatch
+static void clearUavRangesDX(ID3D11Buffer* buf, UINT stride,
+                             const UINT (*ranges)[2], int nRanges) {
+    if (!buf || !g_dx11.context || !g_dx11.device || stride == 0) return;
+    if (nRanges <= 0 || nRanges > 4) return;
+    static ID3D11ComputeShader* s_cs = nullptr;
+    static ID3D11Buffer* s_cb = nullptr;
+    static ID3D11Device* s_dev = nullptr;   // 设备重建防御: 失配即重置
+    if (s_dev != g_dx11.device) {
+        if (s_cs) { s_cs->Release(); s_cs = nullptr; }
+        if (s_cb) { s_cb->Release(); s_cb = nullptr; }
+        s_dev = g_dx11.device;
+    }
+    if (!s_cs) {
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(kCSClearRangesSrc, "CSMain", "cs_5_0", &blob) &&
+            blob) {
+            g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                               blob->GetBufferSize(), nullptr,
+                                               &s_cs);
+            blob->Release();
+        }
+        if (!s_cs) {
+            static std::atomic<bool> s_crFailLogged{false};
+            if (!s_crFailLogged.exchange(true))
+                LOGW("[particles] clear-ranges CS未就绪: %s — CPU清零回退\n",
+                         dx11LastShaderError());
+            kickBgClearRangeCS(kCSClearRangesSrc);
+            // CPU等价清零(逐段updSub, 仅CS冷启动首帧)
+            for (int i = 0; i < nRanges; i++) {
+                D3D11_BUFFER_DESC bd = {};
+                buf->GetDesc(&bd);
+                UINT total = bd.ByteWidth / stride;
+                UINT first = ranges[i][0], n = ranges[i][1];
+                n = (first < total) ? std::min(n, total - first) : 0;
+                if (n) {
+                    std::vector<uint32_t> zeros(n, 0);
+                    updSub(buf, first * stride, zeros.data(), (size_t)n * stride);
+                }
+            }
+            return;
+        }
+    }
+    if (!s_cb) {
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cbd.ByteWidth = 64;   // 4×uint4(段first/num)
+        if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb))) {
+            s_cs->Release(); s_cs = nullptr;
+            return;
+        }
+    }
+    struct { uint32_t r[4][4]; } p = {};   // r[i]={first,num,0,0} ↔ shader gR0..gR3
+    uint32_t total = 0;
+    for (int i = 0; i < nRanges; i++) {
+        p.r[i][0] = ranges[i][0];
+        p.r[i][1] = ranges[i][1];
+        total += ranges[i][1];
+    }
+    if (!total) return;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+        return;
+    memcpy(m.pData, &p, sizeof(p));
+    g_dx11.context->Unmap(s_cb, 0);
+    ID3D11UnorderedAccessView* uav = fullUavFor(buf, stride);
+    if (!uav) return;
+    g_dx11.context->CSSetShader(s_cs, nullptr, 0);
+    g_dx11.context->CSSetConstantBuffers(0, 1, &s_cb);
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    g_dx11.context->Dispatch((total + 63) / 64, 1, 1);
     ID3D11UnorderedAccessView* nullUav = nullptr;
     g_dx11.context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
     g_dx11.context->CSSetShader(nullptr, nullptr, 0);
@@ -3334,12 +3428,22 @@ void ParticleSystem::uploadEmitterData() {
 
     // 稳定槽位: 槽复用 → 残留emitterAlive计数清零(计数布局[2+id]与
     // cs_physics一致)。在本帧任何dispatch前写, 无竞态。
-    // 真GPU铁律: 单元素box写静默丢弃 → GPU侧range ClearUAV
+    // 真GPU铁律: 单元素box写静默丢弃 → GPU侧range ClearUAV;
+    // (#3323)≤4段合并单dispatch, >4段溢出逐个回退(槽复用为离散事件, 常态≤4)
     if (!pendingAliveReset_.empty() && gpu_->counters.buf) {
+        UINT aliveZeros[4][2];
+        int nz = 0;
         for (int id : pendingAliveReset_) {
-            if (id >= 0 && id < 64)
+            if (id < 0 || id >= 64) continue;
+            if (nz < 4) {
+                aliveZeros[nz][0] = (UINT)(2 + id);
+                aliveZeros[nz][1] = 1;
+                nz++;
+            } else {
                 clearUavRangeDX(gpu_->counters.buf, 4, (UINT)(2 + id), 1);
+            }
         }
+        if (nz > 0) clearUavRangesDX(gpu_->counters.buf, 4, aliveZeros, nz);
         pendingAliveReset_.clear();
     }
 }
@@ -3864,17 +3968,43 @@ void ParticleSystem::update(float dt) {
     }
 
     phMark(2);   // #3119诊断: prep段(vfx/UBO/emitter/fishDomain/variant/emit常量)
+    // 生物网格活跃判定(#3323提前到帧首: bioGrid计数器[83..86]清零并入下方
+    // counters多段单dispatch; 判定为纯读(emitters_+registry), update内无变异点)
+    bool anyFishBio = false;
+    {
+        auto& regBioPre = ParticleRegistry::instance();
+        for (const auto& em : emitters_) {
+            if (em.type < 0) continue;
+            if (regBioPre.behaviorOf(em.type) == (int)ParticleType::Fish) {
+                anyFishBio = true;
+                break;
+            }
+        }
+    }
     // ---- Pass 0: freeList 重建 + 窗口安全下限收集 (详见cs_defrag) ----
     // 上一帧 emit/physics 已完成 = 粒子数据静态快照: CPU清零
     // freeCount/maxLiveSlot[81]/liveCount[82] → defrag CS 扫描窗口
     // (语义见GL版注释: liveCount替代伪active, maxLiveSlot作窗口回落硬下限)
     tTag("pre-defrag");
+    // (#3323) 同缓冲清零合并: counters三段(defrag基线)+bioGrid段(fish时)
+    // 单dispatch; defrag门关闭时bioGrid段独立补清(清零语义不变, 两清零点间
+    // [83..86]无任何读写: defrag只碰[0]/[81..82]/[502], emit只碰[2+id])
+    const bool clearBioGrid = anyFishBio && gpu_->bioGrid.buf;
     if (gpu_->csDefrag && csRangeFloor_ > 0) {
         // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内
         // 先于defrag dispatch, 与原CPU写同序同语义)
-        clearUavRangeDX(gpu_->counters.buf, 4, 0, 1);    // freeCount
-        clearUavRangeDX(gpu_->counters.buf, 4, 81, 2);   // maxLiveSlot/liveCount
-        clearUavRangeDX(gpu_->counters.buf, 4, 502, 1);  // freeCursor(#2540头弹游标归零)
+        const UINT defragZeros[4][2] = {
+            {0, 1},     // freeCount
+            {81, 2},    // maxLiveSlot/liveCount
+            {502, 1},   // freeCursor(#2540头弹游标归零)
+            {83, 4},    // 生物网格计数器[83..86]帧首清零(供本帧统计)
+        };
+        clearUavRangesDX(gpu_->counters.buf, 4, defragZeros,
+                         clearBioGrid ? 4 : 3);
+    } else if (clearBioGrid) {
+        clearUavRangeDX(gpu_->counters.buf, 4, 83, 4);
+    }
+    if (gpu_->csDefrag && csRangeFloor_ > 0) {
         dxb::DefragParams dp = {};
         dp.uDefragRange = csRangeFloor_;
         // 预算: 真活数×3+2048 (下限4096, 上限窗口) — 分配聚集低索引 → 窗口可回落;
@@ -4508,17 +4638,7 @@ void ParticleSystem::update(float dt) {
     memcpy(pp.uTexBase4, tt.texBase, sizeof(pp.uTexBase4));
     memcpy(pp.uBehaviorAlias4, tt.behaviorAlias, sizeof(pp.uBehaviorAlias4));
     // 生物网格: 域=鱼域收紧值(#2073); 无鱼发射器时uBioGrid.x=0全路径旁路
-    bool anyFishBio = false;
-    {
-        auto& regBio = ParticleRegistry::instance();
-        for (const auto& em : emitters_) {
-            if (em.type < 0) continue;
-            if (regBio.behaviorOf(em.type) == (int)ParticleType::Fish) {
-                anyFishBio = true;
-                break;
-            }
-        }
-    }
+    // (#3323)anyFishBio判定已提前到帧首(清零合并), 此处直接复用
     // z=悬殊体长倍率(2.0); w=eatScale捕食判定距离系数(0.35, 见GL版注释)
     pp.uBioGrid = {anyFishBio ? 1.0f : 0.0f, 1.0f, 2.0f, 0.35f};
     pp.uBioGridMin[0] = bioDomMin_[0]; pp.uBioGridMin[1] = bioDomMin_[1];
@@ -4603,10 +4723,8 @@ void ParticleSystem::update(float dt) {
     }
     uploadCb(gpu_->cbPhysics, &pp, sizeof(pp));
 
-    // 生物网格计数器[83..86]帧首清零(供本帧统计)
-    // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV
-    if (anyFishBio && gpu_->bioGrid.buf)
-        clearUavRangeDX(gpu_->counters.buf, 4, 83, 4);
+    // (#3323) 生物网格计数器[83..86]清零已并入帧首counters多段单dispatch
+    // (原clearUavRangeDX(counters,4,83,4) — 两清零点间[83..86]无读写, 语义不变)
     // #9888 水面事件: 帧首清零count(物理CS原子append, 本帧末回读) —
     // GPU侧ClearUAV整buffer(count+全部事件槽; CPU部分box实测真GPU驱动上蒸发)
     // (#2540诊断) FCC_PQ_WE=1跳过ClearUAV — 验证Intel驱动ClearUAV立即生效

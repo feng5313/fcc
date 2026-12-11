@@ -611,6 +611,8 @@ void Layer::uploadTexture() {
     }
     // 普通图层/蒙版图层: 优先使用脏矩形局部上传, 无脏矩形则全量上传
     bool didUpload = false;
+    // (#3323) 局部上传矩形(层本地, 消费前快照): 用于场景脏区传播
+    int partX0 = 0, partY0 = 0, partX1 = -1, partY1 = -1;
     if (texHandle) {
         if (dirtyRectValid) {
             // 局部更新: 只上传脏矩形区域
@@ -626,6 +628,8 @@ void Layer::uploadTexture() {
                 render::g_backend->updateTextureSubData(texHandle, subBuf.data(),
                     dirtyMinX, dirtyMinY, subW, subH);
                 didUpload = true;
+                partX0 = dirtyMinX; partY0 = dirtyMinY;
+                partX1 = dirtyMaxX; partY1 = dirtyMaxY;
             }
             dirtyRectValid = false;
         } else if (texDirty) {
@@ -649,7 +653,21 @@ void Layer::uploadTexture() {
     // 的 `if(!sceneDirtyValid) return` 于是恒跳过 → sceneTex 停在旧帧
     // (风主实测"键入文字不上屏": CPU像素/纹理已是新内容, 屏幕不更新)
     if (didUpload && g_ctx.active) {
-        g_ctx.markSceneDirtyFull();
+        // (#3323) 脏区传播: 局部上传→场景脏矩形(层offset平移到画布坐标, 旧
+        // 实现无条件全屏重画=局部笔刷亦全屏)。层带旋转/缩放或全量上传→保守
+        // 全量; 视图旋转/翻转由markSceneDirtyCanvasRect内部回退全量。
+        const bool hasXf = std::abs(rotation) > 0.01f ||
+                           std::abs(scaleX - 1.f) > 0.01f ||
+                           std::abs(scaleY - 1.f) > 0.01f;
+        if (partX1 >= partX0 && !hasXf) {
+            g_ctx.markSceneDirtyCanvasRect(
+                (int)std::floor(effOffX()) + partX0,
+                (int)std::floor(effOffY()) + partY0,
+                (int)std::ceil(effOffX()) + partX1,
+                (int)std::ceil(effOffY()) + partY1);
+        } else {
+            g_ctx.markSceneDirtyFull();
+        }
         g_ctx.compositeDirty = true;   // getCompositeTexture(导出/备份)缓存同步失效
     }
 }
@@ -1980,6 +1998,7 @@ void refreshLazySources(EditorContext& ctx, const std::string& savedPath) {
 // ============================================================================
 // markDirty统一入口(宏展开自动携带调用方file:function)
 void EditorContext::markDirtyFrom(const char* site) {
+    ++contentGen;   // (#3323) 变更代数: 继承对账门(editorInheritSync跳过无变化帧)
     compositeDirty = true;
     if (readOnlyMode) return;   // (#3038) 只读模式: 不置未保存标志(编辑输入入口已拦截并提示)
     if (!backupDirty) {
@@ -2415,10 +2434,20 @@ bool editorLayerSetInherit(EditorContext& ctx, int layerIdx, uint32_t targetHist
 }
 
 void editorInheritSync(EditorContext& ctx) {
-    bool any = false;
-    for (auto& ul : ctx.layers)
-        if (ul && ul->inheritId) { any = true; break; }
+    bool any = false, needInit = false;
+    for (auto& ul : ctx.layers) {
+        if (!ul || !ul->inheritId) continue;
+        any = true;
+        if (ul->inheritSrcSig == 0 && ul->inheritOwnSig == 0) needInit = true;
+    }
     if (!any) return;   // 无继承层零开销
+    // (#3323) 脏标记低频对账: 内容签名是全幅FNV哈希(~48MB/层双向) — 仅在
+    // 内容代数变化后(任何编辑/结构变化必经markDirty自增contentGen)且距上次
+    // 对账≥200ms节流窗到期才重算(跟随延迟≤200ms)。快照对未初始化(载入/新建)
+    // 无条件重算。摆放/外观组O(1)字段比较与失联/环防护每帧照旧(跟手+轻量)。
+    bool recon = needInit || ctx.contentGen != ctx.inheritSyncGen;
+    const double nowT = platformGetTime();
+    if (recon && !needInit && nowT - ctx.inheritSyncLastT < 0.2) recon = false;
 
     for (auto& ul : ctx.layers) {
         Layer* l = ul.get();
@@ -2450,35 +2479,36 @@ void editorInheritSync(EditorContext& ctx) {
         }
         if (skip) continue;
 
-        // ── 内容组 ──
-        const uint64_t srcSig = inheritLayerContentSig(*src);
-        const uint64_t ownSig = inheritLayerContentSig(*l);
-        if (l->inheritSrcSig == 0 && l->inheritOwnSig == 0) {
-            // 首次对账(载入/新建): 只初始化快照对不拷贝(数据已在层里)
-            l->inheritSrcSig = srcSig;
-            l->inheritOwnSig = ownSig;
-            inheritSnapXf(l->inheritSrcXf, *src);
-            inheritSnapXf(l->inheritOwnXf, *l);
-            l->inheritSrcLook = inheritLookOf(*src);
-            l->inheritOwnLook = inheritLookOf(*l);
-            continue;
+        // ── 内容组(重: 全幅哈希, 受contentGen脏门+200ms节流) ──
+        if (recon) {
+            const uint64_t srcSig = inheritLayerContentSig(*src);
+            const uint64_t ownSig = inheritLayerContentSig(*l);
+            if (l->inheritSrcSig == 0 && l->inheritOwnSig == 0) {
+                // 首次对账(载入/新建): 只初始化快照对不拷贝(数据已在层里)
+                l->inheritSrcSig = srcSig;
+                l->inheritOwnSig = ownSig;
+                inheritSnapXf(l->inheritSrcXf, *src);
+                inheritSnapXf(l->inheritOwnXf, *l);
+                l->inheritSrcLook = inheritLookOf(*src);
+                l->inheritOwnLook = inheritLookOf(*l);
+                continue;
+            }
+            if (srcSig == ownSig) {
+                // 双方相等 → 恢复跟随(快照对刷新)
+                l->inheritSrcSig = srcSig;
+                l->inheritOwnSig = ownSig;
+            } else if (srcSig != l->inheritSrcSig && ownSig == l->inheritOwnSig) {
+                // 上游变且自身未变 → 跟随拷贝
+                inheritCopyContent(*l, *src);
+                l->inheritSrcSig = l->inheritOwnSig = srcSig;
+                dbgPrint("[editor] (#3052) 继承跟随: 层\"%s\"←上游histId=%u\n",
+                         l->name.c_str(), l->inheritId);
+                ctx.markSceneDirtyFull();
+                ctx.markDirty();
+                g_viewer.needsUpdate = true;
+            }
+            // else: 自身变 → 保留(快照对不动, 差异持续记录)
         }
-        if (srcSig == ownSig) {
-            // 双方相等 → 恢复跟随(快照对刷新)
-            l->inheritSrcSig = srcSig;
-            l->inheritOwnSig = ownSig;
-        } else if (srcSig != l->inheritSrcSig && ownSig == l->inheritOwnSig) {
-            // 上游变且自身未变 → 跟随拷贝
-            inheritCopyContent(*l, *src);
-            l->inheritSrcSig = l->inheritOwnSig = srcSig;
-            dbgPrint("[editor] (#3052) 继承跟随: 层\"%s\"←上游histId=%u\n",
-                     l->name.c_str(), l->inheritId);
-            ctx.markSceneDirtyFull();
-            ctx.markDirty();
-            g_viewer.needsUpdate = true;
-        }
-        // else: 自身变 → 保留(快照对不动, 差异持续记录)
-
         // ── 摆放组(直接字段比较, 同语义) ──
         {
             float srcXf[7], ownXf[7];
@@ -2517,6 +2547,11 @@ void editorInheritSync(EditorContext& ctx) {
                 g_viewer.needsUpdate = true;
             }
         }
+    }
+    // 代数在循环后取值: 跟随拷贝内markDirty会自增contentGen, 连带吸收避免下帧空转
+    if (recon) {
+        ctx.inheritSyncGen = ctx.contentGen;
+        ctx.inheritSyncLastT = nowT;
     }
 }
 
