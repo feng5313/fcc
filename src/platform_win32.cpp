@@ -249,6 +249,12 @@ void killExistingInstance(bool killResident) {
                                  pe.th32ProcessID, theirPath);
                         continue;
                     }
+                    // (#3355) gen-thumb 缩略图生成进程保护：无头进程无窗口属性,
+                    // 命名事件探测(进程退出自动销毁) → 跳过, 避免误杀后台生成
+                    if (fccGenThumbProtectedPid(pe.th32ProcessID)) {
+                        dbgPrint("[fcc] 跳过 gen-thumb 进程 PID=%lu\n", pe.th32ProcessID);
+                        continue;
+                    }
                     // 桌面背景进程：PID 文件保护（WorkerW 子窗口时 FindWindow 找不到）
                     if (desktopWallpaperIsProtectedPid(pe.th32ProcessID)) {
                         dbgPrint("[fcc] 跳过桌面背景实例 PID=%lu\n", pe.th32ProcessID);
@@ -291,6 +297,34 @@ void killExistingInstance(bool killResident) {
         }
         CloseHandle(snap);
     }
+}
+
+// ============================================================================
+// (#3355) gen-thumb 缩略图生成进程单实例保护
+// 生成进程无头(无 fccWindow 窗口), 现有窗口属性/PID文件保护覆盖不到 → 新启动
+// fcc.exe 实例的 killExistingInstance 会误杀它(缓存未写回, 缩略图永不出图)。
+// 自保: 启动时创建命名事件 Local\FccGenThumb_<pid> 并持有句柄; 内核对象随进程
+// 退出自动销毁 → 无陈旧标记、无 PID 复用误判、天然支持并发生成。
+// ============================================================================
+static std::wstring genThumbEventNameW(DWORD pid) {
+    return L"Local\\FccGenThumb_" + std::to_wstring((unsigned long)pid);
+}
+
+void fccGenThumbMarkSelf() {
+    std::wstring name = genThumbEventNameW(GetCurrentProcessId());
+    HANDLE h = CreateEventW(nullptr, FALSE, FALSE, name.c_str());
+    // 故意泄漏句柄: 进程生命周期内保持打开(无句柄时命名对象立即销毁);
+    // 进程退出 OS 回收 → 事件自动消失, 保护自动解除
+    (void)h;
+}
+
+bool fccGenThumbProtectedPid(DWORD pid) {
+    if (pid == 0) return false;
+    std::wstring name = genThumbEventNameW(pid);
+    HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, name.c_str());
+    if (!h) return false;  // 事件不存在 → 非 gen-thumb 进程(或已退出)
+    CloseHandle(h);
+    return true;
 }
 
 // ============================================================================

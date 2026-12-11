@@ -5,9 +5,10 @@
 //   1. 读 <dir>\.fcc_cache\<完整文件名>.jpg|.avif（mtime >= 源文件，与 fcc 应用
 //      内缩略图缓存同规则）→ WIC 解码 → 缩放 → HBITMAP
 //   2. 缓存 miss/过期 → 派生 <dll目录>\fcc.exe --gen-thumb（无头生成,
-//      写回 .fcc_cache）→ 有界等待后重读缓存
-//      并发限流: 命名信号量 Local\FccThumbGenSem (2 并发), 全程超时保护,
-//      超时进程不杀（后台写完缓存, 用户 F5 后出图）
+//      写回 .fcc_cache）→ ★完全非阻塞: 不等待生成进程, 立即返回无图;
+//      gen 写完缓存后 touchSourceFile+SHChangeNotify → Explorer 自动失效重取
+//      并发限流: 命名信号量 Local\FccThumbGenSem (2 并发), 零等待取槽,
+//      满则本次跳过; 清理线程待进程退出释放槽位（风主令: 严禁拖慢 explorer）
 //   3. WIC 解码 .jpg 系统必然可用; .avif 需 AV1 编解码器（--gen-thumb 恒补
 //      写 .jpg, 保证 explorer 侧稳定出图）
 // 注册: DllRegisterServer/DllUnregisterServer — HKLM 优先（Win11 24H2 下
@@ -35,13 +36,14 @@
 #include <wincodec.h>
 #include <ocidl.h>    // IPersistFile (shell 无流接口时回退调用 Load(完整路径))
 #include <servprov.h> // IServiceProvider
-#include <tlhelp32.h> // #13708-4 fccAppAlive 进程枚举
+#include <shellapi.h> // (#3355) ExtractIconExW fcc 图标占位位图
 
 #include <new>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <mutex>    // (#3355) 缩略图生成请求队列同步
 
 #include <cstring>
 
@@ -54,26 +56,7 @@
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "uuid.lib")
 
-// #13708-4 (风主令: 缩略图更新"只是通知"且不得卡主窗口): 任一 fcc.exe
-// 进程存活 = 主程序正在管理缓存 (autoSave→防抖→worker 秒级写回 .fcc_cache;
-// --gen-thumb 派生进程同名, 命中同判定 → provider 等待写回而非自己渲染,
-// 避免 WARP 软件渲染满核 10s+ 与主窗口 CPU/GPU 争抢 = "卡死十几秒"根源)
-static bool fccAppAlive() {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W pe = {};
-    pe.dwSize = sizeof(pe);
-    BOOL ok = Process32FirstW(snap, &pe);
-    while (ok) {
-        if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0) {
-            CloseHandle(snap);
-            return true;
-        }
-        ok = Process32NextW(snap, &pe);
-    }
-    CloseHandle(snap);
-    return false;
-}
+
 
 // {E357FCCD-A995-4576-B01F-234630154E96} = IThumbnailProvider 关联键
 static const wchar_t* kThumbProviderKey =
@@ -120,10 +103,9 @@ static const wchar_t* kThumbExts[] = {
     L".mid", L".midi", L".wav", L".ape", L".mka", L".opus",
 };
 
-// ---- 生成进程并发/等待参数 ----
-static const int kMaxConcurrentGen = 2;      // 同时运行的 fcc.exe 生成进程数
-static const DWORD kSlotWaitMs = 4000;       // 等并发槽位上限
-static const DWORD kGenWaitMs = 12000;       // 等生成进程上限（不杀, 超时即返回）
+// ---- 生成进程并发参数（#3355 完全非阻塞）----
+static const int kMaxConcurrentGen = 2;        // 同时运行的 fcc.exe 生成进程数（零等待取槽, 满则跳过）
+static const DWORD kGenCleanupWaitMs = 120000; // 清理线程等待上限（防进程挂起永久泄漏槽位）
 
 HINSTANCE g_hinst = nullptr;
 static LONG g_objCount = 0;
@@ -364,8 +346,56 @@ done:
     return hbmp;
 }
 
+static std::wstring dllDirW();  // 前向声明(fccIconHBITMAP/trySpawnGen 使用, 定义见派生段)
+
 // ============================================================================
-// fcc.exe --gen-thumb 派生（并发限流 + 有界等待）
+// (#3355) fcc 图标占位位图 — 缓存 miss 时立即返回（非阻塞占位图）
+// 从 <dll目录>\fcc.exe 提取应用图标 → 缩放为 cx×cx 32bpp top-down HBITMAP。
+// 图标句柄进程级缓存(DLL 常驻 explorer, 仅提取一次); 不透明纯白底(GetThumbnail/
+// Extract 按 RGB 解释忽略 alpha, 透明底会显黑)。提取失败返回 nullptr(不出图, E_FAIL)。
+// ============================================================================
+static HBITMAP fccIconHBITMAP(int cx) {
+    static HICON s_icon = nullptr;  // 进程级缓存(null=未提取)
+    if (!s_icon) {
+        std::wstring exe = dllDirW() + L"\\fcc.exe";
+        HICON hIconLarge = nullptr;
+        HICON hIconSmall = nullptr;
+        UINT nIcons = ExtractIconExW(exe.c_str(), 0, &hIconLarge, &hIconSmall, 1);
+        if (nIcons > 0 && hIconLarge) s_icon = hIconLarge;  // 大图标句柄进程级缓存
+        if (hIconSmall) DestroyIcon(hIconSmall);            // 小图标不用, 即释
+    }
+    if (!s_icon || cx <= 0) return nullptr;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cx;
+    bmi.bmiHeader.biHeight = -cx;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC hdc = GetDC(nullptr);
+    HBITMAP hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, hdc);
+    if (!hbmp || !bits) {
+        if (hbmp) DeleteObject(hbmp);
+        return nullptr;
+    }
+    memset(bits, 0xFF, (size_t)cx * cx * 4);  // 不透明纯白底(GetThumbnail/Extract 按 RGB 解释忽略 alpha, 透明底会显黑)
+    HDC mem = CreateCompatibleDC(nullptr);
+    if (!mem) {
+        DeleteObject(hbmp);
+        return nullptr;
+    }
+    HGDIOBJ old = SelectObject(mem, hbmp);
+    DrawIconEx(mem, 0, 0, s_icon, cx, cx, 0, nullptr, DI_NORMAL);  // 图标缩放至 cx×cx
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    return hbmp;
+}
+
+// ============================================================================
+// fcc.exe --gen-thumb 派生（#3355 完全非阻塞: 零等待取槽 + fire-and-forget）
 // ============================================================================
 static std::wstring dllDirW() {
     wchar_t buf[1024] = {};
@@ -376,18 +406,31 @@ static std::wstring dllDirW() {
     return (p != std::wstring::npos) ? s.substr(0, p) : L"";
 }
 
-static void spawnGenThumb(const std::wstring& srcPath) {
+// (#3355 自动排队) 缩略图生成请求队列: 缓存 miss 请求入队(去重), 槽位释放时
+// 自动 drain — 并发生成进程恒 ≤ kMaxConcurrentGen(信号量限流), 请求绝不丢弃。
+// 全部操作发生在 explorer DLL 进程内(单进程), std::mutex 同步即可; 队列仅在
+// 槽位满时非空(生成进程活跃, 清理线程存活 → g_lockCount>0 防 DLL 卸载), 无丢失风险。
+static std::vector<std::wstring> s_thumbQueue;
+static std::mutex s_queueMutex;
+
+static DWORD WINAPI genCleanupThread(LPVOID param);  // 前向声明(trySpawnGen 调用)
+static void drainThumbQueue();  // 前向声明(清理线程调用)
+
+// 尝试为 srcPath 派生生成进程(零等待取槽)。true=已派生; false=无槽位(调用方
+// 保留队列, 清理线程稍后 drain)或派生失败。
+static bool trySpawnGen(const std::wstring& srcPath) {
     std::wstring exe = dllDirW() + L"\\fcc.exe";
     DWORD attr = GetFileAttributesW(exe.c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
 
     HANDLE sem = CreateSemaphoreW(nullptr, kMaxConcurrentGen, kMaxConcurrentGen,
                                   L"Local\\FccThumbGenSem");
     if (sem) {
-        DWORD w = WaitForSingleObject(sem, kSlotWaitMs);
+        // 零等待取槽: 满则返回 false(保留队列, 清理线程槽位释放后 drain)
+        DWORD w = WaitForSingleObject(sem, 0);
         if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
             CloseHandle(sem);
-            return;  // 槽位等待超时 → 本次不出图（Explorer 负缓存, F5 重试）
+            return false;
         }
     }
 
@@ -399,17 +442,82 @@ static void spawnGenThumb(const std::wstring& srcPath) {
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi = {};
     std::wstring mutableCmd = cmd;
-    if (CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        // 有界等待（超时不杀 — 生成进程后台继续写缓存, 下次 F5 出图）
-        WaitForSingleObject(pi.hProcess, kGenWaitMs);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
+    if (!CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        if (sem) {
+            ReleaseSemaphore(sem, 1, nullptr);
+            CloseHandle(sem);
+        }
+        return false;
     }
+    CloseHandle(pi.hThread);  // 线程句柄无用(只等进程退出)
+
+    // ★完全非阻塞: 不等待生成进程 — Explorer 立即返回占位图标; 生成进程写完
+    // 缓存后 touchSourceFile+SHChangeNotify 令 Explorer 自动失效重取(无需 F5)。
+    // 清理线程待进程退出释放并发槽位并 drain 队列; g_lockCount 持有防 DLL 卸载。
+    HANDLE* h = new (std::nothrow) HANDLE[2]{pi.hProcess, sem};
+    if (!h) {
+        CloseHandle(pi.hProcess);
+        if (sem) {
+            ReleaseSemaphore(sem, 1, nullptr);
+            CloseHandle(sem);
+        }
+        return false;
+    }
+    InterlockedIncrement(&g_lockCount);  // 清理线程存活期防 DLL 卸载
+    HANDLE th = CreateThread(nullptr, 0, genCleanupThread, h, 0, nullptr);
+    if (th) {
+        CloseHandle(th);
+        return true;  // 清理线程接管 {hProcess, sem}
+    }
+    // 清理线程创建失败 → 本线程直接释放槽位(不泄漏; 并发限流暂时放宽)
+    InterlockedDecrement(&g_lockCount);
+    delete[] h;
+    CloseHandle(pi.hProcess);
     if (sem) {
         ReleaseSemaphore(sem, 1, nullptr);
         CloseHandle(sem);
     }
+    return false;
+}
+
+// (#3355 完全非阻塞) 清理线程: 等生成进程退出 → 释放并发槽位 → drain 队列。
+// g_lockCount 在线程存活期持有(DllCanUnloadNow 不放行 DLL 卸载, 防代码段失效)。
+// 有界等待防生成进程挂起永久泄漏槽位(超时直接释放, 至多短暂多一个并发)。
+static DWORD WINAPI genCleanupThread(LPVOID param) {
+    HANDLE* h = (HANDLE*)param;  // [0]=生成进程句柄, [1]=并发信号量(可空)
+    WaitForSingleObject(h[0], kGenCleanupWaitMs);
+    CloseHandle(h[0]);
+    if (h[1]) {
+        ReleaseSemaphore(h[1], 1, nullptr);
+        CloseHandle(h[1]);
+    }
+    delete[] h;
+    drainThumbQueue();  // 槽位释放 → drain 排队请求(须在解除卸载保护前执行)
+    InterlockedDecrement(&g_lockCount);
+    return 0;
+}
+
+// drain 队列至可用槽位: 逐项零等待取槽, 成功派生即出队; 无槽位则停止(剩余保留
+// 队列, 清理线程槽位释放后继续 drain)。调用方持 s_queueMutex。
+static void drainThumbQueue() {
+    std::lock_guard<std::mutex> lk(s_queueMutex);
+    while (!s_thumbQueue.empty()) {
+        const std::wstring p = s_thumbQueue.front();
+        if (!trySpawnGen(p)) break;  // 无槽位或派生失败 → 保留队列
+        s_thumbQueue.erase(s_thumbQueue.begin());
+    }
+}
+
+// 缓存 miss 入口: 入队(去重) + drain。produceThumb(explorer 请求线程)调用。
+static void enqueueThumbRequest(const std::wstring& srcPath) {
+    {
+        std::lock_guard<std::mutex> lk(s_queueMutex);
+        for (const auto& q : s_thumbQueue)
+            if (q == srcPath) return;  // 已排队, 不重复
+        s_thumbQueue.push_back(srcPath);
+    }
+    drainThumbQueue();
 }
 
 // ============================================================================
@@ -1037,8 +1145,8 @@ public:
     }
 
     // 出图核心（IThumbnailProvider::GetThumbnail 与 IExtractImage::Extract 共用）:
-    // 源目录 .fcc_cache 读 → miss 则派生 fcc.exe --gen-thumb(写回源目录, 无写
-    // 权限才落 %TEMP%) → 重读; dump 回退的内容寻址缓存直读。
+    // 源目录 .fcc_cache 读 → 命中直出图; miss → ★完全非阻塞(#3355): 入队自动
+    // 排队(≤2 并发生成进程) + 立即返回 fcc 图标占位, gen 写回缓存后通知重取。
     HBITMAP produceThumb(int cx) {
         // dump 回退的内容寻址缓存命中 → 直接出图（无源路径/mtime 可比）
         if (!m_directCache.empty() && m_path.empty()) {
@@ -1079,44 +1187,12 @@ public:
             thumbDbgLog("get: native decode FAIL -> gen fallback");
         }
 
-        // 缓存 miss/过期/解码失败 → 生成后重读
-        // #13708-4 (风主令): 主程序活着时 miss = 写回竞态窗/首渲染未落 —
-        // 有界轮询 3s 等主程序写回 cache (绝不在主程序运行时派生渲染,
-        // gen-thumb WARP 满核 10s 与主窗口争抢 = "卡死十几秒"根源);
-        // 主程序不在 (Explorer 冷浏览无 cache 图) → 派生兜底出图
-        if (fccAppAlive()) {
-            for (int w = 0; w < 15; w++) {
-                Sleep(200);
-                if (cacheFresh(jpgPath, m_path))
-                    hb = decodeToHBITMAP(jpgPath, cx);
-                else if (!tmpJpg.empty() && cacheFresh(tmpJpg, m_path))
-                    hb = decodeToHBITMAP(tmpJpg, cx);
-                else if (cacheFresh(avifPath, m_path))
-                    hb = decodeToHBITMAP(avifPath, cx);
-                if (hb) {
-                    thumbDbgLog("get %ux%u: waited fcc app cache %dms", cx, cx,
-                                (w + 1) * 200);
-                    return hb;
-                }
-            }
-            thumbDbgLog("get: fcc app alive but no cache in 3s -> native fallback");
-            // 不派生 (风主令); 直解源像素兜底显示 (无特效版, 主程序写回
-            // cache 后通知刷新出特效版)
-            if (isNativeBitmapExt(m_path))
-                hb = decodeToHBITMAP(m_path, cx);
-            return hb;
-        }
-        thumbDbgLog("get %ux%u: cold miss -> gen: %ls", cx, cx, m_path.c_str());
-        spawnGenThumb(m_path);
-        if (cacheFresh(jpgPath, m_path))
-            hb = decodeToHBITMAP(jpgPath, cx);
-        if (!hb && !tmpJpg.empty() && cacheFresh(tmpJpg, m_path))
-            hb = decodeToHBITMAP(tmpJpg, cx);
-        if (!hb && cacheFresh(avifPath, m_path))
-            hb = decodeToHBITMAP(avifPath, cx);
-        if (hb) return hb;
-        thumbDbgLog("get: FAIL after gen");
-        return nullptr;
+        // 缓存 miss/过期/解码失败 → ★完全非阻塞(#3355): 入队(自动排队, ≤2 并发)
+        // + 立即返回 fcc 图标占位; gen 进程写完缓存后 touchSourceFile+SHChangeNotify
+        // 令 Explorer 自动失效重取(无需 F5)。绝不阻塞、绝不拖慢 Explorer。
+        thumbDbgLog("get %ux%u: miss -> queue+icon: %ls", cx, cx, m_path.c_str());
+        enqueueThumbRequest(m_path);
+        return fccIconHBITMAP(cx);
     }
 
 private:

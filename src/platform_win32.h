@@ -68,6 +68,14 @@ const char* fccWineVersion();
 ///   插件忙碌实例在任何模式下都受保护不受影响
 void killExistingInstance(bool killResident = false);
 
+/// (#3355) gen-thumb 缩略图生成进程单实例保护 — 无头进程无窗口属性, 现有
+/// 窗口/PID 保护覆盖不到, 新启动 fcc.exe 实例的 killExistingInstance 会误杀。
+/// 启动时创建命名事件 Local\FccGenThumb_<pid> 并持有句柄(进程退出自动销毁,
+/// 无陈旧标记、无 PID 复用误判、天然支持并发)。
+void fccGenThumbMarkSelf();
+/// 目标 PID 是否为存活的 gen-thumb 生成进程(命名事件探测, killExistingInstance 跳过用)
+bool fccGenThumbProtectedPid(DWORD pid);
+
 /// 终止其他音乐模式 fcc.exe 进程（即使处于速退关闭(驻留)也终止）
 void killMusicInstances();
 

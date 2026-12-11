@@ -47,6 +47,7 @@
 #include "settings_ui.h"
 #include "str_convert.h"
 #include "thumb_guard.h"  // (#15378) 加密fcc缩略图占位/加密层排除
+#include "platform_win32.h"  // (#3355) fccGenThumbMarkSelf 单实例保护标记
 
 #include "vendored_stb_write.h"
 
@@ -236,6 +237,9 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     }
     (void)argc;
     (void)argv;
+    // (#3355) 单实例保护: 无头生成进程无窗口属性, killExistingInstance 会误杀 →
+    // 尽早标记自身(命名事件, 进程退出自动销毁, 保护自动解除)
+    if (!pathUtf8.empty() || !invalidatePath.empty()) fccGenThumbMarkSelf();
     if (!invalidatePath.empty()) {
         // (#13677) 特效参数持久化后失效磁盘缩略图缓存（源文件 mtime 不变时唯一手段）
         invalidateThumbFile(invalidatePath);
