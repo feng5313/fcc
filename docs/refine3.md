@@ -58,7 +58,7 @@
 14. **softbody PBD Map/Dispatch 合并**（0.5d）⌛：src/softbody_gpu_dx11.cpp:778-814 每 (iter×color) 一次 Map+numthreads=64。方案：CB 批量化（StructuredBuffer/数组 cbuffer）+numthreads 128/256。收益 数十~260 Map/帧→个位数（口径注记 #3283：Map/帧=substeps 自适应 1~16×(1+iterations 默认 4×colors≤16)，如 8×(1+4×8)=264；#3220 的「128」与初版「~260」均为特定场景假设，以实测帧统计为准）。验收：物理帧时对比。
 15. **field.hlsl 电场索引表**（0.5d）⌛：:88-112 每电场粒子全扫 O(N_f×N)≈100+MB/帧。方案：预收集电场槽位列表。收益带宽 -99%。验收：GPU Prof 对比。
 16. **shader ALU 组**（渐进）⌛：b3_forces 每粒子 21×perlin3D、f0_wp_lib pd[256] 动态索引 VGPR、adjust_ps.hlsl:241 uniform 哈希、halationGlow 24 采样+24 sin/cos（实为 CPU 版 fx_cpu.cpp:149，非 shader ALU）、warp_ps.hlsl:38 编辑期全 RT、flood_fill_cs CPU ping-pong 回读。验收：逐条 GPU Prof。
-17. **i18n tr() 扁平缓存**（承接 refine2 项16 ⌛）⌛：当前语言扁平 key 缓存+COW。验收：/perf/idle+i18n parity。
+17. **i18n tr() 扁平缓存**（承接 refine2 项16）✅：现状核验（#3291 23:30 复查）——i18n.h:100 `m_flatCache` + i18n.cpp:330 语言切换 COW 拷贝+tr() 单次查找(:393)已落地，无需实施。验收：/perf/idle+i18n parity（既有 CTest i18n_parity 覆盖）。
 18. **杂项 IO/帧级开销补遗**（渐进）⌛：net_http 每请求 WinHttpOpen 新建 session→会话复用；image_save.cpp:622 lzwEncode std::map→数组；evictPixelCache 字节增量记账（#3283 重锚+修正：真身=texture_cache.cpp:448，:457-477 safety 循环 ≤1000 轮、逐轮全表求和(:458-461)+全表选最大 victim(:467-474)，最坏 O(1000×n)；preloader.cpp:98 每次解码完成直调驱逐无节流，:152 的 100ms 节流仅护 enqueuePreload 准入不护驱逐——旧文「节流已缓解」张冠李戴）→维护插入/驱逐字节增量使每轮求和 O(1)（接续 refine2 项 15 texture 端同型改造，pixel 端为漏网之鱼）；hot_reload.cpp:1450 watchLoop 150ms 全树轮询（pollEvents/extScan/fpk::scan，常驻 ~1~3% CPU，#3283 补收）→ReadDirectoryChangesW 事件驱动；editor.cpp:2430 editorInheritSync 每帧对账（editor.h:319 自述；无继承层零开销，有则每层双向 inheritLayerContentSig(:2329/:2467-2468) FNV 全幅哈希 ~48MB/层）→脏标记低频对账，同源：纹理上传后无条件 markSceneDirtyFull 全屏重画(:664，局部笔刷亦全屏)→脏区传播；screenshot_tool.cpp:2783 提示窗存活期每帧全屏 BGRA 上传 4K≈66MB→静态帧跳过/按需上传；mesh_cut_gpu.cpp:423 输出缓冲 cellCount×(tri×27)×2 常驻 69MB（容量不变不复原）→按需 compact（~90%↓）；粒子帧首多次独立 UAV 清零/范围清（#3220 计 5 次：counters 4 段分清@particle_system_dx11.cpp:3854-3856、逐发射器:3320、bioGrid:4585、waterEvents:4593、smokeAcc×2@particle_system_dx11_render.cpp:2888-2889；Intel 驱动 ClearUAV 疑插全队列同步点=upd-slow ~500ms 头号嫌疑，:4588 注释自认）→同缓冲合并/单清零 CS（与项 14 同族，#3283 补收）；settings_ui.cpp:8611 renderExtCheckboxFlow 逐扩展名 isExtAssociatedWithFcc(:8629) 注册表查询、设置页可见期每帧 IO→进页快照缓存。验收：对应场景对比。
 
 ## 5. P3 — 巨型函数拆分（#3114 规矩，按域/段拆+分发表）
@@ -88,7 +88,7 @@
 | 1 | 激活集断链修复+同生共死校验 | P0 | 0.5d | — | ✅ #3292(288dfdf57) |
 | 2~6 | s_thumbRetry/worker装甲/ocean_grid同步/mutex处置/debug_server回环 | P0 | ~2d | — | ✅ #3293(640570224)/#3294(dcb1719ad)/#3295(dbcd032a8)；**证伪**：三域kickBgCompile风暴不成立(s_bgTriedGen去重已存在) |
 | 7~9 | 静默损坏组/着色器规范化/竞争泄漏组 | P0 | 2~3d | — | ✅ #3296(0d61c8b35/c4295f84a/26bd5a828)/#3303(4b86b7f7d+a6af37984)/#3311(4f79cac91+adc2d39ff)；**证伪**：ANI rate /60.0正确(jiffie)仅修注释 |
-| 10~12 | b64/风状态机/重复家族去重 | P1 | 2~3d | — | ✅ #3301(7b37bb462)/#3300(00e15cf53)/#3307(7eac07109)；遗留：octUV(sky域)/LayerSnap/EQ弹窗/六格式动画/播放器骨架/rebuild三胞胎 |
+| 10~12 | b64/风状态机/重复家族去重 | P1 | 2~3d | — | ✅ #3301(7b37bb462)/#3300(00e15cf53)/#3307(7eac07109)；第二批 #3321 完成 LayerSnap 单源化+EQ弹窗公共化(d92ecf8,§10)；六格式动画/播放器骨架/rebuild三胞胎评估跳过维持(§7/API互异/重锚不到)；剩余：octUV ×4(sky域,第三批Z4) |
 | 13~18 | ornament/softbody/field/shader ALU/i18n/IO | P2 | 渐进 | perf基线✅ | ✅ #3300(29.7×)/#3298(05e7511)/#3304(aa886cf3f)/#3305(8commits)/#3323(f56b9e34a项18ab编辑器继承脏门+上传脏区传播、项18c粒子UAV清零合并、WebM端到端AV1硬编+44.1k→48k重采样FFT验证440/880Hz保真)；遗留：项16b/e/f经#3323复核跳过仍成立(f0_wp_lib事件门控/warp_ps已scissor bbox/flood_fill一次性操作) |
 | 19~20 | 巨型函数续拆+editor_ui合并 | P3 | 各1~2d | 项20需#3207提交后rebase | ✅ #3306(219f4d6a1)/#3308(e0650356e+0a957c0d9)/#3309(697b2aa37+0ec6803c6)/#3310(dd023c1ef+844c4f4a6)/#3312(6e6372e55)/#3313(10commits)/#3314(beaa76824)；遗留：update@particle_system_dx11.cpp/mainImplStartup 1820/renderLeftPanel/RightPanel/frame(sky) |
 | 21~22 | 内存组(需批准)/现代化组 | P4 | 渐进 | — | ✅ #3319(2f0033762 项22: strict-aliasing修复/rand→mt19937(新src/rand_util.h,8文件)/exp→LUT(fx_cpu beautySmooth)/steady_clock/from_chars/SOURCE_DATE_EPOCH可复现构建; sRGB SRV与错误码评估跳过—16F无sRGB视图既定结论/bool+string错误面广收益有限)；#3322(8d681fcf1 项21: 帧组GPU合成editorGpuCompositeFrameGroup+undo 512MB预算物化(m_baseOff绝对号+滞回逐出+hist.bytes观测)+sky trail 2048²→1024²写-only场降分辨率-100MB+ripples RG32F→R16G16F -134MB(4K 1:1档268→134MB)+g_pixelBuffer 66MB懒分配(ensurePixelBuffer)；/perf idle无回归(单核0.82%)+截图对照+undo/redo冒烟) |
@@ -109,5 +109,16 @@ worktree fcc-wtU~Y（分支 refine3/p4a~p4e，基于 4f91d0186），全部 --no-
 合并后验收（#3291 主工作区）：install.bat exit0 零新警告(仅存量 getenv×3)+CTest 10/10+安装器 0.50.442 生成签名；冒烟纯色图 --exit-sec 5 exit0+粒子链路(active 423/kill_type/面板)+编辑器进出+new_canvas→layer.inherit→set_pixels 物化跟随 3600/3600 红px+undo 反向跟随归零+redo+perf idle 单核 0.92% 无回归。
 
 遗留：renderLeftPanel/renderRightPanel 主体仍>1000 行(工具 switch/图层列表深度耦合块,可继续按域细化)；sky trail gen/rad 两场写-only 无采样点——若批准可整体移除再省~134MB+2 全屏 pass/帧；animMode 帧组 GPU 合成路径未 RPC 端到端触发(无 RPC 暴露,代码为已验证路径直接镜像)。
+
+后续补录：merge 59e340f18 含 anyFishBio 重复定义（编译失败修复未及时 commit），由风主 192868deb(18:43) 落库；V#3320 纯搬运丢色板 csActual（矩形高度 0→预设色板变线条+#2951 热区失效），由 #3327(69be20301) 修复——纯搬运拆分仍须 diff 逐块核对教训。
+
+## 11. 第三批（剩余遗留，5子事务 #3341~#3345）
+
+基于 main f64fee999（含 #3318 矢量帧动画系列+#3332/#3334/#3335 修复），worktree fcc-wtZ1~Z5：
+- Z1 项18 剩余杂项7件：net_http 会话复用/lzwEncode 数组化/evictPixelCache O(1)记账/hot_reload 事件驱动/screenshot 静态帧跳过/mesh_cut compact/设置页注册表快照
+- Z2 媒体/player 域拆分：renderMusicControlPanel 1591+renderVideoControlPanel 1065+renderThreadFunc 1028(重锚)+renderUI 2328(重锚)
+- Z3 editor 域续拆：renderLeftPanel/RightPanel 主体+handleCanvasInteraction(重锚@editor_ui.cpp:11404)+ensureEditorInitialized 1369+rpcParticle_model_to_particle 720
+- Z4 sky 域包办：sky trail 写-only 场整体移除(-134MB+2pass/帧,风主指示实施遗留视为批准)+octUV ×4 单源化+frame(sky) 1545 拆分
+- Z5 shader/renderFrame 杂项：f2_waypoint_school.hlsl 1466 拆分+adjust_ps.hlsl uniform 哈希+renderFrame 1546@renderer.cpp+animMode RPC 验证口
 
 工时口径注记（#3283 二轮）：分组预估值与行内细项加总存在 0.3~0.5d 级舍入偏差（「2~6 ~2d」细项定量 ~1.6d；「7~9 2~3d」细项定量 1.5~2.5d+项 9 渐进），冲突时以细项为准；#3284 补收条目并入对应细项，本表预估值不变。
