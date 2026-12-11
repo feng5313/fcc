@@ -132,6 +132,16 @@ enum class ParticleType : uint32_t {
 static constexpr int kMaxParticleTypes = 64;     // 类型槽容量(内置18+动态46)
 static constexpr int kMaxVariantsPerType = 256;  // 每类型变体表容量(mesh变体寻址域)
 
+// (#3320) per-type uniform公共表(uTexBase/uBehaviorAlias/uTypeVariantCount;
+//      GL uploadTypeUniforms的DX等价 — 版本缓存失效, owner线程单线程)
+struct TypeTables {
+    int texBase[kMaxParticleTypes];
+    unsigned int behaviorAlias[kMaxParticleTypes];
+    int variantCount[kMaxParticleTypes];
+    float density[kMaxParticleTypes];   // #2412 水中密度(0=禁用浮力; b1上传)
+    float sizeScale[kMaxParticleTypes]; // #12296 渲染尺寸缩放(b1+emit上传)
+};
+
 // (#2641)云雾(11)并入烟雾(12) — 旧档/旧RPC入口的变体归一化表
 // 新烟雾10变体: sv0白云/sv1乌云/sv2蒸气/sv3雾气/sv4毒气/sv5热汽/sv6酸雾/
 // sv7炊烟/sv8黑烟/sv9燃香(←蜡烛余烟)
@@ -1109,6 +1119,27 @@ public:
 
     // 每帧更新: GPU物理步进
     void update(float dt);
+
+    // (#3320 refine3项19) update()按物理管线域拆分(纯搬运):
+    void physDefragPass();                                  // Pass0 freeList重建
+    void luaSpawnPass();                                    // Pass0b Lua批出生
+    void luaSetStatePass();                                 // Pass0c Lua属性批更新
+    int  physWindowCalc(int& fwBurstCapOut);                // CS窗口快升慢降+烟花爆发预置
+    dxb::EnvParams physEnvFill(float dt, int csRange);      // cbEnv填充
+    dxb::PhysicsParams physParamsFill(const TypeTables& tt, bool& wmActivePhy, bool anyFishBio);
+    void physDispatchPass(int csRange, bool wmActivePhy,
+                          const std::function<double()>& budgetLeft,
+                          const std::function<void(int)>& phMark,
+                          const std::function<void(const char*)>& tTag,
+                          const std::function<double()>& tMs);
+    void emitPass(int totalEmit, int csRange, bool anyFishBio, bool wmActivePhy,
+                  const TypeTables& tt, uint32_t emitEmitterCount, uint32_t emitMaxP,
+                  uint32_t emitAliveLimit, uint32_t emitTimeSeed, float emitElapsed,
+                  const std::function<double()>& budgetLeft,
+                  const std::function<double()>& tMs);
+    void compactSortPass(const TypeTables& tt,
+                         const std::function<void(int)>& phMark,
+                         const std::function<void(const char*)>& tTag);   // compact+哨兵+bitonic排序
 
     // compute program 预热 — 必须在**使用该GL上下文的
     // 最终线程**(主线程接入后, pumpParticleAsync stage1)调用! 实验结论:

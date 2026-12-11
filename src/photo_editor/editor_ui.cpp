@@ -6907,6 +6907,428 @@ static float s_leftUserW=0.f;
 // 高度控制器状态: 上一帧给出的面板高(死区比较基准, 见 renderLeftPanel ph 计算)
 static float s_leftPanelH=0.f;
 
+
+// (#3320 refine3项19) renderLeftPanel按面板UI域拆分 — 纯搬运, 行为零变更
+
+// 调色板+当前颜色域: 预定义色板网格/前景背景重叠色块/交换/弹出选择器
+static void renderLeftPaletteBlock(EditorContext& ctx){
+    // (#2996风主令) 预定义色板: 每行10个×3行=30色(HSV全部重新定义), 间隙紧密排列(原2px
+    // 口径); 网格铺满色板区 ⇒ 选色区域高度较原版-31%且色板右缘↔前景色块间隔维持不变
+    static std::vector<uint8_t> s_palette;
+    if(s_palette.empty()) buildEditorPalette(s_palette);
+    int cols=kPalCols;
+    int rows=kPalRows;
+    int nSwatch=(int)s_palette.size()/4;   // 色数=字节数/4 (30)
+
+    float availW=ImGui::GetContentRegionAvail().x;
+    const float swGap=uiPx(2.f);           // 色块间隙(紧密, 原口径)
+    const float csCap=uiPx(26.f);          // 边长上限(超宽面板保底)
+    float fgLeftShift=uiPx(13.3f);         // 前景块相对背景块基准左移(原20px×2/3口径)
+    const float palGap=uiPx(6.f);          // (#15222追加) 色板网格右缘↔前景块左缘间隔=原3px+3px
+    float csActual=csCap, paletteH=rows*csCap+(rows-1)*swGap;
+    float cbSz=0.f, overlap=0.f, cbX=0.f, gridW=0.f;
+    // 求解: 网格铺满色板区+方块组右对齐+与色板间隔palGap; r=方块边长/色板高度。
+    // (#15222追加) r=0.604 ⇒ 前景块顶边与3行色板顶、背景块底边与色板底上下精确对齐
+    // (组总高=cbSz+垂直错位=palH), 同时保持上午形态错位比例(水平0.603/垂直0.655边长,
+    // 小幅重叠1/4); 左移量=水平错位-重叠=0.352边长, 随边长收敛
+    auto solve=[&](float r){
+        csActual=csCap; paletteH=rows*csCap+(rows-1)*swGap;
+        for(int iter=0;iter<8;iter++){
+            cbSz=paletteH*r;
+            overlap=cbSz*0.25f;
+            cbX=availW-cbSz-overlap;                 // 背景块右缘右对齐容器(-3px)
+            gridW=(cbX-fgLeftShift)-palGap;
+            csActual=(std::max)(uiPx(6.f),(std::min)(csCap,(gridW-(cols-1)*swGap)/(float)cols));
+            paletteH=rows*csActual+(rows-1)*swGap;
+        }
+        return cbSz;
+    };
+    for(int outer=0;outer<4;outer++){
+        fgLeftShift=(std::max)(uiPx(2.f),solve(0.604f)*0.352f);
+    }
+    solve(0.604f);
+
+    ImDrawList*dl=ImGui::GetWindowDrawList();
+    ImVec2 gridStart=ImGui::GetCursorScreenPos();
+
+    // 调色板绘制 (#15222: 布局求解值为非整像素, 逐块取整对齐像素——半像素边缘会被
+    // ImGui抗锯齿糊化, 原版边长恰为整数22故清晰; 此处保持网格整体位置不变)
+    for(int i=0;i<nSwatch;i++){
+        int col=i%cols,row=i/cols;
+        float x=gridStart.x+col*(csActual+swGap),y=gridStart.y+row*(csActual+swGap);
+        ImVec2 mn{(float)std::floorf(x+0.5f),(float)std::floorf(y+0.5f)};
+        ImVec2 mx{(float)std::floorf(x+csActual+0.5f),(float)std::floorf(y+0.5f)};
+        const uint8_t* sw=&s_palette[i*4];
+        ImU32 pc=IM_COL32(sw[0],sw[1],sw[2],sw[3]);
+        dl->AddRectFilled(mn,mx,pc,2.f);
+        dl->AddRect(mn,mx,IM_COL32(60,60,70,200),2.f,1.f,0);
+        // InvisibleButton per swatch
+        ImGui::SetCursorScreenPos(mn);
+        ImGui::PushID(i);
+        ImGui::InvisibleButton("##sw",ImVec2(mx.x-mn.x,mx.y-mn.y));
+        if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
+            memcpy(ctx.brush.color,sw,4);
+        }
+        if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){
+            memcpy(ctx.gradient.c2,sw,4);
+        }
+        if(ImGui::IsItemHovered())uiTip("%s",_("左键=前景色 右键=背景色"));
+        ImGui::PopID();
+    }
+
+    // 右侧重叠色块: 前景(左上) 背景(右下) 小幅重叠1/4 (#15222追加: 前景顶边/背景底边
+    // 与3行预定义色板区上下对齐; 错位比例同上午形态), 背景块右缘对齐容器右缘(availW-3px)
+    float cbXa=gridStart.x+cbX;
+    float cbY=gridStart.y;
+    float containerBottom=gridStart.y+paletteH;   // 色板区底边(#15222: 背景块与之对齐)
+    // 整像素对齐(同上, 防半像素AA发虚)
+    auto pxf=[](float v){return (float)std::floorf(v+0.5f);};
+    ImVec2 fgMin={pxf(cbXa-fgLeftShift),pxf(cbY)};
+    ImVec2 fgMax={pxf(cbXa-fgLeftShift+cbSz),pxf(cbY+cbSz)};
+    ImVec2 bgMax={pxf(cbXa+cbSz+overlap-uiPx(3.f)), pxf(containerBottom)};
+    ImVec2 bgMin={pxf(bgMax.x-cbSz), pxf(bgMax.y-cbSz)};
+    ImU32 grayFrameCol=IM_COL32(120,120,130,200);
+    ImU32 fgCol=IM_COL32(ctx.brush.color[0],ctx.brush.color[1],ctx.brush.color[2],ctx.brush.color[3]);
+    ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
+    // 先画背景色(下层) — (#2862) 半透明时透出底色标准棋盘格
+    if(ctx.gradient.c2[3]<255)drawColorCheckerUnder(dl,bgMin,bgMax);
+    dl->AddRectFilled(bgMin,bgMax,bgCol,2.f);
+    dl->AddRect(bgMin,bgMax,grayFrameCol,2.f,1.f,0);
+    // 再画前景色(上层) — (#2862) 半透明时透出底色标准棋盘格
+    if(ctx.brush.color[3]<255)drawColorCheckerUnder(dl,fgMin,fgMax);
+    dl->AddRectFilled(fgMin,fgMax,fgCol,2.f);
+    dl->AddRect(fgMin,fgMax,grayFrameCol,2.f,1.f,0);
+
+    // 交互: 左键点击前景色区域→前景色选择器, 左键点击背景色区域→背景色选择器
+    // 前景色可点区域(不与背景色重叠的部分)
+    ImGui::SetCursorScreenPos(fgMin);
+    ImGui::PushID("##fgColorBlock");
+    ImGui::InvisibleButton("##fgcb",ImVec2(fgMax.x-fgMin.x,fgMax.y-fgMin.y));
+    if(ImGui::IsItemHovered())uiTip("%s",_("前景色"));
+    bool fgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    ImGui::PopID();
+    // 背景色可点区域
+    ImGui::SetCursorScreenPos(bgMin);
+    ImGui::PushID("##bgColorBlock");
+    ImGui::InvisibleButton("##bgcb",ImVec2(bgMax.x-bgMin.x,bgMax.y-bgMin.y));
+    if(ImGui::IsItemHovered())uiTip("%s",_("背景色"));
+    bool bgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    ImGui::PopID();
+
+    // 交换前景色/背景色 — 色块区右上角矢量图标 (#14297风主示意图):
+    // 只画一条双头带箭头小弧线(不重复画色块): 圆心在图标区左下, 弧自上方扫向
+    // 右方, 上端箭头朝西北、下端箭头朝正下 — 与示意图朝向/箭头方向一致。
+    // 无按钮底/边框(纯图标), 点击交换两色。
+    {
+        // (#2996) 图标区尺寸常量随色块等比×2/3(相对位置=右上角锚定不变)
+        float availX=(bgMax.x-(fgMax.x+uiPx(2.67f))), availY=(bgMin.y-gridStart.y-uiPx(1.33f));
+        float icSz=(std::min)((std::max)(uiPx(10.67f),(std::min)(availX,availY)),cbSz*0.8f);
+        ImVec2 icMin={bgMax.x-icSz,gridStart.y};
+
+        ImGui::SetCursorScreenPos(icMin);
+        ImGui::PushID("##swapFgBg");
+        ImGui::InvisibleButton("##swap",ImVec2(icSz,icSz));
+        bool swHov=ImGui::IsItemHovered();
+
+        const float PI=3.14159265f,A=PI/180.f;
+        ImVec2 C={icMin.x+icSz*0.42f,icMin.y+icSz*0.72f};   // 圆心(图标区左下)
+        float R=icSz*0.40f, tk2=(std::max)(1.2f,icSz*0.055f), hs=icSz*0.13f;
+        ImU32 arcCol=swHov?IM_COL32(255,255,255,240):IM_COL32(215,218,226,200);
+        float a0=285.f,a1=355.f;                            // 上→右 顺时针扫
+        dl->PathClear();
+        for(int k=0;k<=18;k++){float t=(a0+(a1-a0)*(float)k/18.f)*A;
+            dl->PathLineTo({C.x+cosf(t)*R,C.y+sinf(t)*R});}
+        dl->PathStroke(arcCol,tk2,0);
+        auto head=[&](float deg,float dirx,float diry){     // 端点箭头(方向向量)
+            float t=deg*A, x=C.x+cosf(t)*R, y=C.y+sinf(t)*R;
+            float nx=-diry, ny=dirx;                        // 法向(箭头底边)
+            dl->AddTriangleFilled({x+nx*hs,y+ny*hs},{x-nx*hs,y-ny*hs},
+                                  {x+dirx*hs*1.7f,y+diry*hs*1.7f},arcCol);
+        };
+        float t0=a0*A, t1=a1*A;
+        head(a0,-(-sinf(t0)),-cosf(t0));   // 上端: 逆着扫描方向 = 朝西北
+        head(a1,-sinf(t1),cosf(t1));       // 下端: 顺着扫描方向 = 朝正下
+
+        if(ImGui::IsItemClicked()){
+            uint8_t tmp[4];
+            memcpy(tmp,ctx.brush.color,4);
+            memcpy(ctx.brush.color,ctx.gradient.c2,4);
+            memcpy(ctx.gradient.c2,tmp,4);
+            // 前景色alpha≡画笔透明度 (#14072-8)
+            ctx.brush.opacity=ctx.brush.color[3]/255.f;
+        }
+        ImGui::PopID();
+    }
+
+    // 移动光标到调色板下方
+    ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+paletteH+4.f});
+    ImGui::Separator();
+
+    // 统一弹出调色板 (前景/背景色)
+    {
+        float fgc[4]={ctx.brush.color[0]/255.f,ctx.brush.color[1]/255.f,ctx.brush.color[2]/255.f,ctx.brush.color[3]/255.f};
+        if(ColorPopupExternal4("##fgPicker",fgClicked,fgc,_("前景色"))){
+            ctx.brush.color[0]=(uint8_t)(fgc[0]*255);
+            ctx.brush.color[1]=(uint8_t)(fgc[1]*255);
+            ctx.brush.color[2]=(uint8_t)(fgc[2]*255);
+            ctx.brush.color[3]=(uint8_t)(fgc[3]*255);
+            // (#14072-8) 前景色alpha→画笔透明度同步联动
+            ctx.brush.opacity=ctx.brush.color[3]/255.f;
+        }
+        float bgc[4]={ctx.gradient.c2[0]/255.f,ctx.gradient.c2[1]/255.f,ctx.gradient.c2[2]/255.f,ctx.gradient.c2[3]/255.f};
+        if(ColorPopupExternal4("##bgPicker",bgClicked,bgc,_("背景色"))){
+            ctx.gradient.c2[0]=(uint8_t)(bgc[0]*255);
+            ctx.gradient.c2[1]=(uint8_t)(bgc[1]*255);
+            ctx.gradient.c2[2]=(uint8_t)(bgc[2]*255);
+            ctx.gradient.c2[3]=(uint8_t)(bgc[3]*255);
+        }
+    }
+}
+
+
+// 动画设置域: 帧率/全局插值/帧压缩质量/选中帧图层关键帧参数/播放时间轴/元数据
+static void renderLeftAnimSettings(EditorContext& ctx){
+    // 帧率/全局插值/选中(多选)动画帧图层的插值(与下一帧)/帧时长 + 预览切换
+    if(!ctx.animMode)return;
+    if(ImGui::CollapsingHeader(_("动画设置"),ImGuiTreeNodeFlags_DefaultOpen)){
+        ImGui::Separator();
+        {
+            float fps=(float)ctx.animFps;
+            if(sliderRow("##animFps",&fps,1,60,_("帧率"))){
+                ctx.animFps=std::clamp(fps,1.f,60.f);
+                ctx.markDirty();
+            }
+        }
+        {
+            // (#3067 F5) 全局插值同帧级枚举(UI序{离散,线性,样条,等速,淡入})
+            const char* items[]={_("离散"),_("线性"),_("样条"),_("等速"),_("淡入")};
+            int idx=frameInterpUiIdx(ctx.animGlobalInterp);
+            uisl::Result r;
+            if(comboRow("##animGInterp",&idx,items,5,_("全局插值"),&r)){
+                ctx.animGlobalInterp=kFrameInterpUiVal[idx];
+                ctx.markDirty();
+            }
+            if(r.hovered)uiTip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
+        }
+        // 帧压缩质量(全局压缩质量已并入工具面板"压缩质量"滑条)
+        {
+            float fq = ctx.frameQuality;
+            if(sliderRow("##fcpFQ",&fq,1.f,100.f,_("帧压缩质量"))){
+                ctx.frameQuality = fq;
+            }
+            if(ImGui::IsItemHovered())uiTip("%s",_("保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"));
+        }
+        ImGui::Separator();
+        // 选中帧图层/动画素材层设置 — (#2974) 帧级属性=帧组级: 选中帧组**全部**层
+        // 同步(组内同值, 帧时长/插值/元数据整组统一)
+        // (#3053 S2) 双模式: 单选恰1层动画素材层(isAnimationFrame且矢量/曲线层,
+        // 未入帧组)→矢量图参数编辑器; 否则帧图层→关键帧参数, 均无→提示。
+        // (#3062 F1问题1) 帧图层(frame>=0)优先关键帧参数显示: 每帧1子图层的
+        // 帧工程点击选中后必须显示"已选1个帧图层"(素材矢量参数编辑器仅对
+        // 未入帧组的素材层生效, 否则单选帧图层被劫持不显示帧数)。
+        // 帧图层=帧组归属(frame>=0, 不再要求isAnimationFrame): 帧图层才代表
+        // 动画关键帧, 有动画标记的图层是关键帧内部需显示的素材。
+        auto sel=ctx.getSelectedIndices();
+        Layer* animVec=nullptr;
+        if(sel.size()==1){
+            int si=sel[0];
+            if(si>=0&&si<(int)ctx.layers.size()){
+                Layer* l=ctx.layers[si].get();
+                if(l&&l->frame<0&&l->isAnimationFrame&&
+                   (l->isVectorLayer||l->isCurveLayer)&&!l->curveStyles.empty())
+                    animVec=l;
+            }
+        }
+        std::set<int> selFrames;
+        for(int si:sel){
+            if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&ctx.layers[si]->frame>=0)
+                selFrames.insert(ctx.layers[si]->frame);
+        }
+        std::vector<Layer*> selAF;
+        for(auto&l:ctx.layers){          // 栈序(组首层在前=底部)
+            if(!l||l->frame<0)continue;
+            if(selFrames.count(l->frame))selAF.push_back(l.get());
+        }
+        // (#3062 F1问题1) 已选帧图层数快照(自动化验收: 面板显示"已选N个帧图层")
+        s_animSetDbg.selFrames=(int)selFrames.size();
+        if(animVec){
+            renderAnimVecParams(ctx,*animVec);   // 矢量图参数编辑器
+        } else if(selAF.empty()){
+            ImGui::TextDisabled("%s",_("未选中帧图层"));
+        } else {
+            // 多选提示显示"已选n个帧图层"
+            {
+                char selInfo[96];
+                snprintf(selInfo, sizeof(selInfo), _("已选%zu个帧图层"), selFrames.size());
+                ImGui::TextUnformatted(selInfo);
+            }
+            // 插值(与下一帧): 多选统一为第一层的值并同步
+            // (#3067 F5) SMIL完整参数集: 0离散 1线性 3样条(带keySplines控制)
+            // 4等速 2淡入(fcc扩展保留)
+            {
+                const char* items[]={_("离散"),_("线性"),_("样条"),_("等速"),_("淡入")};
+                int idx=frameInterpUiIdx(selAF[0]->frameInterp);
+                if(comboRow("##animFrameInterp",&idx,items,5,_("插值(下一帧)"))){
+                    int v=kFrameInterpUiVal[idx];
+                    for(auto* l:selAF) l->frameInterp=v;
+                    ctx.markDirty();
+                }
+                if(ImGui::IsItemHovered())
+                    uiTip("%s",_("本帧到下一帧的过渡方式\n样条=贝塞尔缓动曲线(可编辑控制值)"));
+            }
+            // 样条keySplines控制值(仅样条模式): 4控制值滑条+缓动预设
+            // 帧i控制值作用于帧i→帧i+1段(与"插值(下一帧)"语义对齐)
+            if(selAF[0]->frameInterp==3){
+                const char* ids[4]={"##animFSpl0","##animFSpl1","##animFSpl2","##animFSpl3"};
+                const char* names[4]={"X1","Y1","X2","Y2"};
+                for(int i=0;i<4;i++){
+                    float v=selAF[0]->frameSpline[i];
+                    if(sliderRow(ids[i],&v,0.f,1.f,names[i])){
+                        for(auto* l:selAF) l->frameSpline[i]=v;
+                        ctx.markDirty();
+                    }
+                }
+                // 缓动预设(CSS cubic-bezier标准值)
+                struct SplinePreset{const char* name;float v[4];};
+                static const SplinePreset presets[]={
+                    {"ease",{0.25f,0.1f,0.25f,1.f}},
+                    {"easeIn",{0.42f,0.f,1.f,1.f}},
+                    {"easeOut",{0.f,0.f,0.58f,1.f}},
+                    {"easeInOut",{0.42f,0.f,0.58f,1.f}},
+                };
+                // (#3070 F7) 统一按钮行: 替代裸 avail+SameLine 循环(#3051 临时"预留4个
+                // 间距"口径由 buttonRow 的 n×ItemSpacing 预留吸收, 尾随 NewLine 不再需要)
+                const char* const presetLabels[]={"ease","easeIn","easeOut","easeInOut"};
+                static_assert(sizeof(presets)/sizeof(presets[0])==4,"预设数须与标签数组一致");
+                const int presetHit=uisl::buttonRow(presetLabels,4,
+                                              _("缓动曲线预设(cubic-bezier标准值)"));
+                {   // (#3070 F7) 自动化快照: 最末按钮(easeInOut)中心/宽 → 脚本点击后
+                    // 核对 frameSpline=={0.42,0,0.58,1}, 证明 buttonRow 索引分发可用
+                    ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+                    s_animSetDbg.presetRow=true;
+                    s_animSetDbg.presetX=(mn.x+mx.x)*0.5f;
+                    s_animSetDbg.presetY=(mn.y+mx.y)*0.5f;
+                    s_animSetDbg.presetW=mx.x-mn.x;
+                }
+                if(presetHit>=0){
+                    for(auto* l:selAF)
+                        memcpy(l->frameSpline,presets[presetHit].v,sizeof presets[presetHit].v);
+                    ctx.markDirty();
+                }
+            }
+            // 帧时长(秒): 多选统一
+            {
+                float dur=selAF[0]->frameDelay>0?selAF[0]->frameDelay:0.1f;
+                if(sliderRow("##animDur",&dur,0.01f,5.0f,_("帧时长(秒)"))){
+                    for(auto* l:selAF) l->frameDelay=dur;
+                    ctx.markDirty();
+                }
+            }
+            // 循环次数(#3067 F5 SMIL repeatCount): 无限勾选(默认勾=现状
+            // 循环播放); 取消勾=指定次数(播满n轮自动停止回基态)
+            {
+                bool inf=selAF[0]->frameRepeat<0;
+                if(ImGui::Checkbox(_("无限循环"),&inf)){
+                    int v=inf?-1:1;
+                    for(auto* l:selAF) l->frameRepeat=v;
+                    ctx.markDirty();
+                }
+                if(ImGui::IsItemHovered())
+                    uiTip("%s",_("帧动画循环播放次数\n取消勾选后可指定有限次数(播完自动停止)"));
+                if(!inf){
+                    int n=std::max(1,selAF[0]->frameRepeat);
+                    if(sliderIntRow("##animFrameRepeat",&n,1,9999,_("次数"))){
+                        for(auto* l:selAF) l->frameRepeat=n;
+                        ctx.markDirty();
+                    }
+                }
+            }
+            // 叠加(#3067 F5 SMIL additive): 替换=帧值直接生效; 叠加=帧值
+            // 加到基础值上(导出additive="sum", 求值器同口径)
+            {
+                const char* items[]={_("替换"),_("叠加")};
+                int idx=selAF[0]->frameAdditive?1:0;
+                if(comboRow("##animFrameAdditive",&idx,items,2,_("叠加"))){
+                    for(auto* l:selAF) l->frameAdditive=idx;
+                    ctx.markDirty();
+                }
+                if(ImGui::IsItemHovered())
+                    uiTip("%s",_("帧属性如何作用: 替换=直接取帧值\n叠加=帧值加到基础值上(SMIL additive=sum)"));
+            }
+        }
+        // ── (#3053 S2) 帧播放时间轴: (#3062 F1问题4) 播放/归零按钮已删除
+        // (与"播放"按钮功能重复), 播放统一走下方editorTogglePlayback;
+        // slider(#3062 F1问题5"时钟"→"时间")复用svgAnimTime独立时钟,
+        // editorSvgAnimTick帧模式分支按各帧时长累计映射帧号, 模回=循环 ──
+        {
+            const std::vector<float> dur=ctx.animFrameDurations();
+            float total=0;
+            for(float v:dur)total+=v;
+            const bool canPlay=!dur.empty()&&total>0;
+            if(canPlay){
+                float tF=(float)ctx.svgAnimTime;
+                if(ImGui::SliderFloat(_("时间"),&tF,0.f,total,"%.2fs")){
+                    ctx.svgAnimTime=tF;
+                    g_viewer.needsUpdate=true;   // 暂停态seek: tick映射新帧重绘
+                }
+                {   // (#3053 S2) 自动化快照: 时间slider rect(中心+宽)
+                    ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+                    s_animSetDbg.clockX=(mn.x+mx.x)*0.5f;
+                    s_animSetDbg.clockY=(mn.y+mx.y)*0.5f;
+                    s_animSetDbg.clockW=mx.x-mn.x;
+                }
+                if(ImGui::IsItemHovered())
+                    uiTip("%s",_("拖动定位播放时钟(按各帧时长映射当前帧)"));
+            }
+        }
+        ImGui::Separator();
+        // (#3062 F1问题4) 播放/暂停(v键等效): 帧动画文档=编辑画布帧轮转播放;
+        // 非帧动画文档=看图模式预览兜底(原"预览"按钮语义并入, enter/exit保留)
+        {
+            float btnW=ImGui::GetContentRegionAvail().x;
+            const bool framePlay=ctx.animMode&&ctx.animFrameCount()>0;
+            // 快捷键从键鼠配置动态获取(editor_preview, 默认V; 空兜底同settings_ui惯例)
+            std::string pvSc=keybinds().shortcutForAction("editor_preview");
+            if(pvSc.empty())pvSc="V";
+            std::string btnLabel=std::string(ctx.svgAnimPlaying?_("暂停"):_("播放"))+" ("+pvSc+")";
+            if(ImGui::Button(btnLabel.c_str(),{btnW,0}))
+                editorTogglePlayback();
+            {   // (#3053 S2) 自动化快照: 播放/暂停按钮中心(ui_click注入用)
+                ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+                s_animSetDbg.valid=true;
+                s_animSetDbg.playX=(mn.x+mx.x)*0.5f;
+                s_animSetDbg.playY=(mn.y+mx.y)*0.5f;
+            }
+            if(ImGui::IsItemHovered()){
+                char pvTip[256];
+                snprintf(pvTip,sizeof(pvTip),
+                    framePlay?_("播放/暂停当前动画(编辑画布按各帧时长轮转帧)\n按%s键等效切换")
+                             :_("预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按%s键或点击图片退出"),
+                    pvSc.c_str());
+                uiTip("%s",pvTip);
+            }
+        }
+        // ── 元数据 — 选中动画帧图层的帧级元数据 (#3065 F4问题2挪至播放按钮后) ──
+        // 编辑目标=selAF[0](与插值/时长一致的多选基准层);
+        // 保存时随图层frameMetadata写入manifest(frame=animFrameIdx)
+        // 播放时: audio条目换曲 / text条目显示为歌词(直到下一帧文本代替)
+        // 与全局"元数据"一致的全宽度CollapsingHeader
+        // PushID隔离: 与renderInlinePanels全局"元数据"头同窗口, 防ImGui ID冲突
+        if(!animVec && !selAF.empty()){
+            ImGui::Separator();
+            ImGui::PushID("frameMetaHeader");
+            // (#15387) 同文件级: 开窗标志置位时强制展开帧级"元数据"头
+            if(s_frameMetaUi.textEditIdx >= 0)
+                ImGui::GetStateStorage()->SetBool(ImGui::GetID(_("元数据")), true);
+            if(ImGui::CollapsingHeader(_("元数据"))){
+                renderMetadataItemsList(ctx, selAF[0]->frameMetadata, s_frameMetaUi, selAF[0]);
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::Separator();
+}
+
 static void renderLeftPanel(){
     auto&ctx=editorCtx();
     s_animSetDbg = AnimSetPanelDbg{};   // (#3053 S2) 每帧重置(未渲染=零值)
@@ -7221,180 +7643,7 @@ static void renderLeftPanel(){
     }
 
     // ── 调色板 + 当前颜色 (调色板左, 重叠色块右, 等高) ──
-    // 左键=选前景色, 右键=选背景色
-    {
-        // (#2996风主令) 预定义色板: 每行10个×3行=30色(HSV全部重新定义), 间隙紧密排列(原2px
-        // 口径); 网格铺满色板区 ⇒ 选色区域高度较原版-31%且色板右缘↔前景色块间隔维持不变
-        static std::vector<uint8_t> s_palette;
-        if(s_palette.empty()) buildEditorPalette(s_palette);
-        int cols=kPalCols;
-        int rows=kPalRows;
-        int nSwatch=(int)s_palette.size()/4;   // 色数=字节数/4 (30)
-
-        float availW=ImGui::GetContentRegionAvail().x;
-        const float swGap=uiPx(2.f);           // 色块间隙(紧密, 原口径)
-        const float csCap=uiPx(26.f);          // 边长上限(超宽面板保底)
-        float fgLeftShift=uiPx(13.3f);         // 前景块相对背景块基准左移(原20px×2/3口径)
-        const float palGap=uiPx(6.f);          // (#15222追加) 色板网格右缘↔前景块左缘间隔=原3px+3px
-        float csActual=csCap, paletteH=rows*csCap+(rows-1)*swGap;
-        float cbSz=0.f, overlap=0.f, cbX=0.f, gridW=0.f;
-        // 求解: 网格铺满色板区+方块组右对齐+与色板间隔palGap; r=方块边长/色板高度。
-        // (#15222追加) r=0.604 ⇒ 前景块顶边与3行色板顶、背景块底边与色板底上下精确对齐
-        // (组总高=cbSz+垂直错位=palH), 同时保持上午形态错位比例(水平0.603/垂直0.655边长,
-        // 小幅重叠1/4); 左移量=水平错位-重叠=0.352边长, 随边长收敛
-        auto solve=[&](float r){
-            csActual=csCap; paletteH=rows*csCap+(rows-1)*swGap;
-            for(int iter=0;iter<8;iter++){
-                cbSz=paletteH*r;
-                overlap=cbSz*0.25f;
-                cbX=availW-cbSz-overlap;                 // 背景块右缘右对齐容器(-3px)
-                gridW=(cbX-fgLeftShift)-palGap;
-                csActual=(std::max)(uiPx(6.f),(std::min)(csCap,(gridW-(cols-1)*swGap)/(float)cols));
-                paletteH=rows*csActual+(rows-1)*swGap;
-            }
-            return cbSz;
-        };
-        for(int outer=0;outer<4;outer++){
-            fgLeftShift=(std::max)(uiPx(2.f),solve(0.604f)*0.352f);
-        }
-        solve(0.604f);
-
-        ImDrawList*dl=ImGui::GetWindowDrawList();
-        ImVec2 gridStart=ImGui::GetCursorScreenPos();
-
-        // 调色板绘制 (#15222: 布局求解值为非整像素, 逐块取整对齐像素——半像素边缘会被
-        // ImGui抗锯齿糊化, 原版边长恰为整数22故清晰; 此处保持网格整体位置不变)
-        for(int i=0;i<nSwatch;i++){
-            int col=i%cols,row=i/cols;
-            float x=gridStart.x+col*(csActual+swGap),y=gridStart.y+row*(csActual+swGap);
-            ImVec2 mn{(float)std::floorf(x+0.5f),(float)std::floorf(y+0.5f)};
-            ImVec2 mx{(float)std::floorf(x+csActual+0.5f),(float)std::floorf(y+csActual+0.5f)};
-            const uint8_t* sw=&s_palette[i*4];
-            ImU32 pc=IM_COL32(sw[0],sw[1],sw[2],sw[3]);
-            dl->AddRectFilled(mn,mx,pc,2.f);
-            dl->AddRect(mn,mx,IM_COL32(60,60,70,200),2.f,1.f,0);
-            // InvisibleButton per swatch
-            ImGui::SetCursorScreenPos(mn);
-            ImGui::PushID(i);
-            ImGui::InvisibleButton("##sw",ImVec2(mx.x-mn.x,mx.y-mn.y));
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
-                memcpy(ctx.brush.color,sw,4);
-            }
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){
-                memcpy(ctx.gradient.c2,sw,4);
-            }
-            if(ImGui::IsItemHovered())uiTip("%s",_("左键=前景色 右键=背景色"));
-            ImGui::PopID();
-        }
-
-        // 右侧重叠色块: 前景(左上) 背景(右下) 小幅重叠1/4 (#15222追加: 前景顶边/背景底边
-        // 与3行预定义色板区上下对齐; 错位比例同上午形态), 背景块右缘对齐容器右缘(availW-3px)
-        float cbXa=gridStart.x+cbX;
-        float cbY=gridStart.y;
-        float containerBottom=gridStart.y+paletteH;   // 色板区底边(#15222: 背景块与之对齐)
-        // 整像素对齐(同上, 防半像素AA发虚)
-        auto pxf=[](float v){return (float)std::floorf(v+0.5f);};
-        ImVec2 fgMin={pxf(cbXa-fgLeftShift),pxf(cbY)};
-        ImVec2 fgMax={pxf(cbXa-fgLeftShift+cbSz),pxf(cbY+cbSz)};
-        ImVec2 bgMax={pxf(cbXa+cbSz+overlap-uiPx(3.f)), pxf(containerBottom)};
-        ImVec2 bgMin={pxf(bgMax.x-cbSz), pxf(bgMax.y-cbSz)};
-        ImU32 grayFrameCol=IM_COL32(120,120,130,200);
-        ImU32 fgCol=IM_COL32(ctx.brush.color[0],ctx.brush.color[1],ctx.brush.color[2],ctx.brush.color[3]);
-        ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
-        // 先画背景色(下层) — (#2862) 半透明时透出底色标准棋盘格
-        if(ctx.gradient.c2[3]<255)drawColorCheckerUnder(dl,bgMin,bgMax);
-        dl->AddRectFilled(bgMin,bgMax,bgCol,2.f);
-        dl->AddRect(bgMin,bgMax,grayFrameCol,2.f,1.f,0);
-        // 再画前景色(上层) — (#2862) 半透明时透出底色标准棋盘格
-        if(ctx.brush.color[3]<255)drawColorCheckerUnder(dl,fgMin,fgMax);
-        dl->AddRectFilled(fgMin,fgMax,fgCol,2.f);
-        dl->AddRect(fgMin,fgMax,grayFrameCol,2.f,1.f,0);
-
-        // 交互: 左键点击前景色区域→前景色选择器, 左键点击背景色区域→背景色选择器
-        // 前景色可点区域(不与背景色重叠的部分)
-        ImGui::SetCursorScreenPos(fgMin);
-        ImGui::PushID("##fgColorBlock");
-        ImGui::InvisibleButton("##fgcb",ImVec2(fgMax.x-fgMin.x,fgMax.y-fgMin.y));
-        if(ImGui::IsItemHovered())uiTip("%s",_("前景色"));
-        bool fgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
-        ImGui::PopID();
-        // 背景色可点区域
-        ImGui::SetCursorScreenPos(bgMin);
-        ImGui::PushID("##bgColorBlock");
-        ImGui::InvisibleButton("##bgcb",ImVec2(bgMax.x-bgMin.x,bgMax.y-bgMin.y));
-        if(ImGui::IsItemHovered())uiTip("%s",_("背景色"));
-        bool bgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
-        ImGui::PopID();
-
-        // 交换前景色/背景色 — 色块区右上角矢量图标 (#14297风主示意图):
-        // 只画一条双头带箭头小弧线(不重复画色块): 圆心在图标区左下, 弧自上方扫向
-        // 右方, 上端箭头朝西北、下端箭头朝正下 — 与示意图朝向/箭头方向一致。
-        // 无按钮底/边框(纯图标), 点击交换两色。
-        {
-            // (#2996) 图标区尺寸常量随色块等比×2/3(相对位置=右上角锚定不变)
-            float availX=(bgMax.x-(fgMax.x+uiPx(2.67f))), availY=(bgMin.y-gridStart.y-uiPx(1.33f));
-            float icSz=(std::min)((std::max)(uiPx(10.67f),(std::min)(availX,availY)),cbSz*0.8f);
-            ImVec2 icMin={bgMax.x-icSz,gridStart.y};
-
-            ImGui::SetCursorScreenPos(icMin);
-            ImGui::PushID("##swapFgBg");
-            ImGui::InvisibleButton("##swap",ImVec2(icSz,icSz));
-            bool swHov=ImGui::IsItemHovered();
-
-            const float PI=3.14159265f,A=PI/180.f;
-            ImVec2 C={icMin.x+icSz*0.42f,icMin.y+icSz*0.72f};   // 圆心(图标区左下)
-            float R=icSz*0.40f, tk2=(std::max)(1.2f,icSz*0.055f), hs=icSz*0.13f;
-            ImU32 arcCol=swHov?IM_COL32(255,255,255,240):IM_COL32(215,218,226,200);
-            float a0=285.f,a1=355.f;                            // 上→右 顺时针扫
-            dl->PathClear();
-            for(int k=0;k<=18;k++){float t=(a0+(a1-a0)*(float)k/18.f)*A;
-                dl->PathLineTo({C.x+cosf(t)*R,C.y+sinf(t)*R});}
-            dl->PathStroke(arcCol,tk2,0);
-            auto head=[&](float deg,float dirx,float diry){     // 端点箭头(方向向量)
-                float t=deg*A, x=C.x+cosf(t)*R, y=C.y+sinf(t)*R;
-                float nx=-diry, ny=dirx;                        // 法向(箭头底边)
-                dl->AddTriangleFilled({x+nx*hs,y+ny*hs},{x-nx*hs,y-ny*hs},
-                                      {x+dirx*hs*1.7f,y+diry*hs*1.7f},arcCol);
-            };
-            float t0=a0*A, t1=a1*A;
-            head(a0,-(-sinf(t0)),-cosf(t0));   // 上端: 逆着扫描方向 = 朝西北
-            head(a1,-sinf(t1),cosf(t1));       // 下端: 顺着扫描方向 = 朝正下
-
-            if(ImGui::IsItemClicked()){
-                uint8_t tmp[4];
-                memcpy(tmp,ctx.brush.color,4);
-                memcpy(ctx.brush.color,ctx.gradient.c2,4);
-                memcpy(ctx.gradient.c2,tmp,4);
-                // 前景色alpha≡画笔透明度 (#14072-8)
-                ctx.brush.opacity=ctx.brush.color[3]/255.f;
-            }
-            ImGui::PopID();
-        }
-
-        // 移动光标到调色板下方
-        ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+paletteH+4.f});
-        ImGui::Separator();
-
-        // 统一弹出调色板 (前景/背景色)
-        {
-            float fgc[4]={ctx.brush.color[0]/255.f,ctx.brush.color[1]/255.f,ctx.brush.color[2]/255.f,ctx.brush.color[3]/255.f};
-            if(ColorPopupExternal4("##fgPicker",fgClicked,fgc,_("前景色"))){
-                ctx.brush.color[0]=(uint8_t)(fgc[0]*255);
-                ctx.brush.color[1]=(uint8_t)(fgc[1]*255);
-                ctx.brush.color[2]=(uint8_t)(fgc[2]*255);
-                ctx.brush.color[3]=(uint8_t)(fgc[3]*255);
-                // (#14072-8) 前景色alpha→画笔透明度同步联动
-                ctx.brush.opacity=ctx.brush.color[3]/255.f;
-            }
-            float bgc[4]={ctx.gradient.c2[0]/255.f,ctx.gradient.c2[1]/255.f,ctx.gradient.c2[2]/255.f,ctx.gradient.c2[3]/255.f};
-            if(ColorPopupExternal4("##bgPicker",bgClicked,bgc,_("背景色"))){
-                ctx.gradient.c2[0]=(uint8_t)(bgc[0]*255);
-                ctx.gradient.c2[1]=(uint8_t)(bgc[1]*255);
-                ctx.gradient.c2[2]=(uint8_t)(bgc[2]*255);
-                ctx.gradient.c2[3]=(uint8_t)(bgc[3]*255);
-            }
-        }
-    }
+    renderLeftPaletteBlock(ctx);
 
     // ── 颜色通道过滤: R G B A 勾选框, 绘制操作只影响勾选通道 ──
     {
@@ -8431,246 +8680,7 @@ static void renderLeftPanel(){
     ImGui::Separator();
 
     // ── 动画设置 (动画模式时显示) ──
-    // 帧率/全局插值/选中(多选)动画帧图层的插值(与下一帧)/帧时长 + 预览切换
-    if(ctx.animMode){
-        if(ImGui::CollapsingHeader(_("动画设置"),ImGuiTreeNodeFlags_DefaultOpen)){
-            ImGui::Separator();
-            {
-                float fps=(float)ctx.animFps;
-                if(sliderRow("##animFps",&fps,1,60,_("帧率"))){
-                    ctx.animFps=std::clamp(fps,1.f,60.f);
-                    ctx.markDirty();
-                }
-            }
-            {
-                // (#3067 F5) 全局插值同帧级枚举(UI序{离散,线性,样条,等速,淡入})
-                const char* items[]={_("离散"),_("线性"),_("样条"),_("等速"),_("淡入")};
-                int idx=frameInterpUiIdx(ctx.animGlobalInterp);
-                uisl::Result r;
-                if(comboRow("##animGInterp",&idx,items,5,_("全局插值"),&r)){
-                    ctx.animGlobalInterp=kFrameInterpUiVal[idx];
-                    ctx.markDirty();
-                }
-                if(r.hovered)uiTip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
-            }
-            // 帧压缩质量(全局压缩质量已并入工具面板"压缩质量"滑条)
-            {
-                float fq = ctx.frameQuality;
-                if(sliderRow("##fcpFQ",&fq,1.f,100.f,_("帧压缩质量"))){
-                    ctx.frameQuality = fq;
-                }
-                if(ImGui::IsItemHovered())uiTip("%s",_("保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"));
-            }
-            ImGui::Separator();
-            // 选中帧图层/动画素材层设置 — (#2974) 帧级属性=帧组级: 选中帧组**全部**层
-            // 同步(组内同值, 帧时长/插值/元数据整组统一)
-            // (#3053 S2) 双模式: 单选恰1层动画素材层(isAnimationFrame且矢量/曲线层,
-            // 未入帧组)→矢量图参数编辑器; 否则帧图层→关键帧参数, 均无→提示。
-            // (#3062 F1问题1) 帧图层(frame>=0)优先关键帧参数显示: 每帧1子图层的
-            // 帧工程点击选中后必须显示"已选1个帧图层"(素材矢量参数编辑器仅对
-            // 未入帧组的素材层生效, 否则单选帧图层被劫持不显示帧数)。
-            // 帧图层=帧组归属(frame>=0, 不再要求isAnimationFrame): 帧图层才代表
-            // 动画关键帧, 有动画标记的图层是关键帧内部需显示的素材。
-            auto sel=ctx.getSelectedIndices();
-            Layer* animVec=nullptr;
-            if(sel.size()==1){
-                int si=sel[0];
-                if(si>=0&&si<(int)ctx.layers.size()){
-                    Layer* l=ctx.layers[si].get();
-                    if(l&&l->frame<0&&l->isAnimationFrame&&
-                       (l->isVectorLayer||l->isCurveLayer)&&!l->curveStyles.empty())
-                        animVec=l;
-                }
-            }
-            std::set<int> selFrames;
-            for(int si:sel){
-                if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&ctx.layers[si]->frame>=0)
-                    selFrames.insert(ctx.layers[si]->frame);
-            }
-            std::vector<Layer*> selAF;
-            for(auto&l:ctx.layers){          // 栈序(组首层在前=底部)
-                if(!l||l->frame<0)continue;
-                if(selFrames.count(l->frame))selAF.push_back(l.get());
-            }
-            // (#3062 F1问题1) 已选帧图层数快照(自动化验收: 面板显示"已选N个帧图层")
-            s_animSetDbg.selFrames=(int)selFrames.size();
-            if(animVec){
-                renderAnimVecParams(ctx,*animVec);   // 矢量图参数编辑器
-            } else if(selAF.empty()){
-                ImGui::TextDisabled("%s",_("未选中帧图层"));
-            } else {
-                // 多选提示显示"已选n个帧图层"
-                {
-                    char selInfo[96];
-                    snprintf(selInfo, sizeof(selInfo), _("已选%zu个帧图层"), selFrames.size());
-                    ImGui::TextUnformatted(selInfo);
-                }
-                // 插值(与下一帧): 多选统一为第一层的值并同步
-                // (#3067 F5) SMIL完整参数集: 0离散 1线性 3样条(带keySplines控制)
-                // 4等速 2淡入(fcc扩展保留)
-                {
-                    const char* items[]={_("离散"),_("线性"),_("样条"),_("等速"),_("淡入")};
-                    int idx=frameInterpUiIdx(selAF[0]->frameInterp);
-                    if(comboRow("##animFrameInterp",&idx,items,5,_("插值(下一帧)"))){
-                        int v=kFrameInterpUiVal[idx];
-                        for(auto* l:selAF) l->frameInterp=v;
-                        ctx.markDirty();
-                    }
-                    if(ImGui::IsItemHovered())
-                        uiTip("%s",_("本帧到下一帧的过渡方式\n样条=贝塞尔缓动曲线(可编辑控制值)"));
-                }
-                // 样条keySplines控制值(仅样条模式): 4控制值滑条+缓动预设
-                // 帧i控制值作用于帧i→帧i+1段(与"插值(下一帧)"语义对齐)
-                if(selAF[0]->frameInterp==3){
-                    const char* ids[4]={"##animFSpl0","##animFSpl1","##animFSpl2","##animFSpl3"};
-                    const char* names[4]={"X1","Y1","X2","Y2"};
-                    for(int i=0;i<4;i++){
-                        float v=selAF[0]->frameSpline[i];
-                        if(sliderRow(ids[i],&v,0.f,1.f,names[i])){
-                            for(auto* l:selAF) l->frameSpline[i]=v;
-                            ctx.markDirty();
-                        }
-                    }
-                    // 缓动预设(CSS cubic-bezier标准值)
-                    struct SplinePreset{const char* name;float v[4];};
-                    static const SplinePreset presets[]={
-                        {"ease",{0.25f,0.1f,0.25f,1.f}},
-                        {"easeIn",{0.42f,0.f,1.f,1.f}},
-                        {"easeOut",{0.f,0.f,0.58f,1.f}},
-                        {"easeInOut",{0.42f,0.f,0.58f,1.f}},
-                    };
-                    // (#3070 F7) 统一按钮行: 替代裸 avail+SameLine 循环(#3051 临时"预留4个
-                    // 间距"口径由 buttonRow 的 n×ItemSpacing 预留吸收, 尾随 NewLine 不再需要)
-                    const char* const presetLabels[]={"ease","easeIn","easeOut","easeInOut"};
-                    static_assert(sizeof(presets)/sizeof(presets[0])==4,"预设数须与标签数组一致");
-                    const int presetHit=uisl::buttonRow(presetLabels,4,
-                                                  _("缓动曲线预设(cubic-bezier标准值)"));
-                    {   // (#3070 F7) 自动化快照: 最末按钮(easeInOut)中心/宽 → 脚本点击后
-                        // 核对 frameSpline=={0.42,0,0.58,1}, 证明 buttonRow 索引分发可用
-                        ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
-                        s_animSetDbg.presetRow=true;
-                        s_animSetDbg.presetX=(mn.x+mx.x)*0.5f;
-                        s_animSetDbg.presetY=(mn.y+mx.y)*0.5f;
-                        s_animSetDbg.presetW=mx.x-mn.x;
-                    }
-                    if(presetHit>=0){
-                        for(auto* l:selAF)
-                            memcpy(l->frameSpline,presets[presetHit].v,sizeof presets[presetHit].v);
-                        ctx.markDirty();
-                    }
-                }
-                // 帧时长(秒): 多选统一
-                {
-                    float dur=selAF[0]->frameDelay>0?selAF[0]->frameDelay:0.1f;
-                    if(sliderRow("##animDur",&dur,0.01f,5.0f,_("帧时长(秒)"))){
-                        for(auto* l:selAF) l->frameDelay=dur;
-                        ctx.markDirty();
-                    }
-                }
-                // 循环次数(#3067 F5 SMIL repeatCount): 无限勾选(默认勾=现状
-                // 循环播放); 取消勾=指定次数(播满n轮自动停止回基态)
-                {
-                    bool inf=selAF[0]->frameRepeat<0;
-                    if(ImGui::Checkbox(_("无限循环"),&inf)){
-                        int v=inf?-1:1;
-                        for(auto* l:selAF) l->frameRepeat=v;
-                        ctx.markDirty();
-                    }
-                    if(ImGui::IsItemHovered())
-                        uiTip("%s",_("帧动画循环播放次数\n取消勾选后可指定有限次数(播完自动停止)"));
-                    if(!inf){
-                        int n=std::max(1,selAF[0]->frameRepeat);
-                        if(sliderIntRow("##animFrameRepeat",&n,1,9999,_("次数"))){
-                            for(auto* l:selAF) l->frameRepeat=n;
-                            ctx.markDirty();
-                        }
-                    }
-                }
-                // 叠加(#3067 F5 SMIL additive): 替换=帧值直接生效; 叠加=帧值
-                // 加到基础值上(导出additive="sum", 求值器同口径)
-                {
-                    const char* items[]={_("替换"),_("叠加")};
-                    int idx=selAF[0]->frameAdditive?1:0;
-                    if(comboRow("##animFrameAdditive",&idx,items,2,_("叠加"))){
-                        for(auto* l:selAF) l->frameAdditive=idx;
-                        ctx.markDirty();
-                    }
-                    if(ImGui::IsItemHovered())
-                        uiTip("%s",_("帧属性如何作用: 替换=直接取帧值\n叠加=帧值加到基础值上(SMIL additive=sum)"));
-                }
-            }
-            // ── (#3053 S2) 帧播放时间轴: (#3062 F1问题4) 播放/归零按钮已删除
-            // (与"播放"按钮功能重复), 播放统一走下方editorTogglePlayback;
-            // slider(#3062 F1问题5"时钟"→"时间")复用svgAnimTime独立时钟,
-            // editorSvgAnimTick帧模式分支按各帧时长累计映射帧号, 模回=循环 ──
-            {
-                const std::vector<float> dur=ctx.animFrameDurations();
-                float total=0;
-                for(float v:dur)total+=v;
-                const bool canPlay=!dur.empty()&&total>0;
-                if(canPlay){
-                    float tF=(float)ctx.svgAnimTime;
-                    if(ImGui::SliderFloat(_("时间"),&tF,0.f,total,"%.2fs")){
-                        ctx.svgAnimTime=tF;
-                        g_viewer.needsUpdate=true;   // 暂停态seek: tick映射新帧重绘
-                    }
-                    {   // (#3053 S2) 自动化快照: 时间slider rect(中心+宽)
-                        ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
-                        s_animSetDbg.clockX=(mn.x+mx.x)*0.5f;
-                        s_animSetDbg.clockY=(mn.y+mx.y)*0.5f;
-                        s_animSetDbg.clockW=mx.x-mn.x;
-                    }
-                    if(ImGui::IsItemHovered())
-                        uiTip("%s",_("拖动定位播放时钟(按各帧时长映射当前帧)"));
-                }
-            }
-            ImGui::Separator();
-            // (#3062 F1问题4) 播放/暂停(v键等效): 帧动画文档=编辑画布帧轮转播放;
-            // 非帧动画文档=看图模式预览兜底(原"预览"按钮语义并入, enter/exit保留)
-            {
-                float btnW=ImGui::GetContentRegionAvail().x;
-                const bool framePlay=ctx.animMode&&ctx.animFrameCount()>0;
-                // 快捷键从键鼠配置动态获取(editor_preview, 默认V; 空兜底同settings_ui惯例)
-                std::string pvSc=keybinds().shortcutForAction("editor_preview");
-                if(pvSc.empty())pvSc="V";
-                std::string btnLabel=std::string(ctx.svgAnimPlaying?_("暂停"):_("播放"))+" ("+pvSc+")";
-                if(ImGui::Button(btnLabel.c_str(),{btnW,0}))
-                    editorTogglePlayback();
-                {   // (#3053 S2) 自动化快照: 播放/暂停按钮中心(ui_click注入用)
-                    ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
-                    s_animSetDbg.valid=true;
-                    s_animSetDbg.playX=(mn.x+mx.x)*0.5f;
-                    s_animSetDbg.playY=(mn.y+mx.y)*0.5f;
-                }
-                if(ImGui::IsItemHovered()){
-                    char pvTip[256];
-                    snprintf(pvTip,sizeof(pvTip),
-                        framePlay?_("播放/暂停当前动画(编辑画布按各帧时长轮转帧)\n按%s键等效切换")
-                                 :_("预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按%s键或点击图片退出"),
-                        pvSc.c_str());
-                    uiTip("%s",pvTip);
-                }
-            }
-            // ── 元数据 — 选中动画帧图层的帧级元数据 (#3065 F4问题2挪至播放按钮后) ──
-            // 编辑目标=selAF[0](与插值/时长一致的多选基准层);
-            // 保存时随图层frameMetadata写入manifest(frame=animFrameIdx)
-            // 播放时: audio条目换曲 / text条目显示为歌词(直到下一帧文本代替)
-            // 与全局"元数据"一致的全宽度CollapsingHeader
-            // PushID隔离: 与renderInlinePanels全局"元数据"头同窗口, 防ImGui ID冲突
-            if(!animVec && !selAF.empty()){
-                ImGui::Separator();
-                ImGui::PushID("frameMetaHeader");
-                // (#15387) 同文件级: 开窗标志置位时强制展开帧级"元数据"头
-                if(s_frameMetaUi.textEditIdx >= 0)
-                    ImGui::GetStateStorage()->SetBool(ImGui::GetID(_("元数据")), true);
-                if(ImGui::CollapsingHeader(_("元数据"))){
-                    renderMetadataItemsList(ctx, selAF[0]->frameMetadata, s_frameMetaUi, selAF[0]);
-                }
-                ImGui::PopID();
-            }
-        }
-        ImGui::Separator();
-    }
+    renderLeftAnimSettings(ctx);
 
     // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
@@ -9492,6 +9502,177 @@ static std::string layerNameFitWidth(const std::string& s, float maxW){
     return s.substr(0,cut)+ell;   // cut=0(极窄)=仅省略号
 }
 
+
+// (#3320 refine3项19) renderRightPanel按面板UI域拆分 — 纯搬运, 行为零变更
+
+// 顶部按钮行域: 新建/复制/合并/上移/下移/动画模式/删除图层
+static void renderRightTopOps(EditorContext& ctx, float bw){
+    ImGui::PushID("topOps"); // bw(按钮尺寸)与面板宽度下限统一由上方计算决定(#13501)
+    // (#3178) 自动化快照: 首按钮左上/尺寸 — 动画模式等按钮的ui_click定位
+    s_panelDbg.topOpsX=ImGui::GetCursorScreenPos().x;
+    s_panelDbg.topOpsY=ImGui::GetCursorScreenPos().y;
+    s_panelDbg.topOpsBW=bw;
+    ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层结构操作禁用
+    // 新建图层(#2755/#13499): 在第一个(最上层)选中图层上方新建全透明像素图层, 自动命名"图层<id>"禁止同名
+    // (#16087风主令) hover提示随模式说明Ctrl语义: 动画帧/页面分组
+    const char* addLayerTip = ctx.animMode ? _("新建图层，+Ctrl新建动画帧")
+                              : (ctx.hasPageStructure() ? _("新建图层，+Ctrl新建页面")
+                                                          : _("新建图层"));
+    if(iconBtn(EDI_AddLayer,addLayerTip,bw)){
+        int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
+        for (int i : ctx.getSelectedIndices()) anchor = std::max(anchor, i);
+        if (anchor < 0 || anchor >= (int)ctx.layers.size()) anchor = (int)ctx.layers.size() - 1;
+        // (#14960 规则3/4) Ctrl+新建: 页归属文档在「选中第一个页面」上方插入新页
+        // (新层归宿该新页); (#15073) 普通文档=启用/扩展页面分层(现有层归第1页,
+        // 新层归新页); 无 Ctrl=归宿当前选中页(规则3, addLayerAt 内统一处理)
+        // (#2974风主令#15172) 动画模式同等语义: Ctrl+新建=在「选中第一个帧组」上方
+        // 插入新帧图层组(新层归宿该新帧), 数据结构与页面分层同构
+        if ((ImGui::GetIO().KeyMods & ImGuiMod_Ctrl) != 0) {
+            // (#16088风主令) 动画模式优先(页面结构并存时组键=frame): Ctrl新建=新帧组
+            if (ctx.animMode)
+                ctx.addLayerOnNewFrame(ctx.uniqueLayerName(_("图层")));
+            else
+                ctx.addLayerOnNewPage(ctx.uniqueLayerName(_("图层")));
+        } else {
+            ctx.addLayerAt(anchor + 1, ctx.uniqueLayerName(_("图层")));
+        }
+        pushHistorySnapshot();
+    }
+    ImGui::SameLine(0,2);
+    // 复制图层: 选中多个图层时逐个复制, 副本位于各原图层上方
+    if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){
+        editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
+        if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
+    }
+    ImGui::SameLine(0,2);
+    // 合并图层(#13497): 同类合并所有选中图层, 与右键菜单「合并图层」同功能
+    if(iconBtn(EDI_MergeLayers,_("合并图层"),bw)) mergeSelectedLayersUI(ctx);
+    ImGui::SameLine(0,2);
+    // 上移/下移(#13498): 活动层位置上移/下移, 与右键菜单同语义(锁定层不可移动)
+    // (#15080-2/#2974风主令) 分组工程(页面结构/动画模式)同等处理: 整组块移动
+    // (页段交换=movePage, 帧段交换=moveFrame); 普通工程: 单层移动(原语义)
+    if(iconBtn(EDI_LayerUp,_("上移"),bw)){
+        const Layer*al=ctx.activeLayer();
+        const int ap=al?grpKeyOf(ctx,*al):-1;
+        if(ctx.animMode&&ap>=0){
+            if(!ctx.moveFrame(ap,true))g_viewer.showToast(_("帧已在最上层"));
+        } else if(ctx.hasPageStructure()&&ap>=0){
+            if(!ctx.movePage(ap,true))g_viewer.showToast(_("页面已在最上层"));
+        } else moveLayerUI(ctx,ctx.activeLayerIdx,ctx.activeLayerIdx+1);
+    }
+    ImGui::SameLine(0,2);
+    if(iconBtn(EDI_LayerDown,_("下移"),bw)){
+        const Layer*al=ctx.activeLayer();
+        const int ap=al?grpKeyOf(ctx,*al):-1;
+        if(ctx.animMode&&ap>=0){
+            if(!ctx.moveFrame(ap,false))g_viewer.showToast(_("帧已在最下层"));
+        } else if(ctx.hasPageStructure()&&ap>=0){
+            if(!ctx.movePage(ap,false))g_viewer.showToast(_("页面已在最下层"));
+        } else moveLayerUI(ctx,ctx.activeLayerIdx,ctx.activeLayerIdx-1);
+    }
+    ImGui::SameLine(0,2);
+    // 动画模式开关: 开启后图层可标记为动画帧(帧时长/插值), 保存时写入fcp动画属性
+    // (#2974风主令#15172) 帧图层⇔页面图层=同一结构的改名: 切换仅同步组归宿字段
+    // (frame=page / page=frame), 栈序与分组划分不变 — 面板/独显按新模式解释同一分组。
+    if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode,0,true)){
+        ctx.animMode=!ctx.animMode;
+        if(ctx.animMode){
+            if(!ctx.hasPageStructure()){
+                // (#3178风主令) 无组工程开启动画: 以普通图像层为分隔自动建
+                // 帧组+每组新建空帧父图层(页面工程保持下方page→frame改名语义)
+                ctx.buildFramesFromPixelLayers();
+            } else {
+            // (#15172/#15159-3) 页→帧改名: 组归属镜像(page=权威; 无页归属=
+            // 公共背景层, 分组结构不变)。帧归属与动画标记独立(标记=渲染开关)。
+            for(auto&l:ctx.layers) if(l) l->frame=(l->page>=0?l->page:-1);
+            ctx.renumberFrames();
+            if(ctx.animFrameCur<0&&ctx.animFrameCount()>0)ctx.animFrameCur=0;
+            // (#2974风主令#15159-3) 页→帧改名: 缩略图纹理随组键迁移(画面保留)
+            for(auto&kv:ctx.pageThumbs){
+                auto&t=ctx.frameThumbs[kv.first];
+                if(!t.tex){t.tex=kv.second.tex;t.w=kv.second.w;t.h=kv.second.h;}
+                else if(kv.second.tex&&render::g_backend)
+                    render::g_backend->destroyTexture(kv.second.tex);
+            }
+            ctx.pageThumbs.clear();
+            }
+        } else {
+            // 帧→页改名: 组归属镜像(frame=权威)
+            for(auto&l:ctx.layers) if(l) l->page=(l->frame>=0?l->frame:-1);
+            for(auto&kv:ctx.frameThumbs){
+                auto&t=ctx.pageThumbs[kv.first];
+                if(!t.tex){t.tex=kv.second.tex;t.w=kv.second.w;t.h=kv.second.h;}
+                else if(kv.second.tex&&render::g_backend)
+                    render::g_backend->destroyTexture(kv.second.tex);
+            }
+            ctx.frameThumbs.clear();
+        }
+        s_lastAutoPage=-2;   // 强制联动独显重算(新组头=当前组, 显示不变)
+        ctx.groupHidden.clear();   // (#15184) 组键空间互斥(帧号/页号), 切换重置组级显示
+        ctx.markDirty();
+    }
+    ImGui::SameLine(0,2);
+    // 删除图层(#2755/#13502): 按钮恒显示(不再因层数/锁定条件消失导致行宽抖动),
+    //   不可删除时toast说明原因(#2745原则: 不"静默无反应")
+    Layer* delL=ctx.activeLayer();
+    if(iconBtn(EDI_Delete,_("删除图层"),bw)){
+        if(!delL){
+            g_viewer.showToast(_("未选中图层, 无法删除"));
+        } else if(ctx.layers.size()<=1){
+            g_viewer.showToast(_("只有一个图层, 无法删除"));
+        } else {
+            // (#14072-3风主令) 删除所有选中图层(未多选时=活动层);
+            // 锁定/调色范围链接的图层逐个跳过并按原因toast(#2745不静默)
+            bool anyCurve=false;
+            for(int si: ctx.getSelectedIndices())
+                if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&
+                   ctx.layers[si]->isCurveLayer) anyCurve=true;
+            if(anyCurve){
+                // curve图层删除: 清除overlay悬停/拖拽的活动曲线引用(图层即将
+                // 消失) + 重建选区(mask来源图层消失)。
+                // (#2897风主令) 严禁置空activeCurveOverride: override=nullptr后
+                // currentCurves()=imageCurves(看图模式数据), 编辑器内后续曲线
+                // 操作/对账会把编辑器线框直接写进看图模式并随save()持久化
+                // sidecar("退出编辑器后看图模式多出线框"根因)。清引用用
+                // resetInteraction(下方syncOverlayFromCurveLayers同样内含)。
+                g_overlay.resetInteraction();
+                ctx.selection.clear();
+                s_curveMaskDirty=true;
+            }
+            // (#2678) 笔画回读冲刷: deleteLayer释放层纹理会作废在飞回读buffer
+            editorFlushPendingStrokeReadbacks();
+            std::vector<std::string> refLock, refLink;
+            int del=ctx.deleteSelectedLayers(&refLock,&refLink);
+            if(del>0){
+                pushHistorySnapshot();   // 需求#2734-11: 结构变化入历史
+                // (#14072-4风主令) 删除当帧即清除渲染: overlay重建+场景全量
+                // 重画+强制刷新(此前矢量线框残留要等鼠标移动才消失)
+                syncOverlayFromCurveLayers();
+                ctx.markSceneDirtyFull();
+                g_viewer.needsUpdate=true;
+                dbgPrint("[editor#2278] 删除图层%d个\n",del);
+            }
+            if(!refLock.empty()){
+                g_viewer.showToast(_("该图层已锁定，无法删除"));
+            } else if(!refLink.empty()){
+                char tmsg[256];
+                snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),refLink[0].c_str());
+                // (#2893) 图层名动态 → 稳定身份键
+                g_viewer.showToast(tmsg, g_config.toastDuration,
+                                   kToastColDefault, "已关联图层，无法删除");
+            } else if(del==0){
+                g_viewer.showToast(_("只有一个图层, 无法删除"));
+            }
+        }
+    }
+    // (#2755/#13502 旧补丁已删除, #3070 F7): 这里曾插 Dummy(按钮行总宽) 撑宽内容,
+    // 用于对抗 AlwaysAutoResize 宽度反馈不可靠(删除按钮被 ItemAdd 裁掉)。面板宽度
+    // 自 #15094-1 起由 pw 显式给定(上方 kTopBtns*bw+… 下限), Dummy 失去作用且会白占
+    // 一行间距 → 移除; 按钮行完整性改由 pw 下限保证(单一宽度权威)。
+    ImGui::EndDisabled();   // (#3038) 只读门控(topOps)
+    ImGui::PopID();
+}
+
 static void renderRightPanel(){
     auto&ctx=editorCtx();
     // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
@@ -9598,172 +9779,7 @@ static void renderRightPanel(){
     ImGui::Separator();
 
     // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
-    {
-        ImGui::PushID("topOps"); // bw(按钮尺寸)与面板宽度下限统一由上方计算决定(#13501)
-        // (#3178) 自动化快照: 首按钮左上/尺寸 — 动画模式等按钮的ui_click定位
-        s_panelDbg.topOpsX=ImGui::GetCursorScreenPos().x;
-        s_panelDbg.topOpsY=ImGui::GetCursorScreenPos().y;
-        s_panelDbg.topOpsBW=bw;
-        ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层结构操作禁用
-        // 新建图层(#2755/#13499): 在第一个(最上层)选中图层上方新建全透明像素图层, 自动命名"图层<id>"禁止同名
-        // (#16087风主令) hover提示随模式说明Ctrl语义: 动画帧/页面分组
-        const char* addLayerTip = ctx.animMode ? _("新建图层，+Ctrl新建动画帧")
-                                  : (ctx.hasPageStructure() ? _("新建图层，+Ctrl新建页面")
-                                                            : _("新建图层"));
-        if(iconBtn(EDI_AddLayer,addLayerTip,bw)){
-            int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
-            for (int i : ctx.getSelectedIndices()) anchor = std::max(anchor, i);
-            if (anchor < 0 || anchor >= (int)ctx.layers.size()) anchor = (int)ctx.layers.size() - 1;
-            // (#14960 规则3/4) Ctrl+新建: 页归属文档在「选中第一个页面」上方插入新页
-            // (新层归宿该新页); (#15073) 普通文档=启用/扩展页面分层(现有层归第1页,
-            // 新层归新页); 无 Ctrl=归宿当前选中页(规则3, addLayerAt 内统一处理)
-            // (#2974风主令#15172) 动画模式同等语义: Ctrl+新建=在「选中第一个帧组」上方
-            // 插入新帧图层组(新层归宿该新帧), 数据结构与页面分层同构
-            if ((ImGui::GetIO().KeyMods & ImGuiMod_Ctrl) != 0) {
-                // (#16088风主令) 动画模式优先(页面结构并存时组键=frame): Ctrl新建=新帧组
-                if (ctx.animMode)
-                    ctx.addLayerOnNewFrame(ctx.uniqueLayerName(_("图层")));
-                else
-                    ctx.addLayerOnNewPage(ctx.uniqueLayerName(_("图层")));
-            } else {
-                ctx.addLayerAt(anchor + 1, ctx.uniqueLayerName(_("图层")));
-            }
-            pushHistorySnapshot();
-        }
-        ImGui::SameLine(0,2);
-        // 复制图层: 选中多个图层时逐个复制, 副本位于各原图层上方
-        if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){
-            editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
-            if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
-        }
-        ImGui::SameLine(0,2);
-        // 合并图层(#13497): 同类合并所有选中图层, 与右键菜单「合并图层」同功能
-        if(iconBtn(EDI_MergeLayers,_("合并图层"),bw)) mergeSelectedLayersUI(ctx);
-        ImGui::SameLine(0,2);
-        // 上移/下移(#13498): 活动层位置上移/下移, 与右键菜单同语义(锁定层不可移动)
-        // (#15080-2/#2974风主令) 分组工程(页面结构/动画模式)同等处理: 整组块移动
-        // (页段交换=movePage, 帧段交换=moveFrame); 普通工程: 单层移动(原语义)
-        if(iconBtn(EDI_LayerUp,_("上移"),bw)){
-            const Layer*al=ctx.activeLayer();
-            const int ap=al?grpKeyOf(ctx,*al):-1;
-            if(ctx.animMode&&ap>=0){
-                if(!ctx.moveFrame(ap,true))g_viewer.showToast(_("帧已在最上层"));
-            } else if(ctx.hasPageStructure()&&ap>=0){
-                if(!ctx.movePage(ap,true))g_viewer.showToast(_("页面已在最上层"));
-            } else moveLayerUI(ctx,ctx.activeLayerIdx,ctx.activeLayerIdx+1);
-        }
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_LayerDown,_("下移"),bw)){
-            const Layer*al=ctx.activeLayer();
-            const int ap=al?grpKeyOf(ctx,*al):-1;
-            if(ctx.animMode&&ap>=0){
-                if(!ctx.moveFrame(ap,false))g_viewer.showToast(_("帧已在最下层"));
-            } else if(ctx.hasPageStructure()&&ap>=0){
-                if(!ctx.movePage(ap,false))g_viewer.showToast(_("页面已在最下层"));
-            } else moveLayerUI(ctx,ctx.activeLayerIdx,ctx.activeLayerIdx-1);
-        }
-        ImGui::SameLine(0,2);
-        // 动画模式开关: 开启后图层可标记为动画帧(帧时长/插值), 保存时写入fcp动画属性
-        // (#2974风主令#15172) 帧图层⇔页面图层=同一结构的改名: 切换仅同步组归宿字段
-        // (frame=page / page=frame), 栈序与分组划分不变 — 面板/独显按新模式解释同一分组。
-        if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode,0,true)){
-            ctx.animMode=!ctx.animMode;
-            if(ctx.animMode){
-                if(!ctx.hasPageStructure()){
-                    // (#3178风主令) 无组工程开启动画: 以普通图像层为分隔自动建
-                    // 帧组+每组新建空帧父图层(页面工程保持下方page→frame改名语义)
-                    ctx.buildFramesFromPixelLayers();
-                } else {
-                // (#15172/#15159-3) 页→帧改名: 组归属镜像(page=权威; 无页归属=
-                // 公共背景层, 分组结构不变)。帧归属与动画标记独立(标记=渲染开关)。
-                for(auto&l:ctx.layers) if(l) l->frame=(l->page>=0?l->page:-1);
-                ctx.renumberFrames();
-                if(ctx.animFrameCur<0&&ctx.animFrameCount()>0)ctx.animFrameCur=0;
-                // (#2974风主令#15159-3) 页→帧改名: 缩略图纹理随组键迁移(画面保留)
-                for(auto&kv:ctx.pageThumbs){
-                    auto&t=ctx.frameThumbs[kv.first];
-                    if(!t.tex){t.tex=kv.second.tex;t.w=kv.second.w;t.h=kv.second.h;}
-                    else if(kv.second.tex&&render::g_backend)
-                        render::g_backend->destroyTexture(kv.second.tex);
-                }
-                ctx.pageThumbs.clear();
-                }
-            } else {
-                // 帧→页改名: 组归属镜像(frame=权威)
-                for(auto&l:ctx.layers) if(l) l->page=(l->frame>=0?l->frame:-1);
-                for(auto&kv:ctx.frameThumbs){
-                    auto&t=ctx.pageThumbs[kv.first];
-                    if(!t.tex){t.tex=kv.second.tex;t.w=kv.second.w;t.h=kv.second.h;}
-                    else if(kv.second.tex&&render::g_backend)
-                        render::g_backend->destroyTexture(kv.second.tex);
-                }
-                ctx.frameThumbs.clear();
-            }
-            s_lastAutoPage=-2;   // 强制联动独显重算(新组头=当前组, 显示不变)
-            ctx.groupHidden.clear();   // (#15184) 组键空间互斥(帧号/页号), 切换重置组级显示
-            ctx.markDirty();
-        }
-        ImGui::SameLine(0,2);
-        // 删除图层(#2755/#13502): 按钮恒显示(不再因层数/锁定条件消失导致行宽抖动),
-        //   不可删除时toast说明原因(#2745原则: 不"静默无反应")
-        Layer* delL=ctx.activeLayer();
-        if(iconBtn(EDI_Delete,_("删除图层"),bw)){
-            if(!delL){
-                g_viewer.showToast(_("未选中图层, 无法删除"));
-            } else if(ctx.layers.size()<=1){
-                g_viewer.showToast(_("只有一个图层, 无法删除"));
-            } else {
-                // (#14072-3风主令) 删除所有选中图层(未多选时=活动层);
-                // 锁定/调色范围链接的图层逐个跳过并按原因toast(#2745不静默)
-                bool anyCurve=false;
-                for(int si: ctx.getSelectedIndices())
-                    if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&
-                       ctx.layers[si]->isCurveLayer) anyCurve=true;
-                if(anyCurve){
-                    // curve图层删除: 清除overlay悬停/拖拽的活动曲线引用(图层即将
-                    // 消失) + 重建选区(mask来源图层消失)。
-                    // (#2897风主令) 严禁置空activeCurveOverride: override=nullptr后
-                    // currentCurves()=imageCurves(看图模式数据), 编辑器内后续曲线
-                    // 操作/对账会把编辑器线框直接写进看图模式并随save()持久化
-                    // sidecar("退出编辑器后看图模式多出线框"根因)。清引用用
-                    // resetInteraction(下方syncOverlayFromCurveLayers同样内含)。
-                    g_overlay.resetInteraction();
-                    ctx.selection.clear();
-                    s_curveMaskDirty=true;
-                }
-                // (#2678) 笔画回读冲刷: deleteLayer释放层纹理会作废在飞回读buffer
-                editorFlushPendingStrokeReadbacks();
-                std::vector<std::string> refLock, refLink;
-                int del=ctx.deleteSelectedLayers(&refLock,&refLink);
-                if(del>0){
-                    pushHistorySnapshot();   // 需求#2734-11: 结构变化入历史
-                    // (#14072-4风主令) 删除当帧即清除渲染: overlay重建+场景全量
-                    // 重画+强制刷新(此前矢量线框残留要等鼠标移动才消失)
-                    syncOverlayFromCurveLayers();
-                    ctx.markSceneDirtyFull();
-                    g_viewer.needsUpdate=true;
-                    dbgPrint("[editor#2278] 删除图层%d个\n",del);
-                }
-                if(!refLock.empty()){
-                    g_viewer.showToast(_("该图层已锁定，无法删除"));
-                } else if(!refLink.empty()){
-                    char tmsg[256];
-                    snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),refLink[0].c_str());
-                    // (#2893) 图层名动态 → 稳定身份键
-                    g_viewer.showToast(tmsg, g_config.toastDuration,
-                                       kToastColDefault, "已关联图层，无法删除");
-                } else if(del==0){
-                    g_viewer.showToast(_("只有一个图层, 无法删除"));
-                }
-            }
-        }
-        // (#2755/#13502 旧补丁已删除, #3070 F7): 这里曾插 Dummy(按钮行总宽) 撑宽内容,
-        // 用于对抗 AlwaysAutoResize 宽度反馈不可靠(删除按钮被 ItemAdd 裁掉)。面板宽度
-        // 自 #15094-1 起由 pw 显式给定(上方 kTopBtns*bw+… 下限), Dummy 失去作用且会白占
-        // 一行间距 → 移除; 按钮行完整性改由 pw 下限保证(单一宽度权威)。
-        ImGui::EndDisabled();   // (#3038) 只读门控(topOps)
-        ImGui::PopID();
-    }
+    renderRightTopOps(ctx, bw);
     ImGui::Separator();
 
     // ── (#2955) 页面结构数据(点击分发与渲染序列共用): 显示页+页列表 ──
