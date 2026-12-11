@@ -6957,7 +6957,7 @@ static void renderLeftPaletteBlock(EditorContext& ctx){
         int col=i%cols,row=i/cols;
         float x=gridStart.x+col*(csActual+swGap),y=gridStart.y+row*(csActual+swGap);
         ImVec2 mn{(float)std::floorf(x+0.5f),(float)std::floorf(y+0.5f)};
-        ImVec2 mx{(float)std::floorf(x+csActual+0.5f),(float)std::floorf(y+0.5f)};
+        ImVec2 mx{(float)std::floorf(x+csActual+0.5f),(float)std::floorf(y+csActual+0.5f)};
         const uint8_t* sw=&s_palette[i*4];
         ImU32 pc=IM_COL32(sw[0],sw[1],sw[2],sw[3]);
         dl->AddRectFilled(mn,mx,pc,2.f);
@@ -8169,7 +8169,6 @@ static void renderLeftPanel(){
             if(!selIndices.empty()){
                 Layer* al=ctx.activeLayer();
                 bool isCurve = al && al->isCurveLayer;
-                bool isVec = al && al->isVectorLayer;   // (#3318) 矢量图层=摆放变换+烘焙
                 // curve图层使用独立的累积缩放/旋转状态
                 static float s_curveScalePct = 100.f;
                 static float s_curveRotDeg = 0.f;
@@ -8199,9 +8198,6 @@ static void renderLeftPanel(){
                     o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
                     uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o);
-                    // (#3318) 释放时烘焙矢量图层摆放为自身变换(继承链下游同烘焙)
-                    if (isVec && ImGui::IsItemDeactivatedAfterEdit())
-                        editorVectorBakePlacementChainSync(ctx.activeLayerIdx);
                 }
                 if(std::abs(scalePct-prev)>0.01f){
                     float factor=scalePct/prev;
@@ -8269,9 +8265,6 @@ static void renderLeftPanel(){
                     o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
                     uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o);
-                    // (#3318) 释放时烘焙矢量图层摆放为自身变换(继承链下游同烘焙)
-                    if (isVec && ImGui::IsItemDeactivatedAfterEdit())
-                        editorVectorBakePlacementChainSync(ctx.activeLayerIdx);
                 }
                 if(std::abs(rotDeg-prevRot)>0.01f){
                     if(isCurve) s_curveRotDeg = rotDeg;
@@ -8352,8 +8345,6 @@ static void renderLeftPanel(){
                             }
                             ctx.markDirty();
                             g_viewer.needsUpdate = true;   // 实时生效(下一帧重绘)
-                            // (#3318) 矢量图层位移烘焙为自身变换(继承链下游同烘焙)
-                            if (isVec) editorVectorBakePlacementChainSync(ctx.activeLayerIdx);
                         }
                         if (ImGui::IsItemHovered())
                             uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
@@ -11512,24 +11503,42 @@ static void handleCanvasInteraction(){
                 for(int idx:selIndices){
                     Layer* sl=ctx.layers[idx].get();
                     if(sl->isCurveLayer){
-                        anyCurve=true;
-                        float bMinX=1e30f,bMinY=1e30f,bMaxX=-1e30f,bMaxY=-1e30f;
-                        for(auto&curvePts:sl->curveAnchors){
-                            for(auto&pt:curvePts){
-                                bMinX=std::min(bMinX,pt.x); bMinY=std::min(bMinY,pt.y);
-                                bMaxX=std::max(bMaxX,pt.x); bMaxY=std::max(bMaxY,pt.y);
+                        if(sl->isVectorLayer){
+                            // (#3318) 矢量图层: 滚轮=摆放缩放(朝鼠标, 与普通层同公式
+                            // →显示行为一致) — 变换保留在层摆放(数据不动, 动画渲染
+                            // 表现); 继承链下游/动画帧经摆放对账同帧跟随
+                            float refDispPx=std::max(sl->w*sl->scaleX*pxX, sl->h*sl->scaleY*pxY);
+                            float refCanvasPx=std::max(sl->w*sl->scaleX, sl->h*sl->scaleY);
+                            float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
+                            float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
+                            float exN=(mouseCXL-ccx)*(1.f-factor) + sl->effOffX()*factor;
+                            float eyN=(mouseCYL-ccy)*(1.f-factor) + sl->effOffY()*factor;
+                            sl->offsetX = exN - sl->fccOffX;
+                            sl->offsetY = eyN - sl->fccOffY;
+                            sl->scaleX *= factor;
+                            sl->scaleY *= factor;
+                            sl->scaleX = std::max(sl->scaleX, 0.01f);
+                            sl->scaleY = std::max(sl->scaleY, 0.01f);
+                        } else {
+                            anyCurve=true;
+                            float bMinX=1e30f,bMinY=1e30f,bMaxX=-1e30f,bMaxY=-1e30f;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){
+                                    bMinX=std::min(bMinX,pt.x); bMinY=std::min(bMinY,pt.y);
+                                    bMaxX=std::max(bMaxX,pt.x); bMaxY=std::max(bMaxY,pt.y);
+                                }
                             }
-                        }
-                        float refDispPx=normalizedBboxSpanPx(bMinX,bMaxX,bMinY,bMaxY,
-                             v.baseW*v.scale,v.baseH*v.scale);
-                        float refCanvasPx=(float)std::max(ctx.canvasW,ctx.canvasH);
-                        float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
-                        float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
-                        float mxN=mouseCXL/ctx.canvasW, myN=mouseCYL/ctx.canvasH;
-                        for(auto&curvePts:sl->curveAnchors){
-                            for(auto&pt:curvePts){
-                                pt.x = mxN + (pt.x - mxN) * factor;
-                                pt.y = myN + (pt.y - myN) * factor;
+                            float refDispPx=normalizedBboxSpanPx(bMinX,bMaxX,bMinY,bMaxY,
+                                 v.baseW*v.scale,v.baseH*v.scale);
+                            float refCanvasPx=(float)std::max(ctx.canvasW,ctx.canvasH);
+                            float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
+                            float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
+                            float mxN=mouseCXL/ctx.canvasW, myN=mouseCYL/ctx.canvasH;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){
+                                    pt.x = mxN + (pt.x - mxN) * factor;
+                                    pt.y = myN + (pt.y - myN) * factor;
+                                }
                             }
                         }
                     } else {
