@@ -260,7 +260,7 @@ bool tipsDismissedLoad(std::unordered_set<uint64_t>& out);
 void tipsDismissedStore(const std::unordered_set<uint64_t>& in);  // 写回+置脏
 
 // ---- 已知 toast 清单 (#2860)：设置面板「提示引导」勾选框数据源 ----
-// s_userSettings["knownTips"]（[{h:16进制哈希, t:文本}]，首次出现顺序）。
+// s_userSettings["knownTips"]（[{h:16进制哈希, t:文本}]，点击「不再提示」顺序，#3316）。
 // tipsKnownLoad 仅主线程（settingsInit→tipDismissInit）调用；
 // tipsKnownStore 仅主线程（tipKnownFlush / settingsTick 路径）调用。
 bool tipsKnownLoad(std::vector<TipKnownEntry>& out);

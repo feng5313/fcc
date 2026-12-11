@@ -27,6 +27,9 @@ std::vector<TipKnownEntry> s_known;
 std::unordered_map<uint64_t, size_t> s_knownIndex;   // hash → 下标（去重）
 bool s_knownDirty = false;
 
+// (#3316) 已显示提示的显示信息缓存（点击「不再提示」时登记进已知清单用）
+std::unordered_map<uint64_t, TipKnownEntry> s_tipInfo;
+
 }  // namespace
 
 uint64_t tipTextHash(const char* s, size_t len) {
@@ -50,23 +53,16 @@ void tipDismissInit() {
         s_knownIndex.emplace(s_known[i].hash, i);
 }
 
-void tipKnownRegister(uint64_t identity, const char* displayText, bool i18nKey) {
+void tipShownInfo(uint64_t identity, const char* displayText, bool i18nKey) {
     if (!displayText || !*displayText) return;
     std::lock_guard<std::mutex> lk(s_mtx);
-    if (s_knownIndex.count(identity)) return;
+    if (s_tipInfo.count(identity)) return;   // 已缓存，不重复
     std::string text(displayText,
                      strlen(displayText) > kKnownMaxText ? kKnownMaxText
-                                                         : strlen(displayText));
-    if (s_known.size() >= kKnownMaxEntries) {
-        // 溢出丢最老；下标整体平移 → 索引重建（500 条一次 O(n)，极罕见）
-        s_known.erase(s_known.begin());
-        s_knownIndex.clear();
-        for (size_t i = 0; i < s_known.size(); ++i)
-            s_knownIndex.emplace(s_known[i].hash, i);
-    }
-    s_knownIndex.emplace(identity, s_known.size());
-    s_known.push_back({identity, std::move(text), i18nKey});
-    s_knownDirty = true;
+                                                          : strlen(displayText));
+    if (s_tipInfo.size() >= kKnownMaxEntries)
+        s_tipInfo.clear();   // 溢出整体清空（极罕见，后续重新缓存）
+    s_tipInfo.emplace(identity, TipKnownEntry{identity, std::move(text), i18nKey});
 }
 
 void tipKnownFlush() {
@@ -173,6 +169,23 @@ bool tipToastLinkClickHit(float mx, float my) {
             return false;
         h = s_toastLink.hash;
         s_toastLink.valid = false;   // 即刻失效，防同一点击重复命中
+    }
+    // (#3316) 点击「不再提示」才登记进已知清单（显示信息缓存 → 清单）
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        auto it = s_tipInfo.find(h);
+        if (it != s_tipInfo.end() && !s_knownIndex.count(h)) {
+            if (s_known.size() >= kKnownMaxEntries) {
+                // 溢出丢最老；下标整体平移 → 索引重建（500 条一次 O(n)，极罕见）
+                s_known.erase(s_known.begin());
+                s_knownIndex.clear();
+                for (size_t i = 0; i < s_known.size(); ++i)
+                    s_knownIndex.emplace(s_known[i].hash, i);
+            }
+            s_knownIndex.emplace(h, s_known.size());
+            s_known.push_back(it->second);
+            s_knownDirty = true;
+        }
     }
     tipDismiss(h);
     return true;

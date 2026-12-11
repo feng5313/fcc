@@ -488,11 +488,10 @@ struct ViewerState {
         const uint64_t identity = tipKey
             ? tipTextHash(tipKey, strlen(tipKey))
             : tipTextHash(text.c_str(), text.size());
-        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选
-        // 启用）; 动态类显示文本=tipKey 源串（面板渲染时经 _() 翻译, 语言切换
-        // 实时生效 #2893）
-        tipKnownRegister(identity, tipKey ? tipKey : text.c_str(),
-                         tipKey != nullptr);
+        // (#3316) 缓存显示信息（点击「不再提示」才登记进「提示引导」清单）;
+        // 动态类显示文本=tipKey 源串（面板渲染时经 _() 翻译, #2893）
+        tipShownInfo(identity, tipKey ? tipKey : text.c_str(),
+                     tipKey != nullptr);
         // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
         if (tipDismissed(identity)) return;
         toastText = text;
@@ -516,10 +515,10 @@ struct ViewerState {
         const uint64_t identity = tipKey
             ? tipTextHash(tipKey, strlen(tipKey))
             : tipTextHash(text.c_str(), text.size());
-        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选
-        // 启用）; 动态类显示文本=tipKey 源串（面板渲染时经 _() 翻译 #2893）
-        tipKnownRegister(identity, tipKey ? tipKey : text.c_str(),
-                         tipKey != nullptr);
+        // (#3316) 缓存显示信息（点击「不再提示」才登记进「提示引导」清单）;
+        // 动态类显示文本=tipKey 源串（面板渲染时经 _() 翻译 #2893）
+        tipShownInfo(identity, tipKey ? tipKey : text.c_str(),
+                     tipKey != nullptr);
         // (#2836) 已被用户「不再提示」屏蔽的 hover 提示不再弹出
         if (tipDismissed(identity)) return;
         // (#2876) 消失后同文本抑制(防闪烁): 定时消失后鼠标仍悬停目标、uiTip 逐帧

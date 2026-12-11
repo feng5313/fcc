@@ -29,8 +29,9 @@ bool tipDismissed(uint64_t h);
 void tipDismiss(uint64_t h);
 
 // ---- (#2860) 已知 toast 清单：设置面板「提示引导」勾选框数据源 ----
-// showToast 调用过（含已被屏蔽）的提示文本 + 哈希，持久化 fcc.json
-// knownTips，供常规标签页逐条勾选（勾选=弹出；取消勾选=「不再提示」）。
+// (#3316) 仅点击「不再提示」链接的提示才登记进清单（显示过但未点链接的
+// 不登记），持久化 fcc.json knownTips，供常规标签页逐条勾选
+// （勾选=弹出；取消勾选=「不再提示」）。
 struct TipKnownEntry {
     uint64_t hash = 0;
     std::string text;
@@ -40,14 +41,11 @@ struct TipKnownEntry {
     bool i18nKey = false;
 };
 
-// showToast 任意路径（含 lua worker/插件线程）调用：登记提示进已知清单
-// （被屏蔽的也登记，供设置面板重新勾选启用）。identity=提示身份哈希
-// （#2893: 动态文本 toast 传稳定 tipKey 的哈希, 身份不再随文本内容漂移;
-// 静态文本=全文哈希）; displayText=设置面板显示文本（i18nKey=true 时为
-// i18n 源串 key, 渲染时经 _() 翻译）。只进内存；落盘由主线程
-// tipKnownFlush() 经 settingsTick 节流完成。
-void tipKnownRegister(uint64_t identity, const char* displayText,
-                      bool i18nKey);
+// showToast/showHoverTip 任意路径（含 lua worker/插件线程）调用：缓存提示
+// 显示信息（identity=提示身份哈希，#2893 动态文本传稳定 tipKey 哈希；
+// displayText=面板显示文本，i18nKey=true 时为 i18n 源串 key）。仅供点击
+// 「不再提示」时登记进已知清单用，不直接进清单。
+void tipShownInfo(uint64_t identity, const char* displayText, bool i18nKey);
 
 // 主线程（settingsTick 节流）：有新登记 → 写 fcc.json knownTips（置脏）
 void tipKnownFlush();
