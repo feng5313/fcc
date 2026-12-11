@@ -231,7 +231,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         float xwP3 = smoothstep(aP7.z * 0.25, aP7.z * 0.55, abs(xWin4))
                    * (1.0 - smoothstep(aP7.z * 1.02, aP7.z * 1.02 + 0.005,
                                        abs(xWin4)));
-        float outP3 = smoothstep(aP4.y + 0.004, aP4.y - 0.012, opos.y);
+        float outP3 = 1.0 - smoothstep(aP4.y - 0.012, aP4.y + 0.004, opos.y);
         float finP3 = zwP3 * xwP3 * outP3;
         if(finP3 > 0.001){
             vMeshPos.z += 10.0;   // #2034鳍哨兵(FS剔除豁免)
@@ -292,8 +292,8 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
     float wBotZ = smoothstep(0.28, 0.40, zB4)
                 * (1.0 - smoothstep(0.46, 0.54, zB4))
                 + smoothstep(0.56, 0.64, zB4);
-    float wBot = smoothstep(botY4 + 0.02 * spanY4, botY4 - 0.10 * spanY4,
-                            opos.y)
+    float wBot = 1.0 - smoothstep(botY4 - 0.10 * spanY4,
+                                  botY4 + 0.02 * spanY4, opos.y)
                * wBotZ;
     float cauD4 = smoothstep(aP0.w - 0.03 * zSp, aP0.w + 0.02 * zSp, zWin4);
     float wCau = cauD4;
@@ -430,7 +430,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         float rE = length(float3(dxE, dzE));
         // #8774四改: 窗收窄(0.82/0.58×eyeR罩) — 眼件表面顶点满权重(转动
         // 满幅), 1.3罩半径外零扰动
-        float wE = smoothstep(aP3.w * 0.82, aP3.w * 0.58, rE);
+        float wE = 1.0 - smoothstep(aP3.w * 0.58, aP3.w * 0.82, rE);
         if(wE > 0.0005){
             // yaw=绕y轴(瞳孔前后扫), pitch=绕x轴(上下看)
             float x1E = cYE * dxE.x + sYE * dzE;
@@ -510,7 +510,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         float xwF2 = smoothstep(aP6.z * 0.25, aP6.z * 0.55, axF2)
                    * (1.0 - smoothstep(aP6.z * 1.02,
                                        aP6.z * 1.02 + 0.005, axF2));
-        float outF2 = smoothstep(aP4.y + 0.004, aP4.y - 0.012, opos.y);
+        float outF2 = 1.0 - smoothstep(aP4.y - 0.012, aP4.y + 0.004, opos.y);
         float wF2 = zwF2 * ywF2 * xwF2 * outF2;
         if(wF2 > 0.001){
             vMeshPos.z += 10.0;   // #2034鳍哨兵: 长腹丝域(FS剔除豁免)

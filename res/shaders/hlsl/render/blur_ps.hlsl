@@ -8,14 +8,16 @@
     struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
     float4 main(PS_IN i) : SV_Target {
-        float radius = blurParams.x;
-        int dir = (int)blurParams.y;
-        float texW = blurParams.z;
-        float texH = blurParams.w;
-        int premulIn = (int)blurMode.x;
-
-        float sigma = max(radius * 0.5, 0.5);
-        int r = (int)ceil(radius);
+    // (#3296) 采样窗硬上限 64 与 sigma 恒匹配: 旧上限 16 时 radius>16(UI 滑条
+    // 上限 50)核静默截断畸变(sigma 按大 radius 算、实际采样窗只到 ±16);
+    // >64 clamp(128 taps/pass 已极重, 不再有失配)
+    float radius = min(blurParams.x, 64.0);
+    int dir = (int)blurParams.y;
+    float texW = blurParams.z;
+    float texH = blurParams.w;
+    int premulIn = (int)blurMode.x;
+    float sigma = max(radius * 0.5, 0.5);
+    int r = (int)ceil(radius);
         float2 px = (dir == 0) ? float2(1.0 / texW, 0) : float2(0, 1.0 / texH);
 
         // (#3191 glow) alpha 加权模糊: straight-alpha 纹理(矢量RT/画笔层/辉光RT
@@ -38,7 +40,7 @@
             wsum += w0;
         }
 
-        [loop] for (int k = 1; k <= 16; k++) {
+        [loop] for (int k = 1; k <= 64; k++) {
             if (k > r) break;
             float w = exp(-(float)(k * k) / (2.0 * sigma * sigma));
             float4 s1 = srcTex.Sample(srcSamp, i.uv + px * k);

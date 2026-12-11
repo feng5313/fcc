@@ -318,11 +318,13 @@ void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
     float contrast = lerp(1.6, 3.6, splashN);
     float bodyW = clamp(gi.x * 0.85 * contrast, 0.0, 0.90);
     float crestW = clamp(gi.y * 0.90 * contrast, 0.0, 0.98);
+    // (#3296) ddx/ddy 须在均匀控制流求值: bodyW/crestW 逐像素变化,
+    // 分支内求导数=非均匀控制流发散导数未定义(实机可能全 0/噪点)
+    float2 gN = float2(ddx(bodyW), ddy(bodyW));
     float3 waterRgb = float3(0.0, 0.0, 0.0);
     float waterA = 0.0;
     if(bodyW + crestW > 0.01){
       float cover = clamp(bodyW + crestW * 0.20, 0.0, 1.0);
-      float2 gN = float2(ddx(bodyW), ddy(bodyW));
       float gLen = length(gN);
       float2 n2 = gLen > 1e-6 ? gN / gLen : float2(0.0, 1.0);
       float pxBend = lerp(4.0, 11.0, cover);

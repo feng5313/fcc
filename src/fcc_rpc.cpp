@@ -1776,7 +1776,7 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
     if (!strcmp(op, "wireframe")) {
         bool was = weather::params().oceanWireframe;
         bool on = args.contains("on") ? args["on"].get<bool>() : !was;
-        weather::params().oceanWireframe = on;
+        weather::mutateParams([on](weather::Params& p) { p.oceanWireframe = on; });
         out["ok"] = true;
         out["was"] = was;
         out["on"] = weather::params().oceanWireframe;

@@ -448,6 +448,66 @@ int rollbackConfigs(const std::filesystem::path& backupDir,
     return restored;
 }
 
+// 程序文件全量备份(installDir → backupDir\program\)
+// 安装失败旧逻辑只回滚配置——安装器半途被杀/崩溃时 installDir 半新半旧,
+// 状态却报「已回滚」(#3296/refine3 项7 静默损坏)
+bool backupPrograms(const std::filesystem::path& installDir,
+                    const std::filesystem::path& backupDir) {
+    std::error_code ec;
+    std::filesystem::path dst = backupDir / L"program";
+    std::filesystem::remove_all(dst, ec);  // 上次失败残留清掉重备
+    if (!std::filesystem::exists(installDir, ec)) return true;  // 无目录=无可备份
+    std::filesystem::create_directories(backupDir, ec);
+    if (ec) return false;
+    std::filesystem::copy(installDir, dst,
+                          std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing,
+                          ec);
+    if (ec) return false;
+    UPD_LOG("[updater] stage: 程序文件已备份 → %ls\n", dst.c_str());
+    return true;
+}
+
+// 程序文件回滚: 先删除备份中不存在的新版文件(防半新半旧混合), 再全量覆盖
+// 恢复旧版; 仅删文件不动目录结构。返回 false 时保留备份供人工/下次重试。
+bool rollbackPrograms(const std::filesystem::path& backupDir,
+                      const std::filesystem::path& installDir) {
+    std::error_code ec;
+    std::filesystem::path src = backupDir / L"program";
+    if (!std::filesystem::exists(src, ec)) return false;  // 无备份=无处恢复
+    if (!std::filesystem::exists(installDir, ec)) {
+        std::filesystem::create_directories(installDir, ec);
+        if (ec) return false;
+    }
+    // 快照 installDir 全部文件相对路径(只读遍历, 避免边删边迭代)
+    std::vector<std::filesystem::path> rels;
+    for (std::filesystem::recursive_directory_iterator it(installDir,
+             std::filesystem::directory_options::skip_permission_denied, ec),
+         end;
+         !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec))
+            rels.push_back(std::filesystem::relative(it->path(), installDir, ec));
+    }
+    ec.clear();
+    int removedNew = 0;
+    for (const auto& rel : rels) {
+        if (rel.empty()) continue;
+        if (std::filesystem::exists(src / rel, ec)) continue;  // 旧版也有=覆盖即可
+        std::filesystem::remove(installDir / rel, ec);
+        if (!ec) removedNew++;
+        ec.clear();
+    }
+    // 全量覆盖恢复旧版
+    std::filesystem::copy(src, installDir,
+                          std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing,
+                          ec);
+    bool ok = !ec;
+    UPD_LOG("[updater] stage: 程序文件回滚 %s (删新版新增 %d 个, 恢复自 %ls)\n",
+            ok ? "成功" : "失败", removedNew, src.c_str());
+    return ok;
+}
+
 // ============================================================================
 // exe 版本号读取（VS_VERSION_INFO 资源；version.dll 动态加载，零链接依赖）
 // ============================================================================
@@ -1449,10 +1509,17 @@ int runUpdateStage(const std::string& planPathUtf8) {
         return 1;
     }
 
-    // ③ 备份配置 → 安装阶段（父进程看到 install 即优雅退出让路）
+    // ③ 备份配置+程序文件 → 安装阶段（父进程看到 install 即优雅退出让路）
     writeStageState(statePath, StageState{"install", 0, 0});
     if (!backupConfigs(std::filesystem::path(p.installDir),
                        std::filesystem::path(p.backupDir))) {
+        writeStageState(statePath, StageState{"fail", 0, 0});
+        DeleteFileW(dest.c_str());
+        return 1;
+    }
+    if (!backupPrograms(std::filesystem::path(p.installDir),
+                        std::filesystem::path(p.backupDir))) {
+        // 程序文件备份失败=无法安全回滚 → 放弃安装(保持旧版原样)
         writeStageState(statePath, StageState{"fail", 0, 0});
         DeleteFileW(dest.c_str());
         return 1;
@@ -1469,6 +1536,8 @@ int runUpdateStage(const std::string& planPathUtf8) {
                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         rollbackConfigs(std::filesystem::path(p.backupDir),
                         std::filesystem::path(p.installDir));
+        rollbackPrograms(std::filesystem::path(p.backupDir),
+                         std::filesystem::path(p.installDir));
         writePayUpdSz(L"result", "rollback installer_start_failed");
         writeStageState(statePath, StageState{"fail", 0, 0});
         UPD_LOG("[updater] stage: 安装器启动失败（已回滚）\n");
@@ -1489,6 +1558,8 @@ int runUpdateStage(const std::string& planPathUtf8) {
     if (wait == WAIT_TIMEOUT || code != 0) {
         rollbackConfigs(std::filesystem::path(p.backupDir),
                         std::filesystem::path(p.installDir));
+        rollbackPrograms(std::filesystem::path(p.backupDir),
+                         std::filesystem::path(p.installDir));
         char reason[64];
         snprintf(reason, sizeof(reason),
                  wait == WAIT_TIMEOUT ? "rollback installer_timeout" : "rollback installer_exit_%lu",
@@ -1507,6 +1578,8 @@ int runUpdateStage(const std::string& planPathUtf8) {
     if (!readExeVersionW(newExe.wstring(), gotVer) || gotVer != p.ver) {
         rollbackConfigs(std::filesystem::path(p.backupDir),
                         std::filesystem::path(p.installDir));
+        rollbackPrograms(std::filesystem::path(p.backupDir),
+                         std::filesystem::path(p.installDir));
         writePayUpdSz(L"result", "rollback version_mismatch");
         writeStageState(statePath, StageState{"fail", 0, 0});
         UPD_LOG("[updater] stage: 版本校验失败 got=%s want=%s（已回滚）\n",
@@ -1520,6 +1593,11 @@ int runUpdateStage(const std::string& planPathUtf8) {
     // 前台激活(裸CreateProcess重启不抢焦点违背用户预期)
     writePayUpdSz(L"result", std::string("ok ") + p.ver);
     writeStageState(statePath, StageState{"ok", 0, 0});
+    {  // 成功后程序备份完成使命, 释放磁盘
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(p.backupDir) / L"program",
+                                    ec);
+    }
     std::wstring restart = L"\"" + newExe.wstring() + L"\" --foreground";
     for (const auto& a : p.args) restart += L" " + quoteArg(a);
     STARTUPINFOW si2{};
@@ -1728,6 +1806,16 @@ bool backupConfigsForTest(const char* installDir, const char* backupDir) {
 int rollbackConfigsForTest(const char* backupDir, const char* installDir) {
     return rollbackConfigs(std::filesystem::path(fcc::utf8ToWide(backupDir)),
                            std::filesystem::path(fcc::utf8ToWide(installDir)));
+}
+
+bool backupProgramsForTest(const char* installDir, const char* backupDir) {
+    return backupPrograms(std::filesystem::path(fcc::utf8ToWide(installDir)),
+                          std::filesystem::path(fcc::utf8ToWide(backupDir)));
+}
+
+bool rollbackProgramsForTest(const char* backupDir, const char* installDir) {
+    return rollbackPrograms(std::filesystem::path(fcc::utf8ToWide(backupDir)),
+                            std::filesystem::path(fcc::utf8ToWide(installDir)));
 }
 #endif
 

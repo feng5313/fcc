@@ -48,6 +48,7 @@ extern bool g_fastRenderMode;
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -175,16 +176,26 @@ float s_steadyForceX = 0;        // 恒定风分量X (#2518R3 涟漪专用导出
 float s_steadyForceZ = 0;        // 恒定风分量Z (#2518R3)
 
 // 直接风力覆盖 (插件声浪系统): 优先于微风随机触发
-bool s_directWindActive = false;  // 是否启用直接风力
-float s_directWindForceX = 0;     // 直接风力X(牛顿)
-float s_directWindForceZ = 0;     // 直接风力Z(牛顿, 画面深处 #11550)
-float s_directWindWavelength = 0; // 直接风力波纹波长 (0=使用微风默认)
-float s_directWindFrequency = 0;  // 直接风力波纹频率 (0=使用微风默认)
-
-// 布料专用风力 (插件声浪系统气动方向): 仅作用于布料粒子
-bool s_clothWindActive = false;
-float s_clothWindForceX = 0;
-float s_clothWindForceZ = 0;
+// (#3296/refine3 项9b) 插件/音频线程经 setDirectWind/setClothWind 多字段
+// 非原子写 vs 渲染线程并发读 → 快照原子交换(shared_ptr 发布, 读方帧内
+// 局部持引用取一致视图)
+struct DirectWindState {
+    bool active = false;   // 是否启用直接风力
+    float forceX = 0;      // 直接风力X(牛顿)
+    float forceZ = 0;      // 直接风力Z(牛顿, 画面深处 #11550)
+    float wavelength = 0;  // 直接风力波纹波长 (0=使用微风默认)
+    float frequency = 0;   // 直接风力波纹频率 (0=使用微风默认)
+};
+struct ClothWindState {
+    bool active = false;   // 布料专用风力 (插件声浪系统气动方向): 仅作用于布料粒子
+    float forceX = 0;
+    float forceZ = 0;
+};
+static std::mutex g_windWriteMx;
+static std::shared_ptr<const DirectWindState> s_directWind =
+    std::make_shared<const DirectWindState>();
+static std::shared_ptr<const ClothWindState> s_clothWind =
+    std::make_shared<const ClothWindState>();
 
 // 布料强制覆盖 (插件声浪系统): 即使 clothEnabled=false 也启用全图布料
 bool s_clothOverride = false;
@@ -1144,9 +1155,11 @@ void updateSoftBody(float dt) {
     }
   }
 
-  if (s_directWindActive && g_softbody.active) {
+  // (#3296) 快照读: 插件/音频线程 setDirectWind 原子发布, 此处取一致视图
+  std::shared_ptr<const DirectWindState> dw = std::atomic_load(&s_directWind);
+  if (dw->active && g_softbody.active) {
     s_windActive = true;
-    windScaleX = s_directWindForceX;
+    windScaleX = dw->forceX;
     // #11549 3D水平风无垂直分量 — 布料屏平面仅受X侧推(Z深度分量布料不可表达)
   }
   windScaleX += breezeOnlyX;
@@ -1443,10 +1456,13 @@ void updateSoftBody(float dt) {
       params.windActive = s_windActive ? 1.0f : 0.0f;
       // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
       // 直接风力覆盖时可使用声浪系统自定义的波纹参数
-      params.windWavelength = (s_directWindActive && s_directWindWavelength > 0)
-                                  ? s_directWindWavelength : g_config.windWavelength;
-      params.windFrequency = (s_directWindActive && s_directWindFrequency > 0)
-                                 ? s_directWindFrequency : g_config.windFrequency;
+      // (#3296) 快照读(同 setDirectWind 原子发布取一致视图)
+      std::shared_ptr<const DirectWindState> dwG = std::atomic_load(&s_directWind);
+      std::shared_ptr<const ClothWindState> cwG = std::atomic_load(&s_clothWind);
+      params.windWavelength = (dwG->active && dwG->wavelength > 0)
+                                  ? dwG->wavelength : g_config.windWavelength;
+      params.windFrequency = (dwG->active && dwG->frequency > 0)
+                                  ? dwG->frequency : g_config.windFrequency;
       params.windTime = (float)platformGetTime();
       // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响曲线柔体)
       // idleMult乘入clothBoost: GPU shader中曲线粒子clothBoost恒为1.0, 不受idleMult影响
@@ -1464,11 +1480,11 @@ void updateSoftBody(float dt) {
       params.windClothBoost = clothBoostScaled;
       // 微风(非directWind)仅作用于曲线柔体粒子, 不影响全图布料
       // 声浪(directWind)可作用于全部粒子(声浪自行通过cloth_force_disable控制)
-      params.windAffectsCloth = s_directWindActive ? 1.0f : 0.0f;
+      params.windAffectsCloth = dwG->active ? 1.0f : 0.0f;
       // 布料专用风力 (气动方向, 仅作用于布料粒子)
-      params.windClothForceX = s_clothWindForceX;
+      params.windClothForceX = cwG->forceX;
       params.windClothForceY = 0.0f;   // #11549 3D水平风无垂直分量(布料屏平面)
-      params.windClothActive = s_clothWindActive ? 1.0f : 0.0f;
+      params.windClothActive = cwG->active ? 1.0f : 0.0f;
 
       // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
       // 完全用原始mesh顶点
@@ -1589,12 +1605,16 @@ bool isWindEnabled() { return s_windRuntimeEnabled; }
 // ============================================================================
 void setDirectWind(bool active, float forceX, float forceZ,
                    float wavelength, float frequency) {
-  // #11550: 第二参数=世界Z分量(画面深处, 与云风向同语义3D); 无垂直分量
-  s_directWindActive = active;
-  s_directWindForceX = forceX;
-  s_directWindForceZ = forceZ;
-  s_directWindWavelength = wavelength;
-  s_directWindFrequency = frequency;
+  // #11550: 第二参数=世界Z分量(画面深处, 与云风向同语义3D); 无垂直分量;
+  // 全量覆盖→整快照发布(读方原子取一致视图)
+  DirectWindState w;
+  w.active = active;
+  w.forceX = forceX;
+  w.forceZ = forceZ;
+  w.wavelength = wavelength;
+  w.frequency = frequency;
+  std::lock_guard<std::mutex> lk(g_windWriteMx);
+  std::atomic_store(&s_directWind, std::make_shared<const DirectWindState>(w));
 }
 
 void setClothOverride(bool enabled) {
@@ -1729,10 +1749,13 @@ void *getDeformFieldForPostFX(int &div) {
 }
 
 void setClothWind(bool active, float forceX, float forceZ) {
-  // #11550: 第二参数=世界Z分量(画面深处, 3D风向语义)
-  s_clothWindActive = active;
-  s_clothWindForceX = forceX;
-  s_clothWindForceZ = forceZ;
+  // #11550: 第二参数=世界Z分量(画面深处, 3D风向语义); 全量覆盖→整快照发布
+  ClothWindState w;
+  w.active = active;
+  w.forceX = forceX;
+  w.forceZ = forceZ;
+  std::lock_guard<std::mutex> lk(g_windWriteMx);
+  std::atomic_store(&s_clothWind, std::make_shared<const ClothWindState>(w));
 }
 
 void resetClothDragTracking() {
@@ -1744,14 +1767,19 @@ void resetClothDragTracking() {
 }
 
 // 声浪力值getter (测试诊断用); Y=垂直分量恒0 (#11549/#11550 3D水平风)
-bool isDirectWindActive() { return s_directWindActive; }
-float getDirectWindForceX() { return s_directWindForceX; }
+// (#3296) 快照原子读(插件/音频线程写, 任意线程查询一致值)
+bool isDirectWindActive() {
+  return std::atomic_load(&s_directWind)->active;
+}
+float getDirectWindForceX() { return std::atomic_load(&s_directWind)->forceX; }
 float getDirectWindForceY() { return 0.0f; }
-float getDirectWindForceZ() { return s_directWindForceZ; }
-bool isClothWindActive() { return s_clothWindActive; }
-float getClothWindForceX() { return s_clothWindForceX; }
+float getDirectWindForceZ() { return std::atomic_load(&s_directWind)->forceZ; }
+bool isClothWindActive() {
+  return std::atomic_load(&s_clothWind)->active;
+}
+float getClothWindForceX() { return std::atomic_load(&s_clothWind)->forceX; }
 float getClothWindForceY() { return 0.0f; }
-float getClothWindForceZ() { return s_clothWindForceZ; }
+float getClothWindForceZ() { return std::atomic_load(&s_clothWind)->forceZ; }
 
 // 微风enveloped力值getter (供粒子系统叠加使用); Y=垂直分量恒0 (3D水平风)
 bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceZ != 0.0f); }

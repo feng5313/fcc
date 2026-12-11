@@ -116,6 +116,8 @@ bool sha256HexForTest(const void* data, size_t n, std::string& outHex);
 const char* mockPayloadShaForTest();   // mock payload 的 SHA-256（hex）
 bool backupConfigsForTest(const char* installDir, const char* backupDir);
 int  rollbackConfigsForTest(const char* backupDir, const char* installDir);
+bool backupProgramsForTest(const char* installDir, const char* backupDir);
+bool rollbackProgramsForTest(const char* backupDir, const char* installDir);
 // 注入：http 层（返回伪造 HttpResult）/ 目录（安装/备份根/临时）——隔离真实网络与 %LOCALAPPDATA%
 void setHttpForTest(const char* (*fn)(const char* url));   // 返回 JSON 或 nullptr=模拟传输失败
 void setDirsForTest(const char* installDir, const char* backupRoot,
