@@ -5514,6 +5514,400 @@ static void editorInitOraFccPostLoad(EditorContext& ctx, const std::string& path
     }
 }
 
+// (#2955/#3038/#2944) ora/fcc单层src处理: 动画帧序列层 + 惰性层占位 + PNG解码建层
+// (stack.xml层标签解析出的属性经引用参数传入; 块内continue→return等价转换)
+static void editorInitOraApplyLayerSrc(
+        EditorContext& ctx, const std::string& path,
+        const std::vector<uint8_t>& fdata, const std::vector<ZipFileEntry>& entries,
+        const std::string& src, const std::string& lname, int canvasW, int canvasH,
+        float opacity, bool visible, bool layerLocked, int layerPageAttr, int layerEncSlot,
+        bool isMaskLayer, bool isCurveLayer, bool isTextMask, bool isTextLayerAttr,
+        const std::string& layerTextboxesAttr, const std::string& layerTag,
+        const std::string& layerAdjustStr, const std::string& layerMaskStr, bool layerMaskInvert,
+        uint32_t layerId, uint32_t layerInheritId, bool layerIsAnimFrame, int layerAnimIdx,
+        double layerFrameDur, int layerFrameInterp, const float* layerFrameSpline,
+        int layerFrameRepeat, int layerFrameAdditive,
+        int offX, int offY, float layerFccOffX, float layerFccOffY,
+        float layerScaleX, float layerScaleY, float layerRotation,
+        const std::string& layerImgHash, const std::string& layerImgBbox,
+        const std::string& layerImgMat, bool layerImgEdited, bool layerIsPdfImage,
+        std::vector<int>& layerObjIdx, const std::string& layerObjSegs,
+        std::set<uint32_t>& restoredIds, std::vector<Layer*>& animIdxLayer,
+        bool& hasCroppedLayer, size_t& searchPos, size_t layerEnd) {
+    if (!src.empty()) {
+        // 动画帧: src指向共享序列(data/anim.avif), 惰性解码一次按idx取帧
+        // 缓存判别: 同一fdata缓冲=同一次加载(仿fcp_format.cpp tl_zipData)
+        static thread_local std::vector<avifc::AnimFrame> tl_editorAnimFrames;
+        static thread_local std::string tl_editorAnimSrc;
+        static thread_local const uint8_t* tl_editorAnimZip = nullptr;
+        static thread_local bool tl_editorAnimSeqLocked = false;  // (#3038) 序列条目FCE未解锁
+        if (layerIsAnimFrame) {
+            if (tl_editorAnimSrc != src || tl_editorAnimZip != fdata.data()) {
+                int ai = zipFindFile(entries, src);
+                tl_editorAnimFrames.clear();
+                tl_editorAnimSrc.clear();
+                tl_editorAnimZip = nullptr;
+                tl_editorAnimSeqLocked = false;
+                if (ai >= 0) {
+                    // (#3038) 序列条目解密: FCE且槽未解锁 → 置锁定标志
+                    // (整条序列引用层按锁定占位, 保存透传密文条目一次)
+                    auto abRaw = zipExtractFile(fdata.data(), fdata.size(), entries[ai]);
+                    std::vector<uint8_t> ab;
+                    std::vector<uint8_t> abPlain;
+                    if (fcp::crypto::plainEntryBytes(path, abRaw.data(), abRaw.size(), abPlain))
+                        ab = std::move(abPlain);
+                    else
+                        tl_editorAnimSeqLocked = true;
+                    std::string aerr;
+                    if (!ab.empty()) {
+                        // 序列解码缓存: 编辑/看图切换秒开(同一条目只软解一次)
+                        // anim.webp 序列(WebPAnimDecoder);
+                        // anim.avif(旧/回退)仍走avif管线
+                        bool seqDecoded = false;
+                        if (!avifc::seqDecodeCached(ab.data(), ab.size(),
+                                                    tl_editorAnimFrames)) {
+                            if (src == fcp::kAnimSeqEntry) {
+                                std::vector<fcp::WebpAnimFrameLocal> wf;
+                                if (fcp::decodeWebpAnimSequenceLocal(
+                                        ab.data(), ab.size(), wf, 0)) {
+                                    tl_editorAnimFrames.resize(wf.size());
+                                    for (size_t wi = 0; wi < wf.size(); wi++) {
+                                        tl_editorAnimFrames[wi].rgba = std::move(wf[wi].rgba);
+                                        tl_editorAnimFrames[wi].w = wf[wi].w;
+                                        tl_editorAnimFrames[wi].h = wf[wi].h;
+                                        tl_editorAnimFrames[wi].durationSec = wf[wi].durationSec;
+                                    }
+                                    seqDecoded = !tl_editorAnimFrames.empty();
+                                }
+                            }
+                            if (!seqDecoded &&
+                                avifc::decodeAnimFrames(ab.data(), ab.size(),
+                                                        tl_editorAnimFrames, &aerr)) {
+                                avifc::seqCachePut(ab.data(), ab.size(),
+                                                   tl_editorAnimFrames);
+                                seqDecoded = true;
+                            }
+                            if (!seqDecoded && aerr.empty())
+                                aerr = "webp/avif序列解码均失败";
+                            if (!seqDecoded) {
+                                dbgPrint("[editor] 动画序列解码失败: %s (%s)\n",
+                                         src.c_str(), aerr.c_str());
+                            }
+                        }
+                        if (!tl_editorAnimFrames.empty()) {
+                            tl_editorAnimSrc = src;
+                            tl_editorAnimZip = fdata.data();
+                        }
+                    }
+                }
+            }
+            // (#3038) 序列条目加密未解锁 → 锁定占位层(🔒无像素,
+            // lazySrc=序列条目名→保存透传密文一次; 图层标签页输入
+            // 密码解锁后就地补像素)。帧组属性保留(分组显示/页归属)。
+            if (tl_editorAnimSeqLocked) {
+                auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
+                l->cryptoLocked = true;
+                l->encSlot = layerEncSlot;
+                l->lazySrc = src;
+                l->isAnimationFrame = true;
+                l->frame = layerAnimIdx;
+                l->frameDelay = (float)layerFrameDur;
+                l->frameInterp = layerFrameInterp;
+                memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                l->frameRepeat = layerFrameRepeat;
+                l->frameAdditive = layerFrameAdditive;
+                l->opacity = opacity;
+                l->visible = visible;
+                l->locked = layerLocked;
+                l->page = layerPageAttr;   // (#2944) 页面归宿还原
+                ctx.layers.push_back(std::move(l));
+                return;
+            }
+            if (!tl_editorAnimFrames.empty() &&
+                layerAnimIdx >= 0 &&
+                layerAnimIdx < (int)tl_editorAnimFrames.size()) {
+                auto& af = tl_editorAnimFrames[layerAnimIdx];
+                auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
+                // 帧像素铺到画布(左上角对齐, 与动画展开加载一致)
+                int cw = canvasW, ch = canvasH;
+                int copyW = std::min(af.w, cw), copyH = std::min(af.h, ch);
+                for (int y = 0; y < copyH; y++) {
+                    memcpy(l->pixels.data() + (size_t)y * cw * 4,
+                           af.rgba.data() + (size_t)y * af.w * 4,
+                           (size_t)copyW * 4);
+                }
+                l->isAnimationFrame = true;
+                l->frame = layerAnimIdx;   // (#2974) 帧归宿=帧图层组
+                l->frameDelay = (float)layerFrameDur;
+                l->frameInterp = layerFrameInterp;
+                memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                l->frameRepeat = layerFrameRepeat;
+                l->frameAdditive = layerFrameAdditive;
+                l->opacity = opacity;
+                l->visible = visible;
+                l->locked = layerLocked;
+                l->page = layerPageAttr;   // (#2944) 页面归宿还原
+                // (#3052 S5) 矢量动画帧层: 曲线身份/数据还原(webp像素=
+                // 栅格缓存, 锚点/样式从fcc_curves还原, 同惰性层分支)
+                if (isCurveLayer) {
+                    l->isCurveLayer = true;
+                    l->isTextMask = isTextMask;
+                    editorRestoreLayerCurveAnchors(l.get(), layerTag);
+                }
+                decodeAdjustAttr(layerAdjustStr, l->adjust);
+                decodeMaskLinksAttr(layerMaskStr, l->adjust);   // (#2749) 范围链接还原
+                if (layerId && !restoredIds.count(layerId)) {
+                    l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
+                    restoredIds.insert(layerId);
+                    bumpLayerHistIdBase(layerId);
+                } else restoredIds.insert(l->histId);                                    l->texDirty = true;
+                l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
+                // 记录帧序→图层(帧级元数据分发用)
+                while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
+                animIdxLayer[layerAnimIdx] = l.get();
+                ctx.layers.push_back(std::move(l));
+                searchPos = layerEnd + 2;
+                return;
+            }
+            // 序列不可用: 回退单独编码路径(同src文件)
+        }
+        // (#2955) 惰性层: 页归属工程的非入口页层不解压像素 —
+        // 数据留工程 ZIP(ctx.projZip), lazySrc 记条目名; 展开页面
+        // (lazyLoadPagePixels)按需解压, 保存透传原始字节(fillFcpLayerInfo)。
+        // 动画帧层不惰性(共享序列展开); 文本层数据源=textboxes
+        // (pixels=烘焙缓存, 已有惰性bake机制), 均不需要 lazySrc。
+        {
+            const int layerHomePage =
+                layerPageAttr >= 0 ? layerPageAttr : ctx.pdfEditPage;
+            const bool lazyLayer = ctx.pageMode() && !layerIsAnimFrame &&
+                                   !isTextLayerAttr &&
+                                   layerHomePage != ctx.pdfEditPage;
+            if (lazyLayer) {
+                auto l = std::make_unique<Layer>(
+                    ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
+                if (isCurveLayer) {
+                    l->isCurveLayer = true;
+                    l->isTextMask = isTextMask;
+                    // eraseMask 留空: maskVecSig 对账(锚点在)按需重建
+                } else {
+                    l->isMaskLayer = isMaskLayer;
+                }
+                if (isCurveLayer)
+                    editorRestoreLayerCurveAnchors(l.get(), layerTag);
+                l->opacity = opacity;
+                l->visible = visible;
+                l->locked = layerLocked;
+                l->page = layerPageAttr;   // (#2944) 页面归宿还原
+                decodeAdjustAttr(layerAdjustStr, l->adjust);
+                decodeMaskLinksAttr(layerMaskStr, l->adjust);  // (#2749) 范围链接还原
+                if (layerMaskInvert) l->inverted = true;       // (#2749) 反相还原
+                if (layerId && !restoredIds.count(layerId)) {
+                    l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
+                    restoredIds.insert(layerId);
+                    bumpLayerHistIdBase(layerId);
+                } else restoredIds.insert(l->histId);
+                l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
+                // 惰性占位尺寸=画布(层规范); pdfImage 层真实尺寸
+                // 在 lazyLoadPagePixels 解压时修正
+                editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
+                                          layerFccOffX, layerFccOffY,   // (#3046)
+                                          layerScaleX, layerScaleY, layerRotation,
+                                          layerImgHash, layerImgBbox, layerImgMat,
+                                          layerImgEdited, canvasW, canvasH,
+                                          canvasW, canvasH);
+                if (!layerObjIdx.empty())
+                    l->pdfObjIdx = std::move(layerObjIdx);
+                l->pdfObjSegs = layerObjSegs;   // (#2968) 合并段表透传
+                l->lazySrc = src;    // 惰性数据源(工程ZIP条目名)
+                l->texDirty = false; // 无像素不上传
+                std::vector<uint8_t>().swap(l->pixels);  // 惰性零像素驻留(解压时重建)
+                ctx.layers.push_back(std::move(l));
+                searchPos = layerEnd + 2;
+                return;
+            }
+        }
+        int fi = zipFindFile(entries, src);
+        if (fi >= 0) {
+            auto pngRaw = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
+            // (#3038) FCE加密条目经会话解密; 槽未解锁 → 锁定层占位
+            // (🔒无像素, lazySrc=密文条目名→保存透传不丢数据;
+            // 图层标签页输入密码解锁后就地补像素)
+            std::vector<uint8_t> pngPlain;
+            if (!fcp::crypto::plainEntryBytes(path, pngRaw.data(), pngRaw.size(), pngPlain)) {
+                auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
+                l->cryptoLocked = true;
+                l->encSlot = layerEncSlot;
+                l->lazySrc = src;
+                l->visible = visible;
+                l->opacity = opacity;
+                l->locked = layerLocked;
+                if (layerPageAttr >= 0) l->page = layerPageAttr;
+                l->offsetX = (float)offX; l->offsetY = (float)offY;
+                l->fccOffX = layerFccOffX; l->fccOffY = layerFccOffY;   // (#3046) 锁定占位层保留offset(解锁后不丢)
+                ctx.layers.push_back(std::move(l));
+                return;
+            }
+            auto& pngData = pngPlain;
+            if (!pngData.empty()) {
+                int lw = 0, lh = 0;
+                std::vector<uint8_t> rgbaVec;
+                int srcComp = 0;
+                unsigned char* rgba = nullptr;
+                if (fcp::decodeLayerRGBA(pngData.data(), pngData.size(), lw, lh, rgbaVec, &srcComp))
+                    rgba = rgbaVec.data();
+                if (rgba && lw > 0 && lh > 0) {
+                    // 检测Krita格式: 图层尺寸≠画布尺寸
+                    // (#2944图像层) fcc_img 层=合法原生尺寸(fcc容器
+                    // bottom-up 规范), 不算 Krita cropped(否则层序被反转)
+                    if ((lw != canvasW || lh != canvasH) && !layerIsPdfImage)
+                        hasCroppedLayer = true;
+                    // 灰度源(旧版ORA mask灰度PNG)检测: 原始通道数≤2
+                    bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
+                    // (#2944图像层) 原生位图尺寸(像素不画布化, 摆放经offset/scale)
+                    auto l = std::make_unique<Layer>(
+                        ctx.ensureUniqueName(lname, -1),
+                        layerIsPdfImage ? lw : canvasW,
+                        layerIsPdfImage ? lh : canvasH);
+                    if (isTextLayerAttr) {
+                        // (#2947文本图层) pixels=烘焙渲染缓存(由
+                        // textItems重建, src像素不作显示依据);
+                        // 可编辑项+排版恢复后逐框烘焙(含特效)
+                        l->isTextLayer = true;
+                        if (!fccedit::parseTextItemsAttr(layerTextboxesAttr, l->textItems))
+                            l->textItems.clear();
+                        // (#2923) 惰性bake: 仅当前显示页烘焙(全页工程
+                        // 千余文本层全量烘焙=10GB+载入内存爆炸);
+                        // 非显示页 pixels 留空(textItems为数据源),
+                        // 切入该页时由 renderEditorLayers 按需重建
+                        if (l->page < 0 || !ctx.pageMode() ||
+                            ctx.currentEditPage() < 0 ||
+                            l->page == ctx.currentEditPage()) {
+                            // (#15112) 逐层谓词: 残底−stratum keep
+                            const std::vector<int> bs = editorTextBakeApplied(
+                                l->page >= 0 ? l->page : ctx.pdfEditPage, *l);
+                            fccedit::bakeTextItems(l->textItems, l->pixels.data(), canvasW, canvasH,
+                                                   bs.empty() ? nullptr : &bs);
+                        }
+                        l->texDirty = true;
+                    } else if (isCurveLayer) {
+                        // curve图层: eraseMask从PNG提取
+                        // RGBA PNG: alpha通道=eraseMask值
+                        // 灰度PNG(旧版兼容): 灰度值(R通道)=eraseMask值
+                        l->isCurveLayer = true;
+                        l->isTextMask = isTextMask;
+                        l->initEraseMask();
+                        for (int y = 0; y < std::min(lh, canvasH); y++) {
+                            for (int x = 0; x < std::min(lw, canvasW); x++) {
+                                int srcIdx = y * lw + x;
+                                int dstIdx = (y + offY) * canvasW + (x + offX);
+                                if (dstIdx >= 0 && dstIdx < canvasW * canvasH)
+                                    l->eraseMask[dstIdx] = isGrayPNG ? rgba[srcIdx * 4] : rgba[srcIdx * 4 + 3];
+                            }
+                        }
+                        l->maskTexDirty = true;
+                        l->invalidateMaskDirtyRect();
+                    } else {
+                        // 普通图层/蒙版图层(#2750: 蒙版层=完整RGBA像素): RGBA像素铺放
+                        l->isMaskLayer = isMaskLayer;
+                        if (isMaskLayer && isGrayPNG) {
+                            // 旧版灰度蒙版PNG(灰度值=强度):
+                            // 展开为RGB=0, A=强度
+                            for (int y = 0; y < std::min(lh, canvasH); y++) {
+                                for (int x = 0; x < std::min(lw, canvasW); x++) {
+                                    int srcIdx = y * lw + x;
+                                    int dstIdx = (y + offY) * canvasW + (x + offX);
+                                    if (dstIdx >= 0 && dstIdx < canvasW * canvasH) {
+                                        uint8_t* d = &l->pixels[(size_t)dstIdx * 4];
+                                        d[0]=0; d[1]=0; d[2]=0;
+                                        d[3]=rgba[srcIdx * 4];
+                                    }
+                                }
+                            }
+                        } else if (lw == canvasW && lh == canvasH) {
+                            std::memcpy(l->pixels.data(), rgba, (size_t)lw*lh*4);
+                        } else if (layerIsPdfImage) {
+                            // (#2944图像层) 原生像素直存(l 尺寸=lw×lh)
+                            if (rgbaVec.size() >= (size_t)lw * lh * 4)
+                                std::memcpy(l->pixels.data(), rgba,
+                                            (size_t)lw * lh * 4);
+                        } else {
+                            // 图层尺寸≠画布尺寸(Krita等第三方工具):
+                            // 将图层PNG像素放置到画布坐标(offX, offY)处
+                            // 需正确处理负偏移和越界裁剪
+                            l->pixels.assign((size_t)canvasW * canvasH * 4, 0);
+                            int dstX0 = std::max(0, offX);
+                            int dstY0 = std::max(0, offY);
+                            int dstX1 = std::min(canvasW, offX + lw);
+                            int dstY1 = std::min(canvasH, offY + lh);
+                            int srcX0 = std::max(0, -offX);
+                            int srcY0 = std::max(0, -offY);
+                            int copyW = dstX1 - dstX0;
+                            int copyH = dstY1 - dstY0;
+                            for (int y = 0; y < copyH; y++) {
+                                std::memcpy(
+                                    l->pixels.data() + (size_t)(dstY0 + y) * canvasW * 4 + (size_t)dstX0 * 4,
+                                    rgba + (size_t)(srcY0 + y) * lw * 4 + (size_t)srcX0 * 4,
+                                    (size_t)copyW * 4);
+                            }
+                        }
+                    }
+                    // 恢复curve锚点 (#2778 统一解析器;
+                    // #2955 抽共用函数, 惰性层分支同款)
+                    if (isCurveLayer)
+                        editorRestoreLayerCurveAnchors(l.get(), layerTag);
+                    l->opacity = opacity;
+                    l->visible = visible;
+                    l->locked = layerLocked;
+                    l->page = layerPageAttr;   // (#2944) 页面归宿还原
+                    decodeAdjustAttr(layerAdjustStr, l->adjust);   // 调色参数还原 (需求#2746)
+                    decodeMaskLinksAttr(layerMaskStr, l->adjust);  // (#2749) 范围链接还原
+                    if (layerMaskInvert) l->inverted = true;       // (#2749) 线框/蒙版反相还原
+                    if (layerId && !restoredIds.count(layerId)) {
+                        l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
+                        restoredIds.insert(layerId);
+                        bumpLayerHistIdBase(layerId);
+                    } else restoredIds.insert(l->histId);
+                    l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
+                    // 动画帧属性(单独编码回退路径)
+                    if (layerIsAnimFrame) {
+                        l->isAnimationFrame = true;
+                        l->frame = layerAnimIdx;   // (#2974) 帧归宿=帧图层组
+                        l->frameDelay = (float)layerFrameDur;
+                        l->frameInterp = layerFrameInterp;
+                        memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                        l->frameRepeat = layerFrameRepeat;
+                        l->frameAdditive = layerFrameAdditive;
+                        // 记录帧序→图层(帧级元数据分发用)
+                        while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
+                        animIdxLayer[layerAnimIdx] = l.get();
+                    } else if (layerAnimIdx >= 0) {
+                        // (#15159-3风主令) 动画标记关闭层: 帧归宿
+                        // 还原(帧图层分组保留, 播放不渲染)
+                        l->frame = layerAnimIdx;
+                    }
+                    // 偏移处理(#2955 抽共用函数, 惰性层分支同款):
+                    // - fcc格式(layer尺寸==画布尺寸): offX/offY是渲染偏移
+                    // - Krita格式(layer尺寸<画布尺寸): 像素已放置, 渲染偏移0
+                    // - (#2944图像层) 原生尺寸: offX/offY=画布px摆放 + scale/rotation
+                    // - (#3046) fcc_offX/Y: 合成空间附加平移, 恒原样进Layer(不画布化)
+                    editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
+                                              layerFccOffX, layerFccOffY,
+                                              layerScaleX, layerScaleY, layerRotation,
+                                              layerImgHash, layerImgBbox, layerImgMat,
+                                              layerImgEdited, lw, lh, canvasW, canvasH);
+                    // (#2952 D3/R4) 对象层锚点(矢量/图像层;
+                    // 宿主保存/插件提取同源 fcc_objidx)
+                    if (!layerObjIdx.empty())
+                        l->pdfObjIdx = std::move(layerObjIdx);
+                    l->pdfObjSegs = layerObjSegs;   // (#2968) 合并段表透传
+                    l->texDirty = true;
+                    ctx.layers.push_back(std::move(l));
+                }
+            }
+        }
+    }
+}
+
 bool ensureEditorInitialized() {
     auto& ctx = g_ctx;
     if (ctx.pendingImagePath.empty()) return true;
@@ -5924,378 +6318,18 @@ bool ensureEditorInitialized() {
                                                : -1;
                         }
                         // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCC图层数据）
-                        if (!src.empty()) {
-                            // 动画帧: src指向共享序列(data/anim.avif), 惰性解码一次按idx取帧
-                            // 缓存判别: 同一fdata缓冲=同一次加载(仿fcp_format.cpp tl_zipData)
-                            static thread_local std::vector<avifc::AnimFrame> tl_editorAnimFrames;
-                            static thread_local std::string tl_editorAnimSrc;
-                            static thread_local const uint8_t* tl_editorAnimZip = nullptr;
-                            static thread_local bool tl_editorAnimSeqLocked = false;  // (#3038) 序列条目FCE未解锁
-                            if (layerIsAnimFrame) {
-                                if (tl_editorAnimSrc != src || tl_editorAnimZip != fdata.data()) {
-                                    int ai = zipFindFile(entries, src);
-                                    tl_editorAnimFrames.clear();
-                                    tl_editorAnimSrc.clear();
-                                    tl_editorAnimZip = nullptr;
-                                    tl_editorAnimSeqLocked = false;
-                                    if (ai >= 0) {
-                                        // (#3038) 序列条目解密: FCE且槽未解锁 → 置锁定标志
-                                        // (整条序列引用层按锁定占位, 保存透传密文条目一次)
-                                        auto abRaw = zipExtractFile(fdata.data(), fdata.size(), entries[ai]);
-                                        std::vector<uint8_t> ab;
-                                        std::vector<uint8_t> abPlain;
-                                        if (fcp::crypto::plainEntryBytes(path, abRaw.data(), abRaw.size(), abPlain))
-                                            ab = std::move(abPlain);
-                                        else
-                                            tl_editorAnimSeqLocked = true;
-                                        std::string aerr;
-                                        if (!ab.empty()) {
-                                            // 序列解码缓存: 编辑/看图切换秒开(同一条目只软解一次)
-                                            // anim.webp 序列(WebPAnimDecoder);
-                                            // anim.avif(旧/回退)仍走avif管线
-                                            bool seqDecoded = false;
-                                            if (!avifc::seqDecodeCached(ab.data(), ab.size(),
-                                                                        tl_editorAnimFrames)) {
-                                                if (src == fcp::kAnimSeqEntry) {
-                                                    std::vector<fcp::WebpAnimFrameLocal> wf;
-                                                    if (fcp::decodeWebpAnimSequenceLocal(
-                                                            ab.data(), ab.size(), wf, 0)) {
-                                                        tl_editorAnimFrames.resize(wf.size());
-                                                        for (size_t wi = 0; wi < wf.size(); wi++) {
-                                                            tl_editorAnimFrames[wi].rgba = std::move(wf[wi].rgba);
-                                                            tl_editorAnimFrames[wi].w = wf[wi].w;
-                                                            tl_editorAnimFrames[wi].h = wf[wi].h;
-                                                            tl_editorAnimFrames[wi].durationSec = wf[wi].durationSec;
-                                                        }
-                                                        seqDecoded = !tl_editorAnimFrames.empty();
-                                                    }
-                                                }
-                                                if (!seqDecoded &&
-                                                    avifc::decodeAnimFrames(ab.data(), ab.size(),
-                                                                            tl_editorAnimFrames, &aerr)) {
-                                                    avifc::seqCachePut(ab.data(), ab.size(),
-                                                                       tl_editorAnimFrames);
-                                                    seqDecoded = true;
-                                                }
-                                                if (!seqDecoded && aerr.empty())
-                                                    aerr = "webp/avif序列解码均失败";
-                                                if (!seqDecoded) {
-                                                    dbgPrint("[editor] 动画序列解码失败: %s (%s)\n",
-                                                             src.c_str(), aerr.c_str());
-                                                }
-                                            }
-                                            if (!tl_editorAnimFrames.empty()) {
-                                                tl_editorAnimSrc = src;
-                                                tl_editorAnimZip = fdata.data();
-                                            }
-                                        }
-                                    }
-                                }
-                                // (#3038) 序列条目加密未解锁 → 锁定占位层(🔒无像素,
-                                // lazySrc=序列条目名→保存透传密文一次; 图层标签页输入
-                                // 密码解锁后就地补像素)。帧组属性保留(分组显示/页归属)。
-                                if (tl_editorAnimSeqLocked) {
-                                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
-                                    l->cryptoLocked = true;
-                                    l->encSlot = layerEncSlot;
-                                    l->lazySrc = src;
-                                    l->isAnimationFrame = true;
-                                    l->frame = layerAnimIdx;
-                                    l->frameDelay = (float)layerFrameDur;
-                                    l->frameInterp = layerFrameInterp;
-                                    memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
-                                    l->frameRepeat = layerFrameRepeat;
-                                    l->frameAdditive = layerFrameAdditive;
-                                    l->opacity = opacity;
-                                    l->visible = visible;
-                                    l->locked = layerLocked;
-                                    l->page = layerPageAttr;   // (#2944) 页面归宿还原
-                                    ctx.layers.push_back(std::move(l));
-                                    continue;
-                                }
-                                if (!tl_editorAnimFrames.empty() &&
-                                    layerAnimIdx >= 0 &&
-                                    layerAnimIdx < (int)tl_editorAnimFrames.size()) {
-                                    auto& af = tl_editorAnimFrames[layerAnimIdx];
-                                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
-                                    // 帧像素铺到画布(左上角对齐, 与动画展开加载一致)
-                                    int cw = canvasW, ch = canvasH;
-                                    int copyW = std::min(af.w, cw), copyH = std::min(af.h, ch);
-                                    for (int y = 0; y < copyH; y++) {
-                                        memcpy(l->pixels.data() + (size_t)y * cw * 4,
-                                               af.rgba.data() + (size_t)y * af.w * 4,
-                                               (size_t)copyW * 4);
-                                    }
-                                    l->isAnimationFrame = true;
-                                    l->frame = layerAnimIdx;   // (#2974) 帧归宿=帧图层组
-                                    l->frameDelay = (float)layerFrameDur;
-                                    l->frameInterp = layerFrameInterp;
-                                    memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
-                                    l->frameRepeat = layerFrameRepeat;
-                                    l->frameAdditive = layerFrameAdditive;
-                                    l->opacity = opacity;
-                                    l->visible = visible;
-                                    l->locked = layerLocked;
-                                    l->page = layerPageAttr;   // (#2944) 页面归宿还原
-                                    // (#3052 S5) 矢量动画帧层: 曲线身份/数据还原(webp像素=
-                                    // 栅格缓存, 锚点/样式从fcc_curves还原, 同惰性层分支)
-                                    if (isCurveLayer) {
-                                        l->isCurveLayer = true;
-                                        l->isTextMask = isTextMask;
-                                        editorRestoreLayerCurveAnchors(l.get(), layerTag);
-                                    }
-                                    decodeAdjustAttr(layerAdjustStr, l->adjust);
-                                    decodeMaskLinksAttr(layerMaskStr, l->adjust);   // (#2749) 范围链接还原
-                                    if (layerId && !restoredIds.count(layerId)) {
-                                        l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
-                                        restoredIds.insert(layerId);
-                                        bumpLayerHistIdBase(layerId);
-                                    } else restoredIds.insert(l->histId);                                    l->texDirty = true;
-                                    l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
-                                    // 记录帧序→图层(帧级元数据分发用)
-                                    while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
-                                    animIdxLayer[layerAnimIdx] = l.get();
-                                    ctx.layers.push_back(std::move(l));
-                                    searchPos = layerEnd + 2;
-                                    continue;
-                                }
-                                // 序列不可用: 回退单独编码路径(同src文件)
-                            }
-                            // (#2955) 惰性层: 页归属工程的非入口页层不解压像素 —
-                            // 数据留工程 ZIP(ctx.projZip), lazySrc 记条目名; 展开页面
-                            // (lazyLoadPagePixels)按需解压, 保存透传原始字节(fillFcpLayerInfo)。
-                            // 动画帧层不惰性(共享序列展开); 文本层数据源=textboxes
-                            // (pixels=烘焙缓存, 已有惰性bake机制), 均不需要 lazySrc。
-                            {
-                                const int layerHomePage =
-                                    layerPageAttr >= 0 ? layerPageAttr : ctx.pdfEditPage;
-                                const bool lazyLayer = ctx.pageMode() && !layerIsAnimFrame &&
-                                                       !isTextLayerAttr &&
-                                                       layerHomePage != ctx.pdfEditPage;
-                                if (lazyLayer) {
-                                    auto l = std::make_unique<Layer>(
-                                        ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
-                                    if (isCurveLayer) {
-                                        l->isCurveLayer = true;
-                                        l->isTextMask = isTextMask;
-                                        // eraseMask 留空: maskVecSig 对账(锚点在)按需重建
-                                    } else {
-                                        l->isMaskLayer = isMaskLayer;
-                                    }
-                                    if (isCurveLayer)
-                                        editorRestoreLayerCurveAnchors(l.get(), layerTag);
-                                    l->opacity = opacity;
-                                    l->visible = visible;
-                                    l->locked = layerLocked;
-                                    l->page = layerPageAttr;   // (#2944) 页面归宿还原
-                                    decodeAdjustAttr(layerAdjustStr, l->adjust);
-                                    decodeMaskLinksAttr(layerMaskStr, l->adjust);  // (#2749) 范围链接还原
-                                    if (layerMaskInvert) l->inverted = true;       // (#2749) 反相还原
-                                    if (layerId && !restoredIds.count(layerId)) {
-                                        l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
-                                        restoredIds.insert(layerId);
-                                        bumpLayerHistIdBase(layerId);
-                                    } else restoredIds.insert(l->histId);
-                                    l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
-                                    // 惰性占位尺寸=画布(层规范); pdfImage 层真实尺寸
-                                    // 在 lazyLoadPagePixels 解压时修正
-                                    editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
-                                                              layerFccOffX, layerFccOffY,   // (#3046)
-                                                              layerScaleX, layerScaleY, layerRotation,
-                                                              layerImgHash, layerImgBbox, layerImgMat,
-                                                              layerImgEdited, canvasW, canvasH,
-                                                              canvasW, canvasH);
-                                    if (!layerObjIdx.empty())
-                                        l->pdfObjIdx = std::move(layerObjIdx);
-                                    l->pdfObjSegs = layerObjSegs;   // (#2968) 合并段表透传
-                                    l->lazySrc = src;    // 惰性数据源(工程ZIP条目名)
-                                    l->texDirty = false; // 无像素不上传
-                                    std::vector<uint8_t>().swap(l->pixels);  // 惰性零像素驻留(解压时重建)
-                                    ctx.layers.push_back(std::move(l));
-                                    searchPos = layerEnd + 2;
-                                    continue;
-                                }
-                            }
-                            int fi = zipFindFile(entries, src);
-                            if (fi >= 0) {
-                                auto pngRaw = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
-                                // (#3038) FCE加密条目经会话解密; 槽未解锁 → 锁定层占位
-                                // (🔒无像素, lazySrc=密文条目名→保存透传不丢数据;
-                                // 图层标签页输入密码解锁后就地补像素)
-                                std::vector<uint8_t> pngPlain;
-                                if (!fcp::crypto::plainEntryBytes(path, pngRaw.data(), pngRaw.size(), pngPlain)) {
-                                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
-                                    l->cryptoLocked = true;
-                                    l->encSlot = layerEncSlot;
-                                    l->lazySrc = src;
-                                    l->visible = visible;
-                                    l->opacity = opacity;
-                                    l->locked = layerLocked;
-                                    if (layerPageAttr >= 0) l->page = layerPageAttr;
-                                    l->offsetX = (float)offX; l->offsetY = (float)offY;
-                                    l->fccOffX = layerFccOffX; l->fccOffY = layerFccOffY;   // (#3046) 锁定占位层保留offset(解锁后不丢)
-                                    ctx.layers.push_back(std::move(l));
-                                    continue;
-                                }
-                                auto& pngData = pngPlain;
-                                if (!pngData.empty()) {
-                                    int lw = 0, lh = 0;
-                                    std::vector<uint8_t> rgbaVec;
-                                    int srcComp = 0;
-                                    unsigned char* rgba = nullptr;
-                                    if (fcp::decodeLayerRGBA(pngData.data(), pngData.size(), lw, lh, rgbaVec, &srcComp))
-                                        rgba = rgbaVec.data();
-                                    if (rgba && lw > 0 && lh > 0) {
-                                        // 检测Krita格式: 图层尺寸≠画布尺寸
-                                        // (#2944图像层) fcc_img 层=合法原生尺寸(fcc容器
-                                        // bottom-up 规范), 不算 Krita cropped(否则层序被反转)
-                                        if ((lw != canvasW || lh != canvasH) && !layerIsPdfImage)
-                                            hasCroppedLayer = true;
-                                        // 灰度源(旧版ORA mask灰度PNG)检测: 原始通道数≤2
-                                        bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
-                                        // (#2944图像层) 原生位图尺寸(像素不画布化, 摆放经offset/scale)
-                                        auto l = std::make_unique<Layer>(
-                                            ctx.ensureUniqueName(lname, -1),
-                                            layerIsPdfImage ? lw : canvasW,
-                                            layerIsPdfImage ? lh : canvasH);
-                                        if (isTextLayerAttr) {
-                                            // (#2947文本图层) pixels=烘焙渲染缓存(由
-                                            // textItems重建, src像素不作显示依据);
-                                            // 可编辑项+排版恢复后逐框烘焙(含特效)
-                                            l->isTextLayer = true;
-                                            if (!fccedit::parseTextItemsAttr(layerTextboxesAttr, l->textItems))
-                                                l->textItems.clear();
-                                            // (#2923) 惰性bake: 仅当前显示页烘焙(全页工程
-                                            // 千余文本层全量烘焙=10GB+载入内存爆炸);
-                                            // 非显示页 pixels 留空(textItems为数据源),
-                                            // 切入该页时由 renderEditorLayers 按需重建
-                                            if (l->page < 0 || !ctx.pageMode() ||
-                                                ctx.currentEditPage() < 0 ||
-                                                l->page == ctx.currentEditPage()) {
-                                                // (#15112) 逐层谓词: 残底−stratum keep
-                                                const std::vector<int> bs = editorTextBakeApplied(
-                                                    l->page >= 0 ? l->page : ctx.pdfEditPage, *l);
-                                                fccedit::bakeTextItems(l->textItems, l->pixels.data(), canvasW, canvasH,
-                                                                       bs.empty() ? nullptr : &bs);
-                                            }
-                                            l->texDirty = true;
-                                        } else if (isCurveLayer) {
-                                            // curve图层: eraseMask从PNG提取
-                                            // RGBA PNG: alpha通道=eraseMask值
-                                            // 灰度PNG(旧版兼容): 灰度值(R通道)=eraseMask值
-                                            l->isCurveLayer = true;
-                                            l->isTextMask = isTextMask;
-                                            l->initEraseMask();
-                                            for (int y = 0; y < std::min(lh, canvasH); y++) {
-                                                for (int x = 0; x < std::min(lw, canvasW); x++) {
-                                                    int srcIdx = y * lw + x;
-                                                    int dstIdx = (y + offY) * canvasW + (x + offX);
-                                                    if (dstIdx >= 0 && dstIdx < canvasW * canvasH)
-                                                        l->eraseMask[dstIdx] = isGrayPNG ? rgba[srcIdx * 4] : rgba[srcIdx * 4 + 3];
-                                                }
-                                            }
-                                            l->maskTexDirty = true;
-                                            l->invalidateMaskDirtyRect();
-                                        } else {
-                                            // 普通图层/蒙版图层(#2750: 蒙版层=完整RGBA像素): RGBA像素铺放
-                                            l->isMaskLayer = isMaskLayer;
-                                            if (isMaskLayer && isGrayPNG) {
-                                                // 旧版灰度蒙版PNG(灰度值=强度):
-                                                // 展开为RGB=0, A=强度
-                                                for (int y = 0; y < std::min(lh, canvasH); y++) {
-                                                    for (int x = 0; x < std::min(lw, canvasW); x++) {
-                                                        int srcIdx = y * lw + x;
-                                                        int dstIdx = (y + offY) * canvasW + (x + offX);
-                                                        if (dstIdx >= 0 && dstIdx < canvasW * canvasH) {
-                                                            uint8_t* d = &l->pixels[(size_t)dstIdx * 4];
-                                                            d[0]=0; d[1]=0; d[2]=0;
-                                                            d[3]=rgba[srcIdx * 4];
-                                                        }
-                                                    }
-                                                }
-                                            } else if (lw == canvasW && lh == canvasH) {
-                                                std::memcpy(l->pixels.data(), rgba, (size_t)lw*lh*4);
-                                            } else if (layerIsPdfImage) {
-                                                // (#2944图像层) 原生像素直存(l 尺寸=lw×lh)
-                                                if (rgbaVec.size() >= (size_t)lw * lh * 4)
-                                                    std::memcpy(l->pixels.data(), rgba,
-                                                                (size_t)lw * lh * 4);
-                                            } else {
-                                                // 图层尺寸≠画布尺寸(Krita等第三方工具):
-                                                // 将图层PNG像素放置到画布坐标(offX, offY)处
-                                                // 需正确处理负偏移和越界裁剪
-                                                l->pixels.assign((size_t)canvasW * canvasH * 4, 0);
-                                                int dstX0 = std::max(0, offX);
-                                                int dstY0 = std::max(0, offY);
-                                                int dstX1 = std::min(canvasW, offX + lw);
-                                                int dstY1 = std::min(canvasH, offY + lh);
-                                                int srcX0 = std::max(0, -offX);
-                                                int srcY0 = std::max(0, -offY);
-                                                int copyW = dstX1 - dstX0;
-                                                int copyH = dstY1 - dstY0;
-                                                for (int y = 0; y < copyH; y++) {
-                                                    std::memcpy(
-                                                        l->pixels.data() + (size_t)(dstY0 + y) * canvasW * 4 + (size_t)dstX0 * 4,
-                                                        rgba + (size_t)(srcY0 + y) * lw * 4 + (size_t)srcX0 * 4,
-                                                        (size_t)copyW * 4);
-                                                }
-                                            }
-                                        }
-                                        // 恢复curve锚点 (#2778 统一解析器;
-                                        // #2955 抽共用函数, 惰性层分支同款)
-                                        if (isCurveLayer)
-                                            editorRestoreLayerCurveAnchors(l.get(), layerTag);
-                                        l->opacity = opacity;
-                                        l->visible = visible;
-                                        l->locked = layerLocked;
-                                        l->page = layerPageAttr;   // (#2944) 页面归宿还原
-                                        decodeAdjustAttr(layerAdjustStr, l->adjust);   // 调色参数还原 (需求#2746)
-                                        decodeMaskLinksAttr(layerMaskStr, l->adjust);  // (#2749) 范围链接还原
-                                        if (layerMaskInvert) l->inverted = true;       // (#2749) 线框/蒙版反相还原
-                                        if (layerId && !restoredIds.count(layerId)) {
-                                            l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
-                                            restoredIds.insert(layerId);
-                                            bumpLayerHistIdBase(layerId);
-                                        } else restoredIds.insert(l->histId);
-                                        l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
-                                        // 动画帧属性(单独编码回退路径)
-                                        if (layerIsAnimFrame) {
-                                            l->isAnimationFrame = true;
-                                            l->frame = layerAnimIdx;   // (#2974) 帧归宿=帧图层组
-                                            l->frameDelay = (float)layerFrameDur;
-                                            l->frameInterp = layerFrameInterp;
-                                            memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
-                                            l->frameRepeat = layerFrameRepeat;
-                                            l->frameAdditive = layerFrameAdditive;
-                                            // 记录帧序→图层(帧级元数据分发用)
-                                            while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
-                                            animIdxLayer[layerAnimIdx] = l.get();
-                                        } else if (layerAnimIdx >= 0) {
-                                            // (#15159-3风主令) 动画标记关闭层: 帧归宿
-                                            // 还原(帧图层分组保留, 播放不渲染)
-                                            l->frame = layerAnimIdx;
-                                        }
-                                        // 偏移处理(#2955 抽共用函数, 惰性层分支同款):
-                                        // - fcc格式(layer尺寸==画布尺寸): offX/offY是渲染偏移
-                                        // - Krita格式(layer尺寸<画布尺寸): 像素已放置, 渲染偏移0
-                                        // - (#2944图像层) 原生尺寸: offX/offY=画布px摆放 + scale/rotation
-                                        // - (#3046) fcc_offX/Y: 合成空间附加平移, 恒原样进Layer(不画布化)
-                                        editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
-                                                                  layerFccOffX, layerFccOffY,
-                                                                  layerScaleX, layerScaleY, layerRotation,
-                                                                  layerImgHash, layerImgBbox, layerImgMat,
-                                                                  layerImgEdited, lw, lh, canvasW, canvasH);
-                                        // (#2952 D3/R4) 对象层锚点(矢量/图像层;
-                                        // 宿主保存/插件提取同源 fcc_objidx)
-                                        if (!layerObjIdx.empty())
-                                            l->pdfObjIdx = std::move(layerObjIdx);
-                                        l->pdfObjSegs = layerObjSegs;   // (#2968) 合并段表透传
-                                        l->texDirty = true;
-                                        ctx.layers.push_back(std::move(l));
-                                    }
-                                }
-                            }
-                        }
+                        editorInitOraApplyLayerSrc(ctx, path, fdata, entries, src, lname,
+                                canvasW, canvasH, opacity, visible, layerLocked, layerPageAttr,
+                                layerEncSlot, isMaskLayer, isCurveLayer, isTextMask,
+                                isTextLayerAttr, layerTextboxesAttr, layerTag, layerAdjustStr,
+                                layerMaskStr, layerMaskInvert, layerId, layerInheritId,
+                                layerIsAnimFrame, layerAnimIdx, layerFrameDur, layerFrameInterp,
+                                layerFrameSpline, layerFrameRepeat, layerFrameAdditive, offX,
+                                offY, layerFccOffX, layerFccOffY, layerScaleX, layerScaleY,
+                                layerRotation, layerImgHash, layerImgBbox, layerImgMat,
+                                layerImgEdited, layerIsPdfImage, layerObjIdx, layerObjSegs,
+                                restoredIds, animIdxLayer, hasCroppedLayer, searchPos,
+                                layerEnd);
                     }
                     editorInitOraFccPostLoad(ctx, path, fdata, entries, canvasW, canvasH,
                                              hasCroppedLayer, animIdxLayer);
