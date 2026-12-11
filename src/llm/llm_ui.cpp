@@ -7,6 +7,7 @@
 // 配置修改 → llm::applyConfig(g_config + settingsSave 持久化)。
 // ============================================================================
 #include "llm_ui.h"
+#include "../b64_util.h"   // #3301: b64::decode 统一实现(事件缩略图PNG)
 
 #include <algorithm>
 #include <cfloat>
@@ -204,42 +205,19 @@ struct ThumbTex {
 };
 std::map<int, ThumbTex> g_thumbs;
 
-bool b64DecodeTo(const std::string& in, std::vector<uint8_t>& out) {
-    static signed char rev[256];
-    static bool revInit = [] {
-        memset(rev, -1, sizeof(rev));
-        int v = 0;
-        for (int c = 'A'; c <= 'Z'; c++) rev[c] = (signed char)(v++);
-        for (int c = 'a'; c <= 'z'; c++) rev[c] = (signed char)(v++);
-        for (int c = '0'; c <= '9'; c++) rev[c] = (signed char)(v++);
-        rev['+'] = 62;
-        rev['/'] = 63;
-        return true;
-    }();
-    (void)revInit;
-    out.clear();
-    out.reserve(in.size() * 3 / 4 + 4);
-    unsigned acc = 0;
-    int bits = 0;
-    for (char c : in) {
-        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
-        int v = rev[(unsigned char)c];
-        if (v < 0) return false;
-        acc = (acc << 6) | (unsigned)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back((uint8_t)((acc >> bits) & 0xFF));
-        }
-    }
-    return !out.empty();
-}
+// #3301: b64DecodeTo → src/b64_util.h 统一实现
+// 原语义: 空输入/零字节输出视为失败(return !out.empty())
+static const b64::DecodeOpts kThumbB64 = [] {
+    b64::DecodeOpts o;
+    o.requireNonEmpty = true;
+    return o;
+}();
 
 // PNG b64 → 系统剪贴板(CF_DIBV5+CF_DIB+PNG三格式, 兼容位图粘贴与透明度)
 bool copyPngB64ToClipboard(const std::string& b64Png) {
 #ifdef _WIN32
     std::vector<uint8_t> png;
-    if (!b64DecodeTo(b64Png, png)) return false;
+    if (!b64::decode(b64Png, png, kThumbB64)) return false;
     int w = 0, h = 0, n = 0;
     stbi_uc* px = stbi_load_from_memory(png.data(), (int)png.size(), &w, &h,
                                         &n, 4);
@@ -345,7 +323,7 @@ void drawEventThumb(int index, const std::string& b64) {
         std::vector<uint8_t> png;
         int w = 0, h = 0, n = 0;
         ThumbTex t;
-        bool dec = b64DecodeTo(b64, png);
+        bool dec = b64::decode(b64, png, kThumbB64);
         stbi_uc* px = dec ? stbi_load_from_memory(png.data(),
                                                  (int)png.size(), &w, &h,
                                                  &n, 4)

@@ -13,6 +13,7 @@
 // DeleteShellExtensionInfo: 递归删除 .ext 键 + ProgID键
 // ============================================================================
 #include "file_association.h"
+#include "b64_util.h"   // #3301: b64::encode 统一实现(UCL hash编码)
 #include "log.h"
 #include "config.h"  // g_config.autoAssociate — 「自动」总开关(#2940 插件格式门控)
 #include "self_installer.h"  // isInstallerMode — 安装程序版关联放行判定
@@ -704,29 +705,7 @@ static void hashFuncB(const uint32_t* data, int count, const uint32_t* md5, uint
     out[0] = regEdx; out[1] = regEbp;
 }
 
-// --- Base64 encode ---
-static const char b64Table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static void base64Encode(const uint8_t* data, int len, char* out) {
-    int i, j = 0;
-    for (i = 0; i + 2 < len; i += 3) {
-        out[j++] = b64Table[data[i] >> 2];
-        out[j++] = b64Table[((data[i] & 3) << 4) | (data[i+1] >> 4)];
-        out[j++] = b64Table[((data[i+1] & 0xf) << 2) | (data[i+2] >> 6)];
-        out[j++] = b64Table[data[i+2] & 0x3f];
-    }
-    int rem = len - i;
-    if (rem == 1) {
-        out[j++] = b64Table[data[i] >> 2];
-        out[j++] = b64Table[(data[i] & 3) << 4];
-        out[j++] = '='; out[j++] = '=';
-    } else if (rem == 2) {
-        out[j++] = b64Table[data[i] >> 2];
-        out[j++] = b64Table[((data[i] & 3) << 4) | (data[i+1] >> 4)];
-        out[j++] = b64Table[(data[i+1] & 0xf) << 2];
-        out[j++] = '=';
-    }
-    out[j] = 0;
-}
+// --- Base64 encode → src/b64_util.h 统一实现(#3301, 输出8字节UCL hash=12字符) ---
 
 // --- 获取当前用户 SID 字符串 ---
 static std::string getUserSidString() {
@@ -814,13 +793,11 @@ static std::string computeUserChoiceHash(const std::string& ext,
     uint32_t xorLo = outA[0] ^ outB[0];
     uint32_t xorHi = outA[1] ^ outB[1];
 
-    // Base64
+    // Base64: 8字节 → 12字符标准编码(#3301 → b64_util)
     uint8_t xorBytes[8];
     memcpy(xorBytes, &xorLo, 4);
     memcpy(xorBytes + 4, &xorHi, 4);
-    char hashStr[32];
-    base64Encode(xorBytes, 8, hashStr);
-    return std::string(hashStr);
+    return b64::encode(xorBytes, sizeof(xorBytes));
 }
 
 // --- 写入 UserChoiceLatest（Win11 24H2+ 权威默认程序来源）---

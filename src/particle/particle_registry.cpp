@@ -10,6 +10,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "crt_safe.h"
 #include "particle_registry.h"
+#include "b64_util.h"            // #3301: b64::encode/decode 统一实现
 
 #include <nlohmann/json.hpp>
 #include <algorithm>  // set_mouse_debug clamp/max
@@ -1042,50 +1043,7 @@ using particles::onParticleOwnerThread;
 using particles::particleRouteActive;
 using particles::ownerFirstFrameDone;     // 首帧就绪(快失败判据)
 
-// ---- #1815: base64 解码(set_pixels 像素传输; JSON 路径对二进制不安全) ----
-static bool b64Decode(const std::string& in, std::vector<uint8_t>& out) {
-    static int8_t rev[256];
-    static bool init = false;
-    if (!init) {
-        memset(rev, -1, sizeof(rev));
-        const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; i < 64; i++) rev[(uint8_t)tbl[i]] = (int8_t)i;
-        init = true;
-    }
-    out.clear();
-    out.reserve(in.size() / 4 * 3 + 3);
-    int val = 0, bits = 0;
-    for (char c : in) {
-        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
-        int8_t d = rev[(uint8_t)c];
-        if (d < 0) return false;
-        val = (val << 6) | d;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back((uint8_t)(val >> bits));
-        }
-    }
-    return true;
-}
-
-// ---- #1873: base64 编码(dump_particles 二进制float流JSON安全返回) ----
-static std::string b64Encode(const uint8_t* data, size_t len) {
-    static const char* tbl =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve((len + 2) / 3 * 4);
-    for (size_t i = 0; i < len; i += 3) {
-        uint32_t v = (uint32_t)data[i] << 16;
-        if (i + 1 < len) v |= (uint32_t)data[i + 1] << 8;
-        if (i + 2 < len) v |= (uint32_t)data[i + 2];
-        out += tbl[(v >> 18) & 63];
-        out += tbl[(v >> 12) & 63];
-        out += (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
-        out += (i + 2 < len) ? tbl[v & 63] : '=';
-    }
-    return out;
-}
+// ---- #1815/#1873: base64 编解码 → src/b64_util.h 统一实现(#3301) ----
 
 // ---- #1815: rpc线程同步执行owner线程任务(emitter增删需拿id/读列表) ----
 // owner直跑(路由未激活/已在owner线程)零开销; 否则HTTP线程阻塞等owner消费
@@ -2252,7 +2210,7 @@ static bool rpcParticle_set_pixels(const char* op, const json& args, json& out) 
         int w = args.value("w", 0), h = args.value("h", 0);
         std::string b64 = args.value("pixels_b64", "");
         std::vector<uint8_t> px;
-        if (w <= 0 || h <= 0 || b64.empty() || !b64Decode(b64, px) ||
+        if (w <= 0 || h <= 0 || b64.empty() || !b64::decode(b64, px) ||
             (int)px.size() < w * h * 4) {
             out["error"] = "set_pixels: invalid pixels_b64/w/h";
             return true;
@@ -3964,7 +3922,7 @@ static bool rpcParticle_dump_particles(const char* op, const json& args, json& o
             j["nfish"] = nCap;
             j["nTotal"] = nAll;
             j["stride"] = kParticleSlotFloats;   // #1940: 24→32 (每粒子float数, 与GPU槽布局同步)
-            j["b64"] = b64Encode((const uint8_t*)ds.data(),
+            j["b64"] = b64::encode((const uint8_t*)ds.data(),
                                  ds.size() * sizeof(float));
             return true;
         };
@@ -4943,7 +4901,7 @@ bool rpcXgl(const char* op, const json& args, json& out) {
         if (args.contains("data_b64") && args["data_b64"].is_string()) {
             // base64(float32小端流) — 大批量实例数据快速路径
             std::vector<uint8_t> raw;
-            if (!b64Decode(args["data_b64"].get<std::string>(), raw) ||
+            if (!b64::decode(args["data_b64"].get<std::string>(), raw) ||
                 raw.size() % 4 != 0) {
                 out["error"] = "buffer_upload: bad data_b64";
                 return true;

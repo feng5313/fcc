@@ -1,6 +1,7 @@
 // editor_text.cpp — (#2947) 文本图层: codec(与插件兼容) + GDI 排版 + CPU 特效烘焙
 #include "editor_text.h"
 #include "crt_safe.h"
+#include "b64_util.h"   // #3301: b64::encode/decode 统一实现
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -25,44 +26,12 @@
 namespace fccedit {
 
 // ---------------------------------------------------------------- base64
-static const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-std::string b64Encode(const void* data, size_t len) {
-    const uint8_t* p = (const uint8_t*)data;
-    std::string s;
-    s.reserve(((len + 2) / 3) * 4);
-    for (size_t i = 0; i < len; i += 3) {
-        uint32_t v = (uint32_t)p[i] << 16;
-        if (i + 1 < len) v |= (uint32_t)p[i + 1] << 8;
-        if (i + 2 < len) v |= p[i + 2];
-        s += kB64[(v >> 18) & 63];
-        s += kB64[(v >> 12) & 63];
-        s += (i + 1 < len) ? kB64[(v >> 6) & 63] : '=';
-        s += (i + 2 < len) ? kB64[v & 63] : '=';
-    }
-    return s;
-}
-
-bool b64Decode(const std::string& s, std::string& out) {
-    auto val = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+') return 62;
-        if (c == '/') return 63;
-        return -1;
-    };
-    out.clear();
-    int acc = 0, bits = 0;
-    for (char c : s) {
-        if (c == '=' || c == '\n' || c == '\r') continue;
-        int v = val(c);
-        if (v < 0) return false;
-        acc = (acc << 6) | v; bits += 6;
-        if (bits >= 8) { bits -= 8; out += (char)((acc >> bits) & 0xFF); }
-    }
-    return true;
-}
+// #3301 → src/b64_util.h 统一实现; 原语义: 空格为非法字符(仅跳 =\n\r)
+static const b64::DecodeOpts kTextB64 = [] {
+    b64::DecodeOpts o;
+    o.skipSpace = false;
+    return o;
+}();
 
 // ---------------------------------------------------------------- 量化签名
 static uint64_t fnv(uint64_t h, const void* data, size_t len) {
@@ -157,15 +126,15 @@ std::string encodeTextItemsAttr(const std::vector<TextItem>& boxes) {
     for (const auto& b : boxes) {
         if (!s.empty()) s += "|";
         s += "X:" + f4(b.x) + ";Y:" + f4(b.y) + ";W:" + f4(b.w) + ";H:" + f4(b.h);
-        s += ";T:" + b64Encode(b.text.data(), b.text.size());
+        s += ";T:" + b64::encode((const uint8_t*)b.text.data(), b.text.size());
         // (#2952 R1) 基线文本(仅与当前 text 不同时写; 插件 pdf_text_format
         // parser 按 ";KEY:" 取值, 未知键忽略=向后兼容, 写回判定不受影响)
         if (!b.baseText.empty() && b.baseText != b.text)
-            s += ";BT:" + b64Encode(b.baseText.data(), b.baseText.size());
-        if (!b.fontPath.empty()) s += ";FP:" + b64Encode(b.fontPath.data(), b.fontPath.size());
+            s += ";BT:" + b64::encode((const uint8_t*)b.baseText.data(), b.baseText.size());
+        if (!b.fontPath.empty()) s += ";FP:" + b64::encode((const uint8_t*)b.fontPath.data(), b.fontPath.size());
         // (#2983) TTC 字面序号(纯 ttf 恒 0 不写; 插件 parser 未知键忽略=兼容)
         if (!b.fontPath.empty() && b.fontFace > 0) s += ";FI:" + std::to_string(b.fontFace);
-        if (!b.fontFamily.empty()) s += ";FN:" + b64Encode(b.fontFamily.data(), b.fontFamily.size());
+        if (!b.fontFamily.empty()) s += ";FN:" + b64::encode((const uint8_t*)b.fontFamily.data(), b.fontFamily.size());
         s += ";S:" + f4(b.fontSizePx);
         s += ";IT:" + std::to_string(b.italic) + ";BL:" + std::to_string(b.bold);
         s += ";WT:" + std::to_string(b.weight);
@@ -190,7 +159,7 @@ std::string encodeTextItemsAttr(const std::vector<TextItem>& boxes) {
                 blob += f4(ln.x); blob += "\x01"; blob += f4(ln.y); blob += "\x01";
                 blob += ln.text; blob += "\x02";
             }
-            s += ";LS:" + b64Encode(blob.data(), blob.size());
+            s += ";LS:" + b64::encode((const uint8_t*)blob.data(), blob.size());
         }
         if (b.originHash) {
             char hex[20]; snprintf(hex, sizeof hex, "%llx", (unsigned long long)b.originHash);
@@ -252,13 +221,13 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
             if (fieldVal(item, "W", v)) b.w = parseFloatSafe(v);
             if (fieldVal(item, "H", v)) b.h = parseFloatSafe(v);
             b.srcX0 = b.x; b.srcY0 = b.y; b.srcW0 = b.w; b.srcH0 = b.h;  // (#2983-R6) 基线框快照
-            if (fieldVal(item, "T", v)) { std::string t; if (b64Decode(v, t)) b.text = std::move(t); }
+            if (fieldVal(item, "T", v)) { std::string t; if (b64::decode(v, t, kTextB64)) b.text = std::move(t); }
             // (#2952 R1) BT=提取基线文本; 缺失(插件提取件/旧档)⇒ 基线=当前文本
-            if (fieldVal(item, "BT", v)) { std::string t; if (b64Decode(v, t)) b.baseText = std::move(t); }
+            if (fieldVal(item, "BT", v)) { std::string t; if (b64::decode(v, t, kTextB64)) b.baseText = std::move(t); }
             else b.baseText = b.text;
-            if (fieldVal(item, "FP", v)) { std::string t; if (b64Decode(v, t)) b.fontPath = std::move(t); }
+            if (fieldVal(item, "FP", v)) { std::string t; if (b64::decode(v, t, kTextB64)) b.fontPath = std::move(t); }
             if (fieldVal(item, "FI", v)) b.fontFace = std::max(0, atoi(v.c_str()));
-            if (fieldVal(item, "FN", v)) { std::string t; if (b64Decode(v, t)) b.fontFamily = std::move(t); }
+            if (fieldVal(item, "FN", v)) { std::string t; if (b64::decode(v, t, kTextB64)) b.fontFamily = std::move(t); }
             if (fieldVal(item, "S", v)) b.fontSizePx = parseFloatSafe(v, 20.f);
             if (fieldVal(item, "IT", v)) b.italic = atoi(v.c_str());
             if (fieldVal(item, "BL", v)) b.bold = atoi(v.c_str());
@@ -313,7 +282,7 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
             }
             if (fieldVal(item, "LS", v)) {
                 std::string blob;
-                if (b64Decode(v, blob)) {
+                if (b64::decode(v, blob, kTextB64)) {
                     size_t q = 0;
                     while (q < blob.size()) {
                         size_t s1 = blob.find('\x01', q);

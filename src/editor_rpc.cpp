@@ -46,6 +46,7 @@
 // 都在主线程 lambda 内完成, RPC线程只搬运参数/结果。
 // ============================================================================
 #include "fcc_rpc.h"
+#include "b64_util.h"   // #3301: b64::encode/decode 统一实现(像素流RPC)
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_paint.h"
 #include "photo_editor/editor_history.h"
@@ -342,50 +343,8 @@ int layerIndexOfMT(const editor::EditorContext& ctx, editor::Layer* el) {
     return -1;
 }
 
-// ---- b64 编解码(get_pixels/set_pixels 像素流) ----
-static std::string b64EncodeEditor(const uint8_t* p, size_t n) {
-    static const char* T =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string o;
-    o.reserve((n + 2) / 3 * 4);
-    for (size_t i = 0; i < n; i += 3) {
-        uint32_t v = p[i] << 16;
-        if (i + 1 < n) v |= p[i + 1] << 8;
-        if (i + 2 < n) v |= p[i + 2];
-        o += T[(v >> 18) & 63];
-        o += T[(v >> 12) & 63];
-        o += (i + 1 < n) ? T[(v >> 6) & 63] : '=';
-        o += (i + 2 < n) ? T[v & 63] : '=';
-    }
-    return o;
-}
-static bool b64DecodeEditor(const std::string& in,
-                            std::vector<uint8_t>& out) {
-    auto val = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+') return 62;
-        if (c == '/') return 63;
-        return -1;
-    };
-    out.clear();
-    out.reserve(in.size() / 4 * 3);
-    uint32_t acc = 0;
-    int bits = 0;
-    for (char c : in) {
-        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
-        int v = val(c);
-        if (v < 0) return false;
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back((uint8_t)(acc >> bits));
-        }
-    }
-    return true;
-}
+// ---- b64 编解码(get_pixels/set_pixels 像素流) → src/b64_util.h 统一实现(#3301)
+// 原语义=util默认opts: 跳过 =\n\r空格, 非法字符返回false
 
 // 全画布bbox(fill/gradient/text/filter等全量变化的保守包围盒)
 const float* bboxFullMT(const editor::EditorContext& ctx) {
@@ -2631,7 +2590,7 @@ static bool rpcEditor_get_pixels(const char* op, const json& args, json& out) {
                 j["x"] = cx0; j["y"] = cy0;
                 j["w"] = rw; j["h"] = rh;
                 j["stride"] = 4;
-                j["b64"] = b64EncodeEditor(px.data(), px.size());
+                j["b64"] = b64::encode(px.data(), px.size());
                 j["bytes"] = (int)px.size();
                 return j;
             },
@@ -2666,7 +2625,7 @@ static bool rpcEditor_set_pixels(const char* op, const json& args, json& out) {
                                                    "set_pixels", false, lerr);
                 if (!ly) return json{{"error", lerr}};
                 std::vector<uint8_t> px;
-                if (!b64DecodeEditor(b64, px) ||
+                if (!b64::decode(b64, px) ||
                     px.size() < (size_t)w * h * 4)
                     return json{{"error",
                                  "set_pixels: b64 decode failed or too small "

@@ -29,6 +29,7 @@
 
 #include <string>
 #include <vector>
+#include "b64_util.h"   // #3301: l_base64_decode → b64::decode 统一实现
 #include <filesystem>
 #include <cstring>
 #include <cstdint>
@@ -1199,33 +1200,17 @@ static int l_url_encode(lua_State* L) {
 
 // base64_decode(string) → decoded string
 static int l_base64_decode(lua_State* L) {
-    // Runtime-initialized base64 lookup table (C++ doesn't support C99 designated initializers)
-    static int8_t b64tab[256];
-    static bool b64init = false;
-    if (!b64init) {
-        memset(b64tab, -1, sizeof(b64tab));
-        const char* b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; b64chars[i]; i++) b64tab[(unsigned char)b64chars[i]] = (int8_t)i;
-        b64init = true;
-    }
     size_t len;
     const char* src = luaL_checklstring(L, 1, &len);
+    // 原语义: 非法字符跳过, 遇 '=' 停止(#3301 → b64_util 统一实现)
+    static const b64::DecodeOpts kLuaB64 = [] {
+        b64::DecodeOpts o;
+        o.stopAtPad = true;
+        o.skipIllegal = true;
+        return o;
+    }();
     std::string out;
-    out.reserve(len * 3 / 4);
-    uint32_t acc = 0;
-    int bits = 0;
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)src[i];
-        if (c == '=') break;
-        int8_t v = b64tab[c];
-        if (v < 0) continue;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out += (char)((acc >> bits) & 0xFF);
-        }
-    }
+    b64::decode(std::string(src, len), out, kLuaB64);
     lua_pushlstring(L, out.c_str(), out.size());
     return 1;
 }

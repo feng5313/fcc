@@ -15,6 +15,7 @@
 // ============================================================================
 #include "llm_agent.h"
 #include "llm_client.h"
+#include "../b64_util.h"   // #3301: b64::encode/decodeVec 统一实现
 #include "../worker_pool.h"   // #3115 命名线程生命周期（ripgrep安装等一次性线程入注册表）
 
 #include <atomic>
@@ -452,64 +453,8 @@ std::string toolScreenshot(const json& args) {
 // 模型可观察运动/动画/连续变化。全部视觉模型可用(网格即普通图片)。
 namespace {
 
-// base64解码(RFC 4648)
-std::vector<uint8_t> b64Decode(const std::string& s) {
-    static short rev[256];
-    static bool init = [] {
-        memset(rev, -1, sizeof(rev));
-        const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-                        "0123456789+/";
-        for (int i = 0; t[i]; i++) rev[(unsigned char)t[i]] = (short)i;
-        return true;
-    }();
-    (void)init;
-    std::vector<uint8_t> out;
-    out.reserve(s.size() / 4 * 3 + 3);
-    unsigned acc = 0;
-    int bits = 0;
-    for (char c : s) {
-        if (c == '=' || c == '\n' || c == '\r') continue;
-        short v = rev[(unsigned char)c];
-        if (v < 0) continue;
-        acc = (acc << 6) | (unsigned)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back((uint8_t)((acc >> bits) & 0xFF));
-        }
-    }
-    return out;
-}
-
-// base64编码(RFC 4648)
-std::string b64Encode(const std::vector<uint8_t>& d) {
-    static const char* TBL =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve((d.size() + 2) / 3 * 4);
-    size_t i = 0;
-    for (; i + 2 < d.size(); i += 3) {
-        uint32_t v = (uint32_t(d[i]) << 16) | (uint32_t(d[i + 1]) << 8) |
-                     d[i + 2];
-        out += TBL[(v >> 18) & 63];
-        out += TBL[(v >> 12) & 63];
-        out += TBL[(v >> 6) & 63];
-        out += TBL[v & 63];
-    }
-    if (i + 1 == d.size()) {
-        uint32_t v = uint32_t(d[i]) << 16;
-        out += TBL[(v >> 18) & 63];
-        out += TBL[(v >> 12) & 63];
-        out += "==";
-    } else if (i + 2 == d.size()) {
-        uint32_t v = (uint32_t(d[i]) << 16) | (uint32_t(d[i + 1]) << 8);
-        out += TBL[(v >> 18) & 63];
-        out += TBL[(v >> 12) & 63];
-        out += TBL[(v >> 6) & 63];
-        out += "=";
-    }
-    return out;
-}
+// base64 编解码(RFC 4648) → src/b64_util.h 统一实现(#3301)
+// decode=decodeVec(skipIllegal原语义), encode=b64::encode
 
 // box缩放RGBA(区块平均; 帧统一到格子尺寸用)
 void boxResizeRGBA(const std::vector<uint8_t>& src, int iw, int ih,
@@ -579,7 +524,7 @@ std::string toolScreenshotFrames(const json& args) {
         if (!debugServerCapturePngBase64(maxDim, b64, &w, &h, err,
                                          includeUI))
             return json{{"error", "screenshot_frames: " + err}}.dump();
-        std::vector<uint8_t> png = b64Decode(b64);
+        std::vector<uint8_t> png = b64::decodeVec(b64);
         int iw = 0, ih = 0, ic = 0;
         stbi_uc* px = stbi_load_from_memory(png.data(), (int)png.size(), &iw,
                                             &ih, &ic, 4);
@@ -615,7 +560,7 @@ std::string toolScreenshotFrames(const json& args) {
     std::vector<uint8_t> png;
     if (!debugServerEncodePngRgba(grid, gw, gh, &png))
         return json{{"error", "screenshot_frames: png encode failed"}}.dump();
-    std::string b64 = b64Encode(png);
+    std::string b64 = b64::encode(png);
     pushEvent("status",
               "多帧 " + std::to_string(n) + " 张(" + std::to_string(cols) +
                   "x" + std::to_string(rows) + ") 已附加",
