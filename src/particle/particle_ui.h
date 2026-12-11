@@ -732,6 +732,24 @@ private:
     return false;
   }
 
+  // ── renderUI 域拆分(refine3项19 纯搬运, 原函数按域提取+主函数编排) ──
+  void particleUiFrameTicks();                      // 帧级tick(水波自愈/导入/器物注册)
+  void particleUiVideoModeGuard();                  // 视频/3D模式强制关闭面板
+  void particleUiReopenRestore(bool justOpened);    // 打开时从slot设置恢复面板成员
+  void particleUiRenderSlotBar(float contentW);     // 多配置slot选择区(下拉/新增/删除)
+  void particleUiRenderPresetList(float contentW);  // 自定义预设按钮列表(改名/删除)
+  void particleUiRenderPresetActionRow(float contentW); // 保存为预设/导入按钮行
+  void particleUiRenderTypeButtons(float contentW); // 粒子类型按钮网格(内置+动态)
+  void particleUiRenderRestoreDefaultsBtn();        // 恢复默认按钮(保留类型/变体)
+  void particleUiRenderVariantSelect();             // 模型分类下拉+自选按钮+变体切换
+  void particleUiRenderCoreParams(bool isRipple);   // 质量/风感/大小/寿命/视角/发射位置/发射率/数量
+  void particleUiRenderVfxParams(bool isRipple);    // 特效参数区(按类型分支+声明滑条)
+  bool particleUiRenderColorAniso(bool isRipple);   // 自定义颜色/各向异性/法线贴图(返回colorEnabled)
+  void particleUiPushPanelToEmitters(bool colorEnabled); // panelChanged变更驱动推送
+  void particleUiRenderEnvParams(bool isRipple);    // 环境参数折叠类别(光照/微风/碰撞)
+  void particleUiRenderAutoSave();                  // 自动持久化当前slot设置
+  void particleUiRenderEmitIcons();                 // 固定发射位置十字星图标
+
 public:
   // (#2361五轮) 鼠标交互链诊断JSON(rpc get_mouse_diag消费: mousesample统一源/
   // scope矩形/有效吸引滑条 — 排查真实鼠标链断点, owner线程调用)
