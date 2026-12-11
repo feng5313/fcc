@@ -4464,6 +4464,14 @@ static void editorApplyLayerPlacement(Layer* l, bool isPdfImage, int offX, int o
     } else if (lw == canvasW && lh == canvasH) {
         l->offsetX = (float)offX;
         l->offsetY = (float)offY;
+        // (#3318) 矢量曲线层变换恢复: 保存侧任何层有变换都写 fcc_scale_x/y/
+        // fcc_rotation, 旧版仅 pdfImage 应用=矢量层重载变换丢失(工具面板
+        // 图层变换保存后重开无效)。像素层(fcc不写变换属性)默认恒等不受影响。
+        if (l->isCurveLayer && l->isVectorLayer) {
+            l->scaleX = sx > 0.f ? sx : 1.f;
+            l->scaleY = sy > 0.f ? sy : 1.f;
+            l->rotation = rot;
+        }
     } else {
         l->offsetX = 0;
         l->offsetY = 0;

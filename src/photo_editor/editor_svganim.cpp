@@ -531,6 +531,53 @@ static double svgSolveAffine(const std::vector<Layer::CurvePt>& a0,
     return std::sqrt(r2 / (double)n);
 }
 
+// (#3318) 帧差分锚点域变换: p'=XfHost⁻¹(XfK(p)), Xf=绕层中心C的 R·S
+// (与buildCanvasLayerShowMVP整层口径同数学: 先S后R)。帧k最终显示=
+// quad(宿主层变换)∘物化锚点(宿主帧原锚点×轨道) → 差分锚点须落宿主显示域
+// =素材k变换×宿主变换逆(期望显示ak×Xf_k的逆推)。素材/宿主任一恒等时对应
+// 环节跳过; 全恒等返回原引用(零拷贝)。
+static const std::vector<Layer::CurvePt>& svgFrameDiffXfAnchors(
+    const Layer& kl, const Layer& host, const std::vector<Layer::CurvePt>& a,
+    float cw, float ch, std::vector<Layer::CurvePt>& scratch) {
+    const auto hasXf = [](const Layer& l) {
+        return std::abs(l.rotation) > 1e-4f ||
+               std::abs(l.scaleX - 1.f) > 1e-4f ||
+               std::abs(l.scaleY - 1.f) > 1e-4f;
+    };
+    const bool kXf = hasXf(kl), hXf = hasXf(host);
+    if (!kXf && !hXf) return a;
+    const float krad = (float)(kl.rotation * 3.14159265358979323846 / 180.0);
+    const float krc = std::cos(krad), krs = std::sin(krad);
+    const float ksx = std::max(kl.scaleX, 1e-3f), ksy = std::max(kl.scaleY, 1e-3f);
+    const float kcx = kl.effOffX() + kl.w * 0.5f;
+    const float kcy = kl.effOffY() + kl.h * 0.5f;
+    const float hrad = (float)(host.rotation * 3.14159265358979323846 / 180.0);
+    const float hrc = std::cos(hrad), hrs = std::sin(hrad);
+    const float hsxInv = 1.f / std::max(host.scaleX, 1e-3f);
+    const float hsyInv = 1.f / std::max(host.scaleY, 1e-3f);
+    const float hcx = host.effOffX() + host.w * 0.5f;
+    const float hcy = host.effOffY() + host.h * 0.5f;
+    scratch.clear();
+    scratch.reserve(a.size());
+    for (const auto& p : a) {
+        float px = p.x * cw, py = p.y * ch;
+        if (kXf) {   // Xf_k: C_k+R_k·S_k·(p-C_k)
+            const float dx = (px - kcx) * ksx, dy = (py - kcy) * ksy;
+            px = krc * dx - krs * dy + kcx;
+            py = krs * dx + krc * dy + kcy;
+        }
+        if (hXf) {   // Xf_host⁻¹: C_h+S⁻¹·R⁻¹·(q-C_h)
+            const float dx = px - hcx, dy = py - hcy;
+            const float rx = hrc * dx + hrs * dy;
+            const float ry = -hrs * dx + hrc * dy;
+            px = rx * hsxInv + hcx;
+            py = ry * hsyInv + hcy;
+        }
+        scratch.push_back({px / cw, py / ch, p.pressure});
+    }
+    return scratch;
+}
+
 // (#3067 F5) 帧级插值(Layer.frameInterp枚举)→SMIL calcMode(svganim::Key):
 // 0=离散→discrete(1) 1=线性→linear(0) 2=淡入→linear(0)(fcc扩展, 导出口径=
 // 线性) 3=样条→spline(2, 带每段keySplines) 4=等速→paced(3)
@@ -682,8 +729,11 @@ std::vector<svganim::Track> svgFrameDiffTracks(
             const int nc = (int)hb->curveAnchors.size();
             for (int ci = 0; ci < nc; ++ci) {
                 if (hb->curveAnchors[ci].size() < 2) continue;
-                // 挖孔曲线并入父填充路径=兼容口径只取宿主帧(帧差异不追踪)
-                if (ci < (int)hb->curveInverted.size() && hb->curveInverted[ci]) continue;
+                // (#3318) 挖孔曲线撤销帧差异跳过: 反相挖孔(独立erase曲线)需
+                // geo/transform轨道跟随帧动画+层变换(风主#16251"反相挖洞矢量图
+                // 线框没有跟随主体变换")。渲染链物化锚点→erase用锚点=精确跟随;
+                // 导出侧挖孔并入父path(evenodd), 挖孔独立轨道悬空不发射(9277
+                // animChildrenFor按父ci注入), 父d轨不含挖孔子路径=导出口径不变。
                 const auto& st0 = hb->curveStyles[ci];
                 const bool open0 = ci < (int)hb->curveOpen.size() && hb->curveOpen[ci];
                 auto frameLayer = [&](int k) -> Layer* {
@@ -833,7 +883,14 @@ std::vector<svganim::Track> svgFrameDiffTracks(
                             dvals[k] = dprev;
                             continue;
                         }
-                        const auto& ak = lk->curveAnchors[ci];
+                        // (#3318) 帧k差分锚点=素材k变换×宿主变换逆(宿主显示域,
+                        // 期望显示ak×Xf_k由quad(宿主Xf)∘物化锚点还原) — 素材帧
+                        // 层变换进入帧差异轨道(旧版差分源=原始锚点=素材层变换
+                        // 丢失根因, 挖孔/正相同口径统一跟随)
+                        std::vector<Layer::CurvePt> akXfBuf;
+                        const std::vector<Layer::CurvePt>& ak =
+                            svgFrameDiffXfAnchors(*lk, *hb, lk->curveAnchors[ci],
+                                                  cw, ch, akXfBuf);
                         if (affOk) {
                             float mk[6];
                             if (svgSolveAffine(a0, ak, cw, ch, mk) < 0.5) {
@@ -943,8 +1000,8 @@ std::vector<svganim::Track> svgFrameDiffTracks(
             if (tracks.size() == trBase) {
                 for (int ci = 0; ci < nc && tracks.size() == trBase; ++ci) {
                     if (hb->curveAnchors[ci].size() < 2) continue;
-                    if (ci < (int)hb->curveInverted.size() && hb->curveInverted[ci])
-                        continue;
+                    // (#3318) 挖孔兜底轨同步撤销跳过(与主循环同口径, 挖孔曲线
+                    // 参与帧差异)
                     const auto& st0 = hb->curveStyles[ci];
                     const bool open0 = ci < (int)hb->curveOpen.size() && hb->curveOpen[ci];
                     if (st0.gradFill && st0.gc1[0] == st0.gc2[0] && st0.gc1[1] == st0.gc2[1]
