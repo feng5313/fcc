@@ -60,8 +60,11 @@ static void pixelBytesNoteErase(const PixelData& pd) {
         s_pixelCacheBytes = b;
     }
 }
-// 覆盖写统一入口（旧值扣减+新值加计）
-static void pixelCachePutLocked(const std::string& path, PixelData& pd) {
+// 覆盖写统一入口（旧值扣减+新值加计）。
+// ⚠ 按值传参: 内部 move 进表后调用方 pd 不受影响 — 按引用会掏空调用方
+// 的 pixels(loadTexture put 后仍要用 pd 上传GPU → pd.pixels->data() AV,
+// 实测 plugin.post 阶段崩溃)。
+static void pixelCachePutLocked(const std::string& path, PixelData pd) {
     auto it = g_pixelCache.find(path);
     if (it != g_pixelCache.end()) pixelBytesNoteErase(it->second);
     g_pixelCache[path] = std::move(pd);

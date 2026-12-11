@@ -1485,19 +1485,30 @@ static bool fsWatchArm(FsWatch& w) {
 }
 
 static void fsWatchCloseAll() {
+    // 严谨关闭序列: CancelIoEx 取消在飞 IO → 等完成(内核完成路径会写
+    // w.buf 与 OVERLAPPED, 必须等其落地) → 再关句柄 → vector 释放 buffer。
+    // 直接 CloseHandle+释放 buffer 存在内核写已释放内存的竞态窗口。
     for (auto& w : s_fsWatch) {
-        if (w.hDir) { CancelIo(w.hDir); CloseHandle(w.hDir); w.hDir = nullptr; }
-        if (w.ov.hEvent) { CloseHandle(w.ov.hEvent); w.ov.hEvent = nullptr; }
+        if (!w.hDir) continue;
+        CancelIoEx(w.hDir, nullptr);
+        if (w.pending && w.ov.hEvent)
+            WaitForSingleObject(w.ov.hEvent, 500);
+        CloseHandle(w.hDir);
+        w.hDir = nullptr;
     }
+    for (auto& w : s_fsWatch)
+        if (w.ov.hEvent) { CloseHandle(w.ov.hEvent); w.ov.hEvent = nullptr; }
     s_fsWatch.clear();
 }
 
-// 消费完成通知(仅重投递; 内容不解析 — 当轮全扫描由各域 diff 自筛)
+// 消费完成通知(重投递; 内容不解析 — 当轮全扫描由各域 diff 自筛)
 static void fsWatchConsume(int i) {
     FsWatch& w = s_fsWatch[i];
     if (!w.pending) return;
     DWORD got = 0;
-    GetOverlappedResult(w.hDir, &w.ov, &got, FALSE);
+    if (GetOverlappedResult(w.hDir, &w.ov, &got, FALSE) && got > 0) {
+        dbgPrint("[hot-reload] fs事件: %s (%lu字节)\n", w.path.c_str(), got);
+    }
     fsWatchArm(w);
 }
 
@@ -1544,8 +1555,16 @@ static void fsWatchRebuild() {
     // WaitForMultipleObjects 上限: watch数+2(wake/stop) ≤ 64
     if (dirs.size() > MAXIMUM_WAIT_OBJECTS - 2)
         dirs.resize(MAXIMUM_WAIT_OBJECTS - 2);
+    // 一次性预留: 后续 emplace_back 不 realloc, 保证元素(含 OVERLAPPED)
+    // 地址在容器生命周期内稳定
+    s_fsWatch.reserve(dirs.size());
     for (auto& [p, sub] : dirs) {
-        FsWatch w;
+        // ⚠ OVERLAPPED 地址在 IO 完成前必须稳定: 先 reserve+emplace 到
+        // vector(元素地址固定), 对 vector 元素 arm — 严禁对局部变量 arm 后
+        // 再 move 进容器(内核记录的 OVERLAPPED* 会指向已析构栈帧,
+        // IO 完成时内核写死栈=堆/栈损坏, 概率性崩溃)。
+        s_fsWatch.emplace_back();
+        FsWatch& w = s_fsWatch.back();
         w.path = p.u8string();
         w.subtree = sub;
         w.hDir = CreateFileW(p.c_str(), FILE_LIST_DIRECTORY,
@@ -1553,11 +1572,18 @@ static void fsWatchRebuild() {
                              nullptr, OPEN_EXISTING,
                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
                              nullptr);
-        if (w.hDir == INVALID_HANDLE_VALUE) { w.hDir = nullptr; continue; }
+        if (w.hDir == INVALID_HANDLE_VALUE) {   // 目录不存在/不可开: 不入表(防 null 句柄进等待集)
+            s_fsWatch.pop_back();
+            continue;
+        }
         w.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!w.ov.hEvent) { CloseHandle(w.hDir); w.hDir = nullptr; continue; }
-        fsWatchArm(w);
-        s_fsWatch.push_back(std::move(w));
+        if (!w.ov.hEvent) {
+            CloseHandle(w.hDir);
+            w.hDir = nullptr;
+            s_fsWatch.pop_back();
+            continue;
+        }
+        fsWatchArm(w);   // arm失败: 留表(event有效不signal, 5s空表重试由rebuild节流兜底)
     }
     LOGD("[hot-reload] fs watcher: %zu 目录(exeDir=%s lua=%s shader=%s)\n",
          s_fsWatch.size(), exeDir.u8string().c_str(),
