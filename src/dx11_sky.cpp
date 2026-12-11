@@ -3829,818 +3829,708 @@ ID3D11SamplerState* noise3DSampler() {
     return s_samp3D;
 }
 
-void frame() {
-    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
-    if (s_warmPending.load(std::memory_order_acquire))
-        return;   // #2131 后台预热进行中: 天空pass跳过(资源构建竞态防护)
-    if (!ensureShaders()) return;
-    // #2100/#10138 幂等首帧烘焙兜底改后台派发(warmUp 未跑过的场景;
-    // CPU烘焙~1.2s绝不上主线程 — 完成前 t7 空绑定云渐现, 图片不受影响)
-    kickBakeNoise();
-    ImageXform xf = makeImageXform();
-    if (!xf.ok) return;
-    // (#2563) 帧首取共享场景快照 (原样基底; STALE 时全屏拷一次, 全帧共享)
-    if (!scenesnap::srv()) return;
+// (#3082) 首批 march draw 已过 PSO/JIT 闸 (frame 冷启动顺延 + marchDomeBlock 退役)
+static bool s_marchWarmed = false;
 
-    const weather::Params& p = weather::params();
-    const weather::State& st = weather::state();
-    s_frameId++;
-    // #2100 演化相位积分 (每帧, dt>1s 视为休眠恢复不累积)
-    if (s_morphLastT >= 0.0) {
-        double dtp = st.timeSec - s_morphLastT;
-        if (dtp > 0.0 && dtp < 1.0) {
-            // #2589 风主令#12268: 速率×6 (0.025→0.15; #2908 语义=噪声z轴坐标,
-            // e=1 时 z 推进 0.45/s → 形态显著变化 ~2.2s)
-            double rateK = 1.0;
-            // (#3139) 推进速率按上轮实测周期反比钳制: 预算拉伸(e 高时块率
-            // 超预算)或 e 瞬变期, 实际周期 > 名义 → Δz = 0.15·e·周期·kMorphZ
-            // 超设计值 0.053 → crossfade 两态差大 = 云层呼吸感/阶段淡入淡出。
-            // 钳 e·周期 ≤ 0.18 (Δz ≤ 0.06): 演化宁可慢速不跳变。
-            if (p.cloudEvolve > 1e-4 && s_cycleDur > 1e-3)
-                rateK = std::min(1.0, 0.18 / ((double)p.cloudEvolve * s_cycleDur));
-            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve * rateK;
+// 前向声明 (runCloudMarch 在 marchDomeBlock/domeTrailDirtyRefresh 定义之前)
+static void marchDomeBlock(int px, int py, int pw, int ph,
+                           const DomeSnap& snap, int dstIdx,
+                           double bakeBaseT, bool liveLight,
+                           const weather::Params& p, const weather::State& st,
+                           const ImageXform& xf);
+static void domeTrailDirtyRefresh(double now, int kBlk, int nTrailShare,
+                                  const weather::Params& p,
+                                  const weather::State& st,
+                                  const ImageXform& xf);
+
+// ── (#3341 Z4c frame 拆分) pass A: 体积云 dome raymarch 分块快照 (原 frame()
+// runClouds 段, 纯搬运提取)。节流/预算/周期轮换/笔迹脏块/live光照重烘。──
+static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
+                          const weather::State& st, double now,
+                          double cloudElapsed) {
+    int sp; float steps, ls;
+    qualityFor(0, sp, steps, ls);
+    s_marchSteps = steps;          // (#2872) 入快照镜像 (同纹理步进同源)
+    s_marchLightSteps = ls;
+    if (!ensureCloudRT(g_dx11.width, g_dx11.height, sp)) {
+        // RT 建失败 → 云禁用, 合成走无云
+    } else {
+        // #2100 dome 分块快照更新 (参考 cloud_sky.gd: 64 块轮换):
+        // dome/8×8 分块 (Mid 768→96² / High 1536→192²); 参数变化 → 全刷
+        // (8 块/帧 追赶); 平时 2 块/帧 = 全图 32 帧 (0.53s@60Hz) 一快照周期。
+        // 周期内冻结 s_snap (time/太阳/风) → 64 块内容像素级一致
+        // = 分块边界零台阶 (旧逐帧漂移 sunDir/time → 边界撕裂根因)
+        // (#2908) s_domeBlock 提升文件作用域 (cloud_diag 节奏诊断消费)
+        static bool s_domeFull = true;
+        static float s_blockBudget = 0.0f;   // (#2281 P4) 稳态块预算跨帧累积
+        static bool s_snapInit = false;
+        static int s_snapIdx = 0;   // 快照序号 (抖动相位交错/crossfade去颗粒)
+        static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
+        static float s_lastAlt = -9e9f, s_lastThk = -9e9f, s_lastEvo = -9e9f;
+        static float s_lastWind[2] = {-9e9f, -9e9f};
+        // (#2844/#14233) 硬编辑(用户滑条/拖太阳)标记
+        static bool s_domeFast = false;
+        // (#2872) dome 重建 (画质档变/首次创建) → 整周期原子复位。新纹理已
+        // 清零, 而旧实现让块进度/时基续跑: 重建落在周期中途时剩下的尾部块写完
+        // 即"周期完成"→ s_domeReady=true, show 只有那几块有云、其余=空 →
+        // 云按 8×8 网格逐块填出且边界硬直 = 启动分块显现 (风主#14443)。
+        // 复位后从块0重跑一轮 (s_domeFull=true → 8块/帧, cloudOn 门在首个
+        // 完整快照前保持关闭) → 整幅一次性出现。
+        if (s_domeCycleResetPending) {
+            s_domeCycleResetPending = false;
+            s_domeBlock = 0;
+            s_domeFull = true;
+            s_blockBudget = 0.0f;
+            s_snapInit = false;
+            s_snapIdx = 0;
+            s_domeFast = false;
+            s_lastCov = s_lastDen = s_lastDet = -9e9f;
+            s_lastAlt = s_lastThk = s_lastEvo = -9e9f;
+            s_lastWind[0] = s_lastWind[1] = -9e9f;
+            s_cycleStartT = -1.0;
+            s_swapT = -1.0;
+            s_blendDur = 0.53;
+            s_showT = -1.0;
+            s_prevT = -1.0;
+            s_showSnap = s_snap;
+            s_prevSnap = s_snap;   // (#2908) 插值起点同步复位 (无 prev 纹理时 morphEff=show 冻结值兜底)
+            s_showBakedEmpty = true;   // 新纹理尚未烘任何云
+            s_prevBakedEmpty = true;
+            s_domeDirtyMask = 0;
+            s_domeDirtyUntilT = -1.0;
+            s_lightMask = 0;   // (#2873) 新纹理未烘焙, live 光照位图一并复位
+            s_trailFootNextT = -1.0;   // 位图重建立即执行
+            s_trailMarchNextT = -1.0;  // 即时块刷新立即执行
+            s_liveDirtyAny = false;
         }
-    }
-    s_morphLastT = st.timeSec;
-    // #2908 方案A: 语义从 cos 相位 [0,1) 改为 3D 噪声 z 轴时间坐标 (ps_clouds
-    // weatherAt z=morphLive·kMorphZ 切片连续推进, 每相位点独立新形态单向
-    // 永不重复 — 根除两形态 6.7s cos 往返摆动)。wrap 改大周期 4096: ALU 噪声
-    // 非周期 → 任意 wrap 都是 z 场重洗牌, 但 e=1 时 4096/0.15 ≈ 7.6h 一次且
-    // 经快照 crossfade 平滑揭示 (视觉=一次云重组渐变); 上界保 morphLive
-    // float32 (≤4096, 步长 2^-11) 与 z=morphLive·kMorphZ (≤12288, 五次
-    // 插值量化 ~0.001) 精度安全。4096 为整数: ocean 云影 cos(2π·φ) 消费方
-    // (周期 1 语义, r20.w) 在 wrap 处无缝。旧 wrap[0,1) 是 cos 周期语义遗物。
-    s_morphPhase -= floor(s_morphPhase / 4096.0) * 4096.0;
-    // ── pass A: 体积云 raymarch (节流: 云演化慢, 30~60Hz 足够) ──
-    float cloudMaxHz = 60.0f;
-    {
-        static float s_envHz = -1.0f;
-        if (s_envHz < 0.0f) {
-            s_envHz = 60.0f;
-            const char* e = fcc::envGet("FCC_SKY_CLOUD_HZ");
-            if (e && e[0]) s_envHz = (float)atof(e);
+        if (!s_snapInit) {
+            // 首块前初始化快照 (进程启动后的第一周期)
+            s_snapInit = true;
+            snapFreezeAll(s_snap, p, st);
         }
-        cloudMaxHz = s_envHz;
-    }
-    // #2663七轮 (风主令: coverage=0 也要能测/生效): 笔刷激活(含排空窗)时
-    // 云 pass 恒跑 — contrail 独立于自然覆盖 (晴空航迹); s_trailOn 为上一
-    // 帧状态(updateCloudTrail 在下方调用, 一帧滞后无感)
-    const bool cloudsOn = (p.cloudCoverage > 0.003f || s_trailOn) &&
-                          cloudMaxHz > 0.0f;
-    double now = platformGetTime();
-    bool runClouds = false;
-    // (#2873 风主令#14506①) 距上次云 pass 的真实间隔 — march 块预算须按时间折算:
-    // 空闲渲染节流 (~1fps) 下「每调用 4ms 份额」只推进 2 块/s, 整幅重建要 30s,
-    // 期间 show dome 仍是旧快照而场景光照已按遮挡压暗 → 「满云层场景黑/天空亮」。
-    double cloudElapsed = 1.0 / 60.0;
-    if (cloudsOn) {
-        const double prevT = s_lastCloudT;
-        if (prevT < 0.0 || (now - prevT) >= 1.0 / (double)cloudMaxHz) {
-            cloudElapsed = (prevT < 0.0) ? 1.0 / 60.0 : (now - prevT);
-            s_lastCloudT = now;
-            runClouds = true;
-        }
-    }
-
-    // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
-    // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·kAdvectCapAltM (#3194
-    // 风主令: 帽尺度=固定标定高度, 与云底高度解绑 — 云层移动速度只由云风速
-    // 参数决定, 快照重投影差动剪切保护量级不变)
-    {
-        const float wr = std::hypot(st.cloudWindX, st.cloudWindZ) * kCloudAdvectK;
-        const float cap = kAdvectOmegaCap * kAdvectCapAltM;
-        s_advectK = (wr > cap && wr > 1e-6f)
-                        ? kCloudAdvectK * (cap / wr)
-                        : kCloudAdvectK;
-    }
-
-    // #2663 云层轨迹交互场更新 (decay + 鼠标段 stamps; march 时刻消费)
-    updateCloudTrail(xf, p, st, now);
-
-    // (#3082) 冷启动首批顺延闸: 首块 march draw 含 PSO 创建+驱动 JIT≈29ms,
-    // 与 atlas/粒子首渲染等冷启动成本同帧堆叠 → SLOW 50-60ms 前台卡顿
-    // (60s轮实测 fno17 53.7ms)。首批块 draw 成功(warmed)前, 本帧墙钟已耗
-    // >22ms 时顺延 march 到后续干净帧 (1/60 节流推迟一帧, cloudElapsed 按
-    // 真实间隔折算块预算, 不欠产; warmed 后零开销)。
-    static bool s_marchWarmed = false;
-    if (!s_marchWarmed && runClouds && dx11FrameElapsedMs() > 22.0) {
-        runClouds = false;
-    }
-
-    // (#3139) march段起点打点: skmarch→skcomp 段=纯 march GPU (此前 skcomp 段
-    // 起点=img3d, 混入天空前段 GPU → 块价自标定高估 → 预算缩水 → 周期拉伸)
-    gpuprof::mark("skmarch");
-    s_diag.blocksThisFrame = 0;   // (#2865) 诊断逐帧重新累计 (周期块 + show 即时块)
-    // (#2865) trailSnap 冻结场退役: march/云影/合成 override 全部直读**活场** +
-    // 按各自纹理的 advection 基准时刻做风补偿 (见 marchBlock)，冻结副本无补偿
-    // (显示滞后 0.6·wind·周期) 正是逆风划云硬边界与块状闪烁的来源。
-
-    if (runClouds) {
-        int sp; float steps, ls;
-        qualityFor(0, sp, steps, ls);
-        s_marchSteps = steps;          // (#2872) 入快照镜像 (同纹理步进同源)
-        s_marchLightSteps = ls;
-        if (!ensureCloudRT(g_dx11.width, g_dx11.height, sp)) {
-            // RT 建失败 → 云禁用, 合成走无云
+        // #13708-1 500fps: 无云空闲锁定 — coverage≈0 且笔迹场未激活时,
+        // 当前快照周期写完一轮全空 dome 后停止 march (worley 采样照走
+        // = 空转 ~2ms/帧, 风主 sky.png 场景实测 = 250fps 主瓶颈)。
+        // 锁定后光照漂移追赶一并屏蔽 (dome 全空, 光照无消费者); 任一
+        // 恢复 (coverage>0/笔迹激活) 解锁, 参数突变检测 (下方, coverage
+        // 在列) 自动全速追赶。锁定时 blocksPerFrame=0 → 零 dispatch。
+        static bool s_cloudIdle = false;        // 无云空闲锁定
+        static bool s_cycleSwapped = false;     // 本帧刚完成快照轮换
+        // trail 场活跃 = 有可见内容 (能量镜像: stamp 注入/τ8s 衰减,
+        // ε=0.01≈单划 1%) — 鼠标划过图片画云后 ~25s 内 march 正当跑
+        // (云带可见衰减中), 残值消失即停 (时间戳猜测的精确化)
+        const bool cloudEmptyNow =
+            p.cloudCoverage <= 0.001f && s_trailEnergy <= 0.01f;
+        if (cloudEmptyNow) {
+            // 完成一轮轮换 = show 纹理已是全空快照 → 锁定
+            if (!s_cloudIdle && s_cycleSwapped && s_domeShow >= 0)
+                s_cloudIdle = true;
         } else {
-            // #2100 dome 分块快照更新 (参考 cloud_sky.gd: 64 块轮换):
-            // dome/8×8 分块 (Mid 768→96² / High 1536→192²); 参数变化 → 全刷
-            // (8 块/帧 追赶); 平时 2 块/帧 = 全图 32 帧 (0.53s@60Hz) 一快照周期。
-            // 周期内冻结 s_snap (time/太阳/风) → 64 块内容像素级一致
-            // = 分块边界零台阶 (旧逐帧漂移 sunDir/time → 边界撕裂根因)
-            // (#2908) s_domeBlock 提升文件作用域 (cloud_diag 节奏诊断消费)
-            static bool s_domeFull = true;
-            static float s_blockBudget = 0.0f;   // (#2281 P4) 稳态块预算跨帧累积
-            static bool s_snapInit = false;
-            static int s_snapIdx = 0;   // 快照序号 (抖动相位交错/crossfade去颗粒)
-            static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
-            static float s_lastAlt = -9e9f, s_lastThk = -9e9f, s_lastEvo = -9e9f;
-            static float s_lastWind[2] = {-9e9f, -9e9f};
-            // (#2844/#14233) 硬编辑(用户滑条/拖太阳)标记
-            static bool s_domeFast = false;
-            // (#2872) dome 重建 (画质档变/首次创建) → 整周期原子复位。新纹理已
-            // 清零, 而旧实现让块进度/时基续跑: 重建落在周期中途时剩下的尾部块写完
-            // 即"周期完成"→ s_domeReady=true, show 只有那几块有云、其余=空 →
-            // 云按 8×8 网格逐块填出且边界硬直 = 启动分块显现 (风主#14443)。
-            // 复位后从块0重跑一轮 (s_domeFull=true → 8块/帧, cloudOn 门在首个
-            // 完整快照前保持关闭) → 整幅一次性出现。
-            if (s_domeCycleResetPending) {
-                s_domeCycleResetPending = false;
-                s_domeBlock = 0;
-                s_domeFull = true;
-                s_blockBudget = 0.0f;
-                s_snapInit = false;
-                s_snapIdx = 0;
-                s_domeFast = false;
-                s_lastCov = s_lastDen = s_lastDet = -9e9f;
-                s_lastAlt = s_lastThk = s_lastEvo = -9e9f;
-                s_lastWind[0] = s_lastWind[1] = -9e9f;
-                s_cycleStartT = -1.0;
-                s_swapT = -1.0;
-                s_blendDur = 0.53;
-                s_showT = -1.0;
-                s_prevT = -1.0;
-                s_showSnap = s_snap;
-                s_prevSnap = s_snap;   // (#2908) 插值起点同步复位 (无 prev 纹理时 morphEff=show 冻结值兜底)
-                s_showBakedEmpty = true;   // 新纹理尚未烘任何云
-                s_prevBakedEmpty = true;
-                s_domeDirtyMask = 0;
-                s_domeDirtyUntilT = -1.0;
-                s_lightMask = 0;   // (#2873) 新纹理未烘焙, live 光照位图一并复位
-                s_trailFootNextT = -1.0;   // 位图重建立即执行
-                s_trailMarchNextT = -1.0;  // 即时块刷新立即执行
-                s_liveDirtyAny = false;
+            s_cloudIdle = false;
+        }
+        s_cycleSwapped = false;   // 逐帧信号 (轮换处置位)
+        // #2100 tod 不在参数触发列表: autoCycle 连续推进 tod, 任何阈值都会
+        // 周期性触发全刷 → 周期中途重冻结 s_snap (同周期前后块不同太阳 =
+        // 块接缝跳变) / 精确比较则永不轮换 (拉丝+不随昼夜)。太阳变化一律
+        // 由周期轮换原子更新 (整周期单一冻结, crossfade 平滑); 用户手设编辑
+        // 走下方 #2844 即刻揭示路径
+        // (#2844/#14233) 用户离散编辑(tod/方位/正午高度/浊度/月相 + 云形滑条
+        // = params 手设值; autoCycle 推进 State 钟不回写 params) → dome 即刻
+        // 揭示: (#2908) markDomeFast 置 s_blendFastT 窗 → blend 恒 1 (在途
+        // crossfade 就地走完 + 重建轮换即时呈现; 旧: blendDur=已 elapsed +
+        // 轮换 fade 取下限)。否则新云形要等上一轮周期 (最长 0.9s) + 整周期
+        // fade, 亮区滞后 ~1s。
+        auto markDomeFast = [&]() {
+            if (!s_domeReady) return;
+            s_domeFast = true;
+            // 在途 crossfade 就地走完 (wall-clock 分母=已 elapsed → blend 即刻到 1)
+            if (s_swapT > 0.0)
+                s_blendDur = (std::max)(now - s_swapT, 1e-3);
+        };
+        // (#2873) 光照类编辑不再走 markDomeFast 即刻揭示: 云色/相位/强度由合成端
+        // 实时重光照承担, 向光自阴影基由 show live 重 march 承担 (见下方 staleness
+        // — 爆刷为单帧整幅, 故编辑不再无条件置满位图: 连续拖滑条
+        // 每帧置满 = 每帧 ≈22ms GPU; 改由 staleness 阈值+间隔封顶统一驱动)。
+        // (#3033) 旧 lightEdit/s_lastTod… params 逐帧基准跟踪已删 — staleness
+        // 一律以「已烘焙 s_showSnap vs live」度量, 与 params 写法无关。
+        if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
+            p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
+            p.cloudThickness != s_lastThk || p.cloudEvolve != s_lastEvo ||
+            st.cloudWindX != s_lastWind[0] || st.cloudWindZ != s_lastWind[1]) {
+            s_lastCov = p.cloudCoverage; s_lastDen = p.cloudDensity;
+            s_lastDet = p.cloudDetail; s_lastAlt = p.cloudAltitude;
+            s_lastThk = p.cloudThickness; s_lastEvo = p.cloudEvolve;
+            s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
+            // (#2865) 重建上升沿才冻结时基/演化相位/云形参数: 连续拖滑条时
+            // 每帧重开若逐帧重冻结, 同一纹理内各块的 advection 基准与参数
+            // 不一致 → 块间台阶 (症状④「块状递次更新+硬边界」根因)。上升沿
+            // 冻结一次 → 64 块共用同一套参数与同一时基, 重建完成整幅揭示。
+            if (!s_domeFull) snapFreezeAll(s_snap, p, st);
+            s_domeFull = true; s_domeBlock = 0;
+            s_shapeEditT = now;   // (#2865) 合成裁剪稳定窗基准
+            markDomeFast();   // (#2844) 云形滑条突变同样即刻揭示
+            // 光照类快照字段逐帧更新 (不参与 advection 时基, 无需上升沿)
+            snapFreezeLight(s_snap, p, st);
+        }
+        // (#2873) 云光照实时化根修 (风主#14446「移动太阳位置, 对应位置云层过
+        // 600ms左右才被照亮」)。旧式: 光照(含向光 od 自阴影)烘进 dome 分块快照,
+        // 变更只能靠①整周期重开全速追赶 + ②快照轮换 crossfade 揭示
+        // (blendDur≈周期≈0.9s, 且 rotHold 在前一轮 fade 未完时暂缓轮换) →
+        // 明暗分布滞后 0.6~1.6s。现解耦:
+        //   ① 合成端逐像素实时重光照 (ps_sky #2873) — 直射色/相位/环境色/雾色
+        //      恒为当帧值, 零滞后 (昼夜循环的亮度/色彩变化立即跟上)
+        //   ② show 纹理按「已烘焙光照 vs live 光照」超阈整幅就地重 march —
+        //      marchBlock(dstIdx==show) 强制取 live 光照, 形态/时基取该纹理
+        //      自己的冻结快照 → 只改明暗基、逐位其余一致, 不经轮换不经 crossfade
+        //   ③ write 端仍在周期内冻结光照 (#2100 块间一致性), 轮换后若与 live
+        //      差超阈立即整幅刷回 (#3033: 连续漂移下不刷, 见下)
+        // ⚠️ 刷新只影响向光 od 自阴影**分布**(色/相位/强度/银边已由合成端逐像素
+        //    当帧实时给出), 故阈值取柔和级别 (方向6°/dayF 0.15/色 0.15) + 刷新
+        //    间隔封顶 (离散编辑 0.2s) + march GPU 时间预算份额
+        //    (High ≈1块/帧, 整幅 ≈64 帧刷完) — 实测单块 High≈1.8ms, 旧「0.3ms/块」
+        //    假设下昼夜循环整幅重烘可达数百块/s → autoCycle 200fps→35fps (风主#14450)。
+        // (#3033 风主令#15363) 连续漂移 = 昼夜循环 / 天空拖动 (tod 持续变化)。
+        // 此期间**禁止**整幅 live 重 march (#2873 爆刷): 爆刷单帧重烘 dome
+        // 全部 64 块 ≈300ms GPU, 而漂移下 lightDiffers 恒真 + 快照周期
+        // (cycleBase≈0.9~1.0s) → 每 ~1s 一次爆刷, dx11Present GPU 栅栏等待
+        // 上一帧命令完成 → waitMax≈300ms = 「每秒停顿一次」(风主实测,
+        // FenceDiag/blocksThisFrame=65 取证)。新鲜光照本就由每周期轮换把
+        // live 光照冻结进新纹理并 crossfade 揭示 (#2100 单一冻结 = 零块缝),
+        // 与旧爆刷的 1.0s 节拍同语义, 开销归零; 云色/相位/强度仍由合成端
+        // 逐像素实时施加 (#2873①)。循环关闭/松手后本判定转 false →
+        // staleness 门自动补一次爆刷收敛到 live。
+        const bool driftContinuous = p.autoCycle || weather::skyDragActive(now);
+        {
+            const bool showStale =
+                s_domeReady && s_domeShow >= 0 && !s_cloudIdle &&
+                !driftContinuous && lightDiffers(s_showSnap, p, st);
+            // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 用户离散
+            // 编辑 (拖太阳/时刻滑条) 0.2s 间隔封顶跟上 od 自阴影分布
+            static double s_lightNextT = 0.0;
+            if (showStale && !s_lightMask && now >= s_lightNextT) {
+                s_lightMask = ~0ull;
+                s_lightNextT = now + 0.2;
             }
-            if (!s_snapInit) {
-                // 首块前初始化快照 (进程启动后的第一周期)
-                s_snapInit = true;
+        }
+        // 快照周期块预算制 (#2589 时间驱动进度 + #2873 GPU 时间份额):
+        // 稳态块率 = 64/周期目标 (morph 演化速率决定), 每帧不超过 march 预算
+        // 剩余份额; 参数突变走 s_domeFull 追赶 (独占预算)。低档周期加长见
+        // cycleBase 分支 (#2281 I7)。
+        // (#2873风主令#14450) march GPU 时间预算 — 单块 march 成本按 dome 分辨率
+        // 与步进数实时折算 (实测 High: dome 1536²/块 192²/主步 72 + 每步 3 向光子
+        // 子步 ≈1.8ms GPU; #2804/#2281 按 ~0.3ms/块低估 6 倍 → 高速昼夜循环把
+        // march 拉到数百块/s, GPU 吃满, 200fps→35fps)。每帧 march 总预算固定,
+        // 三类消费者按优先级取整块: 笔迹脏块(交互即时) > live 光照重烘 > 周期块
+        // (重建追赶期独占全额)。fps 降 → 预算内块数同步减少 → march GPU 占比有界,
+        // 同时根除 #2804「fps降→dtF大→块多→GPU更重」下降螺旋。
+        // (#2908 节奏根修 v3 — 呼吸感根治) march 预算随 evolve 扩容:
+        // 快照周期收紧 (cycMax 0.16/e) 需要更高块率 — crossfade 稀释
+        // (呼吸感) ∝ 相邻快照 z 差 Δz = kMorphZ·0.15·e·周期, 周期必须跟
+        // 得上目标。预算 = 基价×(1+2e): e=1 → 基价×3ms/调用, 延时摄影拉满
+        // 模式的合理代价 — 实际块数仍由 want 时间驱动定, 预算只放行不
+        // 追加); 默认档 e≤0.05 → ~基价×1.05, 稳态 fps 不受影响。
+        // (#3074 风主令: 开图 1 秒内到达并维持 150fps+) 稳态基价 4→2ms:
+        // 4K 高特效稳态 GPU 实测 ≈特效本体 4.2ms+固定 ~2ms, march 4.1ms
+        // 时总 ~10ms/帧 = 90fps 瓶颈 (风主实测); 降至 2.1ms → 总 ~8ms =
+        // 125fps+。默认档 want 块率(64块/0.9s=1.2块/帧)×1.8ms=2.16ms 仍由
+        // 预算放行 (want<预算上限), 高 e 档预算扩容保留演化能力。
+        // (#3081 出图链回归修复) s_domeFull 整幅追赶期(开图首烘/参数突变
+        // /dome重建)独立预算: 基价 4ms + 折算 cap 16ms (0.50.189 行为)。
+        // #3074 一刀切砍半使追赶期 8块/帧→4块/帧(cap8), 64 块整幅出云
+        // 时间×2 = 天空云层出现 2s→4s+ 回归(风主#3081 实测 5s)。追赶期
+        // 总量有界 (64块×1.8ms≈115ms GPU) 且短暂, 不触及稳态 150fps 瓶颈;
+        // 稳态(追赶结束 s_domeFull=false)维持 #3074 的 2ms/8ms 不变。
+        const float kMarchBaseMs = (s_domeFull ? 4.0f : 2.0f) * (1.0f + 2.0f * p.cloudEvolve);
+        float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
+                      ((std::max)(s_marchSteps, 8.0f) / 72.0f);
+        blkMs = std::clamp(blkMs, 0.08f, 3.0f);
+        // (#3082 W+T) 实测块价自标定覆盖公式兜底值 — 预算放行块数须按真实
+        // GPU/块折算, 才能既满足需求率 (64块/cycTgt) 又不超帧预算
+        if (s_blkCalMs > 0.0)
+            blkMs = (float)(std::clamp)(s_blkCalMs, 0.05, 3.0);
+        // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (稳态上限
+        // 8ms/调用 ≈4×基价: 空闲节流 (1fps) 下仍能追赶真实时间, 整幅 64
+        // 块×1.8ms≈115ms 总量, 空闲慢速烘焙无视觉影响; 追赶期上限 16ms
+        // 同 0.50.189), 慢帧 (JIT/装载期) 下稳态预算膨胀减半 → "帧慢→march
+        // 重→更慢"正反馈强度减半 (旧 48ms 时代的锁死螺旋已根除, 16ms 仅
+        // 追赶期使用且总量有界)。
+        const float marchMs = std::clamp(kMarchBaseMs * (float)std::max(1.0, cloudElapsed * 60.0),
+                                         kMarchBaseMs, s_domeFull ? 16.0f : 8.0f);
+        const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
+        const bool lightPend = s_lightMask != 0;
+        const bool dirtPend = s_domeDirtyMask != 0 &&
+                              (s_lastStampN > 0 || now >= s_trailMarchNextT);
+        int nTrailShare = dirtPend ? (std::min)(marchBudget, (marchBudget + 1) / 2) : 0;
+        int nLightShare = lightPend ? (std::min)(marchBudget - nTrailShare,
+                                                 (marchBudget - nTrailShare + 1) / 2) : 0;
+        if (nLightShare < 1 && lightPend && marchBudget - nTrailShare >= 1)
+            nLightShare = 1;
+        int blocksPerFrame;
+        double cycTgt = 0.9;   // #2804 周期目标 (else 分支计算; 轮换 gate 消费)
+        if (s_cloudIdle) {
+            // #13708-1 500fps: 无云空闲 — 零 march 零轮换 (dome 已全空)
+            blocksPerFrame = 0;
+        } else if (s_domeFull) {
+            // 重建追赶: 独占本次 march 预算 (show 未就绪, 笔迹/光照重烘无意义)。
+            // 上限 32 块 (#2873: 旧 8 — 空闲节流下整幅重建需数十次调用)。
+            blocksPerFrame = (std::min)(32, marchBudget);
+            nTrailShare = 0;
+            nLightShare = 0;
+            s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
+            s_cycleStartT = -1.0;   // #2589 稳态周期基准重置(下窗重建)
+        } else {
+            // #2589 快轮换分块模式(默认0.15s周期=7.1块/帧≈3.1ms GPU,
+            // 4K高性能预算内): 全图实测skcomp=28ms超预算(风主实测帧率
+            // 暴跌)→回退分块; 但0.15s轮换+新低速(evolve≤1,系数0.025)
+            // 下步进=0.24px/周期不可见, 15Hz步进在视觉暂落下=连续;
+            // FCC_SKY_CLOUD_CYCLE=0.002可切全图实时(低分辨率/强GPU);
+            // Low档0.8s分块(march预算减半)
+            static double s_envCycle = -1.0;
+            if (s_envCycle < 0.0) {
+                const char* e = fcc::envGet("FCC_SKY_CLOUD_CYCLE");
+                s_envCycle = (e && e[0]) ? atof(e) : -2.0;
+            }
+            // #2663 云轨迹交互激活时快照周期收紧 (0.15→0.09s): 航迹效果
+            // 传播到 dome 的延迟减半 (march块率≈×1.7, 仅交互激活期间;
+            // 风主令#12560 响应不平滑/太慢对症)
+            // (#2873风主令#14450) 周期只按 morph 演化速率定, 不再随光源角速度收紧。
+            // 旧 #2795「光源角速度自适应周期」把 autoCycle/拖 tod 时的周期压到
+            // 0.15s (滞后≤2°) — 但该滞后语义是为「光照烘进快照」设计的; #2873 已把
+            // 云的明暗基/色彩/相位/银边移到合成端逐像素实时施加, 快照周期与光照
+            // 滞后无关。实测单块 march ≈1.8ms GPU (High), 周期率与预算的交互见
+            // kMarchBudgetMs 处 (#2908 预算随 evolve 扩容后周期可收紧)。
+            // (#2908 节奏根修 v3) 周期上限 = 0.16/evolve (旧 0.24): 快照跨度
+            // Δz = kMorphZ·0.15·e·周期 → 0.16/e 下 Δz ≈ 0.053 **全档自归一**
+            // (e≥0.18; e<0.18 落 0.9s 封顶, Δz 更小) — crossfade 稀释(呼吸感)
+            // 与滑条位置无关恒不可辨; 旧 0.24/e 在预算拉伸周期 (High e=1 实际
+            // 0.39s ≫ 名义 0.24s) 下 Δz=0.176 → 两场 lerp 中间态显著稀释 =
+            // 「云层忽浓忽淡呼吸感/节奏反复」根因 (风主三次实测)。低档预算
+            // 减半 → 周期下限同比例放宽由预算钳制自然承担 (块率不足时周期
+            // 拉长, v2 分母 regime-aware 令揭示率恒等于实际烘焙节拍)。
+            double cycleBase;
+            if (aq::effectiveMode() == (int)aq::Mode::Low) {
+                cycleBase = 0.8;
+            } else if (s_envCycle > 0.0) {
+                cycleBase = s_envCycle;   // 显式 env 覆盖
+            } else {
+                double cycMax = 0.16 / (std::max)(p.cloudEvolve, 0.05f);
+                // (#3139) 周期随平流误差自适应收紧: 快照对重投影体积误差 =
+                // W·周期·(层厚比例) — 大风速下须缩短周期把每步平移压回
+                // 不可辨量级 (15m 目标), 低风/静止场景保持 0.9s 节奏 (零
+                // 额外烘焙成本)。e 决定的上限 (morph Δz 自归一) 与风驱下限
+                // 取小; 揭示速率=Δz/周期 与周期无关, 收紧不改变演化语义。
+                const float wEff = std::hypot(st.cloudWindX, st.cloudWindZ) * s_advectK;
+                const double errCycle = 15.0 /
+                    (std::max)((double)wEff * (0.5f * p.cloudThickness /
+                                (std::max)(p.cloudAltitude + 0.5f * p.cloudThickness, 1.0f)), 0.05);
+                cycleBase = (std::min)((std::min)(cycMax, 0.9),
+                                       (std::max)(errCycle, 0.15));
+            }
+            // (#2804/#13987风主令: 云交互"1秒演化加速"根除) 交互激活不再
+            // 缩短快照周期 — 周期率的任何变化都改变 crossfade 揭示速率
+            // (旧 trailFast 0.9→0.35s: 轮换后首个 crossfade 呈现 0.9s
+            // 演化量跨 0.45s ≈×2 加速 ~1s, 且周期中途轮换 = crossfade
+            // 中途重启跳变; 0.09s 版 ×10)。笔迹即时性改由「脏区 live 直
+            // 写 show 纹理 + 合成端 blend override」承担 (见下方), 周期
+            // 率恒定 = 演化速率恒定, 交互期帧率≈基线 (cap=3 常态)。
+            cycTgt = cycleBase;
+            // #2589 时间驱动块进度 (替代 #2281P4 预算累加制): 应写块 =
+            // ⌈elapsed/target×64⌉ — 周期精确=target 且帧率无关/无预算
+            // 量化累积抖动 → 轮换节奏严格恒定 → crossfade blend 与轮换
+            // 精确同步 = 全周期单一匀速渐变。
+            // (预算制缺陷: 增量按渲染fps摊但只在60Hz节流窗口积累 — 高帧
+            // 率机器增量稀释4.3倍→周期拉爆1.7s; 且量化抖动+EMA分母滞后
+            // → blend提前饱和"冻结段"+轮换残差"快进段"交替 = 风主实锤
+            // "两阶段演化速度观感差别太大=阶梯状跳变"根因)
+            if (s_cycleStartT < 0.0 || now - s_cycleStartT > cycTgt * 4.0) {
+                s_cycleStartT = now;   // 周期基准(重)建立; 异常自愈
+            }
+            double el = now - s_cycleStartT;
+            if (el < 0.0) el = 0.0;
+            int want = (int)ceil(el / cycTgt * 64.0);
+            // (#2873风主令#14450) 周期块上限 = 本帧 march 预算剩余份额。
+            // 旧 cap=clamp(⌈64·dt/周期⌉,3,8) 以「0.3ms/块」假设给帧预算
+            // ≤2.4ms, 实测单块 High≈1.8ms → 8块/帧=14ms GPU, 高帧率需求下
+            // march 直接吃掉大半帧时间。落后超过半幅时临时放宽到 2× 份额
+            // 追赶 (仍受绝对上界 8), 防 #2589 周期超时自愈反复重置。
+            {
+                int cap = (std::max)(marchBudget - nTrailShare - nLightShare, 1);
+                // (#2873 风主令#14506①) 加倍追赶上限随本次时间折算预算 (旧硬钳 8:
+                // 低帧率下 want 增长远快于进度 → 周期永不完成, 云长期停留在旧快照)
+                if (want - s_domeBlock > 32) cap = std::min(std::max(cap * 2, 4), 32);
+                blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
+            }
+        }
+        const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
+        // (#2908 v4) rotHold 轮换显示门移除: 轮换只等烘焙 (64 块完成),
+        // 不等 blend — Δz≈0.053 下 blend 中途截断跳变不可见 (旧门防的是
+        // A/B 大差场的重开跳变, 该约束随 Δz 收紧失效; v2 重引入的门在滑
+        // 条瞬变时旧长分母扣住轮换 = 冻结-反弹振荡, 风主实测「节奏反复」)。
+        // 轮换后新 blend 从 prev(=老 show) 起点连续, 截断残差 ≤ (1−f)·Δz。
+        // (#2865) 单块 march 通用路径 (周期块 / show 上笔迹命中块共用):
+        // snap = 该纹理的**唯一**参数与时基域; bakeBaseT = 该纹理的 advection
+        // 基准时刻 (周期块=s_snap.t 轮换后成为其 s_showT; show 直写块=s_showT)。
+        // trail 一律采**活场**, 采样偏移 = kCloudAdvectK·wind·(bake时刻−基准) —
+        // 与合成端 cloudWind2·ageShow 同标度同基准代数相消 → 材质显示位置恒等于
+        // 其当前场位置 (旧: 周期块 off=0 靠冻结快照承载, 滞后 0.6·wind·周期;
+        // live 直写带 off → 两者在窗口边界错位 = 逆风划云头部硬边界)。
+        // (#2863) 噪声烘焙竞态 gate: warmUp 放行 (ensureCloudRT 完成即
+        // s_warmPending=false) 早于后台 bakeCloudNoise 完成 (~1.2s) — 期间
+        // march 读 null t7 采样=0, 块内容塌成"无云块"仍照常推进+轮换;
+        // 烘焙完成落在周期中途时首/次快照=无云块+有云块混合, crossfade
+        // 渐现"部分块有云" = 启动分块显现。gate: 噪声就绪前不 march 不
+        // 推进块 — cloudOn 门 (首快照完成前不合成) 保证整幅出现, 且
+        // 烘焙完成后 8 块/帧 0.13s 即出云 (旧路径需等下下周期 ~2.9s)。
+        for (int b = 0; s_noise3DSrv && b < blocksPerFrame; b++) {
+            if (s_domeBlock >= 64) {
+                // (#2908 v4/#3139) 轮换不等 blend: gate 实测致周期锁死在
+                // 旧 blendDur 上 (cycleDur 1.1s > cycTgt 0.9, 每轮再等 stale
+                // blend = 忽快忽慢加重), Δz 钳制下截断残差不可见 → 移除
+                // (#2908 v4) 快照周期完成: 轮换 write→show→prev, 记录周期时长
+                s_diag.swapBlock = s_domeBlock;   // (#3139) 取证: 轮换时块进度
+                s_diag.gateHold = 0;
+                s_domeBlock = 0;
+                s_domeFull = false;
+                if (s_domeShow >= 0) {
+                    int freed = s_domePrev >= 0 ? s_domePrev : -1;
+                    s_domePrev = s_domeShow;
+                    s_domeShow = s_domeWrite;
+                    // 退役 prev 作新 write (3 纹理环)
+                    s_domeWrite = (freed >= 0) ? freed
+                                               : 3 - s_domeShow - s_domePrev;
+                } else {
+                    s_domeShow = s_domeWrite;
+                    s_domeWrite = (s_domeWrite + 1) % 3;
+                    s_domePrev = -1;
+                }
+                s_domeReady = true;
+                // (#3088) 首幅云层就绪打点 (天空视觉出现时刻, 验收口径取证)
+                static bool s_readyLogged = false;
+                if (!s_readyLogged) {
+                    s_readyLogged = true;
+                    dbgPrint("[sky] domeReady 首幅云层就绪 +%.0fms\n",
+                             (platformGetTime() - g_fccBootT0) * 1000.0);
+                }
+                s_snapIdx++;
+                s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
+                // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
+                s_prevT = s_showT;
+                s_showT = s_snap.t;
+                double nowSwp = platformGetTime();
+                // (#2908 节奏根修 v4) crossfade 分母 = **本轮实测周期** (先更
+                // 新 s_cycleDur 再取值 — v2 用上轮值+rotHold 反馈环在滑条
+                // 瞬变时振荡: 旧长分母扣住轮换=冻结段, 再反弹=忽快忽慢):
+                // 轮换不再等待 blend (rotHold 移除) — Δz≈0.053 下 blend 中途
+                // 截断的跳变 ≤ 残差×Δz 不可见 (旧 rotHold 防的是 A/B 大差场
+                // 的重开跳变, 该约束随 Δz 收紧失效); 分母纯实测 = 任意预算
+                // 档揭示率恒等于真实烘焙节拍, 无锁死 (轮换永不等待 blend,
+                // 周期缩短方向一帧内收敛)。硬编辑轮换 fade 取下限 0.05 即
+                // 刻呈现; 追赶期不回写 s_cycleDur (稳态节奏基准防污染保留)。
+                if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
+                    s_cycleDur = nowSwp - s_swapT;
+                if (s_domeFast) {
+                    s_blendDur = 0.05;
+                    s_domeFast = false;
+                } else {
+                    s_blendDur = std::clamp(s_cycleDur, 0.05, 2.5);
+                }
+                s_swapT = nowSwp;
+                s_cycleStartT = nowSwp;   // 新周期时间基准
+                // (#2804/#13987) show 纹理参数快照: 刚完成 write 所用的全
+                // 部冻结参数 — show 上的即时重 march 用它确定性复现 ambient
+                // (同参数同输入=逐位一致, 只更新 trail 贡献 = 零跳变);
+                // (#2908) 旧值先滚入 s_prevSnap (云影 morphEff 插值起点)
+                s_prevSnap = s_showSnap;
+                s_showSnap = s_snap;
+                // (#2873) 本周期冻结光照与 live 差超阈 → 新 show 立即整幅刷回
+                // live (形态不变, 只改向光自阴影基)。#3033: 连续漂移下不刷 —
+                // 本纹理刚按周期起始冻结的 live 光照烘出, 再整幅重烘只抹平
+                // ≤1 周期的漂移差, 代价是单帧 64 块 ≈300ms GPU (每周期一次
+                // = 「每秒停顿一次」); 离散编辑时 driftContinuous=false,
+                // 由 staleness 门照常刷回
+                if (!driftContinuous && s_domeReady && !s_cloudIdle &&
+                    lightDiffers(s_showSnap, p, st))
+                    s_lightMask = ~0ull;
+                // (#2865) 「烘焙为空」内容镜像随 3 纹理环滚动 (裁剪/门控依据,
+                // 不再用实时滑条阈值)
+                s_prevBakedEmpty = s_showBakedEmpty;
+                s_showBakedEmpty = (s_showSnap.coverage <= kCloudBakedEmptyCov);
+                // (#2872) 新 show 的 advection 基准已变 (s_showT=新周期 t),
+                // 笔迹材质在 dome 中的显示位置随 baseT 改变 → 位图与块刷新立即
+                // 重建/执行 (否则新 show 里笔迹按旧 baseT 烘焙 = 错位)
+                s_trailFootNextT = -1.0;
+                s_trailMarchNextT = -1.0;
+                // 新周期快照: 冻结当前 time/相位/太阳/云形 (内容跨块一致性的根)
                 snapFreezeAll(s_snap, p, st);
             }
-            // #13708-1 500fps: 无云空闲锁定 — coverage≈0 且笔迹场未激活时,
-            // 当前快照周期写完一轮全空 dome 后停止 march (worley 采样照走
-            // = 空转 ~2ms/帧, 风主 sky.png 场景实测 = 250fps 主瓶颈)。
-            // 锁定后光照漂移追赶一并屏蔽 (dome 全空, 光照无消费者); 任一
-            // 恢复 (coverage>0/笔迹激活) 解锁, 参数突变检测 (下方, coverage
-            // 在列) 自动全速追赶。锁定时 blocksPerFrame=0 → 零 dispatch。
-            static bool s_cloudIdle = false;        // 无云空闲锁定
-            static bool s_cycleSwapped = false;     // 本帧刚完成快照轮换
-            // trail 场活跃 = 有可见内容 (能量镜像: stamp 注入/τ8s 衰减,
-            // ε=0.01≈单划 1%) — 鼠标划过图片画云后 ~25s 内 march 正当跑
-            // (云带可见衰减中), 残值消失即停 (时间戳猜测的精确化)
-            const bool cloudEmptyNow =
-                p.cloudCoverage <= 0.001f && s_trailEnergy <= 0.01f;
-            if (cloudEmptyNow) {
-                // 完成一轮轮换 = show 纹理已是全空快照 → 锁定
-                if (!s_cloudIdle && s_cycleSwapped && s_domeShow >= 0)
-                    s_cloudIdle = true;
-            } else {
-                s_cloudIdle = false;
-            }
-            s_cycleSwapped = false;   // 逐帧信号 (轮换处置位)
-            // #2100 tod 不在参数触发列表: autoCycle 连续推进 tod, 任何阈值都会
-            // 周期性触发全刷 → 周期中途重冻结 s_snap (同周期前后块不同太阳 =
-            // 块接缝跳变) / 精确比较则永不轮换 (拉丝+不随昼夜)。太阳变化一律
-            // 由周期轮换原子更新 (整周期单一冻结, crossfade 平滑); 用户手设编辑
-            // 走下方 #2844 即刻揭示路径
-            // (#2844/#14233) 用户离散编辑(tod/方位/正午高度/浊度/月相 + 云形滑条
-            // = params 手设值; autoCycle 推进 State 钟不回写 params) → dome 即刻
-            // 揭示: (#2908) markDomeFast 置 s_blendFastT 窗 → blend 恒 1 (在途
-            // crossfade 就地走完 + 重建轮换即时呈现; 旧: blendDur=已 elapsed +
-            // 轮换 fade 取下限)。否则新云形要等上一轮周期 (最长 0.9s) + 整周期
-            // fade, 亮区滞后 ~1s。
-            auto markDomeFast = [&]() {
-                if (!s_domeReady) return;
-                s_domeFast = true;
-                // 在途 crossfade 就地走完 (wall-clock 分母=已 elapsed → blend 即刻到 1)
-                if (s_swapT > 0.0)
-                    s_blendDur = (std::max)(now - s_swapT, 1e-3);
-            };
-            // (#2873) 光照类编辑不再走 markDomeFast 即刻揭示: 云色/相位/强度由合成端
-            // 实时重光照承担, 向光自阴影基由 show live 重 march 承担 (见下方 staleness
-            // — 爆刷为单帧整幅, 故编辑不再无条件置满位图: 连续拖滑条
-            // 每帧置满 = 每帧 ≈22ms GPU; 改由 staleness 阈值+间隔封顶统一驱动)。
-            // (#3033) 旧 lightEdit/s_lastTod… params 逐帧基准跟踪已删 — staleness
-            // 一律以「已烘焙 s_showSnap vs live」度量, 与 params 写法无关。
-            if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
-                p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
-                p.cloudThickness != s_lastThk || p.cloudEvolve != s_lastEvo ||
-                st.cloudWindX != s_lastWind[0] || st.cloudWindZ != s_lastWind[1]) {
-                s_lastCov = p.cloudCoverage; s_lastDen = p.cloudDensity;
-                s_lastDet = p.cloudDetail; s_lastAlt = p.cloudAltitude;
-                s_lastThk = p.cloudThickness; s_lastEvo = p.cloudEvolve;
-                s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
-                // (#2865) 重建上升沿才冻结时基/演化相位/云形参数: 连续拖滑条时
-                // 每帧重开若逐帧重冻结, 同一纹理内各块的 advection 基准与参数
-                // 不一致 → 块间台阶 (症状④「块状递次更新+硬边界」根因)。上升沿
-                // 冻结一次 → 64 块共用同一套参数与同一时基, 重建完成整幅揭示。
-                if (!s_domeFull) snapFreezeAll(s_snap, p, st);
-                s_domeFull = true; s_domeBlock = 0;
-                s_shapeEditT = now;   // (#2865) 合成裁剪稳定窗基准
-                markDomeFast();   // (#2844) 云形滑条突变同样即刻揭示
-                // 光照类快照字段逐帧更新 (不参与 advection 时基, 无需上升沿)
-                snapFreezeLight(s_snap, p, st);
-            }
-            // (#2873) 云光照实时化根修 (风主#14446「移动太阳位置, 对应位置云层过
-            // 600ms左右才被照亮」)。旧式: 光照(含向光 od 自阴影)烘进 dome 分块快照,
-            // 变更只能靠①整周期重开全速追赶 + ②快照轮换 crossfade 揭示
-            // (blendDur≈周期≈0.9s, 且 rotHold 在前一轮 fade 未完时暂缓轮换) →
-            // 明暗分布滞后 0.6~1.6s。现解耦:
-            //   ① 合成端逐像素实时重光照 (ps_sky #2873) — 直射色/相位/环境色/雾色
-            //      恒为当帧值, 零滞后 (昼夜循环的亮度/色彩变化立即跟上)
-            //   ② show 纹理按「已烘焙光照 vs live 光照」超阈整幅就地重 march —
-            //      marchBlock(dstIdx==show) 强制取 live 光照, 形态/时基取该纹理
-            //      自己的冻结快照 → 只改明暗基、逐位其余一致, 不经轮换不经 crossfade
-            //   ③ write 端仍在周期内冻结光照 (#2100 块间一致性), 轮换后若与 live
-            //      差超阈立即整幅刷回 (#3033: 连续漂移下不刷, 见下)
-            // ⚠️ 刷新只影响向光 od 自阴影**分布**(色/相位/强度/银边已由合成端逐像素
-            //    当帧实时给出), 故阈值取柔和级别 (方向6°/dayF 0.15/色 0.15) + 刷新
-            //    间隔封顶 (离散编辑 0.2s) + march GPU 时间预算份额
-            //    (High ≈1块/帧, 整幅 ≈64 帧刷完) — 实测单块 High≈1.8ms, 旧「0.3ms/块」
-            //    假设下昼夜循环整幅重烘可达数百块/s → autoCycle 200fps→35fps (风主#14450)。
-            // (#3033 风主令#15363) 连续漂移 = 昼夜循环 / 天空拖动 (tod 持续变化)。
-            // 此期间**禁止**整幅 live 重 march (#2873 爆刷): 爆刷单帧重烘 dome
-            // 全部 64 块 ≈300ms GPU, 而漂移下 lightDiffers 恒真 + 快照周期
-            // (cycleBase≈0.9~1.0s) → 每 ~1s 一次爆刷, dx11Present GPU 栅栏等待
-            // 上一帧命令完成 → waitMax≈300ms = 「每秒停顿一次」(风主实测,
-            // FenceDiag/blocksThisFrame=65 取证)。新鲜光照本就由每周期轮换把
-            // live 光照冻结进新纹理并 crossfade 揭示 (#2100 单一冻结 = 零块缝),
-            // 与旧爆刷的 1.0s 节拍同语义, 开销归零; 云色/相位/强度仍由合成端
-            // 逐像素实时施加 (#2873①)。循环关闭/松手后本判定转 false →
-            // staleness 门自动补一次爆刷收敛到 live。
-            const bool driftContinuous = p.autoCycle || weather::skyDragActive(now);
-            {
-                const bool showStale =
-                    s_domeReady && s_domeShow >= 0 && !s_cloudIdle &&
-                    !driftContinuous && lightDiffers(s_showSnap, p, st);
-                // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 用户离散
-                // 编辑 (拖太阳/时刻滑条) 0.2s 间隔封顶跟上 od 自阴影分布
-                static double s_lightNextT = 0.0;
-                if (showStale && !s_lightMask && now >= s_lightNextT) {
-                    s_lightMask = ~0ull;
-                    s_lightNextT = now + 0.2;
-                }
-            }
-            // 快照周期块预算制 (#2589 时间驱动进度 + #2873 GPU 时间份额):
-            // 稳态块率 = 64/周期目标 (morph 演化速率决定), 每帧不超过 march 预算
-            // 剩余份额; 参数突变走 s_domeFull 追赶 (独占预算)。低档周期加长见
-            // cycleBase 分支 (#2281 I7)。
-            // (#2873风主令#14450) march GPU 时间预算 — 单块 march 成本按 dome 分辨率
-            // 与步进数实时折算 (实测 High: dome 1536²/块 192²/主步 72 + 每步 3 向光子
-            // 子步 ≈1.8ms GPU; #2804/#2281 按 ~0.3ms/块低估 6 倍 → 高速昼夜循环把
-            // march 拉到数百块/s, GPU 吃满, 200fps→35fps)。每帧 march 总预算固定,
-            // 三类消费者按优先级取整块: 笔迹脏块(交互即时) > live 光照重烘 > 周期块
-            // (重建追赶期独占全额)。fps 降 → 预算内块数同步减少 → march GPU 占比有界,
-            // 同时根除 #2804「fps降→dtF大→块多→GPU更重」下降螺旋。
-            // (#2908 节奏根修 v3 — 呼吸感根治) march 预算随 evolve 扩容:
-            // 快照周期收紧 (cycMax 0.16/e) 需要更高块率 — crossfade 稀释
-            // (呼吸感) ∝ 相邻快照 z 差 Δz = kMorphZ·0.15·e·周期, 周期必须跟
-            // 得上目标。预算 = 基价×(1+2e): e=1 → 基价×3ms/调用, 延时摄影拉满
-            // 模式的合理代价 — 实际块数仍由 want 时间驱动定, 预算只放行不
-            // 追加); 默认档 e≤0.05 → ~基价×1.05, 稳态 fps 不受影响。
-            // (#3074 风主令: 开图 1 秒内到达并维持 150fps+) 稳态基价 4→2ms:
-            // 4K 高特效稳态 GPU 实测 ≈特效本体 4.2ms+固定 ~2ms, march 4.1ms
-            // 时总 ~10ms/帧 = 90fps 瓶颈 (风主实测); 降至 2.1ms → 总 ~8ms =
-            // 125fps+。默认档 want 块率(64块/0.9s=1.2块/帧)×1.8ms=2.16ms 仍由
-            // 预算放行 (want<预算上限), 高 e 档预算扩容保留演化能力。
-            // (#3081 出图链回归修复) s_domeFull 整幅追赶期(开图首烘/参数突变
-            // /dome重建)独立预算: 基价 4ms + 折算 cap 16ms (0.50.189 行为)。
-            // #3074 一刀切砍半使追赶期 8块/帧→4块/帧(cap8), 64 块整幅出云
-            // 时间×2 = 天空云层出现 2s→4s+ 回归(风主#3081 实测 5s)。追赶期
-            // 总量有界 (64块×1.8ms≈115ms GPU) 且短暂, 不触及稳态 150fps 瓶颈;
-            // 稳态(追赶结束 s_domeFull=false)维持 #3074 的 2ms/8ms 不变。
-            const float kMarchBaseMs = (s_domeFull ? 4.0f : 2.0f) * (1.0f + 2.0f * p.cloudEvolve);
-            float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
-                          ((std::max)(s_marchSteps, 8.0f) / 72.0f);
-            blkMs = std::clamp(blkMs, 0.08f, 3.0f);
-            // (#3082 W+T) 实测块价自标定覆盖公式兜底值 — 预算放行块数须按真实
-            // GPU/块折算, 才能既满足需求率 (64块/cycTgt) 又不超帧预算
-            if (s_blkCalMs > 0.0)
-                blkMs = (float)(std::clamp)(s_blkCalMs, 0.05, 3.0);
-            // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (稳态上限
-            // 8ms/调用 ≈4×基价: 空闲节流 (1fps) 下仍能追赶真实时间, 整幅 64
-            // 块×1.8ms≈115ms 总量, 空闲慢速烘焙无视觉影响; 追赶期上限 16ms
-            // 同 0.50.189), 慢帧 (JIT/装载期) 下稳态预算膨胀减半 → "帧慢→march
-            // 重→更慢"正反馈强度减半 (旧 48ms 时代的锁死螺旋已根除, 16ms 仅
-            // 追赶期使用且总量有界)。
-            const float marchMs = std::clamp(kMarchBaseMs * (float)std::max(1.0, cloudElapsed * 60.0),
-                                             kMarchBaseMs, s_domeFull ? 16.0f : 8.0f);
-            const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
-            const bool lightPend = s_lightMask != 0;
-            const bool dirtPend = s_domeDirtyMask != 0 &&
-                                  (s_lastStampN > 0 || now >= s_trailMarchNextT);
-            int nTrailShare = dirtPend ? (std::min)(marchBudget, (marchBudget + 1) / 2) : 0;
-            int nLightShare = lightPend ? (std::min)(marchBudget - nTrailShare,
-                                                     (marchBudget - nTrailShare + 1) / 2) : 0;
-            if (nLightShare < 1 && lightPend && marchBudget - nTrailShare >= 1)
-                nLightShare = 1;
-            int blocksPerFrame;
-            double cycTgt = 0.9;   // #2804 周期目标 (else 分支计算; 轮换 gate 消费)
-            if (s_cloudIdle) {
-                // #13708-1 500fps: 无云空闲 — 零 march 零轮换 (dome 已全空)
-                blocksPerFrame = 0;
-            } else if (s_domeFull) {
-                // 重建追赶: 独占本次 march 预算 (show 未就绪, 笔迹/光照重烘无意义)。
-                // 上限 32 块 (#2873: 旧 8 — 空闲节流下整幅重建需数十次调用)。
-                blocksPerFrame = (std::min)(32, marchBudget);
-                nTrailShare = 0;
-                nLightShare = 0;
-                s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
-                s_cycleStartT = -1.0;   // #2589 稳态周期基准重置(下窗重建)
-            } else {
-                // #2589 快轮换分块模式(默认0.15s周期=7.1块/帧≈3.1ms GPU,
-                // 4K高性能预算内): 全图实测skcomp=28ms超预算(风主实测帧率
-                // 暴跌)→回退分块; 但0.15s轮换+新低速(evolve≤1,系数0.025)
-                // 下步进=0.24px/周期不可见, 15Hz步进在视觉暂落下=连续;
-                // FCC_SKY_CLOUD_CYCLE=0.002可切全图实时(低分辨率/强GPU);
-                // Low档0.8s分块(march预算减半)
-                static double s_envCycle = -1.0;
-                if (s_envCycle < 0.0) {
-                    const char* e = fcc::envGet("FCC_SKY_CLOUD_CYCLE");
-                    s_envCycle = (e && e[0]) ? atof(e) : -2.0;
-                }
-                // #2663 云轨迹交互激活时快照周期收紧 (0.15→0.09s): 航迹效果
-                // 传播到 dome 的延迟减半 (march块率≈×1.7, 仅交互激活期间;
-                // 风主令#12560 响应不平滑/太慢对症)
-                // (#2873风主令#14450) 周期只按 morph 演化速率定, 不再随光源角速度收紧。
-                // 旧 #2795「光源角速度自适应周期」把 autoCycle/拖 tod 时的周期压到
-                // 0.15s (滞后≤2°) — 但该滞后语义是为「光照烘进快照」设计的; #2873 已把
-                // 云的明暗基/色彩/相位/银边移到合成端逐像素实时施加, 快照周期与光照
-                // 滞后无关。实测单块 march ≈1.8ms GPU (High), 周期率与预算的交互见
-                // kMarchBudgetMs 处 (#2908 预算随 evolve 扩容后周期可收紧)。
-                // (#2908 节奏根修 v3) 周期上限 = 0.16/evolve (旧 0.24): 快照跨度
-                // Δz = kMorphZ·0.15·e·周期 → 0.16/e 下 Δz ≈ 0.053 **全档自归一**
-                // (e≥0.18; e<0.18 落 0.9s 封顶, Δz 更小) — crossfade 稀释(呼吸感)
-                // 与滑条位置无关恒不可辨; 旧 0.24/e 在预算拉伸周期 (High e=1 实际
-                // 0.39s ≫ 名义 0.24s) 下 Δz=0.176 → 两场 lerp 中间态显著稀释 =
-                // 「云层忽浓忽淡呼吸感/节奏反复」根因 (风主三次实测)。低档预算
-                // 减半 → 周期下限同比例放宽由预算钳制自然承担 (块率不足时周期
-                // 拉长, v2 分母 regime-aware 令揭示率恒等于实际烘焙节拍)。
-                double cycleBase;
-                if (aq::effectiveMode() == (int)aq::Mode::Low) {
-                    cycleBase = 0.8;
-                } else if (s_envCycle > 0.0) {
-                    cycleBase = s_envCycle;   // 显式 env 覆盖
-                } else {
-                    double cycMax = 0.16 / (std::max)(p.cloudEvolve, 0.05f);
-                    // (#3139) 周期随平流误差自适应收紧: 快照对重投影体积误差 =
-                    // W·周期·(层厚比例) — 大风速下须缩短周期把每步平移压回
-                    // 不可辨量级 (15m 目标), 低风/静止场景保持 0.9s 节奏 (零
-                    // 额外烘焙成本)。e 决定的上限 (morph Δz 自归一) 与风驱下限
-                    // 取小; 揭示速率=Δz/周期 与周期无关, 收紧不改变演化语义。
-                    const float wEff = std::hypot(st.cloudWindX, st.cloudWindZ) * s_advectK;
-                    const double errCycle = 15.0 /
-                        (std::max)((double)wEff * (0.5f * p.cloudThickness /
-                                    (std::max)(p.cloudAltitude + 0.5f * p.cloudThickness, 1.0f)), 0.05);
-                    cycleBase = (std::min)((std::min)(cycMax, 0.9),
-                                           (std::max)(errCycle, 0.15));
-                }
-                // (#2804/#13987风主令: 云交互"1秒演化加速"根除) 交互激活不再
-                // 缩短快照周期 — 周期率的任何变化都改变 crossfade 揭示速率
-                // (旧 trailFast 0.9→0.35s: 轮换后首个 crossfade 呈现 0.9s
-                // 演化量跨 0.45s ≈×2 加速 ~1s, 且周期中途轮换 = crossfade
-                // 中途重启跳变; 0.09s 版 ×10)。笔迹即时性改由「脏区 live 直
-                // 写 show 纹理 + 合成端 blend override」承担 (见下方), 周期
-                // 率恒定 = 演化速率恒定, 交互期帧率≈基线 (cap=3 常态)。
-                cycTgt = cycleBase;
-                // #2589 时间驱动块进度 (替代 #2281P4 预算累加制): 应写块 =
-                // ⌈elapsed/target×64⌉ — 周期精确=target 且帧率无关/无预算
-                // 量化累积抖动 → 轮换节奏严格恒定 → crossfade blend 与轮换
-                // 精确同步 = 全周期单一匀速渐变。
-                // (预算制缺陷: 增量按渲染fps摊但只在60Hz节流窗口积累 — 高帧
-                // 率机器增量稀释4.3倍→周期拉爆1.7s; 且量化抖动+EMA分母滞后
-                // → blend提前饱和"冻结段"+轮换残差"快进段"交替 = 风主实锤
-                // "两阶段演化速度观感差别太大=阶梯状跳变"根因)
-                if (s_cycleStartT < 0.0 || now - s_cycleStartT > cycTgt * 4.0) {
-                    s_cycleStartT = now;   // 周期基准(重)建立; 异常自愈
-                }
-                double el = now - s_cycleStartT;
-                if (el < 0.0) el = 0.0;
-                int want = (int)ceil(el / cycTgt * 64.0);
-                // (#2873风主令#14450) 周期块上限 = 本帧 march 预算剩余份额。
-                // 旧 cap=clamp(⌈64·dt/周期⌉,3,8) 以「0.3ms/块」假设给帧预算
-                // ≤2.4ms, 实测单块 High≈1.8ms → 8块/帧=14ms GPU, 高帧率需求下
-                // march 直接吃掉大半帧时间。落后超过半幅时临时放宽到 2× 份额
-                // 追赶 (仍受绝对上界 8), 防 #2589 周期超时自愈反复重置。
-                {
-                    int cap = (std::max)(marchBudget - nTrailShare - nLightShare, 1);
-                    // (#2873 风主令#14506①) 加倍追赶上限随本次时间折算预算 (旧硬钳 8:
-                    // 低帧率下 want 增长远快于进度 → 周期永不完成, 云长期停留在旧快照)
-                    if (want - s_domeBlock > 32) cap = std::min(std::max(cap * 2, 4), 32);
-                    blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
-                }
-            }
-            const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
-            // (#2908 v4) rotHold 轮换显示门移除: 轮换只等烘焙 (64 块完成),
-            // 不等 blend — Δz≈0.053 下 blend 中途截断跳变不可见 (旧门防的是
-            // A/B 大差场的重开跳变, 该约束随 Δz 收紧失效; v2 重引入的门在滑
-            // 条瞬变时旧长分母扣住轮换 = 冻结-反弹振荡, 风主实测「节奏反复」)。
-            // 轮换后新 blend 从 prev(=老 show) 起点连续, 截断残差 ≤ (1−f)·Δz。
-            // (#2865) 单块 march 通用路径 (周期块 / show 上笔迹命中块共用):
-            // snap = 该纹理的**唯一**参数与时基域; bakeBaseT = 该纹理的 advection
-            // 基准时刻 (周期块=s_snap.t 轮换后成为其 s_showT; show 直写块=s_showT)。
-            // trail 一律采**活场**, 采样偏移 = kCloudAdvectK·wind·(bake时刻−基准) —
-            // 与合成端 cloudWind2·ageShow 同标度同基准代数相消 → 材质显示位置恒等于
-            // 其当前场位置 (旧: 周期块 off=0 靠冻结快照承载, 滞后 0.6·wind·周期;
-            // live 直写带 off → 两者在窗口边界错位 = 逆风划云头部硬边界)。
-            auto marchBlock = [&](int px, int py, int pw, int ph,
-                                  const DomeSnap& snap, int dstIdx,
-                                  double bakeBaseT, bool liveLight = false) {
-                CBClouds cb = {};
-                // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
-                cb.horizonV = snap.horizonV;
-                cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源)
-                cb.aspect = 1.5f;
-                cb.time = (float)snap.t;
-                // (#2865) 云形参数全部取自快照 (旧直读实时滑条 → 同一纹理块间
-                // 混装新旧参数 = 拖覆盖率时块状递次硬边界, 风主#14335④)
-                cb.cloudBase = snap.altitude;
-                cb.cloudThick = snap.thickness;
-                cb.coverage = snap.coverage;
-                cb.density = snap.density;
-                cb.detailAmp = snap.detailAmp;   // (#2316令1) 画质档折减已冻结在快照
-                // (#2872) 快照同源 (旧直读当帧画质档); (#2889) 视步数不降 —
-                // 旧版爆刷 nSteps 216→76 使重烘的云 alpha/轮廓欠采样坍缩变薄
-                // (视路 span∝云厚 → 厚云淡出更多, 风主#14608「移动太阳时云层
-                // 大部分淡出」根因) — 视步数与该纹理满质烘焙一致 (同 dt/同抖动
-                // hash/同步进序列) → 形态三通道逐位不变, 移动太阳只改明暗。
-                cb.steps = snap.steps;
-                cb.windX = snap.windX * snap.advectK;   // #2100 ×10→×0.6 (#9656两轮:
-                cb.windZ = snap.windZ * snap.advectK;   // ×10=260m/s 演化太快→×0.3
-                                                 // 相对当前 = 15.6m/s (风主令 06:50);
-                                                 // 与场平流/显示 advection 同源常量;
-                                                 // (#2872) 取快照风 — 实时风会让周期
-                                                 // 内先后烘焙的块形态域错位 = 块硬边界
-                // (#2900) 向光 od 采样步数**恒为 2** — 满质与爆刷共用同一采样集
-                // (d0,d1,dFar) + 同一 rhoAvg 公式 → 逐位数值一致。旧式满质按
-                // 画质档 3/5/6 步: 锥形扩散第 3+ 步横向偏移数百 m 在碎积云区
-                // 系统性采出云柱 (d3≈0) → rhoAvg=(d0+d1)/3 vs 爆刷 (d0+d1)/2,
-                // od 差 ~33% → 停止拖太阳后 crossfade 揭示满质版 = 云层整幅变
-                // 亮 (风主#14739: 阴影暗部逐渐变亮, 立体感远不如爆刷版)。
-                // od 为柔和低频项 (#2873), 2 步标定 = 风主验收的观感。
-                cb.lightSteps = 2.0f;
-                cb.noiseScale = 1.0f / 900.0f;
-                cb.evolve = snap.evolve;
-                cb.flashI = snap.flash;
-                // 闪点: 快照时的图片UV → dome oct uv (CPU 换算)
-                {
-                    float iu = snap.flashX, iv = snap.flashY;
-                    float fv = p.fovVRad();   // #2412 相机视角(同CB)
-                    float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
-                    float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
-                    float yaw = (iu - 0.5f) * fovH;
-                    float pitch = (snap.horizonV - iv) * fv;
-                    float cy = cosf(yaw), sy = sinf(yaw);
-                    float cp = cosf(pitch), sp = sinf(pitch);
-                    float dx = sy * cp, dy = sp, dz = cy * cp;
-                    // #2100 45°Y预旋 (同 sky_common skOctEncode): wrap 角点
-                    // 移至 yaw±45 (视野外), 旧映射正前方=wrap点=屏幕中心竖缝
-                    // (#3341) 内联 oct 投影 → octDirToDomeUV 公共函数
-                    octDirToDomeUV(dx, dy, dz, cb.flashX, cb.flashY);
-                }
-                memcpy(cb.sunDir, snap.sunDir, sizeof(cb.sunDir));
-                cb.dayF = snap.dayF;
-                memcpy(cb.moonDir, snap.moonDir, sizeof(cb.moonDir));
-                cb.moonI = snap.moonI;
-                memcpy(cb.sunColor, snap.sunColor, sizeof(cb.sunColor));
-                cb.turbidity = snap.turbidity;
-                memcpy(cb.moonColor, snap.moonColor, sizeof(cb.moonColor));
-                // (#2873) live 光照由调用方显式声明 (liveLight): 仅整幅原子爆刷
-                // 允许 — 全 64 块同帧同 live 光照 → 块间零差。写 show 的部分块
-                // (笔迹脏块) 一律取 snap (=s_showSnap) 光照: 与该纹理其余块
-                // (轮换 s_snap 冻结烘) 同一基 — 旧 dstIdx==show 隐式强制 live,
-                // 拖太阳时 (云鼠标笔刷滑条开着, 光标轨迹持续 stamp) 脏块用当帧
-                // 太阳、周围块用冻结太阳 → od 基块间跳变 = dome 块边界断层
-                // (风主 #15900); 形态/时基仍取该纹理冻结快照不变。
-                if (liveLight) {
-                    memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
-                    memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
-                    cb.dayF = st.dayF;
-                    cb.moonI = st.moonI;
-                    memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
-                    memcpy(cb.moonColor, st.moonColor, sizeof(cb.moonColor));
-                    cb.turbidity = p.turbidity;
-                }
-                // #2100 26→36: 可见地平带云在5-30km, 旧26使10-20km云雾化
-                // 42-46%=奶白感; 36让主体带保留对比, ≤3.5°仍全程雾化掩
-                // 盖 farKm=40 裁剪孔 (40km处 fade≈1.11 饱和同旧端点)
-                cb.distFadeKm = 36.0f;
-                cb.screenSize[0] = (float)g_dx11.width;
-                cb.screenSize[1] = (float)g_dx11.height;
-                cb.frameId = (float)(s_frameId % 1024);
-                cb.farKm = 40.0f;
-                cb.blockX = (float)px;   // r11.xy=视口原点(像素, shader 已不消费; 保留布局)
-                cb.blockY = (float)py;
-                cb.domeSize = (float)s_cloudW;   // #2100 dome (ps_clouds duv=dome像素/domeSize; I7低档768)
-                cb.morphLive = (float)snap.morph;   // (#2865) 与结构域 time 同一冻结时基:
-                // 旧取实时 s_morphPhase → 同一纹理内各块/直写块按各自 bake 时刻取值,
-                // 相邻块形态重组相位不同 = 演化大时块状来回闪烁+硬边界 (风主#14335③);
-                // 连续性由合成端 crossfade (prev/show 两相位) 承担, 与 #2589 观感一致。
-                // (#2908 方案A) 相位=3D噪声 z 轴坐标 (weatherAt z 切片连续推进):
-                // 快照冻结令周期块/笔迹脏块/live光照重march 全部同相位 → 笔迹材质
-                // (经 wb/grad 天气图) 与周围天然云逐位一致 — trail 对齐审计结论:
-                // morph 相位与 trailOffX/Y 风advection时基正交, 冻结快照已消除
-                // bake 时刻相位差, 无需额外补偿 (对齐 trailOffX/Y 同式时基差值模式)。
-                // t10=轨迹交互场 (#2865): 一律读**活场** (周期块与即时块同源), 采样
-                // 偏移按本纹理 advection 基准补偿 → 显示位置 = 材料当前场位置。
-                // #2795: 场能量镜像≈0(从未划线/已排空)时不绑 SRV 且 brushOn=0 —
-                // march 每步 cloudShape 的 brush 分支整段跳过 (#2851 采样+剔除+竖向窗)
-                const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
-                ID3D11ShaderResourceView* trailSrv =
-                    trailLive ? s_trail[s_trailCur].srv : nullptr;
-                // (#3341) 生成链场 (t8/t9) 已随写-only 场整体移除 — march 只消费
-                // t10 驱散场 (9dc0 消费链), 生成圆棍粗细经 r14.z tanδ。
-                const double offAge = (std::max)(0.0, st.timeSec - bakeBaseT);
-                cb.trailOffX = st.cloudWindX * s_advectK * (float)offAge;  // r11.w
-                cb.trailOffY = st.cloudWindZ * s_advectK * (float)offAge;  // r12.w
-                cb.trailTanD[2] = s_trailTanD;   // r14.z (#2873⑦) 生成笔刷角半径 tanδ
-                cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互
-                cb.brushK = trailRodDev(p);  // r12.z (#2851: 只供诊断回读, march
-                                             // 竖向窗自行按同式 skTrailDev 计算)
-                // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
-                // 可整段跳过 (数学等价)。AABB 空 (能量残窗但从未 stamp) = 填
-                // 全域 (保护性, 不剔除)。
-                // (#2865) 剔除域 = 场域 **平移 −off** (shader 采样坐标 = cRay+off
-                // 须落在场域内): 旧直接用场域, |off|>512m 余量时边缘材质被硬比较
-                // 剔掉 = 大风速划云的矩形硬边之一。
-                if (trailSrv && s_trailAabbMin[0] <= s_trailAabbMax[0]) {
-                    const float ax0 = s_trailAabbMin[0] - cb.trailOffX;
-                    const float ax1 = s_trailAabbMax[0] - cb.trailOffX;
-                    const float az0 = s_trailAabbMin[1] - cb.trailOffY;
-                    const float az1 = s_trailAabbMax[1] - cb.trailOffY;
-                    cb.trailAabb[0] = (std::min)(ax0, ax1);
-                    cb.trailAabb[1] = (std::max)(ax0, ax1);
-                    cb.trailAabb[2] = (std::min)(az0, az1);
-                    cb.trailAabb[3] = (std::max)(az0, az1);
-                } else {
-                    cb.trailAabb[0] = cb.trailAabb[2] = -40960.0f;
-                    cb.trailAabb[1] = cb.trailAabb[3] = 40960.0f;
-                }
-                // (#3082 W) 天气场: 按本块 CB 同源烘焙 (同签名=本周期已烘, 直接复用)
-                bakeWeatherIfNeeded(cb);
-                cb.weatherQ = s_weatherValid ? cb.farKm * 1000.0f / 6000.0f : 0.0f;
-                ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
-                ID3D11ShaderResourceView* srvs[12] = { nullptr, wsrv, nullptr, nullptr,
-                                                       nullptr, nullptr, nullptr,
-                                                       s_noise3DSrv,
-                                                       nullptr, nullptr,   // t8/t9 (#3341 生成链已移除)
-                                                       trailSrv,
-                                                       s_weatherValid ? s_weatherSrv
-                                                                      : nullptr };
-                // t7=噪声3D t10=驱散场 t11=天气场 (#3082 W)
-                if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
-                    g_dx11.context->PSSetSamplers(2, 1, &ws);
-                if (s_samp3D)
-                    g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
-                drawQuadSub(s_dome[dstIdx].rtv, px, py, pw, ph, s_psClouds,
-                            srvs,
-                            (s_noise3DSrv || trailSrv || s_weatherValid) ? 12 : (wsrv ? 2 : 0),
-                            s_cbClouds, &cb, sizeof(cb));
-                s_diag.blocksThisFrame++;   // (#2865) 诊断: 本帧 march 块数
-                s_marchWarmed = true;       // (#3082) 首批draw已过PSO/JIT, 闸退役
-            };
-            // (#2863) 噪声烘焙竞态 gate: warmUp 放行 (ensureCloudRT 完成即
-            // s_warmPending=false) 早于后台 bakeCloudNoise 完成 (~1.2s) — 期间
-            // march 读 null t7 采样=0, 块内容塌成"无云块"仍照常推进+轮换;
-            // 烘焙完成落在周期中途时首/次快照=无云块+有云块混合, crossfade
-            // 渐现"部分块有云" = 启动分块显现。gate: 噪声就绪前不 march 不
-            // 推进块 — cloudOn 门 (首快照完成前不合成) 保证整幅出现, 且
-            // 烘焙完成后 8 块/帧 0.13s 即出云 (旧路径需等下下周期 ~2.9s)。
-            for (int b = 0; s_noise3DSrv && b < blocksPerFrame; b++) {
-                if (s_domeBlock >= 64) {
-                    // (#2908 v4/#3139) 轮换不等 blend: gate 实测致周期锁死在
-                    // 旧 blendDur 上 (cycleDur 1.1s > cycTgt 0.9, 每轮再等 stale
-                    // blend = 忽快忽慢加重), Δz 钳制下截断残差不可见 → 移除
-                    // (#2908 v4) 快照周期完成: 轮换 write→show→prev, 记录周期时长
-                    s_diag.swapBlock = s_domeBlock;   // (#3139) 取证: 轮换时块进度
-                    s_diag.gateHold = 0;
-                    s_domeBlock = 0;
-                    s_domeFull = false;
-                    if (s_domeShow >= 0) {
-                        int freed = s_domePrev >= 0 ? s_domePrev : -1;
-                        s_domePrev = s_domeShow;
-                        s_domeShow = s_domeWrite;
-                        // 退役 prev 作新 write (3 纹理环)
-                        s_domeWrite = (freed >= 0) ? freed
-                                                   : 3 - s_domeShow - s_domePrev;
-                    } else {
-                        s_domeShow = s_domeWrite;
-                        s_domeWrite = (s_domeWrite + 1) % 3;
-                        s_domePrev = -1;
-                    }
-                    s_domeReady = true;
-                    // (#3088) 首幅云层就绪打点 (天空视觉出现时刻, 验收口径取证)
-                    static bool s_readyLogged = false;
-                    if (!s_readyLogged) {
-                        s_readyLogged = true;
-                        dbgPrint("[sky] domeReady 首幅云层就绪 +%.0fms\n",
-                                 (platformGetTime() - g_fccBootT0) * 1000.0);
-                    }
-                    s_snapIdx++;
-                    s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
-                    // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
-                    s_prevT = s_showT;
-                    s_showT = s_snap.t;
-                    double nowSwp = platformGetTime();
-                    // (#2908 节奏根修 v4) crossfade 分母 = **本轮实测周期** (先更
-                    // 新 s_cycleDur 再取值 — v2 用上轮值+rotHold 反馈环在滑条
-                    // 瞬变时振荡: 旧长分母扣住轮换=冻结段, 再反弹=忽快忽慢):
-                    // 轮换不再等待 blend (rotHold 移除) — Δz≈0.053 下 blend 中途
-                    // 截断的跳变 ≤ 残差×Δz 不可见 (旧 rotHold 防的是 A/B 大差场
-                    // 的重开跳变, 该约束随 Δz 收紧失效); 分母纯实测 = 任意预算
-                    // 档揭示率恒等于真实烘焙节拍, 无锁死 (轮换永不等待 blend,
-                    // 周期缩短方向一帧内收敛)。硬编辑轮换 fade 取下限 0.05 即
-                    // 刻呈现; 追赶期不回写 s_cycleDur (稳态节奏基准防污染保留)。
-                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
-                        s_cycleDur = nowSwp - s_swapT;
-                    if (s_domeFast) {
-                        s_blendDur = 0.05;
-                        s_domeFast = false;
-                    } else {
-                        s_blendDur = std::clamp(s_cycleDur, 0.05, 2.5);
-                    }
-                    s_swapT = nowSwp;
-                    s_cycleStartT = nowSwp;   // 新周期时间基准
-                    // (#2804/#13987) show 纹理参数快照: 刚完成 write 所用的全
-                    // 部冻结参数 — show 上的即时重 march 用它确定性复现 ambient
-                    // (同参数同输入=逐位一致, 只更新 trail 贡献 = 零跳变);
-                    // (#2908) 旧值先滚入 s_prevSnap (云影 morphEff 插值起点)
-                    s_prevSnap = s_showSnap;
-                    s_showSnap = s_snap;
-                    // (#2873) 本周期冻结光照与 live 差超阈 → 新 show 立即整幅刷回
-                    // live (形态不变, 只改向光自阴影基)。#3033: 连续漂移下不刷 —
-                    // 本纹理刚按周期起始冻结的 live 光照烘出, 再整幅重烘只抹平
-                    // ≤1 周期的漂移差, 代价是单帧 64 块 ≈300ms GPU (每周期一次
-                    // = 「每秒停顿一次」); 离散编辑时 driftContinuous=false,
-                    // 由 staleness 门照常刷回
-                    if (!driftContinuous && s_domeReady && !s_cloudIdle &&
-                        lightDiffers(s_showSnap, p, st))
-                        s_lightMask = ~0ull;
-                    // (#2865) 「烘焙为空」内容镜像随 3 纹理环滚动 (裁剪/门控依据,
-                    // 不再用实时滑条阈值)
-                    s_prevBakedEmpty = s_showBakedEmpty;
-                    s_showBakedEmpty = (s_showSnap.coverage <= kCloudBakedEmptyCov);
-                    // (#2872) 新 show 的 advection 基准已变 (s_showT=新周期 t),
-                    // 笔迹材质在 dome 中的显示位置随 baseT 改变 → 位图与块刷新立即
-                    // 重建/执行 (否则新 show 里笔迹按旧 baseT 烘焙 = 错位)
-                    s_trailFootNextT = -1.0;
-                    s_trailMarchNextT = -1.0;
-                    // 新周期快照: 冻结当前 time/相位/太阳/云形 (内容跨块一致性的根)
-                    snapFreezeAll(s_snap, p, st);
-                }
-                marchBlock((s_domeBlock % 8) * kBlk, (s_domeBlock / 8) * kBlk,
-                           kBlk, kBlk, s_snap, s_domeWrite, s_snap.t);
-                s_domeBlock++;
-            }
-            // ── (#2865/#2872) 笔迹所在块每帧重 march ──
-            // 脏块位图由 trailFootDirtBuild 每帧按材质在 dome 中的当前位置重建
-            // (baseT=s_showT 帧风补偿, 与 march 采样逐位同口径), 命中块用 **show
-            // 自己的** s_showSnap 参数 + baseT 基准风补偿重 march → ambient 与周围
-            // 逐位一致、trail 位置与周期块同源 (#2804/#14288「当帧可见」语义保留)。
-            // (#2872) 两处根修:
-            //   ① 去 s_domeDoneMask 一次性锁存 — 旧命中块只刷一次, 之后该块笔迹
-            //      幅/年龄冻结而相邻块在各自时刻烘焙 → show 内笔迹浓淡按块跳变 =
-            //      直线块边界 (风主#14445「块边界没对齐、更新不及时」); 现在笔迹
-            //      所在块同帧全部刷新到同一材质状态 → 零块边界。
-            //   ② 每帧上限按 dome 尺寸折算 (块 march 成本∝块像素, High 1536²
-            //      ≈0.3ms/块): 未刷完时本轮不启用合成端 blend 强制 — 笔迹延迟一帧
-            //      经 crossfade 淡入, 避免"部分块新/部分块旧"被 override 读成硬边。
-            // 有新 stamp (描绘中) 逐帧刷新 = 笔迹当帧全块一致; 无 stamp 的衰减/
-            // 漂移尾程按 0.1s 节流整批刷新 (一批内所有块同帧更新, 块间差异≤一次
-            // 节流量的消散 ≈不可辨) — 尾程长期占用的 march 预算得以回收。
-            const bool dirtRefresh = s_lastStampN > 0 || now >= s_trailMarchNextT;
-            trailFootDirtBuild(now, st.cloudWindX, st.cloudWindZ,
-                               s_lastStampN > 0);
-            if (dirtRefresh) s_trailMarchNextT = now + 0.1;
-            if (now > s_domeDirtyUntilT) s_domeDirtyMask = 0;
-            uint64_t pend = s_domeDirtyMask;
-            if (pend && dirtRefresh && s_noise3DSrv && s_domeShow >= 0 &&
-                s_domeReady) {
-                const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
-                // (#2873#14450) 上限改为 march 预算份额; 描绘中(有新 stamp)可临时
-                // 超支到 2× 预算 (≤8块) — 交互即时性优先, 超支只发生在描绘帧。
-                // (#3128) 描绘期刷完**全部**脏块 — 旧上限 8 块: 长笔迹命中块数可 >8,
-                // pending 块保留旧 baked (无笔迹内容) → 生成云沿屏幕空间块状断续、
-                // 且 pend!=0 使合成端 blend override 不启用 (风主令#15860 根因)。
-                // 封顶 32 块防整幅爆刷; 非描绘期仍按 march 预算份额 nTrailShare。
-                const int capTrail = s_lastStampN > 0
-                    ? (std::min)(32, maskPop(pend))
-                    : nTrailShare;
-                int n = 0;
-                while (pend && n < capTrail) {
-                    int b = 0;
-                    while (!(pend & (1ull << b))) b++;
-                    pend &= ~(1ull << b);
-                    // 光照基 = s_showSnap (与 show 其余块同源, 见 marchBlock 注释)
-                    marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
-                               s_showSnap, s_domeShow, baseT);
-                    n++;
-                }
-                // 写 show.rtv 后合成端要绑 show.srv: 同帧 RTV→SRV 必解绑
-                ID3D11RenderTargetView* nullRtv = nullptr;
-                g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-            }
-            s_liveDirtyAny = s_domeReady && s_trailOn &&
-                             s_trailEnergy > 0.01f && s_domeDirtyMask != 0 &&
-                             pend == 0;   // (#2872) 脏块全刷完才强制 blend=1
-
-            // ── (#2873) show live 光照重 march ──
-            // (#2873 风主令#14446①) **单帧整幅爆刷**: mask 一帧内全部重
-            // march → 全图同一时刻换到 live 光照基, 块间零差异。旧份额制
-            // (High ≈1块/帧, 64 帧刷完 ≈1.8s) 使刷新期相邻块明暗基不同步
-            // ΔL≈25 → 「自左至右块状递次更新带硬边界」(实测 blk.py t=0.5s 格差
-            // 15~25)。od 采样集与周期块同源 (lightSteps 恒 2, #2900) →
-            // 云形态/可见性逐位不变 (#2889); 单块 GPU ≈0.9ms,
-            // 整幅 ≈59ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → 拖动期摊薄后
-            // 平均帧率与旧版同量级, #14450 基线不回退。
-            if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
-                !s_cloudIdle) {
-                const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
-                while (s_lightMask) {
-                    int b = 0;
-                    while (!(s_lightMask & (1ull << b))) b++;
-                    s_lightMask &= ~(1ull << b);
-                    marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
-                               s_showSnap, s_domeShow, baseT,
-                               true);   // 整幅原子爆刷 = 唯一合法 live 光照入口
-                }
-                snapFreezeLight(s_showSnap, p, st);
-                ID3D11RenderTargetView* nullRtv = nullptr;   // RTV→SRV 同帧解绑
-                g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-            } else if (s_lightMask) {
-                s_lightMask = 0;   // 无消费者 (空闲锁定/噪声未就绪) → 丢弃
-            }
-            // (#2865) 诊断镜像 (作用域内 statics 无法在合成段读取)
-            s_diag.domeBlock = s_domeBlock;
-            s_diag.domeFull = s_domeFull;
-            s_diag.dirtyPop = maskPop(s_domeDirtyMask);
-            s_diag.donePop = maskPop(s_lightMask);   // (#2873) 复用为 live 光照待刷块数
-            // (#3139) 预算/节奏镜像 (判定块率塌缩与 gate 行为)
-            s_diag.marchBudget = marchBudget;
-            s_diag.blocksPerFrame = blocksPerFrame;
-            s_diag.cycTgt = (float)cycTgt;
+            marchDomeBlock((s_domeBlock % 8) * kBlk, (s_domeBlock / 8) * kBlk,
+                           kBlk, kBlk, s_snap, s_domeWrite, s_snap.t,
+                           false, p, st, xf);
+            s_domeBlock++;
         }
-    }
+        // (#3341 Z4c) 笔迹所在块每帧重 march → domeTrailDirtyRefresh (纯搬运提取)
+        domeTrailDirtyRefresh(now, kBlk, nTrailShare, p, st, xf);
 
-    // (#2316/#3139) GPU计时细分: skmarch(前)→skcomp(此) = 纯 march GPU,
-    // 此后=合成pass (skcomp段起点改由skmarch锚定, 不再混入天空前段)
-    gpuprof::mark("skcomp");
-    s_diag.blkCalMs = (float)s_blkCalMs;   // (#3139) 取证: 自标定块价
-    // (#3082 W+T) 单块 march 真实 GPU 价自标定 — skcomp 段 (≈march GPU/帧均值,
-    // GPU timestamp 3s 窗) × 本窗 sky::frame 调用数 = 本窗 march GPU 总量, ÷ 本窗
-    // 块数 = 真实块价。预算折算须跟随实测: W/T 前 ~1.8-2.3ms/块, 后 ~0.7ms/块,
-    // 常量失配会欠产把轮换周期拉离设计值 (#2908 节奏语义) 或过产螺旋。
+        // ── (#2873) show live 光照重 march ──
+        // (#2873 风主令#14446①) **单帧整幅爆刷**: mask 一帧内全部重
+        // march → 全图同一时刻换到 live 光照基, 块间零差异。旧份额制
+        // (High ≈1块/帧, 64 帧刷完 ≈1.8s) 使刷新期相邻块明暗基不同步
+        // ΔL≈25 → 「自左至右块状递次更新带硬边界」(实测 blk.py t=0.5s 格差
+        // 15~25)。od 采样集与周期块同源 (lightSteps 恒 2, #2900) →
+        // 云形态/可见性逐位不变 (#2889); 单块 GPU ≈0.9ms,
+        // 整幅 ≈59ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → 拖动期摊薄后
+        // 平均帧率与旧版同量级, #14450 基线不回退。
+        if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
+            !s_cloudIdle) {
+            const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
+            while (s_lightMask) {
+                int b = 0;
+                while (!(s_lightMask & (1ull << b))) b++;
+                s_lightMask &= ~(1ull << b);
+                marchDomeBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
+                               s_showSnap, s_domeShow, baseT, true, p, st, xf);
+                // 整幅原子爆刷 = 唯一合法 live 光照入口
+            }
+            snapFreezeLight(s_showSnap, p, st);
+            ID3D11RenderTargetView* nullRtv = nullptr;   // RTV→SRV 同帧解绑
+            g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        } else if (s_lightMask) {
+            s_lightMask = 0;   // 无消费者 (空闲锁定/噪声未就绪) → 丢弃
+        }
+        // (#2865) 诊断镜像 (作用域内 statics 无法在合成段读取)
+        s_diag.domeBlock = s_domeBlock;
+        s_diag.domeFull = s_domeFull;
+        s_diag.dirtyPop = maskPop(s_domeDirtyMask);
+        s_diag.donePop = maskPop(s_lightMask);   // (#2873) 复用为 live 光照待刷块数
+        // (#3139) 预算/节奏镜像 (判定块率塌缩与 gate 行为)
+        s_diag.marchBudget = marchBudget;
+        s_diag.blocksPerFrame = blocksPerFrame;
+        s_diag.cycTgt = (float)cycTgt;
+    }
+}
+// AABB 剔除 + drawQuadSub (原 frame() 内 marchBlock lambda, 纯搬运提取)。──
+static void marchDomeBlock(int px, int py, int pw, int ph,
+                           const DomeSnap& snap, int dstIdx,
+                           double bakeBaseT, bool liveLight,
+                           const weather::Params& p, const weather::State& st,
+                           const ImageXform& xf) {
+    CBClouds cb = {};
+    // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
+    cb.horizonV = snap.horizonV;
+    cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源)
+    cb.aspect = 1.5f;
+    cb.time = (float)snap.t;
+    // (#2865) 云形参数全部取自快照 (旧直读实时滑条 → 同一纹理块间
+    // 混装新旧参数 = 拖覆盖率时块状递次硬边界, 风主#14335④)
+    cb.cloudBase = snap.altitude;
+    cb.cloudThick = snap.thickness;
+    cb.coverage = snap.coverage;
+    cb.density = snap.density;
+    cb.detailAmp = snap.detailAmp;   // (#2316令1) 画质档折减已冻结在快照
+    // (#2872) 快照同源 (旧直读当帧画质档); (#2889) 视步数不降 —
+    // 旧版爆刷 nSteps 216→76 使重烘的云 alpha/轮廓欠采样坍缩变薄
+    // (视路 span∝云厚 → 厚云淡出更多, 风主#14608「移动太阳时云层
+    // 大部分淡出」根因) — 视步数与该纹理满质烘焙一致 (同 dt/同抖动
+    // hash/同步进序列) → 形态三通道逐位不变, 移动太阳只改明暗。
+    cb.steps = snap.steps;
+    cb.windX = snap.windX * snap.advectK;   // #2100 ×10→×0.6 (#9656两轮:
+    cb.windZ = snap.windZ * snap.advectK;   // ×10=260m/s 演化太快→×0.3
+                                             // 相对当前 = 15.6m/s (风主令 06:50);
+                                             // 与场平流/显示 advection 同源常量;
+                                             // (#2872) 取快照风 — 实时风会让周期
+                                             // 内先后烘焙的块形态域错位 = 块硬边界
+    // (#2900) 向光 od 采样步数**恒为 2** — 满质与爆刷共用同一采样集
+    // (d0,d1,dFar) + 同一 rhoAvg 公式 → 逐位数值一致。旧式满质按
+    // 画质档 3/5/6 步: 锥形扩散第 3+ 步横向偏移数百 m 在碎积云区
+    // 系统性采出云柱 (d3≈0) → rhoAvg=(d0+d1)/3 vs 爆刷 (d0+d1)/2,
+    // od 差 ~33% → 停止拖太阳后 crossfade 揭示满质版 = 云层整幅变
+    // 亮 (风主#14739: 阴影暗部逐渐变亮, 立体感远不如爆刷版)。
+    // od 为柔和低频项 (#2873), 2 步标定 = 风主验收的观感。
+    cb.lightSteps = 2.0f;
+    cb.noiseScale = 1.0f / 900.0f;
+    cb.evolve = snap.evolve;
+    cb.flashI = snap.flash;
+    // 闪点: 快照时的图片UV → dome oct uv (CPU 换算)
     {
-        static double calT = -1e9;
-        static long long calBlocks = 0, calFrames = 0;
-        // (#3139) 累计口径=gpuprof 实际测量帧 (每4帧采1次): avgMs 是采样帧均值,
-        // 若按全帧累计块数, march 稀疏时 "采样帧GPU均值 ÷ 全帧块均值" 高估块价
-        // ~4× → 预算缩水螺旋 (症状: 块率塌缩/周期拉爆/淡入淡出加重)
-        if (gpuprof::measuredThisFrame()) {
-            calBlocks += s_diag.blocksThisFrame;
-            calFrames++;
-        }
-        if (now - calT >= 3.0) {
-            std::vector<std::string> lbl;
-            std::vector<double> avgMs;
-            double tot = -1.0;
-            int wn = 0;
-            gpuprof::getLastWindowSnapshot(lbl, avgMs, tot, wn);
-            for (size_t i = 0; i < lbl.size(); i++) {
-                if (lbl[i] == "skcomp" && calBlocks > 0 && calFrames > 0) {
-                    double v = avgMs[i] * (double)calFrames / (double)calBlocks;
-                    if (v > 0.02 && v < 8.0) s_blkCalMs = v;
-                }
-            }
-            calT = now;
-            calBlocks = 0;
-            calFrames = 0;
-        }
+        float iu = snap.flashX, iv = snap.flashY;
+        float fv = p.fovVRad();   // #2412 相机视角(同CB)
+        float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+        float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
+        float yaw = (iu - 0.5f) * fovH;
+        float pitch = (snap.horizonV - iv) * fv;
+        float cy = cosf(yaw), sy = sinf(yaw);
+        float cp = cosf(pitch), sp = sinf(pitch);
+        float dx = sy * cp, dy = sp, dz = cy * cp;
+        // #2100 45°Y预旋 (同 sky_common skOctEncode): wrap 角点
+        // 移至 yaw±45 (视野外), 旧映射正前方=wrap点=屏幕中心竖缝
+        // (#3341) 内联 oct 投影 → octDirToDomeUV 公共函数
+        octDirToDomeUV(dx, dy, dz, cb.flashX, cb.flashY);
     }
-    gpuDbgRegister(kGpuDbgSkyMicro, "sky_micro");
-    GPU_DBG_SCOPE(kGpuDbgSkyMicro);   // (#2354) 天空合成段: 光照pass+ps_sky微星+低RT上采样
-    // ── pass B: 天空合成 (每帧, 廉价) ──
+    memcpy(cb.sunDir, snap.sunDir, sizeof(cb.sunDir));
+    cb.dayF = snap.dayF;
+    memcpy(cb.moonDir, snap.moonDir, sizeof(cb.moonDir));
+    cb.moonI = snap.moonI;
+    memcpy(cb.sunColor, snap.sunColor, sizeof(cb.sunColor));
+    cb.turbidity = snap.turbidity;
+    memcpy(cb.moonColor, snap.moonColor, sizeof(cb.moonColor));
+    // (#2873) live 光照由调用方显式声明 (liveLight): 仅整幅原子爆刷
+    // 允许 — 全 64 块同帧同 live 光照 → 块间零差。写 show 的部分块
+    // (笔迹脏块) 一律取 snap (=s_showSnap) 光照: 与该纹理其余块
+    // (轮换 s_snap 冻结烘) 同一基 — 旧 dstIdx==show 隐式强制 live,
+    // 拖太阳时 (云鼠标笔刷滑条开着, 光标轨迹持续 stamp) 脏块用当帧
+    // 太阳、周围块用冻结太阳 → od 基块间跳变 = dome 块边界断层
+    // (风主 #15900); 形态/时基仍取该纹理冻结快照不变。
+    if (liveLight) {
+        memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
+        memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
+        cb.dayF = st.dayF;
+        cb.moonI = st.moonI;
+        memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
+        memcpy(cb.moonColor, st.moonColor, sizeof(cb.moonColor));
+        cb.turbidity = p.turbidity;
+    }
+    // #2100 26→36: 可见地平带云在5-30km, 旧26使10-20km云雾化
+    // 42-46%=奶白感; 36让主体带保留对比, ≤3.5°仍全程雾化掩
+    // 盖 farKm=40 裁剪孔 (40km处 fade≈1.11 饱和同旧端点)
+    cb.distFadeKm = 36.0f;
+    cb.screenSize[0] = (float)g_dx11.width;
+    cb.screenSize[1] = (float)g_dx11.height;
+    cb.frameId = (float)(s_frameId % 1024);
+    cb.farKm = 40.0f;
+    cb.blockX = (float)px;   // r11.xy=视口原点(像素, shader 已不消费; 保留布局)
+    cb.blockY = (float)py;
+    cb.domeSize = (float)s_cloudW;   // #2100 dome (ps_clouds duv=dome像素/domeSize; I7低档768)
+    cb.morphLive = (float)snap.morph;   // (#2865) 与结构域 time 同一冻结时基:
+    // 旧取实时 s_morphPhase → 同一纹理内各块/直写块按各自 bake 时刻取值,
+    // 相邻块形态重组相位不同 = 演化大时块状来回闪烁+硬边界 (风主#14335③);
+    // 连续性由合成端 crossfade (prev/show 两相位) 承担, 与 #2589 观感一致。
+    // (#2908 方案A) 相位=3D噪声 z 轴坐标 (weatherAt z 切片连续推进):
+    // 快照冻结令周期块/笔迹脏块/live光照重march 全部同相位 → 笔迹材质
+    // (经 wb/grad 天气图) 与周围天然云逐位一致 — trail 对齐审计结论:
+    // morph 相位与 trailOffX/Y 风advection时基正交, 冻结快照已消除
+    // bake 时刻相位差, 无需额外补偿 (对齐 trailOffX/Y 同式时基差值模式)。
+    // t10=轨迹交互场 (#2865): 一律读**活场** (周期块与即时块同源), 采样
+    // 偏移按本纹理 advection 基准补偿 → 显示位置 = 材料当前场位置。
+    // #2795: 场能量镜像≈0(从未划线/已排空)时不绑 SRV 且 brushOn=0 —
+    // march 每步 cloudShape 的 brush 分支整段跳过 (#2851 采样+剔除+竖向窗)
+    const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
+    ID3D11ShaderResourceView* trailSrv =
+        trailLive ? s_trail[s_trailCur].srv : nullptr;
+    // (#3341) 生成链场 (t8/t9) 已随写-only 场整体移除 — march 只消费
+    // t10 驱散场 (9dc0 消费链), 生成圆棍粗细经 r14.z tanδ。
+    const double offAge = (std::max)(0.0, st.timeSec - bakeBaseT);
+    cb.trailOffX = st.cloudWindX * s_advectK * (float)offAge;  // r11.w
+    cb.trailOffY = st.cloudWindZ * s_advectK * (float)offAge;  // r12.w
+    cb.trailTanD[2] = s_trailTanD;   // r14.z (#2873⑦) 生成笔刷角半径 tanδ
+    cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互
+    cb.brushK = trailRodDev(p);  // r12.z (#2851: 只供诊断回读, march
+                                 // 竖向窗自行按同式 skTrailDev 计算)
+    // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
+    // 可整段跳过 (数学等价)。AABB 空 (能量残窗但从未 stamp) = 填
+    // 全域 (保护性, 不剔除)。
+    // (#2865) 剔除域 = 场域 **平移 −off** (shader 采样坐标 = cRay+off
+    // 须落在场域内): 旧直接用场域, |off|>512m 余量时边缘材质被硬比较
+    // 剔掉 = 大风速划云的矩形硬边之一。
+    if (trailSrv && s_trailAabbMin[0] <= s_trailAabbMax[0]) {
+        const float ax0 = s_trailAabbMin[0] - cb.trailOffX;
+        const float ax1 = s_trailAabbMax[0] - cb.trailOffX;
+        const float az0 = s_trailAabbMin[1] - cb.trailOffY;
+        const float az1 = s_trailAabbMax[1] - cb.trailOffY;
+        cb.trailAabb[0] = (std::min)(ax0, ax1);
+        cb.trailAabb[1] = (std::max)(ax0, ax1);
+        cb.trailAabb[2] = (std::min)(az0, az1);
+        cb.trailAabb[3] = (std::max)(az0, az1);
+    } else {
+        cb.trailAabb[0] = cb.trailAabb[2] = -40960.0f;
+        cb.trailAabb[1] = cb.trailAabb[3] = 40960.0f;
+    }
+    // (#3082 W) 天气场: 按本块 CB 同源烘焙 (同签名=本周期已烘, 直接复用)
+    bakeWeatherIfNeeded(cb);
+    cb.weatherQ = s_weatherValid ? cb.farKm * 1000.0f / 6000.0f : 0.0f;
+    ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
+    ID3D11ShaderResourceView* srvs[12] = { nullptr, wsrv, nullptr, nullptr,
+                                           nullptr, nullptr, nullptr,
+                                           s_noise3DSrv,
+                                           nullptr, nullptr,   // t8/t9 (#3341 生成链已移除)
+                                           trailSrv,
+                                           s_weatherValid ? s_weatherSrv
+                                                           : nullptr };
+    // t7=噪声3D t10=驱散场 t11=天气场 (#3082 W)
+    if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
+        g_dx11.context->PSSetSamplers(2, 1, &ws);
+    if (s_samp3D)
+        g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
+    drawQuadSub(s_dome[dstIdx].rtv, px, py, pw, ph, s_psClouds,
+                srvs,
+                (s_noise3DSrv || trailSrv || s_weatherValid) ? 12 : (wsrv ? 2 : 0),
+                s_cbClouds, &cb, sizeof(cb));
+    s_diag.blocksThisFrame++;   // (#2865) 诊断: 本帧 march 块数
+    s_marchWarmed = true;       // (#3082) 首批draw已过PSO/JIT, 闸退役
+}
+
+// ── (#3341 Z4c frame 拆分) 笔迹所在块每帧重 march (原 runClouds 体内段, 纯搬运)。──
+// 脏块位图由 trailFootDirtBuild 每帧按材质在 dome 中的当前位置重建
+// (baseT=s_showT 帧风补偿, 与 march 采样逐位同口径), 命中块用 **show
+// 自己的** s_showSnap 参数 + baseT 基准风补偿重 march → ambient 与周围
+// 逐位一致、trail 位置与周期块同源 (#2804/#14288「当帧可见」语义保留)。
+// (#2872) 两处根修:
+//   ① 去 s_domeDoneMask 一次性锁存 — 旧命中块只刷一次, 之后该块笔迹
+//      幅/年龄冻结而相邻块在各自时刻烘焙 → show 内笔迹浓淡按块跳变 =
+//      直线块边界 (风主#14445「块边界没对齐、更新不及时」); 现在笔迹
+//      所在块同帧全部刷新到同一材质状态 → 零块边界。
+//   ② 每帧上限按 dome 尺寸折算 (块 march 成本∝块像素, High 1536²
+//      ≈0.3ms/块): 未刷完时本轮不启用合成端 blend 强制 — 笔迹延迟一帧
+//      经 crossfade 淡入, 避免"部分块新/部分块旧"被 override 读成硬边。
+// 有新 stamp (描绘中) 逐帧刷新 = 笔迹当帧全块一致; 无 stamp 的衰减/
+// 漂移尾程按 0.1s 节流整批刷新 (一批内所有块同帧更新, 块间差异≤一次
+// 节流量的消散 ≈不可辨) — 尾程长期占用的 march 预算得以回收。
+static void domeTrailDirtyRefresh(double now, int kBlk, int nTrailShare,
+                                  const weather::Params& p,
+                                  const weather::State& st,
+                                  const ImageXform& xf) {
+    const bool dirtRefresh = s_lastStampN > 0 || now >= s_trailMarchNextT;
+    trailFootDirtBuild(now, st.cloudWindX, st.cloudWindZ,
+                       s_lastStampN > 0);
+    if (dirtRefresh) s_trailMarchNextT = now + 0.1;
+    if (now > s_domeDirtyUntilT) s_domeDirtyMask = 0;
+    uint64_t pend = s_domeDirtyMask;
+    if (pend && dirtRefresh && s_noise3DSrv && s_domeShow >= 0 &&
+        s_domeReady) {
+        const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
+        // (#2873#14450) 上限改为 march 预算份额; 描绘中(有新 stamp)可临时
+        // 超支到 2× 预算 (≤8块) — 交互即时性优先, 超支只发生在描绘帧。
+        // (#3128) 描绘期刷完**全部**脏块 — 旧上限 8 块: 长笔迹命中块数可 >8,
+        // pending 块保留旧 baked (无笔迹内容) → 生成云沿屏幕空间块状断续、
+        // 且 pend!=0 使合成端 blend override 不启用 (风主令#15860 根因)。
+        // 封顶 32 块防整幅爆刷; 非描绘期仍按 march 预算份额 nTrailShare。
+        const int capTrail = s_lastStampN > 0
+            ? (std::min)(32, maskPop(pend))
+            : nTrailShare;
+        int n = 0;
+        while (pend && n < capTrail) {
+            int b = 0;
+            while (!(pend & (1ull << b))) b++;
+            pend &= ~(1ull << b);
+            // 光照基 = s_showSnap (与 show 其余块同源, 见 marchDomeBlock 注释)
+            marchDomeBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
+                           s_showSnap, s_domeShow, baseT, false, p, st, xf);
+            n++;
+        }
+        // 写 show.rtv 后合成端要绑 show.srv: 同帧 RTV→SRV 必解绑
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    }
+    s_liveDirtyAny = s_domeReady && s_trailOn &&
+                     s_trailEnergy > 0.01f && s_domeDirtyMask != 0 &&
+                     pend == 0;   // (#2872) 脏块全刷完才强制 blend=1
+}
+
+// ── (#3341 Z4c frame 拆分) pass B 前段: CBSky 填充 + 天球/行星/环 + 裁剪盒
+// (原 frame() 合成段前部, 纯搬运提取)。输出 cb (部分填充, skyLightAndDraw 续填)。──
+static void fillSkyComposite(const ImageXform& xf, const weather::Params& p,
+                             const weather::State& st, double now, CBSky& cb) {
     computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新, 读原样 src)
-    CBSky cb = {};
+    cb = {};
     cb.imageCenter[0] = xf.cx; cb.imageCenter[1] = xf.cy;
     cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
     cb.cosSin[0] = xf.cosR; cb.cosSin[1] = xf.sinR;
@@ -4870,6 +4760,13 @@ void frame() {
         s_hit.dayF = st.dayF;
         s_hit.starInt = p.starIntensity;
     }
+}
+
+// ── (#3341 Z4c frame 拆分) pass B 后段: 遮挡掩码/dome SRV/srvs[20] + 天空bbox +
+// ps_light 光照 pass + ps_sky 合成 + skyLo 上采样 + 快照同步 (原 frame() 合成段
+// 后部, 纯搬运提取)。cb 续填 (skyLo 降分时缩放像素域字段)。──
+static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
+                            const weather::State& st, double now, CBSky& cb) {
     // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地|bit3水面
     // (#10112: 天空mask优先级最低 — 水面线框遮蔽天空, 按需采样,
     // 未激活层绑天空 mask 占位避免未绑定采样 UB)
@@ -5305,7 +5202,7 @@ void frame() {
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
                s_psSky, srvs,
                (cloudLightSrv || trailLiveSrv) ? 20   // t18 trail活场(#2804) /
-                                                       // t19 云重光照常量(#2873)
+                                               // t19 云重光照常量(#2873)
             : (s_conSegSrv || srvs[17]) ? 18        // t14-16 连线 / t17 LUT
               : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
               s_cbSky, &cb,
@@ -5339,6 +5236,158 @@ void frame() {
     vp.Height = (float)g_dx11.height;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+}
+
+void frame() {
+    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+    if (s_warmPending.load(std::memory_order_acquire))
+        return;   // #2131 后台预热进行中: 天空pass跳过(资源构建竞态防护)
+    if (!ensureShaders()) return;
+    // #2100/#10138 幂等首帧烘焙兜底改后台派发(warmUp 未跑过的场景;
+    // CPU烘焙~1.2s绝不上主线程 — 完成前 t7 空绑定云渐现, 图片不受影响)
+    kickBakeNoise();
+    ImageXform xf = makeImageXform();
+    if (!xf.ok) return;
+    // (#2563) 帧首取共享场景快照 (原样基底; STALE 时全屏拷一次, 全帧共享)
+    if (!scenesnap::srv()) return;
+
+    const weather::Params& p = weather::params();
+    const weather::State& st = weather::state();
+    s_frameId++;
+    // #2100 演化相位积分 (每帧, dt>1s 视为休眠恢复不累积)
+    if (s_morphLastT >= 0.0) {
+        double dtp = st.timeSec - s_morphLastT;
+        if (dtp > 0.0 && dtp < 1.0) {
+            // #2589 风主令#12268: 速率×6 (0.025→0.15; #2908 语义=噪声z轴坐标,
+            // e=1 时 z 推进 0.45/s → 形态显著变化 ~2.2s)
+            double rateK = 1.0;
+            // (#3139) 推进速率按上轮实测周期反比钳制: 预算拉伸(e 高时块率
+            // 超预算)或 e 瞬变期, 实际周期 > 名义 → Δz = 0.15·e·周期·kMorphZ
+            // 超设计值 0.053 → crossfade 两态差大 = 云层呼吸感/阶段淡入淡出。
+            // 钳 e·周期 ≤ 0.18 (Δz ≤ 0.06): 演化宁可慢速不跳变。
+            if (p.cloudEvolve > 1e-4 && s_cycleDur > 1e-3)
+                rateK = std::min(1.0, 0.18 / ((double)p.cloudEvolve * s_cycleDur));
+            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve * rateK;
+        }
+    }
+    s_morphLastT = st.timeSec;
+    // #2908 方案A: 语义从 cos 相位 [0,1) 改为 3D 噪声 z 轴时间坐标 (ps_clouds
+    // weatherAt z=morphLive·kMorphZ 切片连续推进, 每相位点独立新形态单向
+    // 永不重复 — 根除两形态 6.7s cos 往返摆动)。wrap 改大周期 4096: ALU 噪声
+    // 非周期 → 任意 wrap 都是 z 场重洗牌, 但 e=1 时 4096/0.15 ≈ 7.6h 一次且
+    // 经快照 crossfade 平滑揭示 (视觉=一次云重组渐变); 上界保 morphLive
+    // float32 (≤4096, 步长 2^-11) 与 z=morphLive·kMorphZ (≤12288, 五次
+    // 插值量化 ~0.001) 精度安全。4096 为整数: ocean 云影 cos(2π·φ) 消费方
+    // (周期 1 语义, r20.w) 在 wrap 处无缝。旧 wrap[0,1) 是 cos 周期语义遗物。
+    s_morphPhase -= floor(s_morphPhase / 4096.0) * 4096.0;
+    // ── pass A: 体积云 raymarch (节流: 云演化慢, 30~60Hz 足够) ──
+    float cloudMaxHz = 60.0f;
+    {
+        static float s_envHz = -1.0f;
+        if (s_envHz < 0.0f) {
+            s_envHz = 60.0f;
+            const char* e = fcc::envGet("FCC_SKY_CLOUD_HZ");
+            if (e && e[0]) s_envHz = (float)atof(e);
+        }
+        cloudMaxHz = s_envHz;
+    }
+    // #2663七轮 (风主令: coverage=0 也要能测/生效): 笔刷激活(含排空窗)时
+    // 云 pass 恒跑 — contrail 独立于自然覆盖 (晴空航迹); s_trailOn 为上一
+    // 帧状态(updateCloudTrail 在下方调用, 一帧滞后无感)
+    const bool cloudsOn = (p.cloudCoverage > 0.003f || s_trailOn) &&
+                          cloudMaxHz > 0.0f;
+    double now = platformGetTime();
+    bool runClouds = false;
+    // (#2873 风主令#14506①) 距上次云 pass 的真实间隔 — march 块预算须按时间折算:
+    // 空闲渲染节流 (~1fps) 下「每调用 4ms 份额」只推进 2 块/s, 整幅重建要 30s,
+    // 期间 show dome 仍是旧快照而场景光照已按遮挡压暗 → 「满云层场景黑/天空亮」。
+    double cloudElapsed = 1.0 / 60.0;
+    if (cloudsOn) {
+        const double prevT = s_lastCloudT;
+        if (prevT < 0.0 || (now - prevT) >= 1.0 / (double)cloudMaxHz) {
+            cloudElapsed = (prevT < 0.0) ? 1.0 / 60.0 : (now - prevT);
+            s_lastCloudT = now;
+            runClouds = true;
+        }
+    }
+
+    // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
+    // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·kAdvectCapAltM (#3194
+    // 风主令: 帽尺度=固定标定高度, 与云底高度解绑 — 云层移动速度只由云风速
+    // 参数决定, 快照重投影差动剪切保护量级不变)
+    {
+        const float wr = std::hypot(st.cloudWindX, st.cloudWindZ) * kCloudAdvectK;
+        const float cap = kAdvectOmegaCap * kAdvectCapAltM;
+        s_advectK = (wr > cap && wr > 1e-6f)
+                        ? kCloudAdvectK * (cap / wr)
+                        : kCloudAdvectK;
+    }
+
+    // #2663 云层轨迹交互场更新 (decay + 鼠标段 stamps; march 时刻消费)
+    updateCloudTrail(xf, p, st, now);
+
+    // (#3082) 冷启动首批顺延闸: 首块 march draw 含 PSO 创建+驱动 JIT≈29ms,
+    // 与 atlas/粒子首渲染等冷启动成本同帧堆叠 → SLOW 50-60ms 前台卡顿
+    // (60s轮实测 fno17 53.7ms)。首批块 draw 成功(warmed)前, 本帧墙钟已耗
+    // >22ms 时顺延 march 到后续干净帧 (1/60 节流推迟一帧, cloudElapsed 按
+    // 真实间隔折算块预算, 不欠产; warmed 后零开销)。
+    if (!s_marchWarmed && runClouds && dx11FrameElapsedMs() > 22.0) {
+        runClouds = false;
+    }
+
+    // (#3139) march段起点打点: skmarch→skcomp 段=纯 march GPU (此前 skcomp 段
+    // 起点=img3d, 混入天空前段 GPU → 块价自标定高估 → 预算缩水 → 周期拉伸)
+    gpuprof::mark("skmarch");
+    s_diag.blocksThisFrame = 0;   // (#2865) 诊断逐帧重新累计 (周期块 + show 即时块)
+    // (#2865) trailSnap 冻结场退役: march/云影/合成 override 全部直读**活场** +
+    // 按各自纹理的 advection 基准时刻做风补偿 (见 marchBlock)，冻结副本无补偿
+    // (显示滞后 0.6·wind·周期) 正是逆风划云硬边界与块状闪烁的来源。
+
+    // (#3341 Z4c) pass A 体积云 dome raymarch 分块快照 → runCloudMarch (纯搬运提取)
+    if (runClouds) runCloudMarch(xf, p, st, now, cloudElapsed);
+
+    // (#2316/#3139) GPU计时细分: skmarch(前)→skcomp(此) = 纯 march GPU,
+    // 此后=合成pass (skcomp段起点改由skmarch锚定, 不再混入天空前段)
+    gpuprof::mark("skcomp");
+    s_diag.blkCalMs = (float)s_blkCalMs;   // (#3139) 取证: 自标定块价
+    // (#3082 W+T) 单块 march 真实 GPU 价自标定 — skcomp 段 (≈march GPU/帧均值,
+    // GPU timestamp 3s 窗) × 本窗 sky::frame 调用数 = 本窗 march GPU 总量, ÷ 本窗
+    // 块数 = 真实块价。预算折算须跟随实测: W/T 前 ~1.8-2.3ms/块, 后 ~0.7ms/块,
+    // 常量失配会欠产把轮换周期拉离设计值 (#2908 节奏语义) 或过产螺旋。
+    {
+        static double calT = -1e9;
+        static long long calBlocks = 0, calFrames = 0;
+        // (#3139) 累计口径=gpuprof 实际测量帧 (每4帧采1次): avgMs 是采样帧均值,
+        // 若按全帧累计块数, march 稀疏时 "采样帧GPU均值 ÷ 全帧块均值" 高估块价
+        // ~4× → 预算缩水螺旋 (症状: 块率塌缩/周期拉爆/淡入淡出加重)
+        if (gpuprof::measuredThisFrame()) {
+            calBlocks += s_diag.blocksThisFrame;
+            calFrames++;
+        }
+        if (now - calT >= 3.0) {
+            std::vector<std::string> lbl;
+            std::vector<double> avgMs;
+            double tot = -1.0;
+            int wn = 0;
+            gpuprof::getLastWindowSnapshot(lbl, avgMs, tot, wn);
+            for (size_t i = 0; i < lbl.size(); i++) {
+                if (lbl[i] == "skcomp" && calBlocks > 0 && calFrames > 0) {
+                    double v = avgMs[i] * (double)calFrames / (double)calBlocks;
+                    if (v > 0.02 && v < 8.0) s_blkCalMs = v;
+                }
+            }
+            calT = now;
+            calBlocks = 0;
+            calFrames = 0;
+        }
+    }
+    gpuDbgRegister(kGpuDbgSkyMicro, "sky_micro");
+    GPU_DBG_SCOPE(kGpuDbgSkyMicro);   // (#2354) 天空合成段: 光照pass+ps_sky微星+低RT上采样
+    // ── pass B: 天空合成 (每帧, 廉价) ──
+    // (#3341 Z4c) pass B 天空合成 → fillSkyComposite + skyLightAndDraw (纯搬运提取)
+    CBSky cb = {};
+    fillSkyComposite(xf, p, st, now, cb);
+    skyLightAndDraw(xf, p, st, now, cb);
 }
 
 void shutdown() {
