@@ -170,6 +170,95 @@ static std::vector<uint8_t> toSyncsafe(uint32_t val) {
 }
 
 // ---------------------------------------------------------------------------
+// ID3v2 标签重建公共实现: 替换指定 ID 帧(升级 v2.4/syncsafe), 无标签则新建
+// ---------------------------------------------------------------------------
+static bool rebuildID3v2(const std::vector<uint8_t>& fileData, const char* frameId,
+                         const std::vector<uint8_t>& newFrame,
+                         std::vector<uint8_t>& outFile) {
+    bool hasID3v2 = (fileData.size() >= 10 &&
+                     fileData[0] == 'I' && fileData[1] == 'D' && fileData[2] == '3');
+    if (hasID3v2) {
+        uint8_t verMajor = fileData[3];
+        uint8_t flags = fileData[5];
+        uint32_t tagSize = ((uint32_t)fileData[6] << 21) |
+                           ((uint32_t)fileData[7] << 14) |
+                           ((uint32_t)fileData[8] << 7) |
+                           ((uint32_t)fileData[9]);
+        size_t headerSize = 10;
+        size_t totalTagSize = headerSize + tagSize;
+        if (verMajor >= 4 && (flags & 0x10)) totalTagSize += 10; // footer
+
+        std::vector<uint8_t> newTag;
+        newTag.insert(newTag.end(), fileData.begin(), fileData.begin() + headerSize);
+        if (verMajor < 4) {
+            newTag[3] = 0x04; newTag[4] = 0x00; // 升级 v2.4.0
+            newTag[5] &= 0x7F;                  // 清 unsynchronisation
+        }
+
+        size_t pos = headerSize;
+        while (pos + 10 <= totalTagSize) {
+            char fid[5] = {0};
+            memcpy(fid, &fileData[pos], 4);
+            if (fid[0] == 0) break; // padding or end
+            uint32_t frameSize;
+            if (verMajor >= 4) { // syncsafe
+                frameSize = ((uint32_t)fileData[pos+4] << 21) |
+                            ((uint32_t)fileData[pos+5] << 14) |
+                            ((uint32_t)fileData[pos+6] << 7) |
+                            ((uint32_t)fileData[pos+7]);
+            } else {             // v2.3: 普通大端
+                frameSize = ((uint32_t)fileData[pos+4] << 24) |
+                            ((uint32_t)fileData[pos+5] << 16) |
+                            ((uint32_t)fileData[pos+6] << 8) |
+                            ((uint32_t)fileData[pos+7]);
+            }
+            if (frameSize == 0) break; // padding
+            size_t frameTotalSize = 10 + frameSize;
+            if (strcmp(fid, frameId) != 0) {
+                // 保留帧: v2.3 时尺寸转 syncsafe
+                std::vector<uint8_t> frameCopy(fileData.begin() + pos,
+                                               fileData.begin() + pos + frameTotalSize);
+                if (verMajor < 4) {
+                    uint32_t fsz = frameSize;
+                    frameCopy[4] = (uint8_t)((fsz >> 21) & 0x7F);
+                    frameCopy[5] = (uint8_t)((fsz >> 14) & 0x7F);
+                    frameCopy[6] = (uint8_t)((fsz >> 7) & 0x7F);
+                    frameCopy[7] = (uint8_t)(fsz & 0x7F);
+                }
+                newTag.insert(newTag.end(), frameCopy.begin(), frameCopy.end());
+            }
+            pos += frameTotalSize;
+        }
+
+        newTag.insert(newTag.end(), newFrame.begin(), newFrame.end());
+        uint32_t newTagDataSize = (uint32_t)(newTag.size() - headerSize);
+        newTag[6] = (newTagDataSize >> 21) & 0x7F;
+        newTag[7] = (newTagDataSize >> 14) & 0x7F;
+        newTag[8] = (newTagDataSize >> 7) & 0x7F;
+        newTag[9] = newTagDataSize & 0x7F;
+
+        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
+        outFile.insert(outFile.end(), fileData.begin() + totalTagSize, fileData.end());
+    } else {
+        // 无 ID3v2 标签 — 新建 v2.4.0
+        std::vector<uint8_t> newTag;
+        newTag.push_back('I'); newTag.push_back('D'); newTag.push_back('3');
+        newTag.push_back(0x04); newTag.push_back(0x00);
+        newTag.push_back(0x00); // flags
+        newTag.push_back(0); newTag.push_back(0); newTag.push_back(0); newTag.push_back(0);
+        newTag.insert(newTag.end(), newFrame.begin(), newFrame.end());
+        uint32_t tagDataSize = (uint32_t)(newTag.size() - 10);
+        newTag[6] = (tagDataSize >> 21) & 0x7F;
+        newTag[7] = (tagDataSize >> 14) & 0x7F;
+        newTag[8] = (tagDataSize >> 7) & 0x7F;
+        newTag[9] = tagDataSize & 0x7F;
+        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
+        outFile.insert(outFile.end(), fileData.begin(), fileData.end());
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Write embedded lyrics into MP3 file (ID3v2 USLT frame)
 // ---------------------------------------------------------------------------
 static bool writeMP3Lyrics(const std::string& path, const std::string& lyrics) {
@@ -179,133 +268,11 @@ static bool writeMP3Lyrics(const std::string& path, const std::string& lyrics) {
         return false;
     }
 
-    // Build USLT frame
+    // Build USLT frame → 公共 ID3v2 重建
     auto usltFrame = makeUSLTFrame(lyrics);
-
-    // Check for existing ID3v2 tag
-    bool hasID3v2 = (fileData.size() >= 10 &&
-                     fileData[0] == 'I' && fileData[1] == 'D' && fileData[2] == '3');
-
-    if (hasID3v2) {
-        // Parse existing ID3v2 header
-        // Bytes 0-2: "ID3"
-        // Byte 3-4: version major.minor (e.g., 03 00 = v2.3)
-        // Byte 5: flags
-        // Bytes 6-9: syncsafe size of tag (excluding header)
-        uint8_t verMajor = fileData[3];
-        // uint8_t verMinor = fileData[4];
-        uint8_t flags = fileData[5];
-        uint32_t tagSize = ((uint32_t)fileData[6] << 21) |
-                           ((uint32_t)fileData[7] << 14) |
-                           ((uint32_t)fileData[8] << 7) |
-                           ((uint32_t)fileData[9]);
-
-        size_t headerSize = 10;
-        // v2.3 uses header(10) + potentially footer
-        // Total tag = header(10) + tagSize + (v2.4 footer if flag bit 4 set)
-        size_t totalTagSize = headerSize + tagSize;
-        if (verMajor >= 4 && (flags & 0x10)) {
-            totalTagSize += 10; // footer
-        }
-
-        // Find and remove existing USLT frames
-        // We upgrade v2.3 → v2.4 so syncsafe frame size encoding is consistent
-        std::vector<uint8_t> newTag;
-        newTag.insert(newTag.end(), fileData.begin(), fileData.begin() + headerSize);
-        // Upgrade to v2.4.0 if currently v2.3
-        if (verMajor < 4) {
-            newTag[3] = 0x04; // major version
-            newTag[4] = 0x00; // minor version
-            // Clear unsynchronisation flag (bit 7) — v2.4 uses per-frame flags
-            newTag[5] &= 0x7F;
-        }
-
-        size_t pos = headerSize;
-        while (pos + 10 <= totalTagSize) {
-            // Read frame header
-            char frameID[5] = {0};
-            memcpy(frameID, &fileData[pos], 4);
-            if (frameID[0] == 0) break; // padding or end
-
-            uint32_t frameSize;
-            if (verMajor >= 4) {
-                // Syncsafe
-                frameSize = ((uint32_t)fileData[pos+4] << 21) |
-                            ((uint32_t)fileData[pos+5] << 14) |
-                            ((uint32_t)fileData[pos+6] << 7) |
-                            ((uint32_t)fileData[pos+7]);
-            } else {
-                // v2.3: normal 4-byte big-endian
-                frameSize = ((uint32_t)fileData[pos+4] << 24) |
-                            ((uint32_t)fileData[pos+5] << 16) |
-                            ((uint32_t)fileData[pos+6] << 8) |
-                            ((uint32_t)fileData[pos+7]);
-            }
-
-            if (frameSize == 0) break; // padding
-
-            size_t frameTotalSize = 10 + frameSize;
-
-            // Skip existing USLT frames (we're replacing them)
-            if (strcmp(frameID, "USLT") != 0) {
-                // Keep this frame — re-encode size as syncsafe for v2.4 compatibility
-                std::vector<uint8_t> frameCopy(fileData.begin() + pos,
-                                               fileData.begin() + pos + frameTotalSize);
-                if (verMajor < 4) {
-                    // Convert frame size from 32-bit to syncsafe
-                    uint32_t fsz = frameSize;
-                    frameCopy[4] = (uint8_t)((fsz >> 21) & 0x7F);
-                    frameCopy[5] = (uint8_t)((fsz >> 14) & 0x7F);
-                    frameCopy[6] = (uint8_t)((fsz >> 7) & 0x7F);
-                    frameCopy[7] = (uint8_t)(fsz & 0x7F);
-                }
-                newTag.insert(newTag.end(), frameCopy.begin(), frameCopy.end());
-            }
-
-            pos += frameTotalSize;
-        }
-
-        // Add new USLT frame
-        newTag.insert(newTag.end(), usltFrame.begin(), usltFrame.end());
-
-        // Update tag size in header (syncsafe)
-        uint32_t newTagDataSize = (uint32_t)(newTag.size() - headerSize);
-        newTag[6] = (newTagDataSize >> 21) & 0x7F;
-        newTag[7] = (newTagDataSize >> 14) & 0x7F;
-        newTag[8] = (newTagDataSize >> 7) & 0x7F;
-        newTag[9] = newTagDataSize & 0x7F;
-
-        // Rebuild file: new tag + rest of file (audio data)
-        std::vector<uint8_t> outFile;
-        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
-        outFile.insert(outFile.end(), fileData.begin() + totalTagSize, fileData.end());
-
-        return writeFile(path, outFile);
-    } else {
-        // No existing ID3v2 tag — create one
-        std::vector<uint8_t> newTag;
-        // Header: "ID3" + version 2.4.0 + flags=0 + size
-        newTag.push_back('I'); newTag.push_back('D'); newTag.push_back('3');
-        newTag.push_back(0x04); newTag.push_back(0x00); // v2.4.0
-        newTag.push_back(0x00); // flags
-        // Size placeholder (will update)
-        newTag.push_back(0); newTag.push_back(0); newTag.push_back(0); newTag.push_back(0);
-        // USLT frame
-        newTag.insert(newTag.end(), usltFrame.begin(), usltFrame.end());
-        // Update size
-        uint32_t tagDataSize = (uint32_t)(newTag.size() - 10);
-        newTag[6] = (tagDataSize >> 21) & 0x7F;
-        newTag[7] = (tagDataSize >> 14) & 0x7F;
-        newTag[8] = (tagDataSize >> 7) & 0x7F;
-        newTag[9] = tagDataSize & 0x7F;
-
-        // Prepend to file
-        std::vector<uint8_t> outFile;
-        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
-        outFile.insert(outFile.end(), fileData.begin(), fileData.end());
-
-        return writeFile(path, outFile);
-    }
+    std::vector<uint8_t> outFile;
+    rebuildID3v2(fileData, "USLT", usltFrame, outFile);
+    return writeFile(path, outFile);
 }
 
 // ---------------------------------------------------------------------------
@@ -596,110 +563,10 @@ static bool writeMP3Cover(const std::string& path, const std::vector<uint8_t>& i
     std::string mime = detectMIME(imgData.data(), imgData.size());
     auto apicFrame = makeAPICFrame(mime, imgData);
 
-    bool hasID3v2 = (fileData.size() >= 10 &&
-                     fileData[0] == 'I' && fileData[1] == 'D' && fileData[2] == '3');
-
-    if (hasID3v2) {
-        uint8_t verMajor = fileData[3];
-        uint8_t flags = fileData[5];
-        uint32_t tagSize = ((uint32_t)fileData[6] << 21) |
-                           ((uint32_t)fileData[7] << 14) |
-                           ((uint32_t)fileData[8] << 7) |
-                           ((uint32_t)fileData[9]);
-
-        size_t headerSize = 10;
-        size_t totalTagSize = headerSize + tagSize;
-        if (verMajor >= 4 && (flags & 0x10)) {
-            totalTagSize += 10; // footer
-        }
-
-        // Rebuild tag: keep non-APIC frames, upgrade to v2.4
-        std::vector<uint8_t> newTag;
-        newTag.insert(newTag.end(), fileData.begin(), fileData.begin() + headerSize);
-        if (verMajor < 4) {
-            newTag[3] = 0x04; // major version
-            newTag[4] = 0x00; // minor version
-            newTag[5] &= 0x7F; // clear unsynchronisation
-        }
-
-        size_t pos = headerSize;
-        bool foundAPIC = false;
-        while (pos + 10 <= totalTagSize) {
-            char frameID[5] = {0};
-            memcpy(frameID, &fileData[pos], 4);
-            if (frameID[0] == 0) break;
-
-            uint32_t frameSize;
-            if (verMajor >= 4) {
-                frameSize = ((uint32_t)fileData[pos+4] << 21) |
-                            ((uint32_t)fileData[pos+5] << 14) |
-                            ((uint32_t)fileData[pos+6] << 7) |
-                            ((uint32_t)fileData[pos+7]);
-            } else {
-                frameSize = ((uint32_t)fileData[pos+4] << 24) |
-                            ((uint32_t)fileData[pos+5] << 16) |
-                            ((uint32_t)fileData[pos+6] << 8) |
-                            ((uint32_t)fileData[pos+7]);
-            }
-
-            if (frameSize == 0) break;
-            size_t frameTotalSize = 10 + frameSize;
-
-            if (strcmp(frameID, "APIC") != 0) {
-                // Keep this frame — re-encode size as syncsafe for v2.4
-                std::vector<uint8_t> frameCopy(fileData.begin() + pos,
-                                               fileData.begin() + pos + frameTotalSize);
-                if (verMajor < 4) {
-                    uint32_t fsz = frameSize;
-                    frameCopy[4] = (uint8_t)((fsz >> 21) & 0x7F);
-                    frameCopy[5] = (uint8_t)((fsz >> 14) & 0x7F);
-                    frameCopy[6] = (uint8_t)((fsz >> 7) & 0x7F);
-                    frameCopy[7] = (uint8_t)(fsz & 0x7F);
-                }
-                newTag.insert(newTag.end(), frameCopy.begin(), frameCopy.end());
-            } else {
-                foundAPIC = true;
-            }
-
-            pos += frameTotalSize;
-        }
-
-        // Add new APIC frame
-        newTag.insert(newTag.end(), apicFrame.begin(), apicFrame.end());
-
-        // Update tag size in header (syncsafe)
-        uint32_t newTagDataSize = (uint32_t)(newTag.size() - headerSize);
-        newTag[6] = (newTagDataSize >> 21) & 0x7F;
-        newTag[7] = (newTagDataSize >> 14) & 0x7F;
-        newTag[8] = (newTagDataSize >> 7) & 0x7F;
-        newTag[9] = newTagDataSize & 0x7F;
-
-        std::vector<uint8_t> outFile;
-        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
-        outFile.insert(outFile.end(), fileData.begin() + totalTagSize, fileData.end());
-
-        TAG_LOG("writeMP3Cover: foundAPIC=%d, newTag=%zu, total=%zu",
-                (int)foundAPIC, newTag.size(), outFile.size());
-        return writeFile(path, outFile);
-    } else {
-        // No existing ID3v2 tag — create one with APIC
-        std::vector<uint8_t> newTag;
-        newTag.push_back('I'); newTag.push_back('D'); newTag.push_back('3');
-        newTag.push_back(0x04); newTag.push_back(0x00); // v2.4.0
-        newTag.push_back(0x00); // flags
-        newTag.push_back(0); newTag.push_back(0); newTag.push_back(0); newTag.push_back(0); // size
-        newTag.insert(newTag.end(), apicFrame.begin(), apicFrame.end());
-        uint32_t tagDataSize = (uint32_t)(newTag.size() - 10);
-        newTag[6] = (tagDataSize >> 21) & 0x7F;
-        newTag[7] = (tagDataSize >> 14) & 0x7F;
-        newTag[8] = (tagDataSize >> 7) & 0x7F;
-        newTag[9] = tagDataSize & 0x7F;
-
-        std::vector<uint8_t> outFile;
-        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
-        outFile.insert(outFile.end(), fileData.begin(), fileData.end());
-        return writeFile(path, outFile);
-    }
+    // 公共 ID3v2 重建（替换 APIC 帧）
+    std::vector<uint8_t> outFile;
+    rebuildID3v2(fileData, "APIC", apicFrame, outFile);
+    return writeFile(path, outFile);
 }
 
 // ---------------------------------------------------------------------------

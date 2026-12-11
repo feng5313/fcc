@@ -6,6 +6,7 @@
 //   → box-filter 缩放 → 左下角矢量黄锁(4x超采样抗锯齿)
 // ============================================================================
 #include "thumb_guard.h"
+#include "box_filter_util.h" // (#3307) box-filter 公共实现
 
 #include <algorithm>
 #include <cmath>
@@ -196,28 +197,7 @@ static void scaleRGBA(const std::vector<uint8_t>& src, int sw, int sh,
         dst = src;
         return;
     }
-    for (int y = 0; y < dh; y++) {
-        int sy0 = (int)((int64_t)y * sh / dh);
-        int sy1 = (int)((int64_t)(y + 1) * sh / dh);
-        if (sy1 <= sy0) sy1 = sy0 + 1;
-        for (int x = 0; x < dw; x++) {
-            int sx0 = (int)((int64_t)x * sw / dw);
-            int sx1 = (int)((int64_t)(x + 1) * sw / dw);
-            if (sx1 <= sx0) sx1 = sx0 + 1;
-            uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
-            for (int yy = sy0; yy < sy1 && yy < sh; yy++)
-                for (int xx = sx0; xx < sx1 && xx < sw; xx++) {
-                    const uint8_t* p = src.data() + ((size_t)yy * sw + xx) * 4;
-                    r += p[0]; g += p[1]; b += p[2]; a += p[3]; n++;
-                }
-            if (!n) n = 1;
-            uint8_t* d = dst.data() + ((size_t)y * dw + x) * 4;
-            d[0] = (uint8_t)(r / n);
-            d[1] = (uint8_t)(g / n);
-            d[2] = (uint8_t)(b / n);
-            d[3] = (uint8_t)(a / n);
-        }
-    }
+    boxfilter::scale(src.data(), sw, sh, dst.data(), dw, dh);
 }
 
 // ============================================================================

@@ -9,6 +9,7 @@
 // - 单图层优化: 直接用图层自身纹理, 零合成开销
 // ============================================================================
 #include "crt_safe.h"
+#include "../crc32_util.h"   // (#3307) CRC32 统一实现
 #include "editor.h"
 #include "editor_internal.h"   // (#3175) editor.cpp 域拆分内部头(stratum子域跨单元函数声明)
 #include "editor_paint.h"
@@ -111,21 +112,7 @@ struct ZipEntry {
 };
 
 static uint32_t computeCRC32(const uint8_t* data, size_t len) {
-    static uint32_t table[256];
-    static bool init = false;
-    if (!init) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? (0xEDB88320 ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        init = true;
-    }
-    uint32_t crc = 0xFFFFFFFF;
-    for (size_t i = 0; i < len; i++)
-        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFF;
+    return crc32u::calc(data, len);
 }
 
 static void writeU16(std::vector<uint8_t>& out, uint16_t v) {

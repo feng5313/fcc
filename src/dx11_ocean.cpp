@@ -9,6 +9,7 @@
 // ============================================================================
 
 #include "dx11_ocean.h"
+#include "fov_util.h"   // (#3307) fovH 公共 util
 #include "dx11_context.h"
 #include "dx11_ocean_fft.h"   // #2100 FFT 波场 (GodotOceanWaves 移植)
 #include "dx11_ocean_grid.h"  // #2180 3D 网格几何 pass (风主钦定方案B)
@@ -1346,8 +1347,7 @@ void frame() {
             const float kW = cb.camHeight / 4.5f;   // 与 shader 同源 (camH已下限钳)
             const float rIn = cb.gridRadius - 60.0f * kW;
             if (rIn > 1.0f) {
-                const float fovH = 2.0f * atanf(tanf(cb.fovV * 0.5f) *
-                                                (std::max)(cb.aspect, 1e-4f));
+                const float fovH = proj::fovFromVFov(cb.fovV, cb.aspect);
                 // 物理角点 → 图片UV → 屏幕px
                 auto xzPx = [&](float x, float z, float& ox, float& oy) {
                     float dx = x, dy = -cb.camHeight, dz = z;   // P - C

@@ -7,6 +7,7 @@
 // libavif失败自动回退WebP; 动画帧图层打包单个AVIF序列(跨帧压缩)
 // ============================================================================
 #include "crt_safe.h"
+#include "crc32_util.h"   // (#3307) CRC32 统一实现
 #include "fcp_format.h"
 #include "fcp_crypto.h"   // (#3038) 条目级解密/加密(会话+security.bin)
 #include "zip_reader.h"
@@ -102,23 +103,7 @@ static std::unordered_map<std::string, FcpPendingMeta>& s_metaOverlay =
 // CRC32 (与 editor.cpp computeCRC32 一致)
 // ============================================================================
 uint32_t fcpCrc32(const uint8_t* data, size_t len) {
-    static uint32_t table[256];
-    static bool init = false;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? (0xEDB88320 ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        init = true;
-    });
-    (void)init;
-    uint32_t crc = 0xFFFFFFFF;
-    for (size_t i = 0; i < len; i++)
-        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFF;
+    return crc32u::calc(data, len);
 }
 
 // ============================================================================

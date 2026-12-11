@@ -4,6 +4,7 @@
 // rotate: 90°整数倍无损重排 / 任意角度双线性+画布扩大
 // ============================================================================
 #include "image_transform.h"
+#include "box_filter_util.h" // (#3307) box-filter 公共实现
 
 #include <algorithm>
 #include <cmath>
@@ -48,41 +49,9 @@ std::vector<uint8_t> resizeRGBA(const uint8_t* rgba, int w, int h,
         return {};
     }
 
-    // ---- 缩小: box-filter 区域平均（与 image_decoder 降采样同算法） ----
+    // ---- 缩小: box-filter 区域平均（公共实现） ----
     if (targetW < w || targetH < h) {
-        double scaleX = (double)targetW / w;
-        double scaleY = (double)targetH / h;
-        // 极端缩小(单块>4像素宽)时整数累加可能溢出 int → 用 long long
-        for (int dy = 0; dy < targetH; dy++) {
-            int srcY0 = (int)((double)dy / scaleY);
-            int srcY1 = (int)((double)(dy + 1) / scaleY);
-            if (srcY1 > h) srcY1 = h;
-            if (srcY0 >= h) srcY0 = h - 1;
-            if (srcY0 < 0) srcY0 = 0;
-            for (int dx = 0; dx < targetW; dx++) {
-                int srcX0 = (int)((double)dx / scaleX);
-                int srcX1 = (int)((double)(dx + 1) / scaleX);
-                if (srcX1 > w) srcX1 = w;
-                if (srcX0 >= w) srcX0 = w - 1;
-                if (srcX0 < 0) srcX0 = 0;
-                long long r = 0, g = 0, b = 0, a = 0;
-                long long cnt = 0;
-                for (int sy = srcY0; sy < srcY1; sy++) {
-                    const uint8_t* row = rgba + (size_t)sy * w * 4;
-                    for (int sx = srcX0; sx < srcX1; sx++) {
-                        const uint8_t* p = row + (size_t)sx * 4;
-                        r += p[0]; g += p[1]; b += p[2]; a += p[3];
-                        cnt++;
-                    }
-                }
-                if (cnt == 0) cnt = 1;
-                uint8_t* q = out.data() + ((size_t)dy * targetW + dx) * 4;
-                q[0] = (uint8_t)(r / cnt);
-                q[1] = (uint8_t)(g / cnt);
-                q[2] = (uint8_t)(b / cnt);
-                q[3] = (uint8_t)(a / cnt);
-            }
-        }
+        boxfilter::scale(rgba, w, h, out.data(), targetW, targetH);
         return out;
     }
 
