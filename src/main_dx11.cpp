@@ -3254,6 +3254,808 @@ static void frameSkyStep(bool doRender, bool contentReady, bool uplwDragFreeze,
 }
 
 
+// (#3313 C7a) ripples 门控段 — 原mainImpl 4285..4310 纯搬运提取:
+// 编辑器进出高度场清理/声场冲击排空(编辑期与不跑期防队列累积)/rippleRun
+// 渲染门(doRender/contentReady/粒子就绪/dbgSkip bit1/隐藏/手势冻结/shouldRun)。
+// s_ripplePrevEditorActive 帧级static内化; 返回值=rippleRun;
+// rippleEditorActive 引用传出(海洋段门控@dx11ocean::frame消费)。
+static bool frameRipplesGateStep(bool doRender, bool contentReady,
+                                 unsigned dbgSkip, bool uplwDragFreeze,
+                                 bool& rippleEditorActive) {
+    // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
+    // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
+    //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
+    //   - 编辑期间持续排空声场冲击队列(airwave仍可能运行), 避免退出时集中爆发
+    static bool s_ripplePrevEditorActive = false;
+    rippleEditorActive = editor::isEditorActive();
+    if (rippleEditorActive) {
+        if (!s_ripplePrevEditorActive)
+            dx11ripples::clearHeightField();   // 进入编辑模式瞬间: 立即清除水波高度场
+        plugins().consumeSoundFieldImpacts();  // 编辑期间持续排空(丢弃), 防退出爆发
+    }
+    s_ripplePrevEditorActive = rippleEditorActive;
+    // (#2425) 粒子系统被快速渲染模式禁用(VM/无GPU, kick 早退两指针恒
+    // null)时水波照跑: 2D 水波是轻量后处理不依赖粒子(shouldRun 同判据);
+    // 粒子系统存在时仍等分帧收尾完成(半初始化状态不消费)。
+    const bool particlesReadyOrDisabled =
+        particlesReadyFlag() || (!particles::g_particleUI && !particles::g_particleSystem);
+    const bool rippleRun =
+        doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
+        !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
+        !vacc::imageHidden() &&  // 隐藏图片时水波后处理不绘制(暂停)
+        !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
+        dx11ripples::shouldRun();
+    // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
+    // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
+    if (!rippleRun && !rippleEditorActive) plugins().consumeSoundFieldImpacts();
+    return rippleRun;
+}
+
+// (#3313 C7a) ripples 参数段 — 原mainImpl 4317..4496 纯搬运提取:
+// Ripple 发射器扫描→rp 波参数 / VM 快渲旁路 sidecar 回退 / 鼠标轨迹波
+// 位置与落点判定 / 海洋模式默认参数 / 声浪微风系数读取。
+// rp/hasRippleEmitter/mx/my/inside/down/rippleBreeze/rippleAirwave 引用传出
+// (mainImpl if(rippleRun) 内声明, impacts/sim 段续用); s_amb* statics内化。
+static void frameRipplesParamsStep(dx11ripples::Params& rp, bool& hasRippleEmitter,
+                                   float& mx, float& my, bool& inside, bool& down,
+                                   float& rippleBreeze, float& rippleAirwave) {
+    // #10446 风主令: 无水面线框(水面mask未激活) → 残留水波slot不算
+    // 有效发射器: 不驱动鼠标轨迹/声浪/声场水波(否则在地面mask或
+    // 默认区域内产生本应删除的水波特效)
+    const bool rippleMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    if (particles::g_particleSystem) {
+        for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+            const auto& e = particles::g_particleSystem->getEmitter(i);
+            if (e.type != (int)particles::ParticleType::Ripple || e.emitRate <= 0.0f)
+                continue;
+            if (!rippleMaskOn) continue;
+            hasRippleEmitter = true;
+            // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance),
+            // vfxC=涟漪强度(strengthScale) vfxA=0代表水面无穷远→波纹小到不可见;
+            // vfxA范围0~1, 默认0.3 效果×0.34(减小66%): 原 20*(vfxA/0.5)=40*vfxA →
+            // 现 6.8*vfxA
+            rp.dropRadiusPx = 6.8f * e.vfxA;
+            rp.perturbance = 0.03f * (e.vfxB / 0.50f);
+            rp.strengthScale = e.vfxC / 0.30f;
+            // 水面远近(vfxA)作为全局缩放: vfxA<1时, 折射幅度和涟漪强度也按比例缩减
+            {
+                float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.0f);
+                float distScale =
+                    std::clamp(vfxA_clamped, 0.0f, 1.0f);  // 0=无穷远(不可见), 1=全尺寸
+                rp.perturbance *= distScale;
+                rp.strengthScale *= distScale;
+            }
+            // 衰减速度 vfxD: 0=永不衰减(damp=1.0); 0.60→0.995; 1.5(顶)→0.92
+            // ≈1秒平复(@60Hz)
+            {
+                float x = e.vfxD;
+                if (x < 0.0f) x = 0.0f;
+                if (x > 1.5f) x = 1.5f;
+                if (x <= 0.60f) {
+                    float t = x / 0.60f;
+                    rp.damp = 1.0f + (0.995f - 1.0f) * t;
+                } else {
+                    float t = (x - 0.60f) / (1.5f - 0.60f);
+                    rp.damp = 0.995f + (0.92f - 0.995f) * t;
+                }
+            }
+            // 允许接近 0 (用户把水面远近/涟漪拉到最低时应几乎无波)
+            if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+            if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+            if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+            if (rp.damp < 0.90f) rp.damp = 0.90f;
+            if (rp.damp > 1.0f) rp.damp = 1.0f;
+            // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
+            // (须扫完全部 emitter — 只取首个会在多 slot 时 UI 改了当前槽但渲染仍读到
+            // vfxE=0)
+            if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
+            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 2.5f;  // 实际波速 = vfxF×2.5
+            // 注意: 不 break, 扫完全部 Ripple
+        }
+    }
+    // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
+    // 渲染时无需用面板数据覆盖rp — emitter即真值
+
+    // (#2532) VM快速渲染旁路(BRD/WARP+Auto档): kickParticleInitAsync 被
+    // dx11FastRenderModeEffective 门早退 → 粒子系统永不存在(pumpDiag铁证
+    // async=0 initDone=0) → type15环境涟漪环发射器缺席 → 除鼠标轨迹外
+    // 高度场零波源 = 安装器UI水面死寂(真机常驻1个椭圆环循环换位)。
+    // 此处从当前图独立"ripple"节(sidecar)构建rp — 鼠标波获得图片真实
+    // vfx参数(透视=椭圆环, 旧默认perspective=0+dropRadiusPx=20=大正圆即
+    // "完全的圆形且过于巨大"残因), 并按发射器节奏向高度场直供环境波。
+    // 真机(FL>=11_0非BRD)恒false; VM授权档(低/中/高)粒子照常init →
+    // hasRippleEmitter=true 同样不进 — 零真机行为变化。
+    if (!hasRippleEmitter && rippleMaskOn && !weather::params().oceanEnabled &&
+        dx11FastRenderModeEffective()) {
+        particles::ParticleSettings ambSet;
+        bool hasAmbSet = false;
+        {
+            std::lock_guard<std::recursive_mutex> ambLk(g_imgPartMtx);
+            auto ambIt = g_overlay.imageRipple.find(g_overlay.currentImage);
+            if (ambIt != g_overlay.imageRipple.end()) {
+                ambSet = ambIt->second;
+                hasAmbSet = true;
+            }
+        }
+        // 无"ripple"节回退默认值域(与 defaultRippleSettings 等价:
+        // vfx 0.30/0.50/0.30 D=0.6 E=0.8 F=0.6 rate=12 life=1.15)
+        auto ambApplyVfx = [&rp](float vA, float vB, float vC, float vD,
+                                 float vE, float vF) {
+            // 与上方发射器扫描逐式同源(L6163-6202)
+            rp.dropRadiusPx = 6.8f * vA;
+            rp.perturbance = 0.03f * (vB / 0.50f);
+            rp.strengthScale = vC / 0.30f;
+            float distScale = std::clamp(vA, 0.0f, 1.0f);
+            rp.perturbance *= distScale;
+            rp.strengthScale *= distScale;
+            float x = std::clamp(vD, 0.0f, 1.5f);
+            if (x <= 0.60f) {
+                rp.damp = 1.0f + (0.995f - 1.0f) * (x / 0.60f);
+            } else {
+                rp.damp = 0.995f + (0.92f - 0.995f) * ((x - 0.60f) / 0.90f);
+            }
+            if (rp.perspective < vE) rp.perspective = vE;
+            if (vF > 0.01f) rp.waveSpeed = vF * 2.5f;
+        };
+        if (hasAmbSet) {
+            ambApplyVfx(ambSet.vfxA, ambSet.vfxB, ambSet.vfxC, ambSet.vfxD,
+                        ambSet.vfxE, ambSet.vfxF);
+        } else {
+            ambApplyVfx(0.30f, 0.50f, 0.30f, 0.60f, 0.80f, 0.60f);
+        }
+        if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+        if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+        if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+        if (rp.damp < 0.90f) rp.damp = 0.90f;
+        if (rp.damp > 1.0f) rp.damp = 1.0f;
+        // 环境波直供: 节奏=精灵环寿命(真机 type15 max=1 语义: 一环 fade
+        // 后下一环新位置), 并发≤4门(envPoolCount, 环寿命4.4s/间隔1.15s
+        // 稳态3-4环=一环醒目+余波淡出); 强度/半径=雹波镜像click
+        // (#2527风主令标定 rad=baseRad×2, str=0.14×baseStr) — 落点
+        // mask内随机(injectRandomDrops), 低档波池/准入链原样生效
+        if (rp.dropRadiusPx >= 0.05f && rp.strengthScale >= 1e-4f) {
+            const float ambRate =
+                hasAmbSet ? (std::max)(ambSet.paramEmitRate, 0.0f) : 12.0f;
+            const float ambLife =
+                hasAmbSet ? (std::max)(ambSet.paramLife, 0.25f) : 1.15f;
+            // 有效节奏: 一环 per max(寿命, 1/rate)
+            const float ambHz = 1.0f / (std::max)(ambLife, 1.0f / (std::max)(ambRate, 0.01f));
+            static double s_ambLastT = -1.0;
+            static double s_ambAccum = 0.0;
+            const double ambNow = platformGetTime();
+            double ambDt =
+                (s_ambLastT > 0.0) ? (ambNow - s_ambLastT) : 0.0;
+            s_ambLastT = ambNow;
+            if (ambDt < 0.0) ambDt = 0.0;
+            if (ambDt > 0.25) ambDt = 0.25;
+            s_ambAccum += (double)ambHz * ambDt;
+            if (s_ambAccum >= 1.0 && dx11ripples::envPoolCount() < 4) {
+                s_ambAccum = 0.0;
+                dx11ripples::injectRandomDrops(
+                    1, rp.dropRadiusPx * 2.0f, 0.14f * rp.strengthScale,
+                    fxcurvemask::Slot::Ripple, false);
+            }
+            if (s_ambAccum > 4.0f) s_ambAccum = 4.0f;  // 长休眠后不补发
+        }
+    }
+
+    if (rp.perspective < 0.0f) rp.perspective = 0.0f;
+    if (rp.perspective > 1.0f) rp.perspective = 1.0f;
+    // 屏幕 → 客户区 → DX backbuffer 像素 (统一实现, 与高度场
+    // 顶左原点一致; #2663 风主令#12566 抽为共享函数)
+    mx = 0.0f; my = 0.0f;
+    if (!mouseScreenToDxPx(mx, my)) { mx = my = 0.0f; }
+    // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
+    // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
+    // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)
+    // (#2425) 粒子系统禁用(VM)的 2D 模式: 水面 mask 激活即鼠标交互
+    // 可用 (hasRippleEmitter/oceanRipple 在无粒子系统下均恒 false,
+    // 不补此分支则高度场无任何落点源 = 水波依旧"毫无效果")
+    inside = false;
+    down = false;
+    const bool oceanRipple = weather::params().oceanEnabled &&
+                             fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    const bool maskRippleNoParticles = !hasRippleEmitter && !oceanRipple &&
+                                       fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    if (hasRippleEmitter || oceanRipple || maskRippleNoParticles) {
+        inside = (mx >= 0.0f && my >= 0.0f && mx < (float)g_dx11.width &&
+                  my < (float)g_dx11.height);
+        if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
+            inside = inside && vacc::mouseOnImage();
+        if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+            inside =
+                fxcurvemask::containsScreenPixel(fxcurvemask::Slot::Ripple, mx, my);
+        }
+        down = mousesample::get().leftDown;  // 统一按钮读取
+    }
+    // 海洋模式无水波发射器: 交互波默认参数 (半径收紧=细轨迹)
+    if (!hasRippleEmitter && oceanRipple) {
+        rp.dropRadiusPx = 8.0f;
+        rp.strengthScale = 1.0f;
+    }
+    // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
+    // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config
+    rippleBreeze = 0.0f; rippleAirwave = 0.0f;
+    if (particles::g_particleUI) {
+        particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
+    }
+}
+
+
+// (#3313 C7a) ripples 冲击段 — 原mainImpl 4497..4896 纯搬运提取:
+// 声场冲击→水波落点(mask内二分clamp)+柔体poke / 微风触发 /
+// 雨丝冰雹落点+水花冠(lua_spawn type14)。
+// rp/hasRippleEmitter/rippleBreeze/rippleAirwave 只读; curTime=落点节拍钟;
+// s_soundRippleLastT/s_breeze*/s_rain*/s_hail*/s_weatherDrop* statics内化。
+static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippleEmitter,
+                                    float rippleBreeze, float rippleAirwave,
+                                    double curTime) {
+    // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
+    // (声场冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
+    static double s_soundRippleLastT = 0.0;
+    // 声场模式冲击: 从 PluginHost 消费声场事件 → 水波/粒子/柔体
+    // (水波冲击统一归声场开关管理: 声场关=无音乐驱动水波,
+    //  bassBurst重低音水波旧路径已移除 — 与"只允许声场对水波冲击"原则一致)
+    {
+        auto sfImpacts = plugins().consumeSoundFieldImpacts();
+        if (!sfImpacts.empty()) {
+            const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+
+            // 水波边界: 根据水面线框mask或默认下半部分
+            // sx: -1(全左)~+1(全右), sy: -1(低频/底部)~+1(高频/顶部)
+            float boundUMin = 0.0f, boundUMax = 1.0f;
+            float boundVMin = 0.0f, boundVMax = 1.0f;  // V空间: 0=顶部, 1=底部
+            bool hasWaterBounds = false;
+            if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+                hasWaterBounds =
+                    fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, boundUMin,
+                                             boundVMin, boundUMax, boundVMax);
+            }
+            if (!hasWaterBounds) {
+                // 无水面线框: 默认图片下半部分
+                boundUMin = 0.0f;
+                boundUMax = 1.0f;
+                boundVMin = 0.5f;  // 下半部分: V=0.5~1.0
+                boundVMax = 1.0f;
+            }
+
+            // 不使用内缩: 声场定位(含最边缘sx/sy=±1)必须映射到真实bounds
+            // 保持完整的水波显示与冲击触发范围 (bounds即mask包围盒, 边缘像素在mask内)
+
+            // mask内clamp(兜底): 仅当落点不在mask内时,
+            // 沿bounds中心方向二分搜索最近有效点 确保落点一定在水面可见区域, 否则render
+            // shader会用mask裁剪掉水波 正常落点(映射到bounds内)时直接返回原位置,
+            // 不缩小触发范围
+            const float boundsCx = (boundUMin + boundUMax) * 0.5f;
+            const float boundsCy = (boundVMin + boundVMax) * 0.5f;
+            auto clampDropToMask = [&](float& u, float& v) -> bool {
+                u = std::clamp(u, 0.0f, 1.0f);
+                v = std::clamp(v, 0.0f, 1.0f);
+                if (!fxcurvemask::active(fxcurvemask::Slot::Ripple)) return true;
+                if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v))
+                    return true;
+                // 二分搜索: t=0为原落点(不在mask内), t=1为bounds中心(大概率在mask内)
+                float lo = 0.0f, hi = 1.0f;
+                for (int i = 0; i < 16; i++) {
+                    float mid = (lo + hi) * 0.5f;
+                    float tu = u + (boundsCx - u) * mid;
+                    float tv = v + (boundsCy - v) * mid;
+                    if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, tu, tv))
+                        hi = mid;
+                    else
+                        lo = mid;
+                }
+                u = u + (boundsCx - u) * hi;
+                v = v + (boundsCy - v) * hi;
+                return fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
+            };
+
+            bool sfAnyRippleHit = false;  // 本帧声场是否有效触发了水波
+            for (const auto& [sx, sy, sforce] : sfImpacts) {
+                bool sfRippleHit = false;  // 本轮声场是否有效触发了水波
+                // --- 水面冲击 ---
+                // force(=ratio归一化能量)范围0~1
+                if (hasRippleEmitter) {
+                    // sy(-1~+1): -1=低频→水面底部(boundVMax),
+                    // +1=高频→水面顶部(boundVMin) 直接映射到真实bounds:
+                    // 高频定位到水面顶部边缘, 低频定位到底部边缘
+                    float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
+
+                    // 半径: 与鼠标交互统一 (radiusPx×2.0, #9656十一轮标定)
+                    float rad = rp.dropRadiusPx * 2.0f;
+                    if (rad < 0.05f) rad = 0.05f;
+                    // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
+                    float awScale = (rippleAirwave / 30000.0f) * 2.0f;
+                    if (awScale > 2.0f) awScale = 2.0f;
+                    // 低音力度过渡: 从低音阈值(~250Hz, sy≈-0.1)开始系数1.0,
+                    // 到最低频(sy=-1)系数2.0 sy > -0.1 → 系数1.0; sy = -1 → 系数2.0;
+                    // 中间线性过渡
+                    float bassBoost =
+                        1.0f + std::clamp((-sy - 0.1f) / 0.9f, 0.0f, 1.0f);
+                    // #10288 风主令: 标准音量强度=鼠标交互 (鼠标=0.14·strengthScale)
+                    // sforce 重映射: 标准音量典型能量~0.35→倍率0.88≈鼠标, 峰值→1.2略强
+                    float sfE = std::clamp(sforce * 2.5f, 0.0f, 1.2f);
+                    float str = 0.14f * strScale * sfE * bassBoost *
+                                g_config.airwaveVolume * awScale;
+
+                    // 超低音特殊处理: 120Hz以下(band 0~7, bassSpread>0.5)
+                    // 超低音难以区分左右, 在识别位置基础上叠加频率偏移, 对称触发2个水波
+                    float bassSpread = std::max(0.0f, -sy);  // 0~1, 越低越大
+                    if (bassSpread > 0.5f && str > 1e-6f && v >= 0.0f && v <= 1.0f) {
+                        // 基础位置: 使用立体声识别结果 sx (映射到真实bounds,
+                        // 保留边缘定位)
+                        float uBase =
+                            boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                        float uHalfRange = (boundUMax - boundUMin) * 0.5f;
+                        // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
+                        // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
+                        float t = (bassSpread - 0.5f) / 0.5f;  // 0~1
+                        float uOffset = (0.3f + 0.55f * t) * uHalfRange;
+                        float u1 = uBase - uOffset;
+                        float u2 = uBase + uOffset;
+                        // 每个落点力度减半(2个落点合计不变)
+                        float strHalf = str * 0.5f;
+                        float tu1 = u1, tv1 = v;
+                        if (clampDropToMask(tu1, tv1)) {
+                            dx11ripples::injectDropAt(tu1, tv1, rad, strHalf);
+                            sfRippleHit = true;
+                        }
+                        float tu2 = u2, tv2 = v;
+                        if (clampDropToMask(tu2, tv2)) {
+                            dx11ripples::injectDropAt(tu2, tv2, rad, strHalf);
+                            sfRippleHit = true;
+                        }
+                    } else {
+                        // 中高频段: 使用原始立体声定位
+                        // sx(-1~1) 映射到水面真实边界 [boundUMin, boundUMax]
+                        float u =
+                            boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                        float tu = u, tv = v;
+                        if (clampDropToMask(tu, tv)) {
+                            if (str > 1e-6f) {
+                                dx11ripples::injectDropAt(tu, tv, rad, str);
+                                sfRippleHit = true;
+                            }
+                        }
+                    }
+                }
+                // --- 柔体 poke --- (不受水面边界限制, 用全图)
+                {
+                    float u = (sx + 1.0f) * 0.5f;
+                    float vi = (1.0f - sy) * 0.5f;
+                    // force已经是sqrt(energy), 线性映射
+                    float pokeStrength = sforce * 1.5f * g_config.airwaveVolume;
+                    if (pokeStrength > 0.005f) {
+                        g_softbody.poke(u, vi, pokeStrength);
+                    }
+                }
+                sfAnyRippleHit = sfAnyRippleHit || sfRippleHit;
+            }
+            // 声场有效触发水波 → 更新时间戳 (雨丝3秒内暂停)
+            if (sfAnyRippleHit) s_soundRippleLastT = curTime;
+            // --- 粒子散开冲量 ---
+            // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
+            // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
+            // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
+        }
+    }
+    // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
+    {
+        static double s_breezeDropAccum = 0.0;
+        static double s_breezeDropLastT = 0.0;
+        if (aq::effectiveMode() != (int)aq::Mode::Low && hasRippleEmitter &&
+            rippleBreeze > 0.0f &&
+            (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
+             fxcurvemask::active(fxcurvemask::Slot::Ground))) {
+            double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT)
+                                                        : (1.0 / 60.0);
+            s_breezeDropLastT = curTime;
+            if (dtBreeze < 0.0) dtBreeze = 0.0;
+            if (dtBreeze > 0.25) dtBreeze = 0.25;
+            // 微风系数 0~80000 → 触发频率 0~5/秒 (减半: 原10→5)
+            float breezeRate = (rippleBreeze / 80000.0f) * 5.0f;
+            if (breezeRate > 5.0f) breezeRate = 5.0f;
+            s_breezeDropAccum += (double)breezeRate * dtBreeze;
+            if (s_breezeDropAccum >= 1.0) {
+                s_breezeDropAccum -= 1.0;
+                const float rad = rp.dropRadiusPx * 0.4f;
+                const float strScale =
+                    rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+                // 强度 0.02
+                const float str = 0.02f * strScale;
+                if (rad >= 0.05f && str >= 1e-6f)
+                    dx11ripples::injectRandomDrops(1, rad, str);
+            }
+        } else {
+            s_breezeDropAccum = 0.0;
+            s_breezeDropLastT = 0.0;
+        }
+    }
+    // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)
+    // 雨: 稀疏落点, 单点需明显强于鼠标 move(0.01), 否则几乎看不见
+    // 冰雹: click 量级再 ×0.33
+    {
+        static double s_rainDropAccum = 0.0;
+        static double s_hailDropAccum = 0.0;
+        static double s_weatherDropLastT = 0.0;
+        const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
+        const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+        // 仅地面 → 冠花落点用地面; 有水面 → 用水面 (与 render 裁剪一致)。
+        // (#2520: 2D高度场注入已删, weatherSlot现仅服务冠花落点采样/海洋注入)
+        const fxcurvemask::Slot weatherSlot = (groundMaskOn && !waterMaskOn)
+                                                  ? fxcurvemask::Slot::Ground
+                                                  : fxcurvemask::Slot::Ripple;
+        const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
+        const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
+        const float kRainStr = 0.14f;         // #2527风主令: 雨波=鼠标同级(微弱波禁止)
+        const float kHailStr = 0.14f;         // #2527风主令: 雹波=鼠标click同参(kClickStrength)
+        const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3(雨滴细密小环)
+        const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
+        // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
+        // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
+        const double kSoundRippleSuppressSec = 3.0;
+        const bool soundRippleSuppress =
+            (s_soundRippleLastT > 0.0 &&
+             (curTime - s_soundRippleLastT) < kSoundRippleSuppressSec);
+        float rainRate = 0.0f;
+        float hailRate = 0.0f;
+        float rainVfxCSum = 0.0f;  // 累加 Rain 的 vfxC(水花大小) 用于力度系数
+        int rainN = 0, hailN = 0;
+        // #10268: 发射器扫描不再被mask/声浪抑制门死 — 水花冠独立于
+        // 波纹高度场(声浪抑制只让波纹避让, 冠花照常; 无mask场景冠花
+        // 走底部带回落 = 旧"雨有花雹无花"根因之一)
+        if (rippleDriveOn && particles::g_particleSystem) {
+            for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+                const auto& e = particles::g_particleSystem->getEmitter(i);
+                if (e.emitRate <= 0.0f) continue;
+                if (e.type == (int)particles::ParticleType::Rain) {
+                    float dens = e.vfxA;
+                    if (dens < 0.0f) dens = 0.0f;
+                    if (dens > 1.5f) dens = 1.5f;
+                    // 密度=0 → 不触发水面水波; 拉满相对旧满密度数量 ×5
+                    if (dens < 1e-4f) continue;
+                    const float densN = dens / 1.5f;  // 0..1
+                    const float kOldFull = 0.7f + 0.8f * (1.5f / 0.85f);
+                    rainRate += e.emitRate * densN * kOldFull * 5.0f;
+                    rainVfxCSum += e.vfxC;
+                    rainN++;
+                } else if (e.type == (int)particles::ParticleType::SnowHail) {
+                    // 雪花(hv0-3)不触发水波 —
+                    // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
+                    // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波
+                    if (e.textureIndex <= 3) continue;  // 含-1(随机,可能落flake)
+                    hailRate += e.emitRate * 0.35f;
+                    hailN++;
+                }
+            }
+        }
+        // 雨丝水花大小(vfxC)直接作为水波力度系数
+        // vfxC=0 → 无水波; vfxC越大水波越强 (范围0~1.5)
+        float rainSplashCoef = 1.0f;
+        if (rainN > 0) {
+            rainSplashCoef = rainVfxCSum / (float)rainN;
+            if (rainSplashCoef < 0.0f) rainSplashCoef = 0.0f;
+        }
+        if (rainRate > 0.0f || hailRate > 0.0f) {
+            double dtDrop = (s_weatherDropLastT > 0.0) ? (curTime - s_weatherDropLastT)
+                                                       : (1.0 / 60.0);
+            s_weatherDropLastT = curTime;
+            if (dtDrop < 0.0) dtDrop = 0.0;
+            if (dtDrop > 0.25) dtDrop = 0.25;
+            // #10268风主令: 雨/雹·所有水面随机水花冠 — 与波纹落点同位, 经
+            // lua_spawn通道出生type14独立水花(程序化冠, 钉发射高度, 不占
+            // 发射器配额); 冠径(1080基准px)由调用方按降水强度给出。
+            // 自选落点UV(不动高度场只出冠花): 有mask=mask内采样;
+            // 无mask=底部带(v0.88~0.985, 对齐雨FS假水花落域)
+            auto pickCrownUVs = [&](float* cu, float* cv, int want) {
+                const bool slotOn = fxcurvemask::active(weatherSlot);
+                int got = 0;
+                for (int t = 0; t < want * 32 && got < want; t++) {
+                    float u = (float)(rand() % 10000) / 9999.0f;
+                    float v = (float)(rand() % 10000) / 9999.0f;
+                    if (slotOn) {
+                        if (!fxcurvemask::containsUV(weatherSlot, u, v)) continue;
+                    } else {
+                        v = 0.88f + v * 0.105f;  // 底部带回落
+                    }
+                    cu[got] = u;
+                    cv[got] = v;
+                    got++;
+                }
+                return got;
+            };
+            auto spawnWaterCrowns = [&](const float* cu, const float* cv, int queued,
+                                        float crownBase, float lifeLo, float lifeHi) {
+                if (queued <= 0) return;
+                particles::ParticleSystem* ps = particles::g_particleSystem;
+                if (!ps) return;
+                const float* icr = ps->imgContentRect();
+                if (icr[2] <= 1.0f || icr[3] <= 1.0f) return;
+                std::vector<float> items;
+                items.reserve((size_t)queued * 20);
+                for (int k = 0; k < queued; k++) {
+                    // 图片UV → 居中世界系(粒子池同域); z小负值=微远层次
+                    const float wx = icr[0] + cu[k] * icr[2];
+                    const float wy = icr[1] + (1.0f - cv[k]) * icr[3];
+                    const float wz = -(float)(rand() % 41);
+                    const float r1 = (float)(rand() % 1000) / 999.0f;
+                    const float r2 = (float)(rand() % 1000) / 999.0f;
+                    // {pos.xyz,size, vel.xyz,life, type,variant,emitter,tag,
+                    //  pin,hue,light,alpha, fx4}
+                    float it[20] = {wx,    wy,   wz,    crownBase * (0.8f + 0.4f * r1),
+                                    0,     0,    0,     lifeLo + (lifeHi - lifeLo) * r2,
+                                    14.0f, 0.0f, -1.0f, 0.0f,
+                                    0.0f,  0.0f, 0.0f,  0.85f,
+                                    0,     0,    0,     0};
+                    items.insert(items.end(), it, it + 20);
+                }
+                ps->setLuaSpawnBatch(items);
+            };
+            // #2527风主令: 开雨/雹时按降水强度在全水面激发水波 —
+            // 海洋模式(ps_ocean 3D真波)与2D水面(ps_render扭曲)同源
+            // 高度场统一注入(#2520的2D禁注反转, 强度/密度∝降水强度)。
+            // 门控不越权: 注入经 pendingDrops→dropSegAtImageUV 既有
+            // 链(低特效波池60/环境48/FIFO窗口限流原样生效)。
+            // rp参数仅在有Ripple mask的路径上有效(hasRippleEmitter/
+            // oceanRipple), 故 rippleDriveOn+Ripple mask=水面确在。
+            const bool oceanWater =
+                weather::params().oceanEnabled &&
+                fxcurvemask::active(fxcurvemask::Slot::Ripple);
+            const bool waterInject =
+                oceanWater ||
+                (rippleDriveOn &&
+                 fxcurvemask::active(fxcurvemask::Slot::Ripple));
+            // #2527: 低特效波池(48环境/3s窗)协调标记 — 雨/雹注入率
+            // 在低档统一整形到池稳态进出率, 高档海洋沿用#10268原率
+            const bool lowFx =
+                aq::effectiveMode() == (int)aq::Mode::Low;
+            if (rainN > 0 && rainRate > 0.0f) {
+                // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
+                // 环径已×0.3缩放, 叠加干涉风险低) — 海洋模式沿用。
+                if (rainRate > 180.0f) rainRate = 180.0f;
+                // #2527修正: 低特效波池(48环境/3s窗)协调 — 稳态进出
+                // 率=16/s; #10268原率(180/s)灌低档 48 池会 0.26s 内同批
+                // 占满→3s 后同批死亡同批补充 = 呼吸振荡 (实测 pass=0↔51
+                // 剧烈摆动)。**仅低特效整形** — 中高档无池限流(模拟
+                // 容量自然覆盖更新), 沿用#10268原率不限16/s (风主令)
+                const float rainRate2d = 16.0f * std::clamp(
+                    weather::params().precipIntensity, 0.0f, 1.5f);
+                const float rainGated = lowFx ? rainRate2d : rainRate;
+                // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
+                float rad = baseRad * kWeatherRadMul *
+                            std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
+                float str = kRainStr * baseStr * rainSplashCoef;
+                s_rainDropAccum += (double)rainGated * dtDrop;
+                int n = (int)s_rainDropAccum;
+                if (n > 3) n = 3;
+                if (n > 0) {
+                    s_rainDropAccum -= (double)n;
+                    float cu[3] = {}, cv[3] = {};
+                    int queued = 0;
+                    if (waterInject && !soundRippleSuppress) {
+                        // 波纹高度场注入(#2527: 海洋3D真波+2D水面
+                        // 统一; 落点限水面mask, 冠花与落点同位)
+                        queued = dx11ripples::injectRandomDropsUV(
+                            n, rad, str, weatherSlot,
+                            true, cu, cv, 3);
+                    } else {
+                        // 声浪抑制(波纹避让)或无水面mask: 只出冠花
+                        // (无mask回落底部带, #10268语义保留)
+                        queued = pickCrownUVs(cu, cv, n);
+                    }
+                    // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
+                    const float sizeN = std::clamp(rainSplashCoef / 1.5f, 0.0f, 1.0f);
+                    spawnWaterCrowns(cu, cv, queued, 22.0f + 34.0f * sizeN, 0.30f,
+                                     0.50f);
+                }
+            } else {
+                s_rainDropAccum = 0.0;
+            }
+            if (hailN > 0 && hailRate > 0.0f) {
+                // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
+                if (hailRate > 72.0f) hailRate = 72.0f;
+                // #2527修正: 低特效=池协调率(48池/3s窗稳态进出16/s,
+                // 雨雹同级 — 雹径大但密度一致, 避免 6/s 稀疏感);
+                // 中高档不限16/s 沿用#10268原率(风主令)
+                const float hailRate2d = 16.0f * std::clamp(
+                    weather::params().precipIntensity, 0.0f, 1.5f);
+                const float hailGated = lowFx ? hailRate2d : hailRate;
+                // #2527风主令: 雹波=鼠标click逐参数镜像 —
+                // rad=baseRad×2.0 (同L2406 radiusPx×2.0),
+                // str=0.14×baseStr (同kClickStrength×strengthMul);
+                // 密度16×I随强度联动, 强度/大小不打折不增量
+                float rad = baseRad * 2.0f;
+                float str = kHailStr * baseStr;
+                s_hailDropAccum += (double)hailGated * dtDrop;
+                int n = (int)s_hailDropAccum;
+                if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
+                if (n > 0) {
+                    s_hailDropAccum -= (double)n;
+                    // #2527风主令: 删除冰雹落地附带的水花/水雾等所有
+                    // 额外特效 — CPU冠花(66+102·I)/GPU落水冠(c2_life_
+                    // ground)/waterEvent全删; 全水面水波统一按降水
+                    // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
+                    if (waterInject && !soundRippleSuppress) {
+                        dx11ripples::injectRandomDropsUV(
+                            n, rad, str, weatherSlot,
+                            true, nullptr, nullptr, 0);
+                    }
+                }
+            } else {
+                s_hailDropAccum = 0.0;
+            }
+        } else {
+            s_weatherDropLastT = 0.0;
+            s_rainDropAccum = 0.0;
+            s_hailDropAccum = 0.0;
+        }
+    }
+}
+
+
+// (#3313 C7a) ripples 仿真段 — 原mainImpl 4897..5049 纯搬运提取:
+// 水波光照参数 / 风生微波(恒定风幂曲线+声浪涌动低通) / 海洋渲染抑制 /
+// 粒子触水事件策略(WaterEvtPolicy) / dx11ripples::frame 提交。
+// rp 引用读写(光照/风参数字段); s_awEnv*/s_awDir* 帧级statics内化。
+static void frameRipplesSimStep(dx11ripples::Params& rp, float rippleBreeze,
+                                float rippleAirwave, float mx, float my,
+                                bool inside, bool down) {
+    // 传入光照参数到水波渲染: 从水波slot的设置读取(不依赖当前编辑slot)
+    if (particles::g_particleUI) {
+        float lr, lp, ls, la;
+        if (particles::g_particleUI->getRippleSlotLight(lr, lp, ls, la)) {
+            rp.lightRoll = lr;
+            rp.lightPitch = lp;
+            rp.lightStr = ls;
+            rp.ambientCoef = la;
+        }
+    }
+    // #10112: 水波模式同用"水面线框边缘融合"滑条 (海洋/水波同参数)
+    rp.edgeFade = weather::params().edgeFadeWater;
+    if (particles::g_particleSystem) {
+        // 全图平均亮度: envAmbient RGB → 灰度
+        float ar = particles::g_particleSystem->envAmbientR();
+        float ag = particles::g_particleSystem->envAmbientG();
+        float ab = particles::g_particleSystem->envAmbientB();
+        rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
+    }
+    // 风生微波 (#2518R3): 全水面涟漪层 = 全局微风链的**恒定风**驱动
+    //   (恒定风 + 风向 + 湍流); 间歇风/声浪一律不进涟漪 —
+    //   风主令: 间歇风脉动=涟漪抖动, 声浪不影响涟漪。
+    //   量纲链 (生产者 softbody_render): 导出力 = 面板力(N) × forceFactor,
+    //   面板力(N) = 风速(米/秒) × kWindForcePerMps(0.1) ⇒
+    //   v = bMag/(kWindForcePerMps×forceFactor) = 真实恒定风速(米/秒)。
+    //   响应曲线 (风主令: 恒定风调节全程可感):
+    //     ampN = (v/36)^0.30 × 系数增益, windAmp = 0.9·ampN
+    //   感知幂曲线替代 tanh — 双 tanh(R1)/单 tanh(R2) 在 v≥3米/秒 饱和,
+    //   滑条大半行程无感; 幂曲线每档翻倍风都有一致可见增量:
+    //   v=0.6→0.26, 2→0.38, 5→0.50, 10→0.61, 20→0.75, 36→0.90
+    //   (shader 内波长随 ampN 110→28 周期同步拉长, 微波→涌浪)
+    //   微风系数: 20000=标准响应(gain 1), 80000=×4 带内增强, 0=不受影响
+    {
+        float effTurb = g_config.windEnabled ? g_config.windTurbulence
+                                             : 0.0f;  // 全局湍流 + 微波脉动贡献
+        bool hasSteadyDir = false;  // 恒定风已设风向 (声浪块判定)
+        // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
+        float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
+        if (brScale > 1.0f) brScale = 1.0f;
+        if (brScale > 1e-4f) {
+            // 恒定风真值 (生产者独立导出, 含风向; 无消费者门限制)
+            float bx = getBreezeSteadyForceX(), bz = getBreezeSteadyForceZ();
+            float bMag = sqrtf(bx * bx + bz * bz);
+            float kNps = FccConfig::kWindForcePerMps * g_config.forceFactor;
+            if (bMag > 1e-9f && kNps > 1e-9f) {
+                float v = bMag / kNps;         // 真实恒定风速 (米/秒, 面板0~36)
+                float t = v / 36.0f;           // 满量程=36米/秒 (12级飓风)
+                if (t > 1.0f) t = 1.0f;
+                float lvl = powf(t, 0.30f);    // 感知幂曲线 (全区间可感)
+                float gain = brScale / 0.25f;  // 系数增益 (20000=标准)
+                float ampN = lvl * gain;
+                if (ampN > 1.0f) ampN = 1.0f;
+                // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
+                rp.windDirX = bx / bMag;
+                rp.windDirY = -bz / bMag;
+                hasSteadyDir = true;
+                rp.windAmp = 0.9f * ampN;
+                // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
+                effTurb = (std::max)(effTurb, 0.35f * ampN);
+            }
+        }
+        // 声浪→微波涌动 (#2518R4 恢复, 修中高档单调): 音乐声浪包络
+        // 调制全水面微波幅度+波浪推进加速(gustAmp) — 中高档水面
+        // 涌动感来源; R3 全剔除后仅剩恒定风静态幅值=水面死寂
+        // (风主 2026-10-30 报告"和低特效一样单调")。防抖三原则:
+        // ①包络低通 τ=0.8s (节拍级 0.5~2Hz 波动→秒级缓涌)
+        // ②只用幅度调制, 风向不受声浪跳变 (无恒定风时风向低通
+        // τ=2s 缓随声浪合力向) ③间歇风脉动保持剔除 (风主令:
+        // 脉动=抖动)。归一同旧版: tanh(力×2.5)×声浪系数档位。
+        float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
+        if (awScale > 1.0f) awScale = 1.0f;
+        rp.gustAmp = 0.0f;
+        if (awScale > 1e-4f) {
+            float ax = getDirectWindForceX() + getClothWindForceX();
+            float az = getDirectWindForceZ() + getClothWindForceZ();
+            float aMag = sqrtf(ax * ax + az * az);
+            // 帧率无关包络低通 (τ=0.8s)
+            double awNow = platformGetTime();
+            static double s_awEnvT = -1.0;
+            static float s_awEnv = 0.0f;
+            float awDt = (s_awEnvT > 0.0) ? (float)(awNow - s_awEnvT) : 0.016f;
+            s_awEnvT = awNow;
+            if (awDt < 0.0f || awDt > 0.5f) awDt = 0.016f;
+            s_awEnv += (aMag - s_awEnv) * (1.0f - expf(-awDt / 0.8f));
+            float aN = tanhf(s_awEnv * 2.5f) * awScale;   // 0~1 声浪涌动档
+            if (aN > 1e-4f) {
+                // 幅度涌动: 声浪满档 +0.30 叠加于恒定风电平 (上限 0.9)
+                rp.windAmp = (std::min)(rp.windAmp + 0.30f * aN, 0.9f);
+                // 波浪推进加速+区域增强 (shader: amp×(1+gust×0.5)+相位加速)
+                rp.gustAmp = 1.2f * aN;
+                effTurb = (std::max)(effTurb, 0.5f * aN);
+                // 无恒定风时: 风向 τ=2s 低通缓随声浪合力向
+                if (!hasSteadyDir && aMag > 1e-7f) {
+                    static float s_awDirX = 0.0f, s_awDirZ = 1.0f;
+                    float dA = 1.0f - expf(-awDt / 2.0f);
+                    s_awDirX += (ax / aMag - s_awDirX) * dA;
+                    s_awDirZ += (az / aMag - s_awDirZ) * dA;
+                    float dLen = sqrtf(s_awDirX * s_awDirX + s_awDirZ * s_awDirZ);
+                    if (dLen > 1e-6f) {
+                        rp.windDirX = s_awDirX / dLen;
+                        rp.windDirY = -s_awDirZ / dLen;
+                    }
+                }
+            }
+        }
+        if (effTurb > 2.0f) effTurb = 2.0f;
+        rp.windTurb = effTurb;
+        // 低特效: 风微波参数全清零 (微波层不渲染不烘焙)
+        if (aq::effectiveMode() == (int)aq::Mode::Low) {
+            rp.windDirX = 0.0f;
+            rp.windDirY = 0.0f;
+            rp.windAmp = 0.0f;
+            rp.windTurb = 0.0f;
+            rp.gustAmp = 0.0f;
+        }
+    }
+    // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
+    // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)。
+    // (#2281 I3a') 海洋真会渲染才抑制: 低档海洋禁用时 ripples 渲染
+    // 接管水面 = 2D水波替代。原条件(oceanEnabled)在海洋不跑的档位
+    // (低档/特效none)仍抑制 = 水面死图(ripples仿真相位但从不渲染)。
+    dx11ripples::setRenderSuppressed(dx11ocean::shouldRun());
+    // #3016 粒子链水面锚定单一权威: 海洋几何地平线 (与网格VS投影/
+    // 渲染rd/波面信息图同源, dx11_ocean cb.oceanHorizon); 海洋帧未
+    // 产出时回退天气天际线。旧锚=天气 horizonV 在无天空线框图比渲染
+    // 锚低 vMin-(vMin-0.07)=0.07·H(≈150px@2160) → 漂浮物水线整体偏低,
+    // 近场跌破屏底 → overWater=false → 地面链钉在图片底部(风主#15337)。
+    const float oceanAnchorV = (std::max)(0.0f, (std::min)(0.92f,
+        dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
+                                            : weather::state().horizonV));
+    dx11ripples::WaterEvtPolicy ep;
+    ep.dropRadiusPx = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
+    ep.strengthScale = rp.strengthScale;
+    ep.perspective = rp.perspective;
+    ep.oceanOn = weather::params().oceanEnabled;
+    ep.oceanWorld = dx11ripples::renderSuppressed();
+    ep.fovV = weather::params().fovVRad();
+    ep.horizonV = oceanAnchorV;
+    ep.camH = (std::max)(weather::params().camHeight,
+                         weather::Params::kCamHeightMin);
+    // #9888/#3016 粒子触水事件纯GPU注入 (浮叶涟漪/器物升沉波/陨石爆):
+    // physics CS 写的 waterEvents SRV + kind策略交给 ripples, frame()
+    // 内 cs_drop_events GPU 展开 → 与 CPU 落点合并单次全幅批注入。
+    // 免 staging Copy+Query+Map/CPU队列/drain/逐落点全幅 pass
+    // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
+    if (s_oceanSplit && particles::g_particleSystem &&
+        particles::g_particleSystem->hasRenderableParticles()) {
+        dx11ripples::setParticleWaterEvents(
+            particles::g_particleSystem->waterEventsSrv(), ep);
+    } else {
+        dx11ripples::setParticleWaterEvents(nullptr, ep);
+    }
+    dx11ripples::frame(mx, my, inside, down, rp);
+}
+
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 // (#3114) 启动段(参数/安装/预热/WARP先行)已纯搬运至 main_startup.cpp
@@ -4282,771 +5084,27 @@ static int mainImpl(int argc, char** argv) {
             // (skyGate门控+dx11sky::frame+前缀缓存捕获; s_pfx* 文件级共享)
             frameSkyStep(doRender, contentReady, uplwDragFreeze, dbgSkip,
                          pfxReplayThisFrame);
-            // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
-            // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
-            //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
-            //   - 编辑期间持续排空声场冲击队列(airwave仍可能运行), 避免退出时集中爆发
-            static bool s_ripplePrevEditorActive = false;
-            const bool rippleEditorActive = editor::isEditorActive();
-            if (rippleEditorActive) {
-                if (!s_ripplePrevEditorActive)
-                    dx11ripples::clearHeightField();   // 进入编辑模式瞬间: 立即清除水波高度场
-                plugins().consumeSoundFieldImpacts();  // 编辑期间持续排空(丢弃), 防退出爆发
-            }
-            s_ripplePrevEditorActive = rippleEditorActive;
-            // (#2425) 粒子系统被快速渲染模式禁用(VM/无GPU, kick 早退两指针恒
-            // null)时水波照跑: 2D 水波是轻量后处理不依赖粒子(shouldRun 同判据);
-            // 粒子系统存在时仍等分帧收尾完成(半初始化状态不消费)。
-            const bool particlesReadyOrDisabled =
-                particlesReadyFlag() || (!particles::g_particleUI && !particles::g_particleSystem);
-            const bool rippleRun =
-                doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
-                !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
-                !vacc::imageHidden() &&  // 隐藏图片时水波后处理不绘制(暂停)
-                !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
-                dx11ripples::shouldRun();
-            // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
-            // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
-            if (!rippleRun && !rippleEditorActive) plugins().consumeSoundFieldImpacts();
+            // (#3313 C7a) ripples 段已纯搬运至本文件上方 4 函数
+            // (gate/params/impacts/sim; rp 波参数与落点状态引用跨段传递)
+            bool rippleEditorActive;   // gate函数赋值, 海洋段门控消费
+            const bool rippleRun = frameRipplesGateStep(doRender, contentReady,
+                                                        dbgSkip, uplwDragFreeze,
+                                                        rippleEditorActive);
             if (rippleRun) {
                 g_curStageStr = "ripples";  // 异常定位标记
                 dx11ripples::Params rp;
                 rp.perspective =
                     0.0f;  // 初始化为0, 由emitter vfxE取max覆盖 (默认值1.0会导致透视永远固定)
                 bool hasRippleEmitter = false;
-                // #10446 风主令: 无水面线框(水面mask未激活) → 残留水波slot不算
-                // 有效发射器: 不驱动鼠标轨迹/声浪/声场水波(否则在地面mask或
-                // 默认区域内产生本应删除的水波特效)
-                const bool rippleMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                if (particles::g_particleSystem) {
-                    for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
-                        const auto& e = particles::g_particleSystem->getEmitter(i);
-                        if (e.type != (int)particles::ParticleType::Ripple || e.emitRate <= 0.0f)
-                            continue;
-                        if (!rippleMaskOn) continue;
-                        hasRippleEmitter = true;
-                        // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance),
-                        // vfxC=涟漪强度(strengthScale) vfxA=0代表水面无穷远→波纹小到不可见;
-                        // vfxA范围0~1, 默认0.3 效果×0.34(减小66%): 原 20*(vfxA/0.5)=40*vfxA →
-                        // 现 6.8*vfxA
-                        rp.dropRadiusPx = 6.8f * e.vfxA;
-                        rp.perturbance = 0.03f * (e.vfxB / 0.50f);
-                        rp.strengthScale = e.vfxC / 0.30f;
-                        // 水面远近(vfxA)作为全局缩放: vfxA<1时, 折射幅度和涟漪强度也按比例缩减
-                        {
-                            float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.0f);
-                            float distScale =
-                                std::clamp(vfxA_clamped, 0.0f, 1.0f);  // 0=无穷远(不可见), 1=全尺寸
-                            rp.perturbance *= distScale;
-                            rp.strengthScale *= distScale;
-                        }
-                        // 衰减速度 vfxD: 0=永不衰减(damp=1.0); 0.60→0.995; 1.5(顶)→0.92
-                        // ≈1秒平复(@60Hz)
-                        {
-                            float x = e.vfxD;
-                            if (x < 0.0f) x = 0.0f;
-                            if (x > 1.5f) x = 1.5f;
-                            if (x <= 0.60f) {
-                                float t = x / 0.60f;
-                                rp.damp = 1.0f + (0.995f - 1.0f) * t;
-                            } else {
-                                float t = (x - 0.60f) / (1.5f - 0.60f);
-                                rp.damp = 0.995f + (0.92f - 0.995f) * t;
-                            }
-                        }
-                        // 允许接近 0 (用户把水面远近/涟漪拉到最低时应几乎无波)
-                        if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
-                        if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
-                        if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
-                        if (rp.damp < 0.90f) rp.damp = 0.90f;
-                        if (rp.damp > 1.0f) rp.damp = 1.0f;
-                        // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
-                        // (须扫完全部 emitter — 只取首个会在多 slot 时 UI 改了当前槽但渲染仍读到
-                        // vfxE=0)
-                        if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
-                        if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 2.5f;  // 实际波速 = vfxF×2.5
-                        // 注意: 不 break, 扫完全部 Ripple
-                    }
-                }
-                // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
-                // 渲染时无需用面板数据覆盖rp — emitter即真值
-
-                // (#2532) VM快速渲染旁路(BRD/WARP+Auto档): kickParticleInitAsync 被
-                // dx11FastRenderModeEffective 门早退 → 粒子系统永不存在(pumpDiag铁证
-                // async=0 initDone=0) → type15环境涟漪环发射器缺席 → 除鼠标轨迹外
-                // 高度场零波源 = 安装器UI水面死寂(真机常驻1个椭圆环循环换位)。
-                // 此处从当前图独立"ripple"节(sidecar)构建rp — 鼠标波获得图片真实
-                // vfx参数(透视=椭圆环, 旧默认perspective=0+dropRadiusPx=20=大正圆即
-                // "完全的圆形且过于巨大"残因), 并按发射器节奏向高度场直供环境波。
-                // 真机(FL>=11_0非BRD)恒false; VM授权档(低/中/高)粒子照常init →
-                // hasRippleEmitter=true 同样不进 — 零真机行为变化。
-                if (!hasRippleEmitter && rippleMaskOn && !weather::params().oceanEnabled &&
-                    dx11FastRenderModeEffective()) {
-                    particles::ParticleSettings ambSet;
-                    bool hasAmbSet = false;
-                    {
-                        std::lock_guard<std::recursive_mutex> ambLk(g_imgPartMtx);
-                        auto ambIt = g_overlay.imageRipple.find(g_overlay.currentImage);
-                        if (ambIt != g_overlay.imageRipple.end()) {
-                            ambSet = ambIt->second;
-                            hasAmbSet = true;
-                        }
-                    }
-                    // 无"ripple"节回退默认值域(与 defaultRippleSettings 等价:
-                    // vfx 0.30/0.50/0.30 D=0.6 E=0.8 F=0.6 rate=12 life=1.15)
-                    auto ambApplyVfx = [&rp](float vA, float vB, float vC, float vD,
-                                             float vE, float vF) {
-                        // 与上方发射器扫描逐式同源(L6163-6202)
-                        rp.dropRadiusPx = 6.8f * vA;
-                        rp.perturbance = 0.03f * (vB / 0.50f);
-                        rp.strengthScale = vC / 0.30f;
-                        float distScale = std::clamp(vA, 0.0f, 1.0f);
-                        rp.perturbance *= distScale;
-                        rp.strengthScale *= distScale;
-                        float x = std::clamp(vD, 0.0f, 1.5f);
-                        if (x <= 0.60f) {
-                            rp.damp = 1.0f + (0.995f - 1.0f) * (x / 0.60f);
-                        } else {
-                            rp.damp = 0.995f + (0.92f - 0.995f) * ((x - 0.60f) / 0.90f);
-                        }
-                        if (rp.perspective < vE) rp.perspective = vE;
-                        if (vF > 0.01f) rp.waveSpeed = vF * 2.5f;
-                    };
-                    if (hasAmbSet) {
-                        ambApplyVfx(ambSet.vfxA, ambSet.vfxB, ambSet.vfxC, ambSet.vfxD,
-                                    ambSet.vfxE, ambSet.vfxF);
-                    } else {
-                        ambApplyVfx(0.30f, 0.50f, 0.30f, 0.60f, 0.80f, 0.60f);
-                    }
-                    if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
-                    if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
-                    if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
-                    if (rp.damp < 0.90f) rp.damp = 0.90f;
-                    if (rp.damp > 1.0f) rp.damp = 1.0f;
-                    // 环境波直供: 节奏=精灵环寿命(真机 type15 max=1 语义: 一环 fade
-                    // 后下一环新位置), 并发≤4门(envPoolCount, 环寿命4.4s/间隔1.15s
-                    // 稳态3-4环=一环醒目+余波淡出); 强度/半径=雹波镜像click
-                    // (#2527风主令标定 rad=baseRad×2, str=0.14×baseStr) — 落点
-                    // mask内随机(injectRandomDrops), 低档波池/准入链原样生效
-                    if (rp.dropRadiusPx >= 0.05f && rp.strengthScale >= 1e-4f) {
-                        const float ambRate =
-                            hasAmbSet ? (std::max)(ambSet.paramEmitRate, 0.0f) : 12.0f;
-                        const float ambLife =
-                            hasAmbSet ? (std::max)(ambSet.paramLife, 0.25f) : 1.15f;
-                        // 有效节奏: 一环 per max(寿命, 1/rate)
-                        const float ambHz = 1.0f / (std::max)(ambLife, 1.0f / (std::max)(ambRate, 0.01f));
-                        static double s_ambLastT = -1.0;
-                        static double s_ambAccum = 0.0;
-                        const double ambNow = platformGetTime();
-                        double ambDt =
-                            (s_ambLastT > 0.0) ? (ambNow - s_ambLastT) : 0.0;
-                        s_ambLastT = ambNow;
-                        if (ambDt < 0.0) ambDt = 0.0;
-                        if (ambDt > 0.25) ambDt = 0.25;
-                        s_ambAccum += (double)ambHz * ambDt;
-                        if (s_ambAccum >= 1.0 && dx11ripples::envPoolCount() < 4) {
-                            s_ambAccum = 0.0;
-                            dx11ripples::injectRandomDrops(
-                                1, rp.dropRadiusPx * 2.0f, 0.14f * rp.strengthScale,
-                                fxcurvemask::Slot::Ripple, false);
-                        }
-                        if (s_ambAccum > 4.0f) s_ambAccum = 4.0f;  // 长休眠后不补发
-                    }
-                }
-
-                if (rp.perspective < 0.0f) rp.perspective = 0.0f;
-                if (rp.perspective > 1.0f) rp.perspective = 1.0f;
-                // 屏幕 → 客户区 → DX backbuffer 像素 (统一实现, 与高度场
-                // 顶左原点一致; #2663 风主令#12566 抽为共享函数)
                 float mx = 0.0f, my = 0.0f;
-                if (!mouseScreenToDxPx(mx, my)) { mx = my = 0.0f; }
-                // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
-                // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
-                // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)
-                // (#2425) 粒子系统禁用(VM)的 2D 模式: 水面 mask 激活即鼠标交互
-                // 可用 (hasRippleEmitter/oceanRipple 在无粒子系统下均恒 false,
-                // 不补此分支则高度场无任何落点源 = 水波依旧"毫无效果")
-                bool inside = false;
-                bool down = false;
-                const bool oceanRipple = weather::params().oceanEnabled &&
-                                         fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                const bool maskRippleNoParticles = !hasRippleEmitter && !oceanRipple &&
-                                                   fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                if (hasRippleEmitter || oceanRipple || maskRippleNoParticles) {
-                    inside = (mx >= 0.0f && my >= 0.0f && mx < (float)g_dx11.width &&
-                              my < (float)g_dx11.height);
-                    if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
-                        inside = inside && vacc::mouseOnImage();
-                    if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-                        inside =
-                            fxcurvemask::containsScreenPixel(fxcurvemask::Slot::Ripple, mx, my);
-                    }
-                    down = mousesample::get().leftDown;  // 统一按钮读取
-                }
-                // 海洋模式无水波发射器: 交互波默认参数 (半径收紧=细轨迹)
-                if (!hasRippleEmitter && oceanRipple) {
-                    rp.dropRadiusPx = 8.0f;
-                    rp.strengthScale = 1.0f;
-                }
-                // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
-                // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config
+                bool inside = false, down = false;
                 float rippleBreeze = 0.0f, rippleAirwave = 0.0f;
-                if (particles::g_particleUI) {
-                    particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
-                }
-                // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
-                // (声场冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
-                static double s_soundRippleLastT = 0.0;
-                // 声场模式冲击: 从 PluginHost 消费声场事件 → 水波/粒子/柔体
-                // (水波冲击统一归声场开关管理: 声场关=无音乐驱动水波,
-                //  bassBurst重低音水波旧路径已移除 — 与"只允许声场对水波冲击"原则一致)
-                {
-                    auto sfImpacts = plugins().consumeSoundFieldImpacts();
-                    if (!sfImpacts.empty()) {
-                        const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-
-                        // 水波边界: 根据水面线框mask或默认下半部分
-                        // sx: -1(全左)~+1(全右), sy: -1(低频/底部)~+1(高频/顶部)
-                        float boundUMin = 0.0f, boundUMax = 1.0f;
-                        float boundVMin = 0.0f, boundVMax = 1.0f;  // V空间: 0=顶部, 1=底部
-                        bool hasWaterBounds = false;
-                        if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-                            hasWaterBounds =
-                                fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, boundUMin,
-                                                         boundVMin, boundUMax, boundVMax);
-                        }
-                        if (!hasWaterBounds) {
-                            // 无水面线框: 默认图片下半部分
-                            boundUMin = 0.0f;
-                            boundUMax = 1.0f;
-                            boundVMin = 0.5f;  // 下半部分: V=0.5~1.0
-                            boundVMax = 1.0f;
-                        }
-
-                        // 不使用内缩: 声场定位(含最边缘sx/sy=±1)必须映射到真实bounds
-                        // 保持完整的水波显示与冲击触发范围 (bounds即mask包围盒, 边缘像素在mask内)
-
-                        // mask内clamp(兜底): 仅当落点不在mask内时,
-                        // 沿bounds中心方向二分搜索最近有效点 确保落点一定在水面可见区域, 否则render
-                        // shader会用mask裁剪掉水波 正常落点(映射到bounds内)时直接返回原位置,
-                        // 不缩小触发范围
-                        const float boundsCx = (boundUMin + boundUMax) * 0.5f;
-                        const float boundsCy = (boundVMin + boundVMax) * 0.5f;
-                        auto clampDropToMask = [&](float& u, float& v) -> bool {
-                            u = std::clamp(u, 0.0f, 1.0f);
-                            v = std::clamp(v, 0.0f, 1.0f);
-                            if (!fxcurvemask::active(fxcurvemask::Slot::Ripple)) return true;
-                            if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v))
-                                return true;
-                            // 二分搜索: t=0为原落点(不在mask内), t=1为bounds中心(大概率在mask内)
-                            float lo = 0.0f, hi = 1.0f;
-                            for (int i = 0; i < 16; i++) {
-                                float mid = (lo + hi) * 0.5f;
-                                float tu = u + (boundsCx - u) * mid;
-                                float tv = v + (boundsCy - v) * mid;
-                                if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, tu, tv))
-                                    hi = mid;
-                                else
-                                    lo = mid;
-                            }
-                            u = u + (boundsCx - u) * hi;
-                            v = v + (boundsCy - v) * hi;
-                            return fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
-                        };
-
-                        bool sfAnyRippleHit = false;  // 本帧声场是否有效触发了水波
-                        for (const auto& [sx, sy, sforce] : sfImpacts) {
-                            bool sfRippleHit = false;  // 本轮声场是否有效触发了水波
-                            // --- 水面冲击 ---
-                            // force(=ratio归一化能量)范围0~1
-                            if (hasRippleEmitter) {
-                                // sy(-1~+1): -1=低频→水面底部(boundVMax),
-                                // +1=高频→水面顶部(boundVMin) 直接映射到真实bounds:
-                                // 高频定位到水面顶部边缘, 低频定位到底部边缘
-                                float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
-
-                                // 半径: 与鼠标交互统一 (radiusPx×2.0, #9656十一轮标定)
-                                float rad = rp.dropRadiusPx * 2.0f;
-                                if (rad < 0.05f) rad = 0.05f;
-                                // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
-                                float awScale = (rippleAirwave / 30000.0f) * 2.0f;
-                                if (awScale > 2.0f) awScale = 2.0f;
-                                // 低音力度过渡: 从低音阈值(~250Hz, sy≈-0.1)开始系数1.0,
-                                // 到最低频(sy=-1)系数2.0 sy > -0.1 → 系数1.0; sy = -1 → 系数2.0;
-                                // 中间线性过渡
-                                float bassBoost =
-                                    1.0f + std::clamp((-sy - 0.1f) / 0.9f, 0.0f, 1.0f);
-                                // #10288 风主令: 标准音量强度=鼠标交互 (鼠标=0.14·strengthScale)
-                                // sforce 重映射: 标准音量典型能量~0.35→倍率0.88≈鼠标, 峰值→1.2略强
-                                float sfE = std::clamp(sforce * 2.5f, 0.0f, 1.2f);
-                                float str = 0.14f * strScale * sfE * bassBoost *
-                                            g_config.airwaveVolume * awScale;
-
-                                // 超低音特殊处理: 120Hz以下(band 0~7, bassSpread>0.5)
-                                // 超低音难以区分左右, 在识别位置基础上叠加频率偏移, 对称触发2个水波
-                                float bassSpread = std::max(0.0f, -sy);  // 0~1, 越低越大
-                                if (bassSpread > 0.5f && str > 1e-6f && v >= 0.0f && v <= 1.0f) {
-                                    // 基础位置: 使用立体声识别结果 sx (映射到真实bounds,
-                                    // 保留边缘定位)
-                                    float uBase =
-                                        boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
-                                    float uHalfRange = (boundUMax - boundUMin) * 0.5f;
-                                    // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
-                                    // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
-                                    float t = (bassSpread - 0.5f) / 0.5f;  // 0~1
-                                    float uOffset = (0.3f + 0.55f * t) * uHalfRange;
-                                    float u1 = uBase - uOffset;
-                                    float u2 = uBase + uOffset;
-                                    // 每个落点力度减半(2个落点合计不变)
-                                    float strHalf = str * 0.5f;
-                                    float tu1 = u1, tv1 = v;
-                                    if (clampDropToMask(tu1, tv1)) {
-                                        dx11ripples::injectDropAt(tu1, tv1, rad, strHalf);
-                                        sfRippleHit = true;
-                                    }
-                                    float tu2 = u2, tv2 = v;
-                                    if (clampDropToMask(tu2, tv2)) {
-                                        dx11ripples::injectDropAt(tu2, tv2, rad, strHalf);
-                                        sfRippleHit = true;
-                                    }
-                                } else {
-                                    // 中高频段: 使用原始立体声定位
-                                    // sx(-1~1) 映射到水面真实边界 [boundUMin, boundUMax]
-                                    float u =
-                                        boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
-                                    float tu = u, tv = v;
-                                    if (clampDropToMask(tu, tv)) {
-                                        if (str > 1e-6f) {
-                                            dx11ripples::injectDropAt(tu, tv, rad, str);
-                                            sfRippleHit = true;
-                                        }
-                                    }
-                                }
-                            }
-                            // --- 柔体 poke --- (不受水面边界限制, 用全图)
-                            {
-                                float u = (sx + 1.0f) * 0.5f;
-                                float vi = (1.0f - sy) * 0.5f;
-                                // force已经是sqrt(energy), 线性映射
-                                float pokeStrength = sforce * 1.5f * g_config.airwaveVolume;
-                                if (pokeStrength > 0.005f) {
-                                    g_softbody.poke(u, vi, pokeStrength);
-                                }
-                            }
-                            sfAnyRippleHit = sfAnyRippleHit || sfRippleHit;
-                        }
-                        // 声场有效触发水波 → 更新时间戳 (雨丝3秒内暂停)
-                        if (sfAnyRippleHit) s_soundRippleLastT = curTime;
-                        // --- 粒子散开冲量 ---
-                        // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
-                        // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
-                        // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
-                    }
-                }
-                // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
-                {
-                    static double s_breezeDropAccum = 0.0;
-                    static double s_breezeDropLastT = 0.0;
-                    if (aq::effectiveMode() != (int)aq::Mode::Low && hasRippleEmitter &&
-                        rippleBreeze > 0.0f &&
-                        (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
-                         fxcurvemask::active(fxcurvemask::Slot::Ground))) {
-                        double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT)
-                                                                    : (1.0 / 60.0);
-                        s_breezeDropLastT = curTime;
-                        if (dtBreeze < 0.0) dtBreeze = 0.0;
-                        if (dtBreeze > 0.25) dtBreeze = 0.25;
-                        // 微风系数 0~80000 → 触发频率 0~5/秒 (减半: 原10→5)
-                        float breezeRate = (rippleBreeze / 80000.0f) * 5.0f;
-                        if (breezeRate > 5.0f) breezeRate = 5.0f;
-                        s_breezeDropAccum += (double)breezeRate * dtBreeze;
-                        if (s_breezeDropAccum >= 1.0) {
-                            s_breezeDropAccum -= 1.0;
-                            const float rad = rp.dropRadiusPx * 0.4f;
-                            const float strScale =
-                                rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-                            // 强度 0.02
-                            const float str = 0.02f * strScale;
-                            if (rad >= 0.05f && str >= 1e-6f)
-                                dx11ripples::injectRandomDrops(1, rad, str);
-                        }
-                    } else {
-                        s_breezeDropAccum = 0.0;
-                        s_breezeDropLastT = 0.0;
-                    }
-                }
-                // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)
-                // 雨: 稀疏落点, 单点需明显强于鼠标 move(0.01), 否则几乎看不见
-                // 冰雹: click 量级再 ×0.33
-                {
-                    static double s_rainDropAccum = 0.0;
-                    static double s_hailDropAccum = 0.0;
-                    static double s_weatherDropLastT = 0.0;
-                    const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
-                    const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                    // 仅地面 → 冠花落点用地面; 有水面 → 用水面 (与 render 裁剪一致)。
-                    // (#2520: 2D高度场注入已删, weatherSlot现仅服务冠花落点采样/海洋注入)
-                    const fxcurvemask::Slot weatherSlot = (groundMaskOn && !waterMaskOn)
-                                                              ? fxcurvemask::Slot::Ground
-                                                              : fxcurvemask::Slot::Ripple;
-                    const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
-                    const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
-                    const float kRainStr = 0.14f;         // #2527风主令: 雨波=鼠标同级(微弱波禁止)
-                    const float kHailStr = 0.14f;         // #2527风主令: 雹波=鼠标click同参(kClickStrength)
-                    const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3(雨滴细密小环)
-                    const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
-                    // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
-                    // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
-                    const double kSoundRippleSuppressSec = 3.0;
-                    const bool soundRippleSuppress =
-                        (s_soundRippleLastT > 0.0 &&
-                         (curTime - s_soundRippleLastT) < kSoundRippleSuppressSec);
-                    float rainRate = 0.0f;
-                    float hailRate = 0.0f;
-                    float rainVfxCSum = 0.0f;  // 累加 Rain 的 vfxC(水花大小) 用于力度系数
-                    int rainN = 0, hailN = 0;
-                    // #10268: 发射器扫描不再被mask/声浪抑制门死 — 水花冠独立于
-                    // 波纹高度场(声浪抑制只让波纹避让, 冠花照常; 无mask场景冠花
-                    // 走底部带回落 = 旧"雨有花雹无花"根因之一)
-                    if (rippleDriveOn && particles::g_particleSystem) {
-                        for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
-                            const auto& e = particles::g_particleSystem->getEmitter(i);
-                            if (e.emitRate <= 0.0f) continue;
-                            if (e.type == (int)particles::ParticleType::Rain) {
-                                float dens = e.vfxA;
-                                if (dens < 0.0f) dens = 0.0f;
-                                if (dens > 1.5f) dens = 1.5f;
-                                // 密度=0 → 不触发水面水波; 拉满相对旧满密度数量 ×5
-                                if (dens < 1e-4f) continue;
-                                const float densN = dens / 1.5f;  // 0..1
-                                const float kOldFull = 0.7f + 0.8f * (1.5f / 0.85f);
-                                rainRate += e.emitRate * densN * kOldFull * 5.0f;
-                                rainVfxCSum += e.vfxC;
-                                rainN++;
-                            } else if (e.type == (int)particles::ParticleType::SnowHail) {
-                                // 雪花(hv0-3)不触发水波 —
-                                // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
-                                // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波
-                                if (e.textureIndex <= 3) continue;  // 含-1(随机,可能落flake)
-                                hailRate += e.emitRate * 0.35f;
-                                hailN++;
-                            }
-                        }
-                    }
-                    // 雨丝水花大小(vfxC)直接作为水波力度系数
-                    // vfxC=0 → 无水波; vfxC越大水波越强 (范围0~1.5)
-                    float rainSplashCoef = 1.0f;
-                    if (rainN > 0) {
-                        rainSplashCoef = rainVfxCSum / (float)rainN;
-                        if (rainSplashCoef < 0.0f) rainSplashCoef = 0.0f;
-                    }
-                    if (rainRate > 0.0f || hailRate > 0.0f) {
-                        double dtDrop = (s_weatherDropLastT > 0.0) ? (curTime - s_weatherDropLastT)
-                                                                   : (1.0 / 60.0);
-                        s_weatherDropLastT = curTime;
-                        if (dtDrop < 0.0) dtDrop = 0.0;
-                        if (dtDrop > 0.25) dtDrop = 0.25;
-                        // #10268风主令: 雨/雹·所有水面随机水花冠 — 与波纹落点同位, 经
-                        // lua_spawn通道出生type14独立水花(程序化冠, 钉发射高度, 不占
-                        // 发射器配额); 冠径(1080基准px)由调用方按降水强度给出。
-                        // 自选落点UV(不动高度场只出冠花): 有mask=mask内采样;
-                        // 无mask=底部带(v0.88~0.985, 对齐雨FS假水花落域)
-                        auto pickCrownUVs = [&](float* cu, float* cv, int want) {
-                            const bool slotOn = fxcurvemask::active(weatherSlot);
-                            int got = 0;
-                            for (int t = 0; t < want * 32 && got < want; t++) {
-                                float u = (float)(rand() % 10000) / 9999.0f;
-                                float v = (float)(rand() % 10000) / 9999.0f;
-                                if (slotOn) {
-                                    if (!fxcurvemask::containsUV(weatherSlot, u, v)) continue;
-                                } else {
-                                    v = 0.88f + v * 0.105f;  // 底部带回落
-                                }
-                                cu[got] = u;
-                                cv[got] = v;
-                                got++;
-                            }
-                            return got;
-                        };
-                        auto spawnWaterCrowns = [&](const float* cu, const float* cv, int queued,
-                                                    float crownBase, float lifeLo, float lifeHi) {
-                            if (queued <= 0) return;
-                            particles::ParticleSystem* ps = particles::g_particleSystem;
-                            if (!ps) return;
-                            const float* icr = ps->imgContentRect();
-                            if (icr[2] <= 1.0f || icr[3] <= 1.0f) return;
-                            std::vector<float> items;
-                            items.reserve((size_t)queued * 20);
-                            for (int k = 0; k < queued; k++) {
-                                // 图片UV → 居中世界系(粒子池同域); z小负值=微远层次
-                                const float wx = icr[0] + cu[k] * icr[2];
-                                const float wy = icr[1] + (1.0f - cv[k]) * icr[3];
-                                const float wz = -(float)(rand() % 41);
-                                const float r1 = (float)(rand() % 1000) / 999.0f;
-                                const float r2 = (float)(rand() % 1000) / 999.0f;
-                                // {pos.xyz,size, vel.xyz,life, type,variant,emitter,tag,
-                                //  pin,hue,light,alpha, fx4}
-                                float it[20] = {wx,    wy,   wz,    crownBase * (0.8f + 0.4f * r1),
-                                                0,     0,    0,     lifeLo + (lifeHi - lifeLo) * r2,
-                                                14.0f, 0.0f, -1.0f, 0.0f,
-                                                0.0f,  0.0f, 0.0f,  0.85f,
-                                                0,     0,    0,     0};
-                                items.insert(items.end(), it, it + 20);
-                            }
-                            ps->setLuaSpawnBatch(items);
-                        };
-                        // #2527风主令: 开雨/雹时按降水强度在全水面激发水波 —
-                        // 海洋模式(ps_ocean 3D真波)与2D水面(ps_render扭曲)同源
-                        // 高度场统一注入(#2520的2D禁注反转, 强度/密度∝降水强度)。
-                        // 门控不越权: 注入经 pendingDrops→dropSegAtImageUV 既有
-                        // 链(低特效波池60/环境48/FIFO窗口限流原样生效)。
-                        // rp参数仅在有Ripple mask的路径上有效(hasRippleEmitter/
-                        // oceanRipple), 故 rippleDriveOn+Ripple mask=水面确在。
-                        const bool oceanWater =
-                            weather::params().oceanEnabled &&
-                            fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                        const bool waterInject =
-                            oceanWater ||
-                            (rippleDriveOn &&
-                             fxcurvemask::active(fxcurvemask::Slot::Ripple));
-                        // #2527: 低特效波池(48环境/3s窗)协调标记 — 雨/雹注入率
-                        // 在低档统一整形到池稳态进出率, 高档海洋沿用#10268原率
-                        const bool lowFx =
-                            aq::effectiveMode() == (int)aq::Mode::Low;
-                        if (rainN > 0 && rainRate > 0.0f) {
-                            // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
-                            // 环径已×0.3缩放, 叠加干涉风险低) — 海洋模式沿用。
-                            if (rainRate > 180.0f) rainRate = 180.0f;
-                            // #2527修正: 低特效波池(48环境/3s窗)协调 — 稳态进出
-                            // 率=16/s; #10268原率(180/s)灌低档 48 池会 0.26s 内同批
-                            // 占满→3s 后同批死亡同批补充 = 呼吸振荡 (实测 pass=0↔51
-                            // 剧烈摆动)。**仅低特效整形** — 中高档无池限流(模拟
-                            // 容量自然覆盖更新), 沿用#10268原率不限16/s (风主令)
-                            const float rainRate2d = 16.0f * std::clamp(
-                                weather::params().precipIntensity, 0.0f, 1.5f);
-                            const float rainGated = lowFx ? rainRate2d : rainRate;
-                            // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
-                            float rad = baseRad * kWeatherRadMul *
-                                        std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
-                            float str = kRainStr * baseStr * rainSplashCoef;
-                            s_rainDropAccum += (double)rainGated * dtDrop;
-                            int n = (int)s_rainDropAccum;
-                            if (n > 3) n = 3;
-                            if (n > 0) {
-                                s_rainDropAccum -= (double)n;
-                                float cu[3] = {}, cv[3] = {};
-                                int queued = 0;
-                                if (waterInject && !soundRippleSuppress) {
-                                    // 波纹高度场注入(#2527: 海洋3D真波+2D水面
-                                    // 统一; 落点限水面mask, 冠花与落点同位)
-                                    queued = dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, weatherSlot,
-                                        true, cu, cv, 3);
-                                } else {
-                                    // 声浪抑制(波纹避让)或无水面mask: 只出冠花
-                                    // (无mask回落底部带, #10268语义保留)
-                                    queued = pickCrownUVs(cu, cv, n);
-                                }
-                                // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
-                                const float sizeN = std::clamp(rainSplashCoef / 1.5f, 0.0f, 1.0f);
-                                spawnWaterCrowns(cu, cv, queued, 22.0f + 34.0f * sizeN, 0.30f,
-                                                 0.50f);
-                            }
-                        } else {
-                            s_rainDropAccum = 0.0;
-                        }
-                        if (hailN > 0 && hailRate > 0.0f) {
-                            // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
-                            if (hailRate > 72.0f) hailRate = 72.0f;
-                            // #2527修正: 低特效=池协调率(48池/3s窗稳态进出16/s,
-                            // 雨雹同级 — 雹径大但密度一致, 避免 6/s 稀疏感);
-                            // 中高档不限16/s 沿用#10268原率(风主令)
-                            const float hailRate2d = 16.0f * std::clamp(
-                                weather::params().precipIntensity, 0.0f, 1.5f);
-                            const float hailGated = lowFx ? hailRate2d : hailRate;
-                            // #2527风主令: 雹波=鼠标click逐参数镜像 —
-                            // rad=baseRad×2.0 (同L2406 radiusPx×2.0),
-                            // str=0.14×baseStr (同kClickStrength×strengthMul);
-                            // 密度16×I随强度联动, 强度/大小不打折不增量
-                            float rad = baseRad * 2.0f;
-                            float str = kHailStr * baseStr;
-                            s_hailDropAccum += (double)hailGated * dtDrop;
-                            int n = (int)s_hailDropAccum;
-                            if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
-                            if (n > 0) {
-                                s_hailDropAccum -= (double)n;
-                                // #2527风主令: 删除冰雹落地附带的水花/水雾等所有
-                                // 额外特效 — CPU冠花(66+102·I)/GPU落水冠(c2_life_
-                                // ground)/waterEvent全删; 全水面水波统一按降水
-                                // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
-                                if (waterInject && !soundRippleSuppress) {
-                                    dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, weatherSlot,
-                                        true, nullptr, nullptr, 0);
-                                }
-                            }
-                        } else {
-                            s_hailDropAccum = 0.0;
-                        }
-                    } else {
-                        s_weatherDropLastT = 0.0;
-                        s_rainDropAccum = 0.0;
-                        s_hailDropAccum = 0.0;
-                    }
-                }
-                // 传入光照参数到水波渲染: 从水波slot的设置读取(不依赖当前编辑slot)
-                if (particles::g_particleUI) {
-                    float lr, lp, ls, la;
-                    if (particles::g_particleUI->getRippleSlotLight(lr, lp, ls, la)) {
-                        rp.lightRoll = lr;
-                        rp.lightPitch = lp;
-                        rp.lightStr = ls;
-                        rp.ambientCoef = la;
-                    }
-                }
-                // #10112: 水波模式同用"水面线框边缘融合"滑条 (海洋/水波同参数)
-                rp.edgeFade = weather::params().edgeFadeWater;
-                if (particles::g_particleSystem) {
-                    // 全图平均亮度: envAmbient RGB → 灰度
-                    float ar = particles::g_particleSystem->envAmbientR();
-                    float ag = particles::g_particleSystem->envAmbientG();
-                    float ab = particles::g_particleSystem->envAmbientB();
-                    rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
-                }
-                // 风生微波 (#2518R3): 全水面涟漪层 = 全局微风链的**恒定风**驱动
-                //   (恒定风 + 风向 + 湍流); 间歇风/声浪一律不进涟漪 —
-                //   风主令: 间歇风脉动=涟漪抖动, 声浪不影响涟漪。
-                //   量纲链 (生产者 softbody_render): 导出力 = 面板力(N) × forceFactor,
-                //   面板力(N) = 风速(米/秒) × kWindForcePerMps(0.1) ⇒
-                //   v = bMag/(kWindForcePerMps×forceFactor) = 真实恒定风速(米/秒)。
-                //   响应曲线 (风主令: 恒定风调节全程可感):
-                //     ampN = (v/36)^0.30 × 系数增益, windAmp = 0.9·ampN
-                //   感知幂曲线替代 tanh — 双 tanh(R1)/单 tanh(R2) 在 v≥3米/秒 饱和,
-                //   滑条大半行程无感; 幂曲线每档翻倍风都有一致可见增量:
-                //   v=0.6→0.26, 2→0.38, 5→0.50, 10→0.61, 20→0.75, 36→0.90
-                //   (shader 内波长随 ampN 110→28 周期同步拉长, 微波→涌浪)
-                //   微风系数: 20000=标准响应(gain 1), 80000=×4 带内增强, 0=不受影响
-                {
-                    float effTurb = g_config.windEnabled ? g_config.windTurbulence
-                                                         : 0.0f;  // 全局湍流 + 微波脉动贡献
-                    bool hasSteadyDir = false;  // 恒定风已设风向 (声浪块判定)
-                    // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
-                    float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
-                    if (brScale > 1.0f) brScale = 1.0f;
-                    if (brScale > 1e-4f) {
-                        // 恒定风真值 (生产者独立导出, 含风向; 无消费者门限制)
-                        float bx = getBreezeSteadyForceX(), bz = getBreezeSteadyForceZ();
-                        float bMag = sqrtf(bx * bx + bz * bz);
-                        float kNps = FccConfig::kWindForcePerMps * g_config.forceFactor;
-                        if (bMag > 1e-9f && kNps > 1e-9f) {
-                            float v = bMag / kNps;         // 真实恒定风速 (米/秒, 面板0~36)
-                            float t = v / 36.0f;           // 满量程=36米/秒 (12级飓风)
-                            if (t > 1.0f) t = 1.0f;
-                            float lvl = powf(t, 0.30f);    // 感知幂曲线 (全区间可感)
-                            float gain = brScale / 0.25f;  // 系数增益 (20000=标准)
-                            float ampN = lvl * gain;
-                            if (ampN > 1.0f) ampN = 1.0f;
-                            // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
-                            rp.windDirX = bx / bMag;
-                            rp.windDirY = -bz / bMag;
-                            hasSteadyDir = true;
-                            rp.windAmp = 0.9f * ampN;
-                            // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
-                            effTurb = (std::max)(effTurb, 0.35f * ampN);
-                        }
-                    }
-                    // 声浪→微波涌动 (#2518R4 恢复, 修中高档单调): 音乐声浪包络
-                    // 调制全水面微波幅度+波浪推进加速(gustAmp) — 中高档水面
-                    // 涌动感来源; R3 全剔除后仅剩恒定风静态幅值=水面死寂
-                    // (风主 2026-10-30 报告"和低特效一样单调")。防抖三原则:
-                    // ①包络低通 τ=0.8s (节拍级 0.5~2Hz 波动→秒级缓涌)
-                    // ②只用幅度调制, 风向不受声浪跳变 (无恒定风时风向低通
-                    // τ=2s 缓随声浪合力向) ③间歇风脉动保持剔除 (风主令:
-                    // 脉动=抖动)。归一同旧版: tanh(力×2.5)×声浪系数档位。
-                    float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
-                    if (awScale > 1.0f) awScale = 1.0f;
-                    rp.gustAmp = 0.0f;
-                    if (awScale > 1e-4f) {
-                        float ax = getDirectWindForceX() + getClothWindForceX();
-                        float az = getDirectWindForceZ() + getClothWindForceZ();
-                        float aMag = sqrtf(ax * ax + az * az);
-                        // 帧率无关包络低通 (τ=0.8s)
-                        double awNow = platformGetTime();
-                        static double s_awEnvT = -1.0;
-                        static float s_awEnv = 0.0f;
-                        float awDt = (s_awEnvT > 0.0) ? (float)(awNow - s_awEnvT) : 0.016f;
-                        s_awEnvT = awNow;
-                        if (awDt < 0.0f || awDt > 0.5f) awDt = 0.016f;
-                        s_awEnv += (aMag - s_awEnv) * (1.0f - expf(-awDt / 0.8f));
-                        float aN = tanhf(s_awEnv * 2.5f) * awScale;   // 0~1 声浪涌动档
-                        if (aN > 1e-4f) {
-                            // 幅度涌动: 声浪满档 +0.30 叠加于恒定风电平 (上限 0.9)
-                            rp.windAmp = (std::min)(rp.windAmp + 0.30f * aN, 0.9f);
-                            // 波浪推进加速+区域增强 (shader: amp×(1+gust×0.5)+相位加速)
-                            rp.gustAmp = 1.2f * aN;
-                            effTurb = (std::max)(effTurb, 0.5f * aN);
-                            // 无恒定风时: 风向 τ=2s 低通缓随声浪合力向
-                            if (!hasSteadyDir && aMag > 1e-7f) {
-                                static float s_awDirX = 0.0f, s_awDirZ = 1.0f;
-                                float dA = 1.0f - expf(-awDt / 2.0f);
-                                s_awDirX += (ax / aMag - s_awDirX) * dA;
-                                s_awDirZ += (az / aMag - s_awDirZ) * dA;
-                                float dLen = sqrtf(s_awDirX * s_awDirX + s_awDirZ * s_awDirZ);
-                                if (dLen > 1e-6f) {
-                                    rp.windDirX = s_awDirX / dLen;
-                                    rp.windDirY = -s_awDirZ / dLen;
-                                }
-                            }
-                        }
-                    }
-                    if (effTurb > 2.0f) effTurb = 2.0f;
-                    rp.windTurb = effTurb;
-                    // 低特效: 风微波参数全清零 (微波层不渲染不烘焙)
-                    if (aq::effectiveMode() == (int)aq::Mode::Low) {
-                        rp.windDirX = 0.0f;
-                        rp.windDirY = 0.0f;
-                        rp.windAmp = 0.0f;
-                        rp.windTurb = 0.0f;
-                        rp.gustAmp = 0.0f;
-                    }
-                }
-                // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
-                // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)。
-                // (#2281 I3a') 海洋真会渲染才抑制: 低档海洋禁用时 ripples 渲染
-                // 接管水面 = 2D水波替代。原条件(oceanEnabled)在海洋不跑的档位
-                // (低档/特效none)仍抑制 = 水面死图(ripples仿真相位但从不渲染)。
-                dx11ripples::setRenderSuppressed(dx11ocean::shouldRun());
-                // #3016 粒子链水面锚定单一权威: 海洋几何地平线 (与网格VS投影/
-                // 渲染rd/波面信息图同源, dx11_ocean cb.oceanHorizon); 海洋帧未
-                // 产出时回退天气天际线。旧锚=天气 horizonV 在无天空线框图比渲染
-                // 锚低 vMin-(vMin-0.07)=0.07·H(≈150px@2160) → 漂浮物水线整体偏低,
-                // 近场跌破屏底 → overWater=false → 地面链钉在图片底部(风主#15337)。
-                const float oceanAnchorV = (std::max)(0.0f, (std::min)(0.92f,
-                    dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
-                                                        : weather::state().horizonV));
-                dx11ripples::WaterEvtPolicy ep;
-                ep.dropRadiusPx = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
-                ep.strengthScale = rp.strengthScale;
-                ep.perspective = rp.perspective;
-                ep.oceanOn = weather::params().oceanEnabled;
-                ep.oceanWorld = dx11ripples::renderSuppressed();
-                ep.fovV = weather::params().fovVRad();
-                ep.horizonV = oceanAnchorV;
-                ep.camH = (std::max)(weather::params().camHeight,
-                                     weather::Params::kCamHeightMin);
-                // #9888/#3016 粒子触水事件纯GPU注入 (浮叶涟漪/器物升沉波/陨石爆):
-                // physics CS 写的 waterEvents SRV + kind策略交给 ripples, frame()
-                // 内 cs_drop_events GPU 展开 → 与 CPU 落点合并单次全幅批注入。
-                // 免 staging Copy+Query+Map/CPU队列/drain/逐落点全幅 pass
-                // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
-                if (s_oceanSplit && particles::g_particleSystem &&
-                    particles::g_particleSystem->hasRenderableParticles()) {
-                    dx11ripples::setParticleWaterEvents(
-                        particles::g_particleSystem->waterEventsSrv(), ep);
-                } else {
-                    dx11ripples::setParticleWaterEvents(nullptr, ep);
-                }
-                dx11ripples::frame(mx, my, inside, down, rp);
+                frameRipplesParamsStep(rp, hasRippleEmitter, mx, my, inside, down,
+                                       rippleBreeze, rippleAirwave);
+                frameRipplesImpactsStep(rp, hasRippleEmitter, rippleBreeze,
+                                        rippleAirwave, curTime);
+                frameRipplesSimStep(rp, rippleBreeze, rippleAirwave, mx, my,
+                                    inside, down);
             }
 
             // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
