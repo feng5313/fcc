@@ -5041,6 +5041,224 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
 }
 
 
+// (#3044) 0字节图片文件(右键"新建..."创建的占位文件): 无像素可解码 →
+// 新建空白文档: 1920x1080 画布 + 单个纯白像素图层(置于各格式分支之前,
+// 任何扩展名的0字节文件都走此路径)
+static bool editorInitBlankDocument(EditorContext& ctx, const std::string& path) {
+    std::error_code szEc;
+    if (fs::file_size(utf8ToPath(path), szEc) == 0 && !szEc) {
+        constexpr int kW = 1920, kH = 1080;
+        // 文档态复位(与.fcc载入分支同口径: 崩溃恢复残档不串页/不串ZIP)
+        ctx.pdfEditPage = -1;
+        ctx.pdfSourcePages = 0;
+        ctx.pdfEditSource.clear();
+        ctx.projZip.reset();
+        cleanupPageThumbs(ctx);
+        cleanupFrameThumbs(ctx);   // (#2974) 帧缩略图随文档切换清理
+        cancelPageBgRequest(ctx);   // (#2944) 新文档: 取消在飞请求+清失败备忘
+        cancelPageFragRequest(ctx); // (#2960) 新文档: 增量页图层提取管线复位
+        cancelStratumRequests();    // (#15112) 新文档: stratum 管线复位
+        ctx.pageBgRmApplied.clear();   // (#2952 R4) 新文档: 会话删除集态复位
+        ctx.pageBgRmFailedSig.clear();
+        ctx.pendingDisplayPage = -1;      // (#15065) 待切页复位
+        ctx.pendingSelectPages.clear();   // (#2960/#15078) 待补选页复位
+        ctx.pendingSelectExclusive = false;
+        ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+        ctx.sourceImagePath = path;
+        // (#3326) viewer几何就绪: baseW/H=画布尺寸 → syncEditorViewFromViewer
+        // viewScale=v.scale*baseW/canvasW=100%(非baseW=0的fit全屏铺满)
+        g_viewer.dimsLoaded = true;
+        g_viewer.baseW = kW;
+        g_viewer.baseH = kH;
+        ctx.initCanvas(kW, kH);
+        ctx.animMode = false;   // 新文档非动画(防崩溃恢复残档串态)
+        ctx.animFps = 12.0;
+        ctx.animGlobalInterp = 0;
+        // (#3044) 信息栏分辨率=画布尺寸: 0字节文件无解码, viewer 的
+        // currentNatural 保持上一张图(如 embedded 出厂图4K)会误显旧值
+        g_viewer.currentNaturalW = kW;
+        g_viewer.currentNaturalH = kH;
+        // (#3326) 默认图层命名=文件名(无扩展名), 同loadFromRGBA口径
+        std::string bgName = _("背景");
+        if (!path.empty()) {
+            auto slash = path.find_last_of("\\/");
+            if (slash != std::string::npos) bgName = path.substr(slash + 1);
+            auto dot = bgName.find('.');
+            if (dot != std::string::npos) bgName = bgName.substr(0, dot);
+            if (bgName.empty()) bgName = _("背景");
+        }
+        auto l = std::make_unique<Layer>(ctx.ensureUniqueName(bgName, -1),
+                                         kW, kH);
+        // (#3326) 空svg文件→空矢量图层(isCurveLayer+isVectorLayer无像素),
+        // 其余扩展名→纯白像素图层
+        {
+            std::string lext = path;
+            auto ld = lext.find_last_of('.');
+            if (ld != std::string::npos) {
+                lext = lext.substr(ld);
+                for (auto& c : lext) c = (char)tolower((unsigned char)c);
+            }
+            if (lext == ".svg") {
+                l->isCurveLayer = true;
+                l->isVectorLayer = true;
+                l->pixels.clear(); l->pixels.shrink_to_fit();
+                l->initEraseMask();
+            } else {
+                std::fill(l->pixels.begin(), l->pixels.end(), 0xFF);  // 纯白 RGBA
+            }
+        }
+        l->texDirty = true;
+        ctx.layers.push_back(std::move(l));
+        ctx.activeLayerIdx = 0;
+        ctx.compositeDirty = true;
+        notifyLayersChanged();
+        ctx.previewMode = false;   // 新文档重置预览模式
+        clearHistory();
+        pushHistorySnapshot();
+        ctx.backupDirty = false;
+        dbgPrint("[editor] 空白文档: %s 1920x1080 纯白图层\n", path.c_str());
+        return true;
+    }
+    return false;
+}
+
+// === 动画/多帧格式: 将所有帧展开为图层 ===
+static bool editorInitLoadAnimFrames(EditorContext& ctx, const std::string& path) {
+    std::string ext = path;
+    auto dotPos = ext.find_last_of('.');
+    if (dotPos != std::string::npos) {
+        ext = ext.substr(dotPos);
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    }
+    bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" ||
+                   ext == ".cur" || ext == ".fcc" || ext == ".webm");   // (#2974) webm同gif可进编辑
+    if (isAnim) {
+        std::vector<AnimFrameData> animFrames;
+        if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
+            // 找到最大帧尺寸作为画布尺寸
+            int maxW = 0, maxH = 0;
+            for (auto& af : animFrames) {
+                if (af.w > maxW) maxW = af.w;
+                if (af.h > maxH) maxH = af.h;
+            }
+            ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+            ctx.sourceImagePath = path;
+            ctx.initCanvas(maxW, maxH);
+            // 图层名=文件名(无扩展名)
+            std::string layerName = _("帧");
+            {
+                auto slash = path.find_last_of("\\/");
+                std::string fn = (slash != std::string::npos) ? path.substr(slash+1) : path;
+                auto dot = fn.find_last_of('.');
+                if (dot != std::string::npos) fn = fn.substr(0, dot);
+                if (!fn.empty()) layerName = fn;
+            }
+            bool singleFrame = (animFrames.size() == 1);
+            for (size_t i = 0; i < animFrames.size(); i++) {
+                auto& af = animFrames[i];
+                std::string name;
+                if (singleFrame) {
+                    name = layerName;
+                } else {
+                    char nm[64];
+                    snprintf(nm, sizeof(nm), "%s %02zu", _("帧"), i + 1);
+                    name = nm;
+                }
+                auto l = std::make_unique<Layer>(ctx.ensureUniqueName(name, -1), af.w, af.h);
+                // 将帧像素复制到图层(帧尺寸可能小于画布, 放在左上角)
+                for (int y = 0; y < af.h; y++) {
+                    const uint8_t* src = af.rgba.data() + (size_t)y * af.w * 4;
+                    uint8_t* dst = l->pixels.data() + (size_t)y * af.w * 4;
+                    memcpy(dst, src, (size_t)af.w * 4);
+                }
+                l->frameDelay = (float)af.delay;
+                l->isAnimationFrame = true;
+                l->frame = (int)i;   // (#2974) 每帧建帧图层组(内含实际动画帧图层)
+                l->texDirty = true;
+                ctx.layers.push_back(std::move(l));
+            }
+            // (#2974) 动画模式帧组初始化: 帧号连续化 + 当前帧=0(排他显示首帧)
+            ctx.renumberFrames();
+            ctx.setDisplayFrameExclusive(0);
+            ctx.activeLayerIdx = 0;
+            ctx.compositeDirty = true;
+            dbgPrint("[editor] loaded animation: %s %dx%d %zu frames → layers\n",
+                     path.c_str(), maxW, maxH, animFrames.size());
+            notifyLayersChanged();
+            ctx.previewMode = false; // 新图重置预览模式
+            // 多帧动画: 自动开启动画模式(帧图层已标记isAnimationFrame)
+            ctx.animMode = (animFrames.size() > 1);
+            ctx.animFps = 12.0;
+            ctx.animGlobalInterp = 0;
+            clearHistory();
+            pushHistorySnapshot();
+            ctx.backupDirty = false;
+            return true;
+        }
+        // 动画解码失败, 回退到普通解码
+        dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
+    }
+    return false;
+}
+
+// PSD/PSB: psd_sdk 图层级加载(图层/透明度/可见性/像素蒙版 → 可编辑图层)
+static bool editorInitLoadPsd(EditorContext& ctx, const std::string& path) {
+    std::string ext = path;
+    auto dotPos = ext.find_last_of('.');
+    if (dotPos != std::string::npos) {
+        ext = ext.substr(dotPos);
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    }
+    if (ext == ".psd" || ext == ".psb") {
+        auto fdata_psd = readFileBytes(path);
+        psdc::PsdLayerDocument pdoc;
+        if (psdc::loadPsdLayers(fdata_psd.data(), fdata_psd.size(), pdoc, nullptr) &&
+            !pdoc.layers.empty()) {
+            const int canvasW = pdoc.canvasW, canvasH = pdoc.canvasH;
+            ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+            ctx.sourceImagePath = path;
+            ctx.initCanvas(canvasW, canvasH);
+            for (const psdc::PsdLayerData& pl : pdoc.layers) {
+                auto l = std::make_unique<Layer>(
+                    ctx.ensureUniqueName(pl.name.empty() ? "图层" : pl.name, -1),
+                    canvasW, canvasH);
+                // 图层像素放置到画布缓冲(offX,offY); 负偏移/越界裁剪
+                const int dstX0 = pl.offX > 0 ? pl.offX : 0;
+                const int dstY0 = pl.offY > 0 ? pl.offY : 0;
+                const int srcX0 = pl.offX < 0 ? -pl.offX : 0;
+                const int srcY0 = pl.offY < 0 ? -pl.offY : 0;
+                const int copyW = std::min(pl.w - srcX0, canvasW - dstX0);
+                const int copyH = std::min(pl.h - srcY0, canvasH - dstY0);
+                if (copyW > 0 && copyH > 0) {
+                    for (int row = 0; row < copyH; ++row) {
+                        memcpy(l->pixels.data() +
+                               ((size_t)(dstY0 + row) * canvasW + dstX0) * 4,
+                               pl.rgba.data() + ((size_t)(srcY0 + row) * pl.w + srcX0) * 4,
+                               (size_t)copyW * 4);
+                    }
+                }
+                l->opacity = pl.opacity;
+                l->visible = pl.visible;
+                l->texDirty = true;
+                ctx.layers.push_back(std::move(l));
+            }
+            ctx.activeLayerIdx = ctx.layers.size() > 1 ? 1 : 0;
+            ctx.compositeDirty = true;
+            dbgPrint("[editor] loaded psd: %s %dx%d %zu layers\n", path.c_str(), canvasW,
+                     canvasH, pdoc.layers.size());
+            notifyLayersChanged();
+            ctx.previewMode = false; // 新图重置预览模式
+            ctx.animMode = false;
+            clearHistory();
+            pushHistorySnapshot();
+            ctx.backupDirty = false;
+            return true;
+        }
+        // 图层解析失败(扁平PSD/不支持色彩模式) → 落到下方单层解码
+    }
+    return false;
+}
+
 bool ensureEditorInitialized() {
     auto& ctx = g_ctx;
     if (ctx.pendingImagePath.empty()) return true;
@@ -5066,85 +5284,9 @@ bool ensureEditorInitialized() {
     ctx.fcpReadOnly = false;
     ctx.readOnlyMode = false;   // (#3038) 密码只读模式随文件重新判定
 
-    // (#3044) 0字节图片文件(右键"新建..."创建的占位文件): 无像素可解码 →
-    // 新建空白文档: 1920x1080 画布 + 单个纯白像素图层(置于各格式分支之前,
-    // 任何扩展名的0字节文件都走此路径)
-    {
-        std::error_code szEc;
-        if (fs::file_size(utf8ToPath(path), szEc) == 0 && !szEc) {
-            constexpr int kW = 1920, kH = 1080;
-            // 文档态复位(与.fcc载入分支同口径: 崩溃恢复残档不串页/不串ZIP)
-            ctx.pdfEditPage = -1;
-            ctx.pdfSourcePages = 0;
-            ctx.pdfEditSource.clear();
-            ctx.projZip.reset();
-            cleanupPageThumbs(ctx);
-            cleanupFrameThumbs(ctx);   // (#2974) 帧缩略图随文档切换清理
-            cancelPageBgRequest(ctx);   // (#2944) 新文档: 取消在飞请求+清失败备忘
-            cancelPageFragRequest(ctx); // (#2960) 新文档: 增量页图层提取管线复位
-            cancelStratumRequests();    // (#15112) 新文档: stratum 管线复位
-            ctx.pageBgRmApplied.clear();   // (#2952 R4) 新文档: 会话删除集态复位
-            ctx.pageBgRmFailedSig.clear();
-            ctx.pendingDisplayPage = -1;      // (#15065) 待切页复位
-            ctx.pendingSelectPages.clear();   // (#2960/#15078) 待补选页复位
-            ctx.pendingSelectExclusive = false;
-            ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
-            ctx.sourceImagePath = path;
-            // (#3326) viewer几何就绪: baseW/H=画布尺寸 → syncEditorViewFromViewer
-            // viewScale=v.scale*baseW/canvasW=100%(非baseW=0的fit全屏铺满)
-            g_viewer.dimsLoaded = true;
-            g_viewer.baseW = kW;
-            g_viewer.baseH = kH;
-            ctx.initCanvas(kW, kH);
-            ctx.animMode = false;   // 新文档非动画(防崩溃恢复残档串态)
-            ctx.animFps = 12.0;
-            ctx.animGlobalInterp = 0;
-            // (#3044) 信息栏分辨率=画布尺寸: 0字节文件无解码, viewer 的
-            // currentNatural 保持上一张图(如 embedded 出厂图4K)会误显旧值
-            g_viewer.currentNaturalW = kW;
-            g_viewer.currentNaturalH = kH;
-            // (#3326) 默认图层命名=文件名(无扩展名), 同loadFromRGBA口径
-            std::string bgName = _("背景");
-            if (!path.empty()) {
-                auto slash = path.find_last_of("\\/");
-                if (slash != std::string::npos) bgName = path.substr(slash + 1);
-                auto dot = bgName.find('.');
-                if (dot != std::string::npos) bgName = bgName.substr(0, dot);
-                if (bgName.empty()) bgName = _("背景");
-            }
-            auto l = std::make_unique<Layer>(ctx.ensureUniqueName(bgName, -1),
-                                             kW, kH);
-            // (#3326) 空svg文件→空矢量图层(isCurveLayer+isVectorLayer无像素),
-            // 其余扩展名→纯白像素图层
-            {
-                std::string lext = path;
-                auto ld = lext.find_last_of('.');
-                if (ld != std::string::npos) {
-                    lext = lext.substr(ld);
-                    for (auto& c : lext) c = (char)tolower((unsigned char)c);
-                }
-                if (lext == ".svg") {
-                    l->isCurveLayer = true;
-                    l->isVectorLayer = true;
-                    l->pixels.clear(); l->pixels.shrink_to_fit();
-                    l->initEraseMask();
-                } else {
-                    std::fill(l->pixels.begin(), l->pixels.end(), 0xFF);  // 纯白 RGBA
-                }
-            }
-            l->texDirty = true;
-            ctx.layers.push_back(std::move(l));
-            ctx.activeLayerIdx = 0;
-            ctx.compositeDirty = true;
-            notifyLayersChanged();
-            ctx.previewMode = false;   // 新文档重置预览模式
-            clearHistory();
-            pushHistorySnapshot();
-            ctx.backupDirty = false;
-            dbgPrint("[editor] 空白文档: %s 1920x1080 纯白图层\n", path.c_str());
-            finishInit();
-            return true;
-        }
+    if (editorInitBlankDocument(ctx, path)) {
+        finishInit();
+        return true;
     }
 
     // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
@@ -6154,141 +6296,14 @@ bool ensureEditorInitialized() {
         }
     }
 
-    // === 动画/多帧格式: 将所有帧展开为图层 ===
-    {
-        std::string ext = path;
-        auto dotPos = ext.find_last_of('.');
-        if (dotPos != std::string::npos) {
-            ext = ext.substr(dotPos);
-            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-        }
-        bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" ||
-                       ext == ".cur" || ext == ".fcc" || ext == ".webm");   // (#2974) webm同gif可进编辑
-        if (isAnim) {
-            std::vector<AnimFrameData> animFrames;
-            if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
-                // 找到最大帧尺寸作为画布尺寸
-                int maxW = 0, maxH = 0;
-                for (auto& af : animFrames) {
-                    if (af.w > maxW) maxW = af.w;
-                    if (af.h > maxH) maxH = af.h;
-                }
-                ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
-                ctx.sourceImagePath = path;
-                ctx.initCanvas(maxW, maxH);
-                // 图层名=文件名(无扩展名)
-                std::string layerName = _("帧");
-                {
-                    auto slash = path.find_last_of("\\/");
-                    std::string fn = (slash != std::string::npos) ? path.substr(slash+1) : path;
-                    auto dot = fn.find_last_of('.');
-                    if (dot != std::string::npos) fn = fn.substr(0, dot);
-                    if (!fn.empty()) layerName = fn;
-                }
-                bool singleFrame = (animFrames.size() == 1);
-                for (size_t i = 0; i < animFrames.size(); i++) {
-                    auto& af = animFrames[i];
-                    std::string name;
-                    if (singleFrame) {
-                        name = layerName;
-                    } else {
-                        char nm[64];
-                        snprintf(nm, sizeof(nm), "%s %02zu", _("帧"), i + 1);
-                        name = nm;
-                    }
-                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(name, -1), af.w, af.h);
-                    // 将帧像素复制到图层(帧尺寸可能小于画布, 放在左上角)
-                    for (int y = 0; y < af.h; y++) {
-                        const uint8_t* src = af.rgba.data() + (size_t)y * af.w * 4;
-                        uint8_t* dst = l->pixels.data() + (size_t)y * af.w * 4;
-                        memcpy(dst, src, (size_t)af.w * 4);
-                    }
-                    l->frameDelay = (float)af.delay;
-                    l->isAnimationFrame = true;
-                    l->frame = (int)i;   // (#2974) 每帧建帧图层组(内含实际动画帧图层)
-                    l->texDirty = true;
-                    ctx.layers.push_back(std::move(l));
-                }
-                // (#2974) 动画模式帧组初始化: 帧号连续化 + 当前帧=0(排他显示首帧)
-                ctx.renumberFrames();
-                ctx.setDisplayFrameExclusive(0);
-                ctx.activeLayerIdx = 0;
-                ctx.compositeDirty = true;
-                dbgPrint("[editor] loaded animation: %s %dx%d %zu frames → layers\n",
-                         path.c_str(), maxW, maxH, animFrames.size());
-                notifyLayersChanged();
-                ctx.previewMode = false; // 新图重置预览模式
-                // 多帧动画: 自动开启动画模式(帧图层已标记isAnimationFrame)
-                ctx.animMode = (animFrames.size() > 1);
-                ctx.animFps = 12.0;
-                ctx.animGlobalInterp = 0;
-                clearHistory();
-                pushHistorySnapshot();
-                ctx.backupDirty = false;
-                finishInit();   // (#2678F) 初始化完成→清空pending
-                return true;
-            }
-            // 动画解码失败, 回退到普通解码
-            dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
-        }
+    if (editorInitLoadAnimFrames(ctx, path)) {
+        finishInit();
+        return true;
     }
 
-    // PSD/PSB: psd_sdk 图层级加载(图层/透明度/可见性/像素蒙版 → 可编辑图层)
-    {
-        std::string ext = path;
-        auto dotPos = ext.find_last_of('.');
-        if (dotPos != std::string::npos) {
-            ext = ext.substr(dotPos);
-            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-        }
-        if (ext == ".psd" || ext == ".psb") {
-            auto fdata_psd = readFileBytes(path);
-            psdc::PsdLayerDocument pdoc;
-            if (psdc::loadPsdLayers(fdata_psd.data(), fdata_psd.size(), pdoc, nullptr) &&
-                !pdoc.layers.empty()) {
-                const int canvasW = pdoc.canvasW, canvasH = pdoc.canvasH;
-                ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
-                ctx.sourceImagePath = path;
-                ctx.initCanvas(canvasW, canvasH);
-                for (const psdc::PsdLayerData& pl : pdoc.layers) {
-                    auto l = std::make_unique<Layer>(
-                        ctx.ensureUniqueName(pl.name.empty() ? "图层" : pl.name, -1),
-                        canvasW, canvasH);
-                    // 图层像素放置到画布缓冲(offX,offY); 负偏移/越界裁剪
-                    const int dstX0 = pl.offX > 0 ? pl.offX : 0;
-                    const int dstY0 = pl.offY > 0 ? pl.offY : 0;
-                    const int srcX0 = pl.offX < 0 ? -pl.offX : 0;
-                    const int srcY0 = pl.offY < 0 ? -pl.offY : 0;
-                    const int copyW = std::min(pl.w - srcX0, canvasW - dstX0);
-                    const int copyH = std::min(pl.h - srcY0, canvasH - dstY0);
-                    if (copyW > 0 && copyH > 0) {
-                        for (int row = 0; row < copyH; ++row) {
-                            memcpy(l->pixels.data() +
-                                       ((size_t)(dstY0 + row) * canvasW + dstX0) * 4,
-                                   pl.rgba.data() + ((size_t)(srcY0 + row) * pl.w + srcX0) * 4,
-                                   (size_t)copyW * 4);
-                        }
-                    }
-                    l->opacity = pl.opacity;
-                    l->visible = pl.visible;
-                    l->texDirty = true;
-                    ctx.layers.push_back(std::move(l));
-                }
-                ctx.activeLayerIdx = ctx.layers.size() > 1 ? 1 : 0;
-                ctx.compositeDirty = true;
-                dbgPrint("[editor] loaded psd: %s %dx%d %zu layers\n", path.c_str(), canvasW,
-                         canvasH, pdoc.layers.size());
-                notifyLayersChanged();
-                ctx.previewMode = false; // 新图重置预览模式
-                ctx.animMode = false;
-                clearHistory();
-                pushHistorySnapshot();
-                ctx.backupDirty = false;
-                finishInit();   // (#2678F) 初始化完成→清空pending
-                return true;
-            }
-            // 图层解析失败(扁平PSD/不支持色彩模式) → 落到下方单层解码
-        }
+    if (editorInitLoadPsd(ctx, path)) {
+        finishInit();
+        return true;
     }
 
     // (#3003风主令 msg#15259) SVG=矢量文档: 进入编辑必须转为**矢量图编辑**
