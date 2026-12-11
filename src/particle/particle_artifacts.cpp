@@ -527,8 +527,8 @@ bool runAssets(int type, int shardType, std::string &err) {
         err = "textures not ready";
         return false;
     }
-    const TypeMeta *tmt = ParticleRegistry::instance().getTypeMeta(type);
-    const TypeMeta *tmtSh =
+    auto tmt = ParticleRegistry::instance().getTypeMeta(type);   // 快照(锁外使用零悬垂)
+    auto tmtSh =
         ParticleRegistry::instance().getTypeMeta(shardType);
     if (!tmt || tmt->texBase < 0 || !tmtSh || tmtSh->texBase < 0) {
         err = "texBase missing";
@@ -577,8 +577,7 @@ bool runAssets(int type, int shardType, std::string &err) {
     // 任何失败仅dbgPrint降级(链接表保持-1=FS回退perlin路径), 绝不阻塞
     // 器物资产链(死亡螺旋教训, 见registerNormalType注释) ----
     if (s_normalType >= 0) {
-        const TypeMeta *tmN =
-            ParticleRegistry::instance().getTypeMeta(s_normalType);
+        auto tmN = ParticleRegistry::instance().getTypeMeta(s_normalType);   // 快照
         bool nOk = tmN && tmN->texBase >= 0;
         if (!nOk)
             dbgPrint("[artifacts] normal degrade: texBase missing\n");

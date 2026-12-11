@@ -1850,18 +1850,19 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
     // #2572R2: v4 name键 — 内置段按slug表落盘; 动态段name从注册表回查
     // (注册名稳定=跨会话同键), name不可解析的条目跳过(属主运行期自持)
     if ((int)meshes.size() < (int)ParticleType::Count) return false;
-    std::vector<std::pair<const char*, const ParticleMesh*>> items;
+    // #3311: name按值持有(旧版tm->name.c_str()裸指针逃逸, 快照销毁后悬垂)
+    std::vector<std::pair<std::string, const ParticleMesh*>> items;
     auto& reg = ParticleRegistry::instance();
     for (size_t i = 0; i < meshes.size(); i++) {
         const ParticleMesh& m = meshes[i];
         if (m.vertices.empty() && m.indices.empty()) continue;   // 空槽不落盘
-        const char* name = nullptr;
+        std::string name;
         if ((int)i < (int)ParticleType::Count)
             name = kBuiltinMeshSlug[i];
-        else if (const TypeMeta* tm = reg.getTypeMeta((int)i))
-            name = tm->name.c_str();
-        if (!name || !*name) continue;
-        items.emplace_back(name, &m);
+        else if (auto tm = reg.getTypeMeta((int)i))
+            name = tm->name;
+        if (name.empty()) continue;
+        items.emplace_back(std::move(name), &m);
     }
     FILE* fp = fcc::fileOpen(path, "wb");
     if (!fp) return false;
@@ -1870,7 +1871,7 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
     int mc = (int)items.size();
     fwrite(&mc, 4, 1, fp);
     for (auto& [name, m] : items)
-        if (!writeCacheEntry(fp, name, *m)) { fclose(fp); return false; }
+        if (!writeCacheEntry(fp, name.c_str(), *m)) { fclose(fp); return false; }
     fclose(fp);
     dbgPrint("[pmesh] Mesh cache已保存: %s (%d meshes)\n", path, mc);
     return true;

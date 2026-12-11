@@ -87,7 +87,7 @@ static int typeTexBase(int type) {
 // 动态类型(≥Count)查 registry 槽段(数据驱动); 内置走 switch
 int particleTypeTexBase(int type) {
     if (type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(type);
+        auto m = ParticleRegistry::instance().getTypeMeta(type);
         return m ? m->texBase : -1;
     }
     return typeTexBase(type);
@@ -96,10 +96,13 @@ int particleTypeTexBase(int type) {
 // ============================================================================
 // 动态类型注册(数据驱动, 零硬编码 — 风主#8699/#8700)
 // ============================================================================
-const TypeMeta* ParticleRegistry::getTypeMeta(int type) const {
+// #3311(refine3项9): 旧版返回容器元素裸指针, 调用方锁外继续使用=并发
+// 注销(map erase)/COW替换时悬垂。现返回shared_ptr<const TypeMeta>快照,
+// 元素对象经引用计数保活, 锁外读取零悬垂零竞态。
+std::shared_ptr<const TypeMeta> ParticleRegistry::getTypeMeta(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? nullptr : &it->second;
+    return it == types_.end() ? nullptr : it->second;
 }
 
 // #1873R8(风主#8774): 名字→动态类型id — 槽位持久化按名解析(注册序无关)
@@ -107,7 +110,7 @@ int ParticleRegistry::typeByName(const std::string& name) const {
     if (name.empty()) return -1;
     std::lock_guard<std::mutex> lk(mtx_);
     for (const auto& [t, m] : types_)
-        if (m.name == name) return t;
+        if (m->name == name) return t;
     return -1;
 }
 
@@ -115,19 +118,19 @@ int ParticleRegistry::typeByName(const std::string& name) const {
 std::string ParticleRegistry::typeName(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? std::string() : it->second.name;
+    return it == types_.end() ? std::string() : it->second->name;
 }
 
 int ParticleRegistry::behaviorOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return (it == types_.end()) ? type : it->second.behavior;
+    return (it == types_.end()) ? type : it->second->behavior;
 }
 
 int ParticleRegistry::variantCapacityOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return (it != types_.end()) ? it->second.varCapacity : 16;
+    return (it != types_.end()) ? it->second->varCapacity : 16;
 }
 
 std::vector<int> ParticleRegistry::dynamicTypes() const {
@@ -138,10 +141,14 @@ std::vector<int> ParticleRegistry::dynamicTypes() const {
     return out;
 }
 
+// #3311: COW写时复制 — 已发布元素不可原地写(shared_ptr快照读侧无锁)
 void ParticleRegistry::setTypeSrc(int type, const std::string& src) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    if (it != types_.end()) it->second.src = src;
+    if (it == types_.end()) return;
+    auto nm = std::make_shared<TypeMeta>(*it->second);
+    nm->src = src;
+    it->second = std::move(nm);
 }
 
 std::vector<int> ParticleRegistry::typesBySrcPrefix(
@@ -150,26 +157,31 @@ std::vector<int> ParticleRegistry::typesBySrcPrefix(
     if (prefix.empty()) return out;
     std::lock_guard<std::mutex> lk(mtx_);
     for (const auto& [t, m] : types_)
-        if (!m.src.empty() &&
-            _strnicmp(m.src.c_str(), prefix.c_str(), prefix.size()) == 0)
+        if (!m->src.empty() &&
+            _strnicmp(m->src.c_str(), prefix.c_str(), prefix.size()) == 0)
             out.push_back(t);
     return out;
 }
 
 // 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
+// #3311: COW写时复制 — 快照读侧无锁, 禁原地写(旧版锁内vector赋值与
+// panelParamsOf旧引用返回构成跨线程读写竞态)
 void ParticleRegistry::setPanelParams(int type,
                                       const std::vector<TypePanelParam>& pp) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return;
-    it->second.panel = pp;
+    auto nm = std::make_shared<TypeMeta>(*it->second);
+    nm->panel = pp;
+    it->second = std::move(nm);
 }
 
-const std::vector<TypePanelParam>& ParticleRegistry::panelParamsOf(int type) const {
-    static const std::vector<TypePanelParam> kEmpty;
+// #3311: 按值返回快照(锁内拷贝) — 调用方持有自持数据, 锁外读取零竞态
+std::vector<TypePanelParam> ParticleRegistry::panelParamsOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? kEmpty : it->second.panel;
+    return it == types_.end() ? std::vector<TypePanelParam>()
+                              : it->second->panel;
 }
 
 int ParticleRegistry::allocSlotSegment(int count) {
@@ -245,20 +257,26 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     // 变体表/已上传pixels原样保留, 仅显式传入的behavior/defaults刷新);
     // 容量不同=沿用id释放旧段重分配(纹理需重传, 粒子应重启会话)。
     for (auto& [et, em] : types_) {
-        if (em.name != name) continue;
-        if (em.varCapacity == variants) {
-            if (behavior >= 0 && behavior != em.behavior) {
-                em.behavior = behavior;
-                version_.fetch_add(1, std::memory_order_relaxed);
-            }
-            if (defaultsFrom >= 0) {
-                em.defaults = def;
-                em.defaults.params.textureIndex = em.texBase;
+        if (em->name != name) continue;
+        if (em->varCapacity == variants) {
+            // #3311: COW写时复制刷新(behavior/defaults) — 快照读侧无锁
+            if ((behavior >= 0 && behavior != em->behavior) ||
+                defaultsFrom >= 0) {
+                auto nm = std::make_shared<TypeMeta>(*em);
+                if (behavior >= 0 && behavior != nm->behavior) {
+                    nm->behavior = behavior;
+                    version_.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (defaultsFrom >= 0) {
+                    nm->defaults = def;
+                    nm->defaults.params.textureIndex = nm->texBase;
+                }
+                em = std::move(nm);
             }
             tryApplyPendingMesh(name, et);   // #2572R2 按键取回cache条目
             return et;
         }
-        releaseSlotSegment(em.texBase, em.varCapacity);
+        releaseSlotSegment(em->texBase, em->varCapacity);
         int nb = persistedBaseLocked(name, variants);   // #2572R2 持久分配器优先
         if (nb < 0) nb = allocSlotSegment(variants);
         else for (int i = 0; i < variants; i++) slotUsed_[nb + i] = true;
@@ -266,10 +284,12 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
             err = "atlas dynamic slot segment exhausted (re-register)";
             return -1;
         }
-        em.texBase = nb;
-        em.varCapacity = variants;
-        em.defaults = def;
-        em.defaults.params.textureIndex = nb;
+        auto nm = std::make_shared<TypeMeta>(*em);
+        nm->texBase = nb;
+        nm->varCapacity = variants;
+        nm->defaults = def;
+        nm->defaults.params.textureIndex = nb;
+        em = std::move(nm);
         variants_[et].assign(variants, VariantMeta{});
         params_[et].assign(variants, VariantParams{});
         version_.fetch_add(1, std::memory_order_relaxed);
@@ -287,7 +307,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     if (base < 0) base = allocSlotSegment(variants);
     else for (int i = 0; i < variants; i++) slotUsed_[base + i] = true;
     if (base < 0) { err = "atlas dynamic slot segment exhausted"; return -1; }
-    TypeMeta& m = types_[type];
+    TypeMeta m;   // 本地构建后以shared_ptr发布(#3311: 发布后不可原地写)
     m.name = name;
     m.texBase = base;
     m.varCapacity = variants;
@@ -297,6 +317,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     version_.fetch_add(1, std::memory_order_relaxed);   // uniform缓存失效
     // 贴图基址指向自己的槽段(克隆源的base是内置槽, 直接沿用会采错贴图)
     m.defaults.params.textureIndex = base;
+    types_.emplace(type, std::make_shared<TypeMeta>(std::move(m)));
     variants_[type].assign(variants, VariantMeta{});
     params_[type].assign(variants, VariantParams{});
     try {
@@ -325,7 +346,7 @@ void ParticleRegistry::replayPendingMeshes() {
     // 命中即applyPendingMesh取数+owner路由重传(路由未激活时当前线程直跑)。
     std::lock_guard<std::mutex> lk(mtx_);
     for (auto& [t, m] : types_)
-        tryApplyPendingMesh(m.name, t);
+        tryApplyPendingMesh(m->name, t);
 }
 
 // #2572R2: 纹理管理器就绪后重放窗口期暂存的tex_slot_dims —
@@ -337,9 +358,12 @@ void ParticleRegistry::replayPendingSlotDims() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
         for (auto& [t, m] : types_) {
-            if (m.pendingSlotDims.empty()) continue;
-            todo.emplace_back(m.name, m.pendingSlotDims);
-            m.pendingSlotDims.clear();
+            if (m->pendingSlotDims.empty()) continue;
+            todo.emplace_back(m->name, m->pendingSlotDims);
+            // #3311: COW清空(快照读侧无锁, 禁原地写)
+            auto nm = std::make_shared<TypeMeta>(*m);
+            nm->pendingSlotDims.clear();
+            m = std::move(nm);
         }
     }
     int declared = 0;
@@ -355,8 +379,10 @@ void ParticleRegistry::storePendingSlotDims(
     int type, std::vector<std::array<int, 3>> dims) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    if (it != types_.end())
-        it->second.pendingSlotDims = std::move(dims);
+    if (it == types_.end()) return;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->pendingSlotDims = std::move(dims);
+    it->second = std::move(nm);
 }
 
 // ============================================================================
@@ -445,8 +471,8 @@ void ParticleRegistry::savePersistedTxt() {
     std::set<std::string> sessionNames;
     if (g_particleTextures) {
         for (auto& [tid, m] : types_)
-            if (m.texBase >= TEX_DYN_BASE && m.varCapacity > 0)
-                sessionNames.insert(m.name);
+            if (m->texBase >= TEX_DYN_BASE && m->varCapacity > 0)
+                sessionNames.insert(m->name);
     }
     // slot→属主name (persisted恢复段打底, 本会话types_覆盖=最新声明)
     std::vector<std::string> owner(TEX_SLOT_CAPACITY);   // 空=无归属
@@ -457,9 +483,9 @@ void ParticleRegistry::savePersistedTxt() {
     }
     if (g_particleTextures) {
         for (auto& [tid, m] : types_) {
-            if (m.texBase < TEX_DYN_BASE || m.varCapacity <= 0) continue;
-            for (int k = 0; k < m.varCapacity && m.texBase + k < TEX_SLOT_CAPACITY; k++)
-                owner[m.texBase + k] = m.name;
+            if (m->texBase < TEX_DYN_BASE || m->varCapacity <= 0) continue;
+            for (int k = 0; k < m->varCapacity && m->texBase + k < TEX_SLOT_CAPACITY; k++)
+                owner[m->texBase + k] = m->name;
         }
     }
     struct Row { std::string name; int base, count, w, h; };
@@ -504,8 +530,10 @@ bool ParticleRegistry::unregisterType(int type) {
         std::lock_guard<std::mutex> lk(mtx_);
         auto it = types_.find(type);
         if (it == types_.end()) return false;
-        wasScene = it->second.sceneModel;   // #2772: GPU资产释放须owner线程
-        releaseSlotSegment(it->second.texBase, it->second.varCapacity);
+        wasScene = it->second->sceneModel;   // #2772: GPU资产释放须owner线程
+        releaseSlotSegment(it->second->texBase, it->second->varCapacity);
+        // #3311: erase仅摘除map节点 — 外发shared_ptr<const TypeMeta>快照
+        // 经引用计数保活, 锁外读侧零悬垂
         types_.erase(type);
         variants_.erase(type);
         params_.erase(type);
@@ -532,8 +560,8 @@ int ParticleRegistry::defineVariant(
     if (isDyn) {
         auto it = types_.find(type);
         if (it == types_.end()) return -1;
-        base = it->second.texBase;
-        varCap = it->second.varCapacity;
+        base = it->second->texBase;
+        varCap = it->second->varCapacity;
     } else {
         base = typeTexBase(type);
         varCap = 16;
@@ -648,7 +676,9 @@ bool ParticleRegistry::setDefaultSizeBase(int type, float sizeBase) {
     auto it = types_.find(type);
     if (it == types_.end() || sizeBase <= 0.0f)
         return false;
-    it->second.defaults.params.sizeBase = sizeBase;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->defaults.params.sizeBase = sizeBase;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -688,7 +718,9 @@ bool ParticleRegistry::setEmitModeDefault(int type, int emitMode) {
     auto it = types_.find(type);
     if (it == types_.end() || emitMode < 0 || emitMode > 5)
         return false;
-    it->second.emitModeDefault = emitMode;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->emitModeDefault = emitMode;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -698,7 +730,9 @@ bool ParticleRegistry::setCountDefault(int type, int count) {
     auto it = types_.find(type);
     if (it == types_.end() || count < 1 || count > 100000)
         return false;
-    it->second.countDefault = count;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->countDefault = count;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -709,8 +743,10 @@ bool ParticleRegistry::setLightDefaults(int type, float rollDeg, float pitchDeg)
     if (it == types_.end() || rollDeg < 0.0f || rollDeg > 360.0f ||
         pitchDeg < 0.0f || pitchDeg > 360.0f)
         return false;
-    it->second.lightRollDefault = rollDeg;
-    it->second.lightPitchDefault = pitchDeg;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->lightRollDefault = rollDeg;
+    nm->lightPitchDefault = pitchDeg;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -721,7 +757,9 @@ bool ParticleRegistry::setDefDefaults(
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    for (const auto& e : kv) it->second.defDefaults[e.first] = e.second;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    for (const auto& e : kv) nm->defDefaults[e.first] = e.second;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -732,7 +770,9 @@ bool ParticleRegistry::setFsExitDefaults(
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.fsExitDefaults = kv;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->fsExitDefaults = kv;
+    it->second = std::move(nm);
     return true;
 }
 
@@ -743,7 +783,9 @@ bool ParticleRegistry::setFsEnterDefaults(
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.fsEnterDefaults = kv;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->fsEnterDefaults = kv;
+    it->second = std::move(nm);
     return true;
 }
 // mesh渲染深度模式(#2077: 排序键相等的静态布局粒子间bitonic乱序遮挡
@@ -752,8 +794,10 @@ bool ParticleRegistry::setMeshDepthMode(int type, int mode) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    if (it->second.meshDepthMode == mode) return true;
-    it->second.meshDepthMode = mode;
+    if (it->second->meshDepthMode == mode) return true;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->meshDepthMode = mode;
+    it->second = std::move(nm);
     version_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -761,7 +805,7 @@ bool ParticleRegistry::setMeshDepthMode(int type, int mode) {
 int ParticleRegistry::meshDepthModeOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? 0 : it->second.meshDepthMode;
+    return it == types_.end() ? 0 : it->second->meshDepthMode;
 }
 
 // #2412 水中密度(g/cm³相对水; 0=禁用浮力) — 3D物体与海洋水面交互
@@ -770,8 +814,10 @@ bool ParticleRegistry::setDensity(int type, float rho) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    if (it->second.defaults.density == rho) return true;
-    it->second.defaults.density = rho;
+    if (it->second->defaults.density == rho) return true;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->defaults.density = rho;
+    it->second = std::move(nm);
     version_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -779,7 +825,7 @@ bool ParticleRegistry::setDensity(int type, float rho) {
 float ParticleRegistry::densityOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? 0.0f : it->second.defaults.density;
+    return it == types_.end() ? 0.0f : it->second->defaults.density;
 }
 
 // #12296 渲染尺寸缩放(动态mesh域出生/摆放pin posSize.w乘数)
@@ -788,8 +834,10 @@ bool ParticleRegistry::setSizeScale(int type, float scale) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    if (it->second.defaults.sizeScale == scale) return true;
-    it->second.defaults.sizeScale = scale;
+    if (it->second->defaults.sizeScale == scale) return true;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->defaults.sizeScale = scale;
+    it->second = std::move(nm);
     version_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -797,7 +845,7 @@ bool ParticleRegistry::setSizeScale(int type, float scale) {
 float ParticleRegistry::sizeScaleOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? 1.0f : it->second.defaults.sizeScale;
+    return it == types_.end() ? 1.0f : it->second->defaults.sizeScale;
 }
 
 // 面板可见性(#2108): 扩展内部类型不出现在特效编辑面板按钮区
@@ -805,14 +853,16 @@ bool ParticleRegistry::setTypeHidden(int type, bool hidden) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.hidden = hidden;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->hidden = hidden;
+    it->second = std::move(nm);
     return true;
 }
 
 bool ParticleRegistry::isTypeHidden(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? false : it->second.hidden;
+    return it == types_.end() ? false : it->second->hidden;
 }
 
 // 面板按钮插入锚(#2605): 动态类型按钮插到指定内置类型按钮之后
@@ -822,14 +872,16 @@ bool ParticleRegistry::setUIAfter(int type, int afterTypeId) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.uiAfter = afterTypeId;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->uiAfter = afterTypeId;
+    it->second = std::move(nm);
     return true;
 }
 
 int ParticleRegistry::uiAfterOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? -1 : it->second.uiAfter;
+    return it == types_.end() ? -1 : it->second->uiAfter;
 }
 
 // #2772 场景模型类型标记(model_to_particle设置; 渲染pass分流gpu_scene管线)
@@ -837,14 +889,16 @@ bool ParticleRegistry::setSceneModel(int type, bool on) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     if (it == types_.end()) return false;
-    it->second.sceneModel = on;
+    auto nm = std::make_shared<TypeMeta>(*it->second);   // #3311: COW
+    nm->sceneModel = on;
+    it->second = std::move(nm);
     return true;
 }
 
 bool ParticleRegistry::sceneModelOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
-    return it == types_.end() ? false : it->second.sceneModel;
+    return it == types_.end() ? false : it->second->sceneModel;
 }
 
 
@@ -1163,7 +1217,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // getDefaultMass/sizeBase/lifeBase/speedBase/max/emitRate 全部冲掉
     // 动态类型默认参数=registry注册快照(defaultsFrom克隆)
     if (cfg.type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        auto m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m) {
             tp = m->defaults.params;
             cfg.vfxA = m->defaults.vfx[0]; cfg.vfxB = m->defaults.vfx[1];
@@ -1241,7 +1295,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
     // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)
     if (cfg.type >= (int)ParticleType::Count) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        auto m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m) {
             for (const auto& kv : m->defDefaults)
                 applyDefDefaultCfg(cfg, kv.first, kv.second);
@@ -1279,7 +1333,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // json覆盖之后应用(此前放TypeMeta块被L618冲掉=实测max恒800);
     // json显式maxParticles仍获胜
     if (cfg.type >= (int)ParticleType::Count && !args.contains("maxParticles")) {
-        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        auto m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m && m->countDefault > 0)
             cfg.maxParticles = m->countDefault;
     }
@@ -1462,7 +1516,7 @@ static bool rpcParticle_register_type(const char* op, const json& args, json& ou
             if (reg.setUIAfter(type, ua))
                 out["ui_after"] = ua;
         }
-        const TypeMeta* m = reg.getTypeMeta(type);
+        auto m = reg.getTypeMeta(type);   // register_type 结果回显(快照)
         out["ok"] = true;
         out["type"] = type;
         out["base"] = m ? m->texBase : -1;
@@ -1761,7 +1815,7 @@ static bool rpcParticle_declare_slot_dims(const char* op, const json& args, json
     using namespace particles;
     auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
-        const TypeMeta* m = reg.getTypeMeta(type);
+        auto m = reg.getTypeMeta(type);   // 快照(锁外使用零悬垂)
         if (!m) {
             out["ok"] = false;
             out["error"] = "declare_slot_dims: type not registered";
@@ -1874,7 +1928,7 @@ static bool rpcParticle_info(const char* op, const json& args, json& out) {
         }
         // 动态注册类型(id≥Count) — registry元信息驱动, 零硬编码
         for (int t : reg.dynamicTypes()) {
-            const TypeMeta* m = reg.getTypeMeta(t);
+            auto m = reg.getTypeMeta(t);   // 快照(锁外使用零悬垂)
             if (!m) continue;
             json entry;
             entry["type"] = t;

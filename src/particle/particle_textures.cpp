@@ -1558,7 +1558,7 @@ bool ParticleTextureManager::declareDynSlotDims(const std::string& name,
     {
         int t = ParticleRegistry::instance().typeByName(name);
         if (t >= 0) {
-            const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(t);
+            auto m = ParticleRegistry::instance().getTypeMeta(t);
             if (m) base = m->texBase;
         }
     }

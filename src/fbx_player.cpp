@@ -497,7 +497,7 @@ struct FbxPlayer::Impl {
     reg.setTypeHidden(type, true);
     ptype = type;
     {
-      const particles::TypeMeta* m = reg.getTypeMeta(type);
+      auto m = reg.getTypeMeta(type);   // 快照(锁外使用零悬垂)
       if (!m) return false;
       texBase = m->texBase;
     }

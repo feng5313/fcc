@@ -2321,7 +2321,7 @@ static json particleSettingsToJson(const particles::ParticleSettings &ps) {
     // 名字跨会话稳定(读取端按名解析, 见parseParticleSettingsFromJson);
     // 扩展缺席时从备忘透传(resave不丢名, 重装后自动恢复)
     if (ps.selectedType >= (int)particles::ParticleType::Count) {
-      const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+      auto tm = particles::ParticleRegistry::instance().getTypeMeta(   // 快照
           ps.selectedType);
       if (tm)
         p["selectedTypeName"] = tm->name;
@@ -3385,7 +3385,7 @@ static std::string serializeSingleImage(
       p["selectedType"] = ps.selectedType;
       // 动态类型名字持久化(同particlesListToJson)
       if (ps.selectedType >= (int)particles::ParticleType::Count) {
-        const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+        auto tm = particles::ParticleRegistry::instance().getTypeMeta(   // 快照
             ps.selectedType);
         if (tm)
           p["selectedTypeName"] = tm->name;
@@ -3436,7 +3436,7 @@ static std::string serializeSingleImage(
     p["selectedType"] = particle->selectedType;
     // 动态类型名字持久化(同particlesListToJson)
     if (particle->selectedType >= (int)particles::ParticleType::Count) {
-      const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+      auto tm = particles::ParticleRegistry::instance().getTypeMeta(   // 快照
           particle->selectedType);
       if (tm)
         p["selectedTypeName"] = tm->name;

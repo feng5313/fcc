@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -170,8 +171,10 @@ public:
                      int defaultsFrom, std::string& err);
     // 注销: 释放类型id+贴图槽段(变体元信息一并清除)
     bool unregisterType(int type);
-    // 查询: 动态类型元信息(未注册返回nullptr; 内置类型返回nullptr)
-    const TypeMeta* getTypeMeta(int type) const;
+    // 查询: 动态类型元信息快照(未注册返回空; 内置类型返回空) —
+    // 返回shared_ptr<const TypeMeta>(元素不可变快照, 引用计数保活):
+    // 调用方锁外读取零悬垂/零竞态(注销/COW写时复制后旧快照仍存活)
+    std::shared_ptr<const TypeMeta> getTypeMeta(int type) const;
     // 按名字查动态类型id — sidecar槽位按名持久化/
     // 解析(selectedTypeName), 与会话注册序解耦; 未找到返回-1
     int typeByName(const std::string& name) const;
@@ -224,7 +227,8 @@ public:
     // ---- 面板参数声明(通用API; register_type panel字段或
     // set_panel_params op 提交; 面板通用渲染, 未声明=空) ----
     void setPanelParams(int type, const std::vector<TypePanelParam>& pp);
-    const std::vector<TypePanelParam>& panelParamsOf(int type) const;
+    // 按值返回面板参数声明快照(锁内拷贝) — 旧引用返回锁外逃逸(#3311)
+    std::vector<TypePanelParam> panelParamsOf(int type) const;
 
     // ---- 变体注册(线程安全) ----
     // slot<0 → 自动分配动态槽位(TEX_DYN_BASE..255); 返回实际槽位, -1=满/失败
@@ -325,8 +329,11 @@ private:
     // [type][variantIdx] → 元信息; variantIdx = slot - typeTexBase(type)
     std::map<int, std::vector<VariantMeta>> variants_;
     std::map<int, std::vector<VariantParams>> params_;
-    // 动态类型表(id ≥ ParticleType::Count) + 贴图槽段占用
-    std::map<int, TypeMeta> types_;
+    // 动态类型表(id ≥ ParticleType::Count) + 贴图槽段占用 —
+    // 元素经shared_ptr持有(#3311锁逃逸修复): getTypeMeta返回的
+    // shared_ptr<const TypeMeta>快照在注销/COW替换后仍保活; 全部字段
+    // 写入走COW(锁内拷贝-改-替换), 禁止对已发布元素原地写
+    std::map<int, std::shared_ptr<TypeMeta>> types_;
     bool slotUsed_[TEX_SLOT_CAPACITY] = {};  // 动态域[TEX_DYN_BASE, capacity)
     int firstFreeType_ = (int)ParticleType::Count;
     // #2572R2: 启动期持久分配器恢复态 — name→{段基址, count, w, h};

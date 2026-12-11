@@ -2112,7 +2112,7 @@ static void settingsCollectPresetsAndKeybinds() {
         p["selectedType"] = s.selectedType;
         // 动态类型名字持久化(同curve.cpp particlesListToJson)
         if (s.selectedType >= (int)particles::ParticleType::Count) {
-          const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+          auto tm = particles::ParticleRegistry::instance().getTypeMeta(   // 快照
               s.selectedType);
           if (tm)
             p["selectedTypeName"] = tm->name;
@@ -6062,7 +6062,7 @@ static ExtPipelineState extPipelineState(const std::string& pkg) {
       auto& reg = particles::ParticleRegistry::instance();
       std::string seg = "/" + pkg + "/";
       for (int t : reg.dynamicTypes()) {
-        const particles::TypeMeta* tm = reg.getTypeMeta(t);
+        auto tm = reg.getTypeMeta(t);   // 快照(锁外使用零悬垂)
         if (!tm) continue;
         // 包归属: 注册者脚本路径(_caller)归一化后含 "/pkg/" 段或以
         // "/pkg" 结尾 — 与extShaderCompiling同匹配法
