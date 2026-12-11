@@ -48,6 +48,15 @@ std::atomic<int> g_state{(int)InitState::Idle};
 std::mutex g_bankMu;
 std::thread g_initThread;
 std::atomic<bool> g_shutdown{false};
+std::atomic<bool> g_mfUp{false};   // MF 已启动未关闭 (#3294 MFShutdown 幂等防护)
+
+// #3294 refine3 项7: MFShutdown 幂等 — worker 失败路径与 shutdownFireworkSfx
+// 双调路径经 CAS 去重 (仅首个 true→false 者真调)
+void mfShutdownOnce() {
+    bool expected = true;
+    if (g_mfUp.compare_exchange_strong(expected, false))
+        MFShutdown();
+}
 
 std::mt19937 g_rng{std::random_device{}()};
 // voice池退役(#2077: 播放经fccaudio::playPcm, 生命周期归audio域)
@@ -225,7 +234,7 @@ void playClip(Bank& bank, float volume, float x, float y) {
                       volume, false, x, y);
 }
 
-void asyncInitWorker() {
+void asyncInitWorkerBody() {
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     (void)hrCo;
 
@@ -234,6 +243,7 @@ void asyncInitWorker() {
         g_state.store((int)InitState::Failed, std::memory_order_release);
         return;
     }
+    g_mfUp.store(true, std::memory_order_relaxed);
     // 播放引擎退役为fccaudio(#2077): 本线程只负责MP3解码成bank
 
     loadBanksFromEmbeddedMp3();
@@ -247,13 +257,27 @@ void asyncInitWorker() {
     if (!any || g_shutdown.load(std::memory_order_relaxed)) {
         if (g_master) { g_master->DestroyVoice(); g_master = nullptr; }
         if (g_xa) { g_xa->Release(); g_xa = nullptr; }
-        MFShutdown();
+        mfShutdownOnce();
         g_state.store((int)InitState::Failed, std::memory_order_release);
         dbgPrint("[fw_sfx] async init FAILED (no clips)\n");
         return;
     }
     g_state.store((int)InitState::Ready, std::memory_order_release);
     dbgPrint("[fw_sfx] async init READY\n");
+}
+
+// #3294 refine3 项3: 线程顶层异常装甲 — 逃逸异常=terminate (参照
+// debug_server handleClient 模式); catch 内仅 LOGW+状态落 Failed
+void asyncInitWorker() {
+    try {
+        asyncInitWorkerBody();
+    } catch (const std::exception& e) {
+        LOGW("[fw_sfx] asyncInitWorker exception: %s\n", e.what());
+        g_state.store((int)InitState::Failed, std::memory_order_release);
+    } catch (...) {
+        LOGW("[fw_sfx] asyncInitWorker unknown exception\n");
+        g_state.store((int)InitState::Failed, std::memory_order_release);
+    }
 }
 
 } // namespace
@@ -290,7 +314,7 @@ void shutdownFireworkSfx() {
 
     int st = g_state.load(std::memory_order_acquire);
     if (st == (int)InitState::Ready || st == (int)InitState::Failed)
-        MFShutdown();
+        mfShutdownOnce();   // #3294: worker 失败路径已调则 CAS 跳过, 免双调
     g_state.store((int)InitState::Idle, std::memory_order_release);
 }
 

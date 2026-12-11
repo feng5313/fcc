@@ -16,6 +16,7 @@
 #include "shader_manager.h"
 #include "log.h"
 #include "platform_time.h"      // platformGetTime (#2218 SO 帧时刻)
+#include "main_dispatch.h"      // fcc::mainThreadPost (#3294 blob 交接)
 
 #include <d3dcompiler.h>
 #include <cstring>
@@ -313,8 +314,13 @@ bool compileGridBg() {
     }
     dbgPrint("[oceangrid] grid compile bg OK: vs=%zu ps=%zu bytes (blob, 主线程Create)\n",
              vsBlob->GetBufferSize(), psBlob->GetBufferSize());
-    SAFE_RELEASE(s_bgVsBlob); SAFE_RELEASE(s_bgPsBlob);
-    s_bgVsBlob = vsBlob; s_bgPsBlob = psBlob;
+    // #3294 refine3 项4: blob 交接主线程 — bg 线程只投递, s_bg*Blob 全部读写
+    // 归主线程 (adoptGrid/adoptGridStep/shutdown), 消除无锁读 vs
+    // SAFE_RELEASE+赋值窄窗口 UAF
+    fcc::mainThreadPost([vsBlob, psBlob] {
+        SAFE_RELEASE(s_bgVsBlob); SAFE_RELEASE(s_bgPsBlob);
+        s_bgVsBlob = vsBlob; s_bgPsBlob = psBlob;
+    });
     return true;
 }
 
