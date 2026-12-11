@@ -1337,7 +1337,8 @@ void fccLuaPrintResult(const std::string& result) {
 // --lua = 启动脚本语义 — 结果打印后查看器保持运行
 // (内嵌fcc.jpg/用户图片均显示不退出); 一次性求值用 --host 客户端或
 // fcc.exit() / --exit-sec N。
-static void fccLuaPumpTick(double curTime) {
+// (#3313) extern化: plugin 段(main_frame_pre.cpp)调用
+void fccLuaPumpTick(double curTime) {
     if (s_luaCode.empty() || s_luaDone) return;
     if (s_luaTaskId <= 0) {
         if (s_luaFirstTry == 0) s_luaFirstTry = curTime;
@@ -1370,7 +1371,8 @@ static void fccLuaPumpTick(double curTime) {
 // --run <name> pump: lua扩展注册入口启动(fcc.register_run/fcc.run)
 // 结果JSON: {"ok":true}=入口已执行; {"ok":false,"pending":true}=未注册
 // (扩展加载中)→1s重试; 60s超时=fccForceExitNow(插件不可用/名字不存在)。
-static void fccRunPumpTick(double curTime) {
+// (#3313) extern化: plugin 段(main_frame_pre.cpp)调用
+void fccRunPumpTick(double curTime) {
     if (s_runName.empty() || s_runDone) return;
     if (s_runTaskId <= 0) {
         if (s_runFirstTry == 0) s_runFirstTry = curTime;
@@ -1421,7 +1423,8 @@ static void fccRunPumpTick(double curTime) {
 // +打印(锁安全窗口)。运行中线程的 RIP 为瞬时近似值, 诊断足够。fcc.exe 内
 // 偏移可用 build\Release\fcc.map 事后符号化。force=true(#2654诊断): 无视
 // 冷却每次抓拍, 主线程也入列。
-static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
+// (#3313) extern化: 帧头卡顿诊断段(main_frame_pre.cpp)调用
+void dumpStallThreadSnapshot(double dtMs, bool force) {
     static double s_lastDumpT = -100.0;
     double now = platformGetTime();
     if (!force && now - s_lastDumpT < 10.0) return;
@@ -1534,7 +1537,11 @@ static bool wdAvoidImageRect(RECT& out) {
     return (out.right - out.left) < rc.right * 9 / 10 ||
            (out.bottom - out.top) < rc.bottom * 9 / 10;
 }
-static int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用)
+int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用; #3313 extern化跨TU)
+
+// (#3313) 当前渲染阶段标记(原 mainImpl 函数级 thread_local, extern化跨TU;
+// 帧域函数写 / SEH翻译器与主循环catch读; "init"初值语义不变)
+thread_local std::string g_curStageStr{"init"};
 
 // (#2247) 粒子init线程(detach)存活标志: 失败退出路径排空用。return式退出
 // 会走CRT静态析构 — atexit持onexit锁期间, 仍在跑的detach线程首次触达
@@ -2066,7 +2073,7 @@ static void consumeParticleFrameDX(const PwResult& r) {
 
     // (#3313) 粒子域函数化: 原 lambda 纯搬运为文件级函数;
     // fbW/fbH 由调用方显式传参(原 [&] 捕获值, 纯搬运)
-static void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int fbH) {
+void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int fbH) {
         // (#2517) WARP低性能机 + 3D查看器(WARP离屏PBR渲染) 不需要粒子链:
         // 粒子init在WARP上要冷编译整套CS/渲染程序(vCPU实测17s, 与查看器显示
         // 完全无关), 直接跳过 — 查看器已不依赖粒子管线(见fbx_player WARP分支)。
@@ -2375,7 +2382,7 @@ static void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int f
 
 // (#3313) 粒子分帧收尾泵 — 原 mainImpl 内 pumpParticleAsync lambda 纯搬运
 // (文件级函数化; 体内 static 随函数内化, 语义不变)
-static void pumpParticleAsync() {
+void pumpParticleAsync() {
     // 诊断: 每300帧输出粒子异步状态
     static int s_pumpDiagFrame = 0;
     s_pumpDiagFrame++;
@@ -3237,7 +3244,8 @@ static int mainImpl(int argc, char** argv) {
     // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
     static std::atomic<int> g_sehCount{0};
     // 当前渲染阶段标记（用于 SEH 时定位）
-    static thread_local std::string g_curStageStr{"init"};
+    // (#3313) g_curStageStr 提升至文件级(main_dx11_internal.h extern 化,
+    // 帧域拆分 TU 写/SEH 与 catch 读; 语义不变)
 
     // SEH 时抓栈: 用 dbghelp StackWalk64 + SymGetLineFromAddr64 (前 3 次)
     // 静态符号句柄, 仅 CaptureContext + StackWalk, 无堆分配, 异常上下文安全
@@ -3413,7 +3421,7 @@ static int mainImpl(int argc, char** argv) {
     }
 
     // --exit-sec: N秒后自动退出（调试用）
-    static double s_exitSecStart = 0;
+    // (#3313) s_exitSecStart 已随帧头段搬至 main_frame_pre.cpp(函数级 static)
     // #2228 主线程运行期禁同步编译闸: 此后 dx11CompileShaderEx 对主线程
     // cache-miss 立即失败(不等ShBuild锁不编译) — 编译一律后台, UI/图片
     // 显示交互永不因shader编译卡死; 启动期(上方init)保持原同步行为
@@ -3430,114 +3438,15 @@ static int mainImpl(int argc, char** argv) {
     }
     dx11MarkFrameLoopLive();
     while (running) {
-        double frameStart = platformGetTime();
-        // (#3082) 帧墙钟锚点: 开图冷启动期特效首draw的PSO/JIT与GPU积压
-        // 探针回读在同帧堆叠→SLOW 50-60ms(前台卡顿)。供sky/粒子冷启动
-        // 闸查询"本帧已耗墙钟", 帧首即设, 后段超22ms则顺延首批draw。
-        dx11SetFrameWallStart(frameStart);
-        g_frameNo++;                   // 主循环帧号(文件级定义见上方)
-        // (#15140) 主循环迭代率喂入(每迭代, 含编辑器静止跳帧/看图休眠迭代)
-        // — loopFps 口径从"渲染帧率"改为"主循环吞吐"(信息栏/日志/诊断同源)
-        dx11LoopIterationTick();
-        watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
-        // (#2354) FCC_DBG_SKIP 调试跳段位掩码(仅诊断, 默认0=零行为变化; 120帧
-        // 重读): 1=跳sky帧 2=跳ripples 4=跳sway 8=跳softbody step 16=跳ocean帧
-        // — Intel单overlay地板22ms代码级二分定位用(三GPU对照实锤驱动特有)
-        static unsigned s_dbgSkipBits = 0;
-        static int s_dbgSkipFrame = -999999;
-        if (g_frameNo - s_dbgSkipFrame >= 120) {
-            s_dbgSkipFrame = g_frameNo;
-            const char* e = fcc::envGet("FCC_DBG_SKIP");
-            s_dbgSkipBits = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
-        }
-        const unsigned dbgSkip = s_dbgSkipBits;
-        // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
-        crashrep::testCrashMainTick();
-        // %TEMP% 日志总量预算(500MB)定期清理(风主令#11045; 内部60s节流,
-        // 与日志开关无关 — 旧会话/插件日志也要清理)
-        logHousekeepingTick();
-        if (exitSec > 0) {
-            if (s_exitSecStart == 0) s_exitSecStart = frameStart;
-            if (frameStart - s_exitSecStart >= (double)exitSec) {
-                LOGI("[fcc] --exit-sec %d 到期, 自动退出\n", exitSec);
-                vacc::requestExit();
-                running = false;
-                break;
-            }
-        }
-        // 卡顿诊断：相邻帧间隔 >30ms 即打印（不受异常 short-circuit 影响）
-        {
-            static double s_lastFrameStart = 0;
-            // (#2654诊断) FCC_STALL_SNAP_MS env覆盖快照阈值(默认2000): 启动波
-            // 100ms级尖峰也抓全线程RIP现场+打印上一帧段归属, 数据锁定阻塞源
-            static double s_snapMs = [] {
-                const char* e = fcc::envGet("FCC_STALL_SNAP_MS");
-                return e ? atof(e) : 2000.0;
-            }();
-            if (s_lastFrameStart > 0) {
-                double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
-                if (dtMs > 30.0) {
-                    extern const char* g_uiStage;
-                    LOGD("[帧间隔] dt=%.1fms stage=%s ui=%s prev(pre=%.1f pump=%.1f nav=%.1f "
-                             "ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f "
-                             "3d=%.1f pres=%.1f dxb=%.1f)\n",
-                             dtMs, g_curStageStr.c_str(), g_uiStage,
-                             tPre * 1000.0, tPump * 1000.0, tNav * 1000.0, tUI * 1000.0,
-                             tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
-                             tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0,
-                             tDxBegin * 1000.0);
-                    if (dtMs > s_snapMs)
-                        dumpStallThreadSnapshot(dtMs, s_snapMs < 1000.0);
-                }
-            }
-            s_lastFrameStart = frameStart;
-        }
+        // (#3313) 帧头段已纯搬运至 main_frame_pre.cpp frameLoopHeadStep
+        // (返回true = --exit-sec 到期, 对应原 break; frameStart/dbgSkip/t* 引用传出)
+        double frameStart = 0;
+        unsigned dbgSkip = 0;
+        if (frameLoopHeadStep(exitSec, running, frameStart, dbgSkip, tPump, tHit, tInput,
+                              tCursor, tPre, tPending, tNav, tDxBegin, tPlugin, tPhysics, t3D,
+                              tPresent, tVideo, tUI, tMesh, tPart, tImGui))
+            break;
 
-        tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
-        tMesh = tPart = tImGui = 0;
-        tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
-
-        // (#2557) DX域窗口阶段已随dx11Init结束; 无特效图不kick粒子init时
-        // 该事件无人标记 → glStormActive恒真 → SetWindowRgn被永久跳过。
-        {
-            static bool s_winPhaseMarked = false;
-            if (!s_winPhaseMarked) {
-                s_winPhaseMarked = true;
-                glWindowPhaseMarkDone();
-            }
-        }
-
-        // 主线程任务泵 — 每帧顶部无条件执行(mainThreadSync等待者在此
-        // 完成; 配套lua renderDrawCallback try_lock_for防互等死锁, 详见
-        // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
-        fcc::mainThreadPump();
-        g_overlay.pumpSidecarAsync();  // (#2345) 后台解析的sidecar结果在主线程落地
-
-        // 引擎世界树步进(refine-plan P0): deferred应用→tick遍历→deferred应用。
-        // dt 首帧 0; 异常不逃逸主循环(节点脚本回调异常仅记日志)。
-        {
-            static double s_engLastT = frameStart;
-            float engDt = (float)(frameStart - s_engLastT);
-            s_engLastT = frameStart;
-            if (engDt < 0 || engDt > 10.f) engDt = 0.f;   // 时钟回拨/挂起保护
-            try {
-                engine::WorldTree::get().stepFrame(engDt, (int64_t)g_frameNo);
-            } catch (const std::exception& e) {
-                LOGW("engine stepFrame exc: %s\n", e.what());
-            } catch (...) {
-                LOGW("engine stepFrame unknown exc\n");
-            }
-        }
-
-        // (#2354/#2361) gpuDbg 帧界+收割: 关上一帧 DISJOINT 窗, 收割最老
-        // 已完成 entry (非阻塞) — 必须在本帧任何 gpuDbgBegin 之前
-        gpuDbgPoll();
-
-        // #2012变体补复活帧检查点(deadline到期restore, 零开销轮询) —
-        // owner=主线程(DX域), 与粒子owner任务同泵次序消费; GL worker帧循环
-        // 移植DX时此调用丢失(64c56ed88), 扩展变体注册晚于part1-apply时
-        // variantDomainCount=0早退无发射器且永不重建(#2365)
-        particles::varRevivePollStep();
 
         // 资源热重载: 检测/编译/换装全在hotreload中心(watcher
         // 线程pollEvents去抖冷却→后台编译→fcc::mainThreadPost主线程换装);
@@ -3550,169 +3459,12 @@ static int mainImpl(int argc, char** argv) {
         frameInputStep(tPump, tHit, tInput, tCursor, curTime);
         // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
         try {
-            g_curStageStr = "pre";
-            double _tPreStart = platformGetTime();
-            // pre阶段子段计时(SLOW定位)
-            double _tSeg = platformGetTime();
-            auto preSeg = [&](const char* tag) {
-                double n = platformGetTime();
-                if (n - _tSeg > 0.1)  // >100ms (platformGetTime单位=秒)
-                    LOGD("[帧时序诊断] pre.%s %.0fms\n", tag, (n - _tSeg) * 1000.0);
-                _tSeg = n;
-            };
-            // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
-            if (vacc::images().pollAsyncSort()) {
-                vacc::markNeedsUpdate();
-                // 关键: 异步扫描刚发现新文件 (如启动时只传入 A.jpg, 扫描后才发现 B.jpg).
-                // showImage(A) 在扫描完成前执行, 当时列表只有 A, 无法预加载 B.
-                // 这里列表刚更新, 立即预加载当前图的邻居 → 用户切到 B 时命中缓存秒切.
-                // (#2606#12285) dynPreloadCount(): 随启动内存预算伸缩, 钳[2,32]
-                auto preload = vacc::images().preloadOrder(dynPreloadCount());
-                for (int pidx : preload)
-                    enqueuePreload(vacc::images().source(pidx));
-            }
-            preSeg("pollAsyncSort");
-            // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)
-            {
-                bool openPanel;
-                if (vacc::consumeParticleRequest(openPanel)) {
-                    bool wantWater = hasWaterSurfaceCurves();
-                    kickParticleInitAsync(openPanel, wantWater, fbW, fbH);
-                }
-            }
-            g_curStageStr = "pumpParticle";
-            // 仅视频/动图停粒子(解码抢 CPU)。音乐封面必须保留粒子特效。
-            // (#2550) fbx查看器豁免 — 查看器粒子化渲染是显示本体(非特效
-            // 装饰): fx=0时泵被拦 → s_partFinishStage 恒0 → 
-            // particlesReadyFlag()=false → 粒子块门死锁 → 查看器粒子永
-            // 不出场(3D黑屏, yun UHD630 fx=0直启glb实测stage=0恒定)。
-            // 与粒子块门/清场块(#2550)同款豁免。
-            if ((!aq::effectsDisabled() || vacc::fbxDriver().isLoaded() ||
-                 vacc::pendingFbx().load) &&
-                !vacc::isVideo() && !vacc::isAnimatedGif())
-                pumpParticleAsync();
-            preSeg("pumpParticleAsync");
-            // #2233 grid分帧换装统一推进点(原dx11ocean::frame()内): 每帧恰好
-            // 一次(主循环全帧覆盖, 含泵帧) — blob在帧顶mainThreadPump就绪后,
-            // step1(VS+IL ~110ms Create)落进不Present的泵帧, 出图帧免这笔;
-            // 无blob/已完成时零成本早退; 主线程且泵帧无Present=#2228铁律更稳
-            dx11oceangrid::adoptGridStep();
-            preSeg("gridAdoptStep");
-            g_curStageStr = "pre2";
+            // (#3313) pre/plugin 段已纯搬运至 main_frame_pre.cpp
+            // (framePreStep: 粒子泵/视频补装/MPV关联/插件格式; framePluginUpdateStep:
+            //  插件update/lua pump/声浪声场; tPre/tPlugin 引用传出, rethrow 交本try)
+            framePreStep(fbW, fbH, pathArg, tPre);
+            framePluginUpdateStep(curTime, tPlugin);
 
-            // 延迟视频初始化（等待MPV插件异步加载完成）
-            tryCompletePendingVideo();
-            preSeg("tryCompletePendingVideo");
-            // mpv就绪后重试挂起的fcp音频自动播放(首图秒开时序)
-            imageOpsPollFcpAudio();
-            preSeg("imageOpsPollFcpAudio");
-
-            // MPV加载状态检测：MPV失败时自动取消视频/音乐关联
-            static int s_mpvAssocState = 0;  // 0=未检测, 1=可用, 2=失败
-            if (s_mpvAssocState == 0) {
-                if (plugins().mpvAvailable()) {
-                    s_mpvAssocState = 1;
-                } else if (plugins().mpvFailed()) {
-                    s_mpvAssocState = 2;
-                    // MPV加载失败：自动取消视频关联
-                    if (g_config.associateVideos) {
-                        g_config.associateVideos = false;
-                        unregisterVideoFileAssociationsAsync();
-                        settingsSave();
-                        LOGW("[关联] MPV插件加载失败，已自动取消视频关联\n");
-                    }
-                    if (g_config.associateMusic) {
-                        g_config.associateMusic = false;
-                        unregisterMusicFileAssociationsAsync();
-                        settingsSave();
-                        LOGW("[关联] MPV插件加载失败，已自动取消音乐关联\n");
-                    }
-                    // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
-                    // GIF 不再依赖 MPV（使用内置 AnimatedGIF 播放器）
-                    if (vacc::isVideo() || vacc::isMusic()) {
-                        LOGW("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
-                        vacc::requestExit();
-                    }
-                }
-            }
-
-            // v4: Plugin file format integration — after plugins finish loading,
-            // scan directory for plugin-supported formats and add to image list
-            static bool s_pluginFormatsChecked = false;
-            if (!s_pluginFormatsChecked && plugins().pluginsScanned()) {
-                s_pluginFormatsChecked = true;
-                // 插件扫描完成后再检查关联提示（此时 MPV 状态已确定）
-                if (vacc::embeddedDisplay() && !isAssocPromptOpen()) checkAssocPromptOnStartup();
-                if (plugins().hasCustomFormats()) {
-                    auto registeredExts = plugins().registeredExtensions();  // 锁内快照
-                    // Determine the directory to scan (same dir as the input file)
-                    fs::path inputPath(pathArg);
-                    fs::path scanDir;
-                    if (fs::is_directory(inputPath)) {
-                        scanDir = inputPath;
-                    } else {
-                        scanDir = inputPath.parent_path();
-                    }
-                    if (fs::is_directory(scanDir)) {
-                        int added = vacc::images().addPluginFiles(scanDir, registeredExts);
-                        if (added > 0) {
-                            LOGI("[fcc] Plugin formats: added %d files from %s\n", added,
-                                     scanDir.string().c_str());
-                        }
-                    }
-                }
-            }
-            tPre = platformGetTime() - _tPreStart;
-            preSeg("mpvAssoc+pluginFormats");
-
-            // 插件 update 回调
-            double _tPlugStart = platformGetTime();
-            g_curStageStr = "plugin.update";
-            // plugin阶段分段捕获, 精确定位异常源
-            {
-                static int s_pluginErrPrinted = 0;  // 只打印前5次(避免刷屏)
-                try {
-                    plugins().update(curTime);
-                } catch (const std::exception& e) {
-                    if (s_pluginErrPrinted < 5) {
-                        s_pluginErrPrinted++;
-                        LOGW("[fcc#7433] plugin.update异常#%d: %s\n", s_pluginErrPrinted,
-                                 e.what());
-                    }
-                    throw;  // 继续抛给外层统一处理
-                }
-            }
-            tPlugin = platformGetTime() - _tPlugStart;
-
-            // ---- --lua 本地启动脚本 pump (文件级函数, 见 main 前) ----
-            fccLuaPumpTick(curTime);
-            // ---- --run <name> 扩展入口 pump(fcc.register_run/fcc.run) ----
-            fccRunPumpTick(curTime);
-
-            // 声浪/声场系统更新(主体内置) — 参数同步 + 固定60Hz步进 + 声场冲击分发
-            // (不依赖mpv插件)
-            {
-                static int s_airwaveErrPrinted = 0;
-                try {
-                    airwave::frameUpdateAirwave();
-                } catch (const std::exception& e) {
-                    if (s_airwaveErrPrinted < 5) {
-                        s_airwaveErrPrinted++;
-                        LOGW("[fcc#1626] airwave.update异常#%d: %s\n", s_airwaveErrPrinted,
-                                 e.what());
-                    }
-                    throw;
-                } catch (...) {
-                    if (s_airwaveErrPrinted < 5) {
-                        s_airwaveErrPrinted++;
-                        LOGW("[fcc#1626] airwave.update未知异常\n");
-                    }
-                    throw;
-                }
-            }
-
-            // plugin阶段后续子段诊断标记
-            g_curStageStr = "plugin.post";
 
             // 挂起的异步图像加载
             // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，

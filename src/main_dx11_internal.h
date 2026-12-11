@@ -62,3 +62,29 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                    double tPhysics, double tMesh, double tPart, double t3D, double tPresent,
                    double tPump, double tInput, double tCursor, double tPre, double tPending,
                    double tNav, double tDxBegin, double tImGui, double& s_prevFrameTotal);
+
+// ---- #3313 refine3项19第6弹: mainImpl 主循环域拆分(main_frame_*.cpp, 纯搬运) ----
+// 当前渲染阶段标记(原 mainImpl 函数级 thread_local, 拆分后跨TU共享; SEH/catch读)
+extern thread_local std::string g_curStageStr;
+// 主线程看门狗槽(main_dx11.cpp 定义; 帧头 beat 消费)
+extern int s_wdMainSlot;
+// 卡顿诊断线程快照(main_dx11.cpp 定义; 帧头卡顿诊断段消费)
+void dumpStallThreadSnapshot(double dtMs, bool force);
+// 粒子域函数(原 mainImpl 内 lambda, C1 提升为 main_dx11.cpp 文件级; 跨TU共享)
+void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int fbH);
+void pumpParticleAsync();
+// --lua/--run pump(原 main_dx11.cpp 文件级 static, 拆分后 extern 化)
+void fccLuaPumpTick(double curTime);
+void fccRunPumpTick(double curTime);
+// 主循环帧头(原 mainImpl 3433..3546, main_frame_pre.cpp): 返回true=--exit-sec
+// 到期应退出主循环(原break); frameStart/dbgSkip/t* 引用传出(后续段消费)
+bool frameLoopHeadStep(int exitSec, bool& running, double& frameStart, unsigned& dbgSkip,
+                       double& tPump, double& tHit, double& tInput, double& tCursor,
+                       double& tPre, double& tPending, double& tNav, double& tDxBegin,
+                       double& tPlugin, double& tPhysics, double& t3D, double& tPresent,
+                       double& tVideo, double& tUI, double& tMesh, double& tPart,
+                       double& tImGui);
+// pre 段(原 mainImpl 3553..3666): 目录排序/粒子泵/视频补装/MPV关联/插件格式
+void framePreStep(int fbW, int fbH, const std::string& pathArg, double& tPre);
+// plugin 段(原 mainImpl 3668..3715): 插件update/lua pump/声浪声场
+void framePluginUpdateStep(double curTime, double& tPlugin);
