@@ -2986,10 +2986,11 @@ bool animVecRenderCpu(AnimVecSlot& slot, double t) {
 
 // 统一入口: 槽查找(LRU touch)/miss构建+持久RT; 每帧GPU物化(非安全整帧CPU
 // 兜底); lastT守卫(暂停/静止t不变=直接返回零开销)。frameSig=key^hash(t)。
-// (#3204) 槽RT像素预算≤1M(≈1280x800, 浏览器CSS像素1x DPR同级): 动画每帧
-// 重渲, 满显示分辨率(全屏 fit 4.8x → 3456x2160=7.4M px)单帧GPU 30-50ms必然
-// 丢vblank(全屏看图30fps实测根因); 显示放大由quad按region双线性(动画连续
-// 重渲域与分辨率解耦, 区域映射不受影响), 暂停/静止层不进本链=满清晰不变。返回texture句柄。
+// (#3345风主#16268) 槽RT分辨率=region原样(无像素钳制): vectorDisplayRegion已按
+// 视口有界(≤视口像素, 26M/16384护栏), 静态矢量链亦无钳制 — 旧#3204固定1.05M px
+// 钳制在任何>1MP视口放大时降采样RT后quad拉伸=动画放大锯齿根因。每帧GPU成本由
+// 边光栅化主导(#3204 CS路径+bbox scissor限域, svgcov 0.4-3ms), RT尺寸仅影响
+// ClearUAV带宽(视口级≈MB/帧可忽略)。返回texture句柄。
 uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                    const VectorCurveData& baseVd,
                                    const std::vector<std::vector<const svganim::Track*>>& perCurve,
@@ -3001,18 +3002,9 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || region.W <= 0 || region.H <= 0) return 0;
     if (baseVd.anchors.empty()) return 0;
-    // (#3204) 像素预算钳制(槽key含region键 → 钳制值随窗口稳定=槽零抖动)
+    // (#3345) 无像素钳制: region已视口有界, RT=显示分辨率(与静态链同口径,
+    // 任意放大清晰)。槽key含region键 → 分辨率随窗口稳定=槽零抖动。
     VectorDisplayRegion reg = region;
-    {
-        const double kMaxPx = 1.05e6;
-        double px = (double)reg.W * (double)reg.H;
-        if (px > kMaxPx && px > 0) {
-            float k = (float)sqrt(kMaxPx / px);
-            reg.rasterScale *= k;
-            reg.W = std::max(1, (int)std::lround(reg.W * k));
-            reg.H = std::max(1, (int)std::lround(reg.H * k));
-        }
-    }
     uint64_t key = contentKey ^ regionMixKey(reg);
     if (key == 0) key = 1;
     AnimVecSlot* slot = nullptr;
@@ -3175,20 +3167,9 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
                                     const std::vector<svganim::Track>& tracks, double t,
                                     bool allowHand) {
     if (!l.isVectorLayer || canvasW <= 0 || canvasH <= 0 || tracks.empty()) return 0;
-    // (#3204) 槽RT像素预算(≤1M, 与svgAnimVectorDisplayFrame内部同数学幂等):
-    // 这里先钳使layer登记的vectorDispTexW/H=实际槽RT尺寸(显示quad采样判定
-    // 消费), frameSig/槽键内部再钳一次结果一致。
+    // (#3345) 无像素钳制(与svgAnimVectorDisplayFrame同): region已视口有界,
+    // RT=显示分辨率→任意放大清晰(与静态链同口径)。layer登记vectorDispTexW/H=region.W/H。
     VectorDisplayRegion reg = region;
-    {
-        const double kMaxPx = 1.05e6;
-        double px = (double)reg.W * (double)reg.H;
-        if (px > kMaxPx && px > 0) {
-            float k = (float)sqrt(kMaxPx / px);
-            reg.rasterScale *= k;
-            reg.W = std::max(1, (int)std::lround(reg.W * k));
-            reg.H = std::max(1, (int)std::lround(reg.H * k));
-        }
-    }
     // 仅 SVG 来源层应用(旁路曲线带 srcXml): 手绘矢量层 targetCurves 索引
     // 误碰防护(文档级轨道索引只对 SVG 导入层有效) — 代理回普通显示链。
     // allowHand(#3063 F2)=播放装载态: 轨道表=编辑器合成的帧差异轨道按宿主
