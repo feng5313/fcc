@@ -459,7 +459,7 @@ void erasePluginMark(const std::string& dll) {
 bool builtinGuard(const std::string& dllName) {
     static const char* const kGuard[] = {
         "fcc_mpv_plugin.dll", "fcc_webm_plugin.dll", "fcc_lua_plugin.dll",
-        "fcc_videoenc_plugin.dll", "libmpv-2.dll"};
+        "fcc_js_plugin.dll", "fcc_videoenc_plugin.dll", "libmpv-2.dll"};
     for (auto* g : kGuard)
         if (_stricmp(dllName.c_str(), g) == 0) return true;
     return false;

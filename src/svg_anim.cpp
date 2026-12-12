@@ -1885,6 +1885,30 @@ std::string extractAnimToken(const std::string& curvesStr) {
     return std::string();
 }
 
+// (#3363) 'J' token 提取(内嵌JS载荷) — 与 extractAnimToken 同口径, 前缀 'J'。
+std::string extractJsToken(const std::string& curvesStr) {
+    size_t p = 0;
+    while (p < curvesStr.size()) {
+        auto semi = curvesStr.find(';', p);
+        std::string tok = (semi == std::string::npos) ? curvesStr.substr(p)
+                                                      : curvesStr.substr(p, semi - p);
+        if (!tok.empty() && tok[0] == 'J' && tok.find(',') == std::string::npos) {
+            std::string s;
+            for (size_t i = 1; i < tok.size(); i++) {
+                if (tok[i] == '%' && i + 2 < tok.size()) {
+                    int hi = hexVal2(tok[i+1]), lo = hexVal2(tok[i+2]);
+                    if (hi >= 0 && lo >= 0) { s += (char)(hi * 16 + lo); i += 2; continue; }
+                }
+                s += tok[i];
+            }
+            return s;
+        }
+        if (semi == std::string::npos) break;
+        p = semi + 1;
+    }
+    return std::string();
+}
+
 // ── 轨道表规范哈希(编辑检测) ──
 uint64_t tracksSignature(const std::vector<Track>& tracks) {
     uint64_t h = 1469598103934665603ull;

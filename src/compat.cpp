@@ -651,7 +651,7 @@ static int hexVal(char c) {
     return -1;
 }
 bool decodeSvgSrcToken(const std::string& tok, std::string& outXml) {
-    if (tok.size() < 2 || (tok[0] != 'D' && tok[0] != 'T')) return false;   // D=元素原文 T=文档级动画
+    if (tok.size() < 2 || (tok[0] != 'D' && tok[0] != 'T' && tok[0] != 'J')) return false;   // D=元素原文 T=文档级动画 J=内嵌JS载荷(#3363)
     std::string s;
     s.reserve(tok.size());
     for (size_t i = 1; i < tok.size(); i++) {

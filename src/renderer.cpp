@@ -36,6 +36,8 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "image_decoder.h"
 #include "fcp_format.h"   // (#2746) .fcc图层参数数值+解码侧图层缓存(看图侧GPU逐层起效)
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
+#include "js_facade.h"    // (#3363) QuickJS插件门面(SVG内嵌js脚本驱动)
+#include <list>           // (#3363) ViewerVecCacheEntry.jsSynth: 节点地址稳定(perCurve指针不悬垂)
 #include "main_dispatch.h"  // (#15117) fcc::mainThreadPost: enter提取worker完成回主线程
 #include "keybind_system.h" // shortcutForAction(#12484 信息栏隐藏开关tooltip键位)
 
@@ -1051,6 +1053,15 @@ struct ViewerVecCacheEntry {
     double animDur = 0.0;                                // (#3282) SMIL/CSS 一轮时长(轨道最大结束时刻)
     uint64_t staticSig = 0;                              // 静态内容签名(共享缓存键)
     uint64_t use = 0;
+    // (#3363) 内嵌JS驱动 — QuickJS插件可选/异步加载: hasJs=J token含脚本
+    // (含插件缺席时也置位驱动时钟, tick空转安全); jsCtx=插件上下文键(空=未建,
+    // 插件缺席/无脚本); idToCurve=元素id→曲线索引(vd序, 快照srcXml口径);
+    // jsSynth=setAttribute 合成的离散轨道 — list节点地址稳定, push_back 不使
+    // perCurve 内指针悬垂(tracks vector无此保证)。
+    bool hasJs = false;
+    std::string jsCtx;
+    std::unordered_map<std::string, std::vector<int>> idToCurve;
+    std::list<svganim::Track> jsSynth;
 };
 static std::vector<ViewerVecCacheEntry> s_vsaSlots;      // LRU 4
 static uint64_t s_vsaSlots_clock = 0;
@@ -1082,6 +1093,28 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
     if (!tok.empty()) {
         auto tks = svganim::decodeAnimPayload(tok);
         for (auto& tr : tks) ns.tracks.push_back(std::move(tr));
+    }
+    // (#3363) 内嵌JS: 'J' token → QuickJS 插件上下文(异步建: worker线程执行
+    // 脚本; setup 先于 tick/eval 入队, FIFO保序)。插件缺席=hasJs仍置位(时钟
+    // 走动)但 jsCtx 空 → svgJsDrive 空转, SVG 静态显示安全降级。
+    std::string jt = svganim::extractJsToken(l.curves);
+    if (!jt.empty()) {
+        nlohmann::json jp = nlohmann::json::parse(jt, nullptr, false);
+        if (!jp.is_discarded() && jp.contains("s") && jp["s"].is_array() &&
+            !jp["s"].empty()) {
+            ns.hasJs = true;
+            ns.jsCtx = "svg:" + std::to_string(key);
+            if (js::available()) {
+                std::string scripts;
+                for (auto& s : jp["s"])
+                    if (s.is_string()) scripts += s.get<std::string>() + "\n";
+                std::string elems = (jp.contains("e") && jp["e"].is_array())
+                                        ? jp["e"].dump(-1, ' ', true) : "[]";
+                js::setupSvgContext(ns.jsCtx, elems, scripts);
+            } else {
+                LOGD("[svgjs] QuickJS插件缺席 — 内嵌脚本不执行(静态降级)\n");
+            }
+        }
     }
     LOGD("[svganim] 看图轨道装载: T载荷=%zuB 轨道=%zu (curves=%zuB)\n",
              tok.size(), ns.tracks.size(), l.curves.size());
@@ -1124,7 +1157,15 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         }
         for (int ci : tg) if (ci >= 0 && ci < (int)n) ns.perCurve[ci].push_back(&tr);
     }
-    ns.anyAnim = !ns.tracks.empty();
+    if (ns.hasJs) {   // (#3363) JS元素id → 曲线索引(合成轨道目标解析)
+        for (size_t i = 0; i < n; i++) {
+            std::string idv;
+            if (!ns.vd.styles[i].srcXml.empty() &&
+                svganim::extractAttr(ns.vd.styles[i].srcXml, "id", idv) && !idv.empty())
+                ns.idToCurve[idv].push_back((int)i);
+        }
+    }
+    ns.anyAnim = !ns.tracks.empty() || ns.hasJs;
     if (ns.anyAnim) {   // (#3282) 一轮时长=各轨道最大结束时刻(repeatCount=-1按1轮计)
         for (const auto& tr : ns.tracks) {
             int rep = tr.repeatCount > 0 ? tr.repeatCount : 1;
@@ -1141,10 +1182,71 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         size_t victim = 0;
         for (size_t i = 1; i < s_vsaSlots.size(); i++)
             if (s_vsaSlots[i].use < s_vsaSlots[victim].use) victim = i;
+        if (!s_vsaSlots[victim].jsCtx.empty())   // (#3363) 上下文随槽淘汰销毁
+            js::destroySvgContext(s_vsaSlots[victim].jsCtx);
         s_vsaSlots.erase(s_vsaSlots.begin() + (long)victim);
     }
     s_vsaSlots.push_back(std::move(ns));
     return &s_vsaSlots.back();
+}
+
+
+// ============================================================================
+// (#3363) SVG 内嵌 JS 驱动 — 每帧(渲染线程)调用于矢量层循环:
+//   tick(jsCtx, docTime) 异步入队(QuickJS worker 执行到期 rAF/setTimeout) →
+//   drain setAttribute 变更 → 合成离散轨道(复用 SMIL 求值/显示管线, 任意角
+//   transform/颜色/透明度等属性面与 SMIL 动画同一实现)。
+// 支持属性白名单 = applyTarget 值属性集: fill/stroke/opacity/fill-opacity/
+// stroke-opacity/stroke-width/stroke-dashoffset/transform(函数列表)。
+// 几何属性(d/points/viewBox 等)旁路(LOGD 一次); 组级 id 无直接曲线映射旁路。
+// (id,attr) 命中既有合成轨 → 原位更新 keys[0].value(求值每帧取新值);
+// 新建 → Track(discrete/单值/dur=1e9 恒活跃) + targetCurves + perCurve 登记。
+// ============================================================================
+static void svgJsDrive(ViewerVecCacheEntry& ve) {
+    if (ve.jsCtx.empty() || !js::available()) return;   // 插件缺席: 静态降级
+    js::tickSvgContext(ve.jsCtx, svganim::docTime());
+    std::vector<js::Change> changes = js::drainChanges(ve.jsCtx);
+    for (const auto& ch : changes) {
+        static const char* const kJsAttrs[] = {
+            "fill", "stroke", "opacity", "fill-opacity", "stroke-opacity",
+            "stroke-width", "stroke-dashoffset", "transform"
+        };
+        if (std::none_of(std::begin(kJsAttrs), std::end(kJsAttrs),
+                         [&](const char* a) { return ch.attr == a; })) {
+            LOGD("[svgjs] 属性旁路(非显示轨道面): %s#%s\n", ch.id.c_str(), ch.attr.c_str());
+            continue;
+        }
+        svganim::Track* hit = nullptr;
+        for (auto& tr : ve.jsSynth)
+            if (tr.targetId == ch.id && tr.attribute == ch.attr) { hit = &tr; break; }
+        if (hit) {
+            if (hit->keys.empty()) hit->keys.resize(1);
+            hit->keys[0].value = ch.value;   // 原位更新(下帧求值生效)
+            continue;
+        }
+        auto it = ve.idToCurve.find(ch.id);
+        if (it == ve.idToCurve.end() || it->second.empty()) {
+            LOGD("[svgjs] 变更无目标曲线: %s#%s\n", ch.id.c_str(), ch.attr.c_str());
+            continue;
+        }
+        ve.jsSynth.emplace_back();
+        svganim::Track& tr = ve.jsSynth.back();
+        tr.targetId = ch.id;
+        tr.attribute = ch.attr;
+        tr.dur = 1e9f;             // 恒活跃区间 [0, dur) — 文档时间全程覆盖
+        tr.begin = 0.f;
+        tr.repeatCount = 1;
+        tr.keys.resize(1);
+        tr.keys[0].t = 0.f;
+        tr.keys[0].calcMode = 1;   // discrete
+        tr.keys[0].value = ch.value;
+        tr.targetCurves = it->second;
+        for (int ci : tr.targetCurves)
+            if (ci >= 0 && ci < (int)ve.perCurve.size())
+                ve.perCurve[ci].push_back(&tr);
+        LOGD("[svgjs] 合成轨道: %s#%s → %zu 曲线\n", ch.id.c_str(), ch.attr.c_str(),
+             tr.targetCurves.size());
+    }
 }
 
 // .fcc矢量线框层条目 → VectorCurveData(锚点串+样式串; 有效性判据与编辑器统一)
@@ -1416,6 +1518,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#3092) 解析缓存(内容键命中=零解析; 旧版每帧全量字符串解析=卡顿源)
         ViewerVecCacheEntry* ve = getViewerVecCache(l);
         if (!ve) continue;
+        if (ve->hasJs) svgJsDrive(*ve);   // (#3363) 内嵌JS: tick文档时钟+drain变更→合成轨道
         if (ve->anyAnim || svgActiveKey == 0) {
             svgActiveKey = ve->key;
             svgActiveAny = ve->anyAnim;

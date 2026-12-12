@@ -145,6 +145,12 @@ struct SvgVectorDoc {
     std::vector<SvgClipRef> clipRefs;                   // 被引用的 clipPath 展开实例(曲线级 clipRefIdx 指向此表)
     std::vector<SvgClipDefLite> clipDefs;               // clipPath 定义(扫描收集, svgExtractVectors 展开消费)
     int firstShapeIdx = -1;                             // 首个配对成功的 shape 预扫描序(-1=无曲线; text/image 层排序用)
+
+    // (#3363) 内嵌 JS 脚本 — <script> 内容(文档序, XML 实体已解码, CDATA 已
+    // 剥壳; type 非 JS 的与外部 href 引用的跳过) + DOM 元素快照。经看图载体
+    // 'J' token 传输, QuickJS 插件(可选, 异步加载)执行; 插件缺失时旁路不执行。
+    std::vector<std::string> scripts;                   // 内嵌脚本源码
+    std::string elementsJson;                           // JS数组字面量 [{id,tag,attrs:{名:值}}](带 id 元素快照)
 };
 
 /// 解析 SVG 为矢量文档(曲线/text/image/clip)；失败（解析失败/无可见内容）返回 false。

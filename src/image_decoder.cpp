@@ -89,6 +89,7 @@ bool isAnimatedGif(const std::string& path) {
 // ============================================================================
 static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText);   // 定义在矢量导出节
 static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& doc);
+static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out);   // (#3363) 定义在矢量导出节(内嵌JS扫描)
 
 // 解析源（文件优先，失败回退 vfs/内存字节）— decodeSVG 与 decodeSvgVectors 共用
 // (#3037 #15372) outText: 输出 SVG 源文本(矢量旁路/D token/文档级原文需要; 已去BOM)
@@ -1838,6 +1839,7 @@ PixelData decodeSVG(const std::string& path, bool stripAnimated) {
         svgScanTextImages(rewText, baseDir, viewT, vdoc);
     }
     svgExtractVectors(image, vdoc, rewText);
+    svgScanJsPayload(srcText, vdoc);   // (#3363) 内嵌JS脚本+DOM快照(原文口径; 供J token)
     svgCacheViewerLayers(path, vdoc);
 
     nsvgDeleteRasterizer(rast);
@@ -2954,6 +2956,127 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
       }
  }
 
+// ============================================================================
+// (#3363) <script> 内容 + DOM 元素快照提取 — SVG 内嵌 JS 脚本支持
+// ============================================================================
+// 脚本收集: <script> 文本子节点(文档序; CDATA 剥壳或 XML 实体解码二选一;
+//   type 缺省/JS MIME 型收; 外部 href 引用跳过 — JS 沙箱无文件 IO)。
+// 元素快照: 全部带 id 的开始标签(含根 <svg>)属性表(值已实体解码, 浏览器
+//   getAttribute 语义) → elementsJson(JS 数组字面量; dump ensure_ascii →
+//   U+2028/29 亦 JS 安全)。供 QuickJS 插件异步执行消费; 插件缺失时旁路
+//   保留(载体/导出不受影响)。
+static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
+    out.scripts.clear();
+    out.elementsJson.clear();
+    nlohmann::json elems = nlohmann::json::array();
+    // 属性遍历: name="v" / name='v' / name=v(引号值内'>'已由 svgTagEnd 保证不截断标签)
+    auto eachAttr = [](const std::string& body, auto&& fn) {
+        size_t i = body.find_first_of(" \t\r\n");
+        if (i == std::string::npos) return;
+        for (;;) {
+            i = body.find_first_not_of(" \t\r\n", i);
+            if (i == std::string::npos) return;
+            const size_t n0 = i;
+            while (i < body.size() && (isalnum((unsigned char)body[i]) ||
+                   body[i] == '-' || body[i] == ':' || body[i] == '_' || body[i] == '.'))
+                i++;
+            const std::string name = body.substr(n0, i - n0);
+            if (name.empty() || i >= body.size() || body[i] != '=') {   // 无值/畸形属性
+                i = body.find_first_of(" \t\r\n", i);
+                if (i == std::string::npos) return;
+                continue;
+            }
+            i++;    // 跳过 '='
+            if (i >= body.size()) return;
+            std::string val;
+            if (body[i] == '"' || body[i] == '\'') {
+                const size_t ve = body.find(body[i], i + 1);
+                if (ve == std::string::npos) return;
+                val = body.substr(i + 1, ve - i - 1);
+                i = ve + 1;
+            } else {
+                size_t ve = body.find_first_of(" \t\r\n", i);
+                if (ve == std::string::npos) ve = body.size();
+                val = body.substr(i, ve - i);
+                i = ve;
+            }
+            fn(name, val);
+        }
+    };
+    auto isJsMime = [](const std::string& t) {
+        std::string s;
+        for (char c : t) {
+            char lc = (char)tolower((unsigned char)c);
+            if (lc != ' ' && lc != '\t' && lc != '\r' && lc != '\n') s += lc;
+        }
+        return s.empty() || s == "text/javascript" || s == "application/javascript" ||
+               s == "application/x-javascript" || s == "text/ecmascript" ||
+               s == "application/ecmascript" || s == "module" || s == "text/jscript";
+    };
+    size_t p = 0;
+    while (p < text.size()) {
+        const size_t lt = text.find('<', p);
+        if (lt == std::string::npos) break;
+        const size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        p = gt + 1;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        // 结束标签/声明/注释: 跳过
+        if (!body.empty() && (body[0] == '/' || body[0] == '?' || body[0] == '!')) continue;
+        const bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        const size_t sp = body.find_first_of(" \t\r\n");
+        const std::string tag = body.substr(0, sp == std::string::npos ? body.size() : sp);
+        if (tag.empty()) continue;
+        if (tag == "script") {
+            std::string type, href;
+            eachAttr(body, [&](const std::string& n, const std::string& v) {
+                if (n == "type") type = v;
+                else if (n == "href" || n == "xlink:href") href = v;
+            });
+            if (!href.empty()) {
+                LOGD("[svgjs] 外部脚本引用跳过: %s\n", href.c_str());
+                continue;
+            }
+            if (!isJsMime(type) || selfClose) continue;
+            const size_t close = text.find("</script", gt + 1);
+            if (close == std::string::npos) break;
+            const size_t closeGt = text.find('>', close);
+            std::string content = text.substr(gt + 1, close - gt - 1);
+            {   // 前后空白剥除
+                const size_t b = content.find_first_not_of(" \t\r\n");
+                const size_t e = content.find_last_not_of(" \t\r\n");
+                content = (b == std::string::npos) ? std::string() : content.substr(b, e - b + 1);
+            }
+            if (content.size() > 12 && content.compare(0, 9, "<![CDATA[") == 0) {
+                const size_t endC = content.rfind("]]>");
+                if (endC != std::string::npos) content = content.substr(9, endC - 9);
+            } else {
+                content = svgDecodeEntities(content);
+            }
+            if (!content.empty()) out.scripts.push_back(std::move(content));
+            p = (closeGt == std::string::npos) ? text.size() : closeGt + 1;
+            continue;
+        }
+        // 元素快照: 带 id 的开始标签(属性值实体解码)
+        std::string id;
+        eachAttr(body, [&](const std::string& n, const std::string& v) {
+            if (n == "id" && id.empty()) id = svgDecodeEntities(v);
+        });
+        if (id.empty()) continue;
+        nlohmann::json attrs = nlohmann::json::object();
+        eachAttr(body, [&](const std::string& n, const std::string& v) {
+            if (n != "id") attrs[n] = svgDecodeEntities(v);
+        });
+        elems.push_back({{"id", id}, {"tag", tag}, {"attrs", std::move(attrs)}});
+    }
+    if (!elems.empty())
+        out.elementsJson = elems.dump(-1, ' ', true);   // ensure_ascii=JS 安全字面量
+    if (!out.scripts.empty())
+        LOGI("[svgjs] 内嵌脚本=%zu 带id元素=%zu\n", out.scripts.size(), elems.size());
+}
+
+
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
     std::string srcText, rewText;   // (#3037) 源文本=文档级原文(未编辑逐字节还原); (#3041) 重写文本喂解析/配对/扫描
     bool rewritten = false;
@@ -2974,6 +3097,7 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
         svgScanTextImages(rewText, baseDir, viewT, out);
     }
     svgExtractVectors(image, out, rewText);
+    svgScanJsPayload(srcText, out);   // (#3363) 内嵌JS脚本+DOM快照(原文口径, sourceXml move前)
     out.sourceXml = std::move(srcText);
     nsvgDelete(image);
     if (out.curves.empty() && out.textItems.empty() && out.imageItems.empty()) {
@@ -3127,6 +3251,19 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         }
         std::string animsTok = svganim::encodeAnimPayload(all);
         if (!animsTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(animsTok, 'T');
+    }
+    {   // (#3363) 内嵌JS脚本文档级承载: curvesStr 尾 'J' token(JSON载荷:
+        // {"e":元素快照数组, "s":[脚本]}), 与 D/T 同族百分编码无逗号。
+        // 看图侧 svganim::extractJsToken 提取 → QuickJS 插件(可选)异步执行;
+        // 插件缺失时 token 旁路保留(往返/导出不受影响)。
+        if (!doc.scripts.empty()) {
+            nlohmann::json js;
+            js["s"] = doc.scripts;
+            js["e"] = nlohmann::json::parse(doc.elementsJson.empty() ? "[]" : doc.elementsJson,
+                                             nullptr, false);
+            std::string jsTok = js.dump(-1, ' ', true);
+            if (!jsTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(jsTok, 'J');
+        }
     }
     {   // (#3158 诊断) 载体段计数(定位 doc.curves→curvesStr 丢段)
         size_t segs = 1;

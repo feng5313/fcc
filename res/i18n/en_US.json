@@ -1906,6 +1906,7 @@
     "MPV 媒体插件": "MPV Media Plugin",
     "WebM/AV1 视频插件": "WebM/AV1 Video Plugin",
     "Lua 脚本引擎": "Lua Script Engine",
+    "JS 脚本引擎": "JS Script Engine",
     "[内置] ": "[Built-in] ",
     "[本地] ": "[Local] ",
     "下载中": "Downloading",

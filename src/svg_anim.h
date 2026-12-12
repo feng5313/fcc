@@ -221,6 +221,9 @@ std::string encodeAnimPayload(const std::vector<Track>& tracks);
 std::vector<Track> decodeAnimPayload(const std::string& payload);
 // 从 fcc_curves 串中提取 T token 载荷(parseFccCurvesAttr 对 T 透明)
 std::string extractAnimToken(const std::string& curvesStr);
+// (#3363) 从 fcc_curves 串中提取 'J' token 载荷(内嵌JS: JSON {"e":元素快照,
+// "s":[脚本]}; parseFccCurvesAttr 对 J 透明, 与 T 同口径)。空=无JS。
+std::string extractJsToken(const std::string& curvesStr);
 
 // 轨道表规范哈希(编辑检测: 与导入快照比对)
 uint64_t tracksSignature(const std::vector<Track>& tracks);

@@ -1057,6 +1057,7 @@ add_executable(fcc WIN32
     src/compat.cpp
     src/svg_geom.cpp   # (#3037 #15372) centripetal CR→SVG贝塞尔精确转换(SVG对等导出链, 纯数学零依赖)
     src/svg_anim.cpp   # (#3042 #15385) SMIL/CSS动画解析与求值核心(解码/看图/编辑/导出共用, 纯std零重依赖)
+    src/js_facade.cpp   # (#3363) QuickJS插件懒加载门面(SVG内嵌js脚本/JS求值, 缺插件降级)
     src/keybind_system.cpp
     src/file_association.cpp
     src/font_registry.cpp
@@ -1634,6 +1635,15 @@ endif()
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_dlss_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll")
         list(APPEND FCC_INSTALLER_TARGET_DEPS fcc_dlss_plugin)
     endif()
+    # #3363: QuickJS JS 桥插件 — 3rd/quickjs submodule 存在时默认构建随包;
+    # 缺 submodule 目标不存在: staging 清残留不打包(自愈, 同 DLSS 口径)
+    set(FCC_JS_STAGING_CMD
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${INSTALLER_STAGING_DIR}/plugins/fcc_js_plugin.dll")
+    if(TARGET fcc_js_plugin)
+        set(FCC_JS_STAGING_CMD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_js_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_js_plugin.dll")
+        list(APPEND FCC_INSTALLER_TARGET_DEPS fcc_js_plugin)
+    endif()
     # #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8镜像逻辑已移除,
     # 安装包不带extensions目录(扩展仅随开发构建build\Release本体部署)。
     add_custom_command(
@@ -1677,6 +1687,7 @@ endif()
                 "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/libmpv-2.dll"
                 "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
+        ${FCC_JS_STAGING_CMD}   # #3363: fcc_js_plugin.dll(QuickJS, 目标存在=复制/缺失=清残留)
         # #2100/#2133: DLSS/DLAA 插件 — 默认(FCC_BUILD_DLSS_PLUGIN=OFF)
         # 清理staging残留不打包; 显式开启时复制(见 FCC_DLSS_STAGING_CMD)
         ${FCC_DLSS_STAGING_CMD}

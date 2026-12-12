@@ -266,3 +266,54 @@ if(FCC_BUILD_DLSS_PLUGIN)
 else()
     message(STATUS "fcc_dlss_plugin: disabled by default (FCC_BUILD_DLSS_PLUGIN=OFF)")
 endif()
+
+# ============================================================================
+# quickjs 静态库 — QuickJS-ng (submodule 3rd/quickjs) 核心 C 源直编
+# 不 add_subdirectory 上游工程(自带 qjs 可执行目标等无关内容), 仅编
+# 4 个核心源(与上游 CMakeLists qjs_sources 同清单), C11 /MT /W1。
+# ============================================================================
+set(QUICKJS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/quickjs")
+if(EXISTS "${QUICKJS_DIR}/quickjs.c")
+    add_library(quickjs STATIC
+        "${QUICKJS_DIR}/quickjs.c"
+        "${QUICKJS_DIR}/libregexp.c"
+        "${QUICKJS_DIR}/libunicode.c"
+        "${QUICKJS_DIR}/dtoa.c")
+    target_include_directories(quickjs PUBLIC "${QUICKJS_DIR}")
+    target_compile_definitions(quickjs PRIVATE
+        WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601 NOMINMAX)
+    if(MSVC)
+        target_compile_options(quickjs PRIVATE /utf-8)
+        set_target_properties(quickjs PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    endif()
+    fcc_pin_warning_level(/W1 quickjs)   # 第三方: 钉/W1
+
+    # ========================================================================
+    # fcc_js_plugin.dll — QuickJS JavaScript 桥插件 (#3363)
+    # 内置默认构建; 宿主扫描线程异步加载 + 主体 js_facade 懒加载
+    # (fcc_js_get_api), SVG 内嵌 <script> 支持与通用 JS 脚本执行。
+    # ========================================================================
+    add_library(fcc_js_plugin SHARED
+        src/plugins/js/js_plugin.cpp)   # 日志走宿主 FccHostApi.log(lua插件同口径, 无需log.cpp)
+    target_include_directories(fcc_js_plugin PRIVATE
+        src src/plugins src/plugins/js
+        3rd/json/single_include)   # <nlohmann/json.hpp> RPC args解析
+    target_compile_definitions(fcc_js_plugin PRIVATE FCC_JS_PLUGIN_BUILD)
+    target_link_libraries(fcc_js_plugin PRIVATE quickjs)
+    if(MSVC)
+        target_compile_options(fcc_js_plugin PRIVATE /utf-8 /W1 /bigobj)
+        set_target_properties(fcc_js_plugin PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    endif()
+    # 显式导出(fcc_plugin_get_api/fcc_js_get_api), 关闭全导出避免CRT符号泄漏
+    set_target_properties(fcc_js_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+    set_target_properties(fcc_js_plugin PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+        LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
+    message(STATUS "fcc_js_plugin: QuickJS-ng linked")
+else()
+    message(WARNING "3rd/quickjs 缺失 — fcc_js_plugin 将不构建 (git submodule update --init)")
+endif()

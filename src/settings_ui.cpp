@@ -6012,6 +6012,7 @@ static const BuiltinDef kBuiltinPlugins[] = {
     {"fcc_mpv_plugin.dll", "MPV 媒体插件"},
     {"fcc_webm_plugin.dll", "WebM/AV1 视频插件"},
     {"fcc_lua_plugin.dll", "Lua 脚本引擎"},
+    {"fcc_js_plugin.dll", "JS 脚本引擎"},
     {"fcc_videoenc_plugin.dll", "视频编码/录屏插件"},
 };
 constexpr int kBuiltinPluginN =
