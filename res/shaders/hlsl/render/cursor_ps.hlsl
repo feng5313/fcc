@@ -51,6 +51,12 @@
         // shape 2: 喷枪 — 高斯密度 + 随机颗粒 (匹配CPU airbrush算法)
         if (shape == 2) {
             if (dist > radius) discard;
+            // (#3381) 可见性保证: 颗粒随机discard在小半径下可能清空全部候选像素
+            // (实测r=1约54%鼠标位置零像素), 违反"画布恒有可见光标"不变量(#2972)。
+            // 强制绘制距中心≤0.75px内核: 任意位置最近像素中心距≤0.707<0.75,
+            // radius≥1(drawInvertCursor门控)保证quad覆盖 → 恒≥1像素上屏;
+            // 内核位于密度最高区, 大半径下仅1-4px实心核, 视觉影响可忽略。
+            if (dist <= 0.75) return float4(1.0, 1.0, 1.0, 1.0);
             float sigma = radius * 0.4;
             float nd = dist / max(sigma, 0.001);
             float gauss = exp(-0.5 * nd * nd);
@@ -66,6 +72,9 @@
         // density = 0.26 + 0.74 * (hardness*0.3), hardness=0.8 → effective=0.24 → density≈0.438
         if (shape == 3) {
             if (dist > radius) discard;
+            // (#3381) 可见性保证: 同shape2 — 颗粒随机discard小半径下可能清空
+            // 全部候选像素(实测r=1约15%位置零像素), 强制距中心≤0.75px内核恒≥1像素上屏
+            if (dist <= 0.75) return float4(1.0, 1.0, 1.0, 1.0);
             float density = 0.438; // 0.26 + 0.74 * 0.24
             float rnd = hash21(pxCenter.x, pxCenter.y);
             if (rnd > density) discard;
