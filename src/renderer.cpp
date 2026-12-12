@@ -38,6 +38,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
 #include "js_facade.h"    // (#3363) QuickJS插件门面(SVG内嵌js脚本驱动)
 #include <list>           // (#3363) ViewerVecCacheEntry.jsSynth: 节点地址稳定(perCurve指针不悬垂)
+#include <deque>          // (#3385) s_vsaSlots容器: push_back分段存储不迁移元素(槽内指针恒一致)
 #include <unordered_set>  // (#3363) svgJsDrive旁路日志节流(id,attr去重)
 #include <cstdio>         // (#3380) fprintf(stderr)诊断(LOGD/dbgPrint受g_debugEnabled抑制不可见)
 #include "main_dispatch.h"  // (#15117) fcc::mainThreadPost: enter提取worker完成回主线程
@@ -1093,7 +1094,13 @@ struct ViewerVecCacheEntry {
     bool textDirty = false;
     float textBakeScale = 0.f;   // (#16366) 当前文字烘焙尺度(0=未按显示分辨率烘焙; overlay按此重光栅化)
 };
-static std::vector<ViewerVecCacheEntry> s_vsaSlots;      // LRU 4
+// (#3385) 容器必须是deque(分段存储): push_back永不迁移既有ve元素 —
+// ve->perCurve 指针与 ve->tracks 缓冲恒一致。禁止改回 std::vector:
+// ViewerVecCacheEntry 含 std::list 成员(jsSynth, MSVC move-ctor非noexcept)
+// → 隐式move非noexcept → vector扩容/erase迁移退化copy → tracks换缓冲而
+// perCurve保留旧指针 = 悬垂(同 AnimVecSlot #3385 根因)。LRU淘汰用
+// swap-and-pop(move-assign纯指针转移, 缓冲地址不变)。
+static std::deque<ViewerVecCacheEntry> s_vsaSlots;      // LRU 4
 static uint64_t s_vsaSlots_clock = 0;
 // (#3363) 合成轨变更代时钟(全局单调): 任意 JS 层任一变更递增 → 渲染槽
 // ownedSynth 与宿主 jsSynth 对齐的失效判定(值非时间函数, 不能靠 t 驱动)。
@@ -1443,14 +1450,22 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
     ns.use = ++s_vsaSlots_clock;
     constexpr size_t kMax = 4;   // 同屏矢量层(典型≤2)+编辑反馈余量
     if (s_vsaSlots.size() >= kMax) {
+        // (#3385) swap-and-pop淘汰: 不用erase(deque erase会迁移victim一侧
+        // 元素, copy-assign换tracks缓冲=perCurve指针失配)。move-assign对
+        // vector<Track>是纯指针转移, 缓冲地址不变 → 被移槽保持一致。
         size_t victim = 0;
         for (size_t i = 1; i < s_vsaSlots.size(); i++)
             if (s_vsaSlots[i].use < s_vsaSlots[victim].use) victim = i;
-        if (!s_vsaSlots[victim].jsCtx.empty())   // (#3363) 上下文随槽淘汰销毁
-            js::destroySvgContext(s_vsaSlots[victim].jsCtx);
-        if (s_vsaSlots[victim].textTex != render::INVALID_TEX && render::g_backend)   // (#3380) 文字纹理随槽淘汰销毁
-            render::g_backend->destroyTexture(s_vsaSlots[victim].textTex);
-        s_vsaSlots.erase(s_vsaSlots.begin() + (long)victim);
+        auto& v = s_vsaSlots[victim];
+        if (!v.jsCtx.empty())   // (#3363) 上下文随槽淘汰销毁
+            js::destroySvgContext(v.jsCtx);
+        if (v.textTex != render::INVALID_TEX && render::g_backend)   // (#3380) 文字纹理随槽淘汰销毁
+            render::g_backend->destroyTexture(v.textTex);
+        if (&v != &s_vsaSlots.back()) {
+            ViewerVecCacheEntry dead = std::move(v);         // victim旧态暂存(pop后析构)
+            v = std::move(s_vsaSlots.back());                // back槽整体转移(指针不变)
+        }
+        s_vsaSlots.pop_back();
     }
     s_vsaSlots.push_back(std::move(ns));
     return &s_vsaSlots.back();

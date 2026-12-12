@@ -28,6 +28,7 @@
 #include <cstring>
 #include <list>             // (#3363) AnimVecSlot::ownedSynth — JS活性同步节点稳定
 #include <unordered_set>   // (#3363) miss建槽 live 指针过滤
+#include <deque>           // (#3385) s_animVecSlots 容器: push_back分段存储不迁移元素
 
 namespace editor {
 
@@ -1896,7 +1897,15 @@ struct AnimVecSlot {
     double lastT = -1e18;
     uint64_t use = 0;
 };
-std::vector<AnimVecSlot> s_animVecSlots;
+// (#3385) 容器必须是deque(分段存储): push_back永不迁移既有槽元素 —
+// 槽内 perCurve/groups[].tracks/synthReg 指针与 ownedTracks/ownedSynth 缓冲
+// 恒一致。禁止改回 std::vector: AnimVecSlot 含 std::list 成员(ownedSynth,
+// MSVC list move-ctor非noexcept) → 隐式move非noexcept → vector扩容迁移
+// 经move_if_noexcept退化copy → ownedTracks深拷贝换缓冲而指针表保留旧地址
+// = 悬垂UAF(ride.svg F×2全屏切换崩溃根因, static_assert已实测复现)。
+// LRU淘汰用swap-and-pop(见svgAnimVectorDisplayFrame): move-assign纯指针
+// 转移, 缓冲地址不变。
+std::deque<AnimVecSlot> s_animVecSlots;
 uint64_t s_animVecClock = 0;
 }   // namespace
 
@@ -3219,12 +3228,19 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         ns.lastT = t;
         ns.use = ++s_animVecClock;
         if (s_animVecSlots.size() >= kAnimVecSlotMax) {
+            // (#3385) swap-and-pop淘汰: 不用erase(deque erase会迁移victim一侧
+            // 元素, copy-assign换ownedTracks缓冲=指针失配)。move-assign对
+            // vector<Track>是纯指针转移, 缓冲地址不变 → back槽指针表保持一致。
             size_t victim = 0;
             for (size_t i = 1; i < s_animVecSlots.size(); i++)
                 if (s_animVecSlots[i].use < s_animVecSlots[victim].use) victim = i;
-            if (s_animVecSlots[victim].tex)
-                B->destroyTexture((render::TexHandle)s_animVecSlots[victim].tex);
-            s_animVecSlots.erase(s_animVecSlots.begin() + (long)victim);
+            auto& v = s_animVecSlots[victim];
+            if (v.tex) B->destroyTexture((render::TexHandle)v.tex);
+            if (&v != &s_animVecSlots.back()) {
+                AnimVecSlot dead = std::move(v);              // victim旧态暂存(pop后析构)
+                v = std::move(s_animVecSlots.back());         // back槽整体转移(指针不变)
+            }
+            s_animVecSlots.pop_back();
         }
         s_animVecSlots.push_back(std::move(ns));
         slot = &s_animVecSlots.back();
