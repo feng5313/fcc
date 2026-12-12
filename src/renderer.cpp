@@ -1091,6 +1091,7 @@ struct ViewerVecCacheEntry {
     int textCanvasW = 0, textCanvasH = 0;
     render::TexHandle textTex = render::INVALID_TEX;
     bool textDirty = false;
+    float textBakeScale = 0.f;   // (#16366) 当前文字烘焙尺度(0=未按显示分辨率烘焙; overlay按此重光栅化)
 };
 static std::vector<ViewerVecCacheEntry> s_vsaSlots;      // LRU 4
 static uint64_t s_vsaSlots_clock = 0;
@@ -1151,6 +1152,30 @@ static void svgPremulRgba(std::vector<uint8_t>& rgba) {
         rgba[i+1] = (uint8_t)(rgba[i+1] * a / 255);
         rgba[i+2] = (uint8_t)(rgba[i+2] * a / 255);
     }
+}
+
+// (#16366) 文字按指定尺度重烘焙: TextItem副本缩放ts(绝对像素字段fontSizePx/letterSpacingPx/
+// shadowDistPx/outlineWidthPx; x/y/w/h归一化自动随画布尺寸缩放), 烘焙到cw×ch缓冲→premul→
+// 重建纹理。ve.textItems保持未缩放(JS textContent更新源+重烘焙输入)。
+static void svgBakeTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, int ch) {
+    if (ve.textItems.empty() || cw <= 0 || ch <= 0 || !render::g_backend) return;
+    std::vector<fccedit::TextItem> scaled = ve.textItems;
+    for (auto& ti : scaled) {
+        ti.fontSizePx *= ts; ti.letterSpacingPx *= ts;
+        ti.shadowDistPx *= ts; ti.outlineWidthPx *= ts;
+        // (#16366居中根修) SVG看图文字锚点定位无框(it.w应=0): 初始烘焙bakeTextItems→fitTextItemBox
+        // 会把it.w改成拟合框宽(非零, editor_text.cpp:1121)。重烘焙若沿用污染it.w→layoutTextItem
+        // boxW=it.w·cw>0走框居中分支(居中到拟合框中心=锚点右侧boxW/2处)而非锚点居中→文字右偏
+        // (sr2/test实测dx+73)。重置it.w/h=0恢复锚点语义(boxW=0→alignX锚点分支middle/end正确)。
+        ti.w = 0.f; ti.h = 0.f;
+    }
+    ve.textRgba.assign((size_t)cw * (size_t)ch * 4, 0);
+    fccedit::bakeTextItems(scaled, ve.textRgba.data(), cw, ch, nullptr);
+    svgPremulRgba(ve.textRgba);   // straight→premul(premulSample=2采样域)
+    if (ve.textTex != render::INVALID_TEX)   // 重建纹理(updateTextureSubData对createTexture纹理不可靠→显示陈旧)
+        render::g_backend->destroyTexture(ve.textTex);
+    ve.textTex = render::g_backend->createTexture(ve.textRgba.data(), cw, ch);
+    ve.textCanvasW = cw; ve.textCanvasH = ch; ve.textBakeScale = ts;
 }
 
 // curves 内容 → 解析缓存(命中=零解析; miss=全量解析一次: vd+轨道+映射+签名)
@@ -1232,8 +1257,10 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                     ns.textRgba.assign((size_t)l.w * (size_t)l.h * 4, 0);
                     fccedit::bakeTextItems(ns.textItems, ns.textRgba.data(), l.w, l.h, nullptr);
                     svgPremulRgba(ns.textRgba);   // (#3380) straight→premul(premulSample=2采样域)
-                    if (render::g_backend)
+                    if (render::g_backend) {
                         ns.textTex = render::g_backend->createTexture(ns.textRgba.data(), l.w, l.h);
+                        ns.textBakeScale = 1.f;   // (#16366) 初始烘焙尺度=1(overlay按显示分辨率重光栅化)
+                    }
                 }
             }
         }
@@ -1456,13 +1483,9 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                 if (idx >= 0 && idx < (int)ve.textItems.size()) {
                     ve.textItems[idx].text = ch.value;
                     if (!ve.textRgba.empty() && ve.textCanvasW > 0 && ve.textCanvasH > 0 && render::g_backend) {
-                        std::fill(ve.textRgba.begin(), ve.textRgba.end(), 0);
-                        fccedit::bakeTextItems(ve.textItems, ve.textRgba.data(),
-                                               ve.textCanvasW, ve.textCanvasH, nullptr);
-                        svgPremulRgba(ve.textRgba);   // (#3380) straight→premul
-                        if (ve.textTex != render::INVALID_TEX)   // 重建纹理(updateTextureSubData对createTexture纹理不可靠→显示陈旧)
-                            render::g_backend->destroyTexture(ve.textTex);
-                        ve.textTex = render::g_backend->createTexture(ve.textRgba.data(), ve.textCanvasW, ve.textCanvasH);
+                        // (#16366) 按当前烘焙尺度重烘焙(svgBakeTextAtScale统一路径, 保持显示分辨率)
+                        svgBakeTextAtScale(ve, ve.textBakeScale > 0.f ? ve.textBakeScale : 1.f,
+                                           ve.textCanvasW, ve.textCanvasH);
                     }
                 }
             }
@@ -1859,6 +1882,17 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     if (!B || ls.canvasW <= 0 || ls.canvasH <= 0) return;
     const float ss = editor::vectorDisplaySuperSample(targetRatio, ls.canvasW, ls.canvasH,
                                                       gestureActive, 0);
+    // (#16366风主#16397) 缩放静定检测: 仅showScale稳定≥100ms(无尺寸变化)才允许文字重烘焙,
+    // 避免缩放动画期每帧重烘焙卡顿。全局缩放状态(动画影响所有层), 本函数每帧调用一次。
+    static double s_settleLastT = -1e9;
+    static float s_settleLastScale = -1.f;
+    const double nowT = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (s_settleLastScale < 0.f || std::abs(showScale - s_settleLastScale) > 1e-4f) {
+        s_settleLastScale = showScale;
+        s_settleLastT = nowT;
+    }
+    const bool zoomSettled = (nowT - s_settleLastT) >= 0.1;
     // (#2878风主令·四模式渲染统一) 换代清理+RT缓存全部移交进程级共享缓存
     // (editor::ensureVectorDisplayRTShared): 与编辑模式/WARP同一张RT
     // (同内容同区域键) → 所有模式渲染结果逐位一致; 旧s_slots独立缓存废除
@@ -2102,6 +2136,19 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#3380) SVG文字叠加: 烘焙文字纹理经同一drawVectorLayerQuad上屏, 盖在矢量曲线之上
         // (sr2.svg文字须在背景rect之上; 合成底图会被curve覆盖)。全画布纹理→uvRect=nullptr全幅映射。
         if (ve->textTex != render::INVALID_TEX) {
+            // (#16366风主#16386/#16397) 文字按显示分辨率重光栅化: 仅缩放静定(zoomSettled, showScale
+            // 稳定≥100ms)后计算尺寸, 动画期不重烘焙避免卡顿。ts=showScale(静定时稳定=显示比):
+            // <1低于原生也重烘焙(风主#16386); >1经clampFullCanvasScale内存护栏封顶(≤8x/16.7M像素/
+            // 每边16384); 5%阈值(尺度变化>5%重烘焙, 风主#16386)。
+            if (zoomSettled && !ve->textItems.empty()) {
+                float ts = showScale;
+                if (ts > 1.f) ts = editor::clampFullCanvasScale(ts, ls.canvasW, ls.canvasH);
+                const float cur = ve->textBakeScale;
+                if (cur <= 0.f || std::abs(ts - cur) > 0.05f * cur)
+                    svgBakeTextAtScale(*ve, ts,
+                                       (int)std::lround(ls.canvasW * (double)ts),
+                                       (int)std::lround(ls.canvasH * (double)ts));
+            }
             // (#3380) regionQuad=false→整层口径(layerW/H=全画布)。mesh载体路径(warpMvp非空):
             // 文字全画布纹理须经uvRect补偿主图阴影pad(映射到mesh quad画布区, 与底图/曲线对齐;
             // uvRect语义finalUV=u*scale+off, 全画布口径同曲线公式reg=全画布: scale=1/(1-2pad),
