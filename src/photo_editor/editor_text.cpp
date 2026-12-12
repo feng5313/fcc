@@ -926,6 +926,22 @@ static bool gsGlyph(GlyphSource& gs, uint32_t cp, GlyphMask& g) {
         }
         return true;
     }
+    if (bm.pixel_mode == FT_PIXEL_MODE_MONO) {
+        // 内嵌位图strike(如ZyfunHuge/SimSun @12/14/16px): FreeType返回1位打包位图
+        // (pitch=ceil(w/8)字节/行)。解包为灰度(0/255), 1字节/像素, pitch=w;
+        // 自底向上(负pitch)按行翻转兼容。stampGlyph按灰度掩码读取。
+        g.pitch = g.w;
+        g.a.assign((size_t)g.w * (size_t)g.h, 0);
+        const int sp = (int)bm.pitch;                 // 源stride(可负=自底向上)
+        const int ap = sp >= 0 ? sp : -sp;
+        for (int y = 0; y < g.h; y++) {
+            const uint8_t* row = bm.buffer + (size_t)(sp >= 0 ? y : (g.h - 1 - y)) * (size_t)ap;
+            uint8_t* dst = &g.a[(size_t)y * (size_t)g.w];
+            for (int x = 0; x < g.w; x++)
+                dst[x] = ((row[x >> 3] >> (7 - (x & 7))) & 1) ? 255 : 0;
+        }
+        return true;
+    }
     g.pitch = (int)bm.pitch;
     const size_t bytes = (size_t)std::max(0, (int)bm.pitch) * (size_t)std::max(0, (int)bm.rows);
     g.a.assign(bm.buffer, bm.buffer + bytes);

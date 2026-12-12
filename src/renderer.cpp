@@ -1197,6 +1197,12 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         if (!xt.empty()) {
             nlohmann::json jx = nlohmann::json::parse(xt, nullptr, false);
             if (!jx.is_discarded() && jx.contains("t") && jx["t"].is_array()) {
+                // (#16365) SVG文字用设置窗口界面字体: uiFontName非空→ftResolveFontFace
+                // 解析Regular面(目录直扫+家族校验), ti.fontPath直开(gsInit路径①);
+                // 粗体项经gsInit boldSynth合成加粗。解析失败回退家族名解析。
+                fccedit::FontFaceRef uiFace;
+                const std::string uiFont = g_config.uiFontName;
+                if (!uiFont.empty()) uiFace = fccedit::ftResolveFontFace(uiFont, 400, false);
                 for (const auto& e : jx["t"]) {
                     if (!e.is_object() || !e.contains("text")) continue;
                     fccedit::TextItem ti;
@@ -1204,6 +1210,10 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                     ti.w = (float)e.value("w", 0.0); ti.h = (float)e.value("h", 0.0);
                     ti.text = e.value("text", "");
                     ti.fontFamily = e.value("font", "");
+                    if (!uiFace.path.empty()) {   // (#16365) UI字体文件直开(粗体经gsInit合成加粗)
+                        ti.fontPath = uiFace.path; ti.fontFace = uiFace.index;
+                    } else if (!uiFont.empty())   // 解析失败: 回退家族名解析
+                        ti.fontFamily = uiFont;
                     ti.fontSizePx = (float)e.value("size", 16.0);
                     ti.weight = e.value("weight", 400);
                     ti.bold = (ti.weight >= 600) ? 1 : 0;
