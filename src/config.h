@@ -231,6 +231,9 @@ struct FccConfig {
     // 速退模式只允许单实例：新实例速退开启时照常替换旧实例
     bool allowMultiInstance = false;
     int defaultWheelMode = 0;  // 默认滚轮模式：0=Zoom(缩放), 1=Switch(切图)
+    // 安全 — 插件/RPC/Lua 真实文件IO白名单总开关(#3367)：false=仅目录/json/lrc/
+    // fcc关联媒体扩展名(内置+插件注册)，true=放开任意路径(用户自行承担风险)
+    bool allowAnyFileIO = false;
 
     // EDSR 超分辨率放大
     bool srEnabled = true;                    // 超分辨率开关（默认开）

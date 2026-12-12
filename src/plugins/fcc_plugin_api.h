@@ -235,7 +235,7 @@ extern "C" {
 // v37 the mid-struct python_* fields were removed — the layout is
 // incompatible with all of v4~v36, MIN=37 rejects older-layout plugins
 // (only same-layout versions can load).
-#define FCC_PLUGIN_API_VERSION 53
+#define FCC_PLUGIN_API_VERSION 54
 // The minimum plugin version the host accepts (v37: python_* field removal
 // = mid-struct layout change; older plugins reading fields at old offsets
 // are guaranteed misaligned — rejected on load with a log hint to update
@@ -1245,6 +1245,18 @@ typedef struct FccHostApi {
     void (*viewer_drag_press)(double x, double y);
     void (*viewer_drag_move)(double x, double y);
     void (*viewer_drag_release)(void);
+
+    // ---- v54: Plugin/RPC/Lua real-FS file IO whitelist (#3367, append-only) ----
+    // Returns whether path_utf8 is allowed for real-filesystem IO from the
+    // plugin/RPC/Lua side (write=false: read-probe/read, write=true:
+    // modify/create/delete). Default whitelist: directories + .json + .lrc +
+    // fcc-associated media extensions (built-in getAllSupportedExts plus
+    // plugin-registered formats); relative resource-lookup paths (no drive,
+    // no leading slash, no "..") are read-allowed (exe/res/fpk package
+    // addressing) while writes still require the type whitelist. The
+    // Settings General "Security" checkbox (security.allow_any_file_io)
+    // allows every path. Any thread may call.
+    bool (*io_allowed)(const char* path_utf8, bool write);
 
 } FccHostApi;
 

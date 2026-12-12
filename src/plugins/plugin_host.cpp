@@ -78,6 +78,7 @@
 #include <mutex>
 #include <deque>
 #include <map>
+#include <set>
 #include <condition_variable>
 
 namespace fs = std::filesystem;
@@ -234,6 +235,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
     if (strcmp(key, "airwaveSoundField") == 0) return g_config.airwaveSoundField;
+    if (strcmp(key, "allowAnyFileIO") == 0) return g_config.allowAnyFileIO;  // v54: 文件IO白名单开关
     if (strcmp(key, "__editor_active") == 0) {
         extern bool isEditorActive_forPlugin();
         return isEditorActive_forPlugin();
@@ -1067,9 +1069,37 @@ static void stbiFileWriteCb(void* ctx, void* data, int size) {
 static std::vector<uint8_t> s_decodedPixels;
 static std::mutex s_decodeMutex;
 
+// v54 (#3367): 插件/RPC/Lua 真实FS文件IO白名单 — 目录 / .json / .lrc /
+// fcc关联媒体扩展(内置getAllSupportedExts ∪ 插件注册格式isExtensionSupported)。
+// 相对资源寻址路径(无盘符/非根起/无..): 读放行(exe/res/fpk包寻址语义),
+// 写仍限类型白名单。设置常规页"安全"勾选框(security.allow_any_file_io)
+// 放开为任意路径。任意线程可调。
+static bool cb_io_allowed(const char* path_utf8, bool write) {
+    if (g_config.allowAnyFileIO) return true;
+    if (!path_utf8 || !*path_utf8) return false;
+    const bool rooted = (path_utf8[0] == '/' || path_utf8[0] == '\\');
+    const bool drive = (path_utf8[0] && path_utf8[1] == ':');
+    const bool dotdot = strstr(path_utf8, "..") != nullptr;
+    if (!rooted && !drive && !dotdot && !write) return true;  // 相对资源读
+    static const std::set<std::string> kBuiltins = [] {
+        std::set<std::string> s;
+        for (const auto& e : getAllSupportedExts()) s.insert(e);
+        return s;
+    }();
+    const fs::path fp = utf8ToPath(std::string(path_utf8));
+    std::error_code ec;
+    if (fs::is_directory(fp, ec)) return true;  // 目录类型
+    if (!fp.has_extension()) return false;
+    std::string ext = fp.extension().string();
+    for (auto& c : ext) if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    if (ext == ".json" || ext == ".lrc" || kBuiltins.count(ext)) return true;
+    return PluginHost::instance().isExtensionSupported(ext);  // 插件注册格式(内部补点/小写)
+}
+
 static bool cb_decode_image_file(const char* path, int maxDim,
                                  uint8_t** outBuf, int* outW, int* outH) {
     if (!path || !outBuf || !outW || !outH) return false;
+    if (!cb_io_allowed(path, false)) return false;  // v54: 真实FS读白名单
     std::string spath(path);
     // 文件大小保护 — 防止异常大文件耗尽内存导致UI卡死
     {
@@ -1139,6 +1169,7 @@ static bool cb_decode_image_memory(const uint8_t* data, int size, int maxDim,
 static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int h,
                                const char* format, int quality) {
     if (!path || !rgba || w <= 0 || h <= 0 || !format) return false;
+    if (!cb_io_allowed(path, true)) return false;  // v54: 真实FS写白名单
 
     // Convert path to wstring for _wfopen
     fs::path outPath = utf8ToPath(path);
@@ -1270,12 +1301,14 @@ static const char* cb_get_file_path_at(int index) {
 // ---- File system operations ----
 static int64_t cb_get_file_size(const char* path) {
     if (!path) return -1;
+    if (!cb_io_allowed(path, false)) return -1;  // v54: vfsStat含readDisk直读
     int64_t mt = 0, sz = 0;
     if (fpk::vfsStat(path, mt, sz)) return sz;
     return -1;
 }
 static int64_t cb_get_file_modified(const char* path) {
     if (!path) return -1;
+    if (!cb_io_allowed(path, false)) return -1;  // v54: vfsStat含readDisk直读
     int64_t mt = 0, sz = 0;
     if (fpk::vfsStat(path, mt, sz)) return mt;
     return -1;
@@ -1304,6 +1337,7 @@ static int cb_vfs_list(const char* dir, char* outBuf, int outBufSize) {
 }
 static bool cb_copy_file(const char* src, const char* dst) {
     if (!src || !dst) return false;
+    if (!cb_io_allowed(src, false) || !cb_io_allowed(dst, true)) return false;  // v54: 白名单
     std::error_code ec;
     fs::copy_file(utf8ToPath(std::string(src)), utf8ToPath(std::string(dst)),
                   fs::copy_options::overwrite_existing, ec);
@@ -1311,12 +1345,14 @@ static bool cb_copy_file(const char* src, const char* dst) {
 }
 static bool cb_move_file(const char* src, const char* dst) {
     if (!src || !dst) return false;
+    if (!cb_io_allowed(src, false) || !cb_io_allowed(dst, true)) return false;  // v54: 白名单
     std::error_code ec;
     fs::rename(utf8ToPath(std::string(src)), utf8ToPath(std::string(dst)), ec);
     return !ec;
 }
 static bool cb_delete_file(const char* path) {
     if (!path) return false;
+    if (!cb_io_allowed(path, true)) return false;  // v54: 白名单(目录亦放行)
     std::string spath(path);
 
     // 删除前释放活跃与预读槽对该文件的句柄（预览条开启时尤其必要）
@@ -3264,6 +3300,7 @@ static void cb_add_language(const char* code, const char* name) {
 }
 static bool cb_load_language_file_json(const char* path_utf8, const char* lang_code) {
     if (!path_utf8 || !path_utf8[0]) return false;
+    if (!cb_io_allowed(path_utf8, false)) return false;  // v54: json在白名单,防御性检查
     return I18n::instance().loadLanguageFile(path_utf8, lang_code ? lang_code : "");
 }
 static const char* cb_list_languages_json() {
@@ -3531,6 +3568,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->move_file = cb_move_file;
     m_hostApi->delete_file = cb_delete_file;
     m_hostApi->create_dir = cb_create_dir;
+    m_hostApi->io_allowed = cb_io_allowed;  // v54 (#3367): 文件IO白名单
 
     // v10: Independent async thumbnail pipeline
     m_hostApi->request_thumbnail = cb_request_thumbnail;

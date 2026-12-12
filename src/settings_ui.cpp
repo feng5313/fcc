@@ -1016,6 +1016,7 @@ static std::string decryptLlmApiKey(const std::string &s) { return s; }
     F("interaction", "default_resident_mode", defaultResidentMode) \
     F("interaction", "allow_multi_instance", allowMultiInstance) \
     F("interaction", "default_wheel_mode", defaultWheelMode) \
+    F("security", "allow_any_file_io", allowAnyFileIO) \
     /* wind 开关(其余 wind 字段写侧 gp, 手写区) */ \
     F("wind", "enabled", windEnabled) \
     /* 挂饰摆动 */ \
@@ -2653,8 +2654,8 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
 // ============================================================================
 // (#3022 风主令#15341) 「按鼠标右键查看功能菜单。」引导 toast
 // 安装/分享程序: 每次运行弹一次(顶部居中 — 向导窗口占屏幕中心, 提示盒内
-// 按下会吞掉按钮点击 #2868), 不占已安装配额; 已安装 fcc: 前三次打开各弹
-// 一次(次数落 fcc.json hintCounts, 升级沿用旧计数=已引导过不再弹)。
+// 按下会吞掉按钮点击 #2868), 不占已安装配额; 已安装 fcc: 每次启动弹一次,
+// 无次数上限(#3368 风主令), 仅「不再提示」可永久关闭。
 // 身份键=中文源串(#2893 跨语言稳定)，「不再提示」(#2836)/「禁用」(#14327)
 // 由 showToast 统一过滤。
 // ============================================================================
@@ -2683,7 +2684,8 @@ void onboardMenuHintTick() {
     return;
   }
 #endif
-  const bool shown = tryShowHintToast("menu_hint_launch", kMenuHintText, 3, 0.0, dur);
+  // (#3368 风主令) 去除3次计数上限: 每次启动弹一次, 仅「不再提示」可永久关闭
+  const bool shown = tryShowHintToast("menu_hint_launch", kMenuHintText, 1 << 30, 0.0, dur);
   auto it = s_hintCountCache.find("menu_hint_launch");
   dbgPrint("[onboard] 右键菜单引导 mode=app shown=%d shownCount=%d dur=%.1fs\n",
            (int)shown, it != s_hintCountCache.end() ? it->second : 0, dur);
@@ -4811,6 +4813,7 @@ static void renderGeneralShadowSection();      // 阴影
 static void renderGeneralBezierSection();      // 贝塞尔曲线
 static void renderGeneralMediaSection();       // 音乐视频(MPV)
 static void renderGeneralInteractionSection(); // 交互与缩放
+static void renderGeneralSecuritySection();    // 安全(插件/RPC/Lua文件IO白名单)
 static void renderGeneralTab();
 static void renderPhysicsTab();
 static void renderInputTab();
@@ -4970,8 +4973,9 @@ static void renderGeneralTab() {
       ImGui::PushItemWidth(contentW * 0.5f);
 
       renderGeneralHeaderSection();
-      renderGeneralDisplaySection();
+      renderGeneralSecuritySection(); // (#3368 风主令) 安全类别移至主题颜色上方
       renderGeneralThemeSection();
+      renderGeneralDisplaySection();
       renderGeneralTipsSection();
       renderGeneralShadowSection();
       renderGeneralBezierSection();
@@ -5101,7 +5105,32 @@ static void renderGeneralDisplaySection() {
           s_configDirty = true; v.needsUpdate = true;
         }
       }
-      // ---- 特效级别 (#10893): 显示类别第一项, 与信息栏特效开关同一状态 ----
+      // ---- UI字体选择 ---- (显示类别第一项)
+      if (!g_fontFamilies.empty()) {
+        ImGui::Dummy(ImVec2(0, 2));
+        std::vector<const char*> fontItems;
+        fontItems.push_back("Default");
+        for (auto& ff : g_fontFamilies)
+          fontItems.push_back(ff.name.c_str());
+        int uiFontIdx = 0;
+        for (size_t i = 0; i < g_fontFamilies.size(); i++) {
+          if (g_fontFamilies[i].name == g_config.uiFontName) { uiFontIdx = (int)i + 1; break; }
+        }
+        if (uiComboVec(_("界面字体"), &uiFontIdx, fontItems)) {
+          g_config.uiFontName = (uiFontIdx == 0) ? "" : std::string(fontItems[uiFontIdx]);
+          s_configDirty = true;
+        }
+      }
+
+      // ---- UI字号 ---- (显示类别第二项)
+      {
+        int sz = g_config.uiFontSize;
+        if (uiSliderInt(_("界面字号"), &sz, 10, 32)) {
+          g_config.uiFontSize = sz;
+          s_configDirty = true;
+        }
+      }
+      // ---- 特效级别 (#10893): 与信息栏特效开关同一状态 ----
       // 无/低/中/高/自动, 拖动立即生效(直调aq::setMode, 同FPS模式下拉框);
       // 硬件性能不足锁(#2344, 安装程序检测)或无GPU(快速渲染模式)下特效被
       // 更底层旁路, 禁用滑动条;
@@ -5221,26 +5250,27 @@ static void renderGeneralDisplaySection() {
       configCheckbox(_("禁用崩溃报告"), &g_config.crashSilent);
       if (ImGui::IsItemHovered())
         uiTip("%s", _("勾选后崩溃不再自动弹出报告窗口（下次启动生效）"));
-      {
-        // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
-        // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，
-        // 保持图片中心与当前缩放不变（缩放不触发物理rebuild，可安全热应用）
-        int embW = g_config.embeddedDisplayWidth;
-        configSliderInt(_("风吹吹默认显示宽度"), &embW, 64, 3840);
-        if (embW != g_config.embeddedDisplayWidth) {
-          g_config.embeddedDisplayWidth = embW;
-          if (v.embeddedDisplay && v.currentNaturalW > 0) {
-            float newW = (float)g_config.embeddedDisplayWidth;
-            float newH = newW * (float)v.currentNaturalH /
-                         (float)v.currentNaturalW;
-            v.baseW = newW;
-            v.baseH = newH;
-            v.needsUpdate = true;
-          }
-          // 音乐模式（封面=内嵌fcc.jpg）同样即时应用
-          applyEmbeddedWidthToMusic();
-        }
-      }
+      // (#3368 风主令) 隐藏"风吹吹默认显示宽度"滑动条
+      // {
+      //   // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
+      //   // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，
+      //   // 保持图片中心与当前缩放不变（缩放不触发物理rebuild，可安全热应用）
+      //   int embW = g_config.embeddedDisplayWidth;
+      //   configSliderInt(_("风吹吹默认显示宽度"), &embW, 64, 3840);
+      //   if (embW != g_config.embeddedDisplayWidth) {
+      //     g_config.embeddedDisplayWidth = embW;
+      //     if (v.embeddedDisplay && v.currentNaturalW > 0) {
+      //       float newW = (float)g_config.embeddedDisplayWidth;
+      //       float newH = newW * (float)v.currentNaturalH /
+      //                    (float)v.currentNaturalW;
+      //       v.baseW = newW;
+      //       v.baseH = newH;
+      //       v.needsUpdate = true;
+      //     }
+      //     // 音乐模式（封面=内嵌fcc.jpg）同样即时应用
+      //     applyEmbeddedWidthToMusic();
+      //   }
+      // }
       {
         std::vector<const char*> wheelModeNames = {_("滚轮缩放"), _("滚轮切换")};
         int wheelModeVal = g_config.defaultWheelMode;
@@ -5287,32 +5317,6 @@ static void renderGeneralDisplaySection() {
       configSliderInt(_("鼠标更新频率"), &g_config.mouseFps, 30, 240);
       configSliderFloat(_("鼠标隐藏延迟(秒,最大=不隐藏)"), &g_config.cursorHideDelay, 0.0f,
                         10.0f, "%.1f");
-
-      // ---- UI字体选择 ----
-      if (!g_fontFamilies.empty()) {
-        ImGui::Dummy(ImVec2(0, 2));
-        std::vector<const char*> fontItems;
-        fontItems.push_back("Default");
-        for (auto& ff : g_fontFamilies)
-          fontItems.push_back(ff.name.c_str());
-        int uiFontIdx = 0;
-        for (size_t i = 0; i < g_fontFamilies.size(); i++) {
-          if (g_fontFamilies[i].name == g_config.uiFontName) { uiFontIdx = (int)i + 1; break; }
-        }
-        if (uiComboVec(_("界面字体"), &uiFontIdx, fontItems)) {
-          g_config.uiFontName = (uiFontIdx == 0) ? "" : std::string(fontItems[uiFontIdx]);
-          s_configDirty = true;
-        }
-      }
-
-      // ---- UI字号 ----
-      {
-        int sz = g_config.uiFontSize;
-        if (uiSliderInt(_("界面字号"), &sz, 10, 32)) {
-          g_config.uiFontSize = sz;
-          s_configDirty = true;
-        }
-      }
 }
 
 static void renderGeneralThemeSection() {
@@ -5536,8 +5540,9 @@ static void renderGeneralBezierSection() {
           s_configDirty = true;
         }
       }
-      configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3,
-                      64);
+      // (#3368 风主令) 隐藏"贝塞尔控制点数"滑动条
+      // configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3,
+      //                 64);
       configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f,
                         30.0f, "%.0f");
 }
@@ -5669,13 +5674,15 @@ static void renderGeneralInteractionSection() {
           s_configDirty = true; v.needsUpdate = true;
         }
       }
-      configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
-      configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 5.0f,
-                        "%.0f");
+      // (#3368 风主令) 隐藏"点击阈值"/"拖拽阈值"滑动条
+      // configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
+      // configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 5.0f,
+      //                   "%.0f");
       configSliderFloat(_("长按延迟(秒)"), &g_config.keyHoldDelay, 0.1f, 0.5f,
                         "%.1f");
-      configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f,
-                        "%.0f");
+      // (#3368 风主令) 隐藏"连续切图速率"滑动条
+      // configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f,
+      //                   "%.0f");
       configSliderFloat(_("小图跳过阈值"), &g_config.smallImageSkipRatio, 0.0f,
                         1.0f, "%.2f");
       configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f,
@@ -5696,6 +5703,13 @@ static void renderGeneralInteractionSection() {
       configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f,
                         "%.2f");
 
+}
+
+// ---- 安全 (#3367: 插件/RPC/Lua 真实文件IO白名单) ----
+static void renderGeneralSecuritySection() {
+    ImGui::Separator();
+    ImGui::TextColored(getAccentColor(), _("安全"));
+    configCheckbox(_("允许插件/RPC/Lua 读写任意文件"), &g_config.allowAnyFileIO);
 }
 
 static void renderPhysicsTab() {

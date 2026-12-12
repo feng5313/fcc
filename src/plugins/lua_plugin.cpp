@@ -62,6 +62,103 @@ using namespace fcc;
 // Global state
 // ============================================================================
 static const FccHostApi* g_host = nullptr;
+
+// v54 (#3367): 真实FS文件IO白名单(宿主判定: 目录/json/lrc/fcc关联扩展,相对
+// 资源寻址读放行；设置常规页"安全"勾选框放开为任意路径)。插件包fpk VFS为插件
+// 私域不受限——各文件API保留VFS回退。宿主无此API时(同包构建理论不存在)保持旧行为。
+static bool pluginIoAllowed(const char* path, bool write) {
+    if (g_host && g_host->version >= 54 && g_host->io_allowed)
+        return g_host->io_allowed(path, write);
+    return true;
+}
+
+// v54 (#3367): io/os 库文件操作白名单包装 — io.open/io.lines/io.input/
+// io.output/os.remove/os.rename 路径过白名单, 防止脚本绕过 fcc.read_file/
+// write_file 直连标准库(luaL_openlibs 全开)。原函数存 registry, guard 转发。
+static int ioGuardForward(lua_State* L, const char* regKey) {
+    const int n = lua_gettop(L);
+    lua_getfield(L, LUA_REGISTRYINDEX, regKey);
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return 0; }
+    lua_insert(L, 1);
+    lua_call(L, n, LUA_MULTRET);
+    return lua_gettop(L);
+}
+static int ioOpenGuarded(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    const char* mode = (lua_gettop(L) >= 2 && lua_isstring(L, 2)) ? lua_tostring(L, 2) : "r";
+    const bool write = mode && (strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'));
+    if (!pluginIoAllowed(path, write)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "io.open blocked by security policy: %s", path);
+        return 2;
+    }
+    return ioGuardForward(L, "__fcc_io_open");
+}
+static int ioLinesGuarded(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    if (!pluginIoAllowed(path, false)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "io.lines blocked by security policy: %s", path);
+        return 1;
+    }
+    return ioGuardForward(L, "__fcc_io_lines");
+}
+static int ioInputGuarded(lua_State* L) {
+    if (lua_isstring(L, 1) && !pluginIoAllowed(lua_tostring(L, 1), false)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "io.input blocked by security policy: %s", lua_tostring(L, 1));
+        return 2;
+    }
+    return ioGuardForward(L, "__fcc_io_input");
+}
+static int ioOutputGuarded(lua_State* L) {
+    if (lua_isstring(L, 1) && !pluginIoAllowed(lua_tostring(L, 1), true)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "io.output blocked by security policy: %s", lua_tostring(L, 1));
+        return 2;
+    }
+    return ioGuardForward(L, "__fcc_io_output");
+}
+static int osRemoveGuarded(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    if (!pluginIoAllowed(path, true)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "os.remove blocked by security policy: %s", path);
+        return 2;
+    }
+    return ioGuardForward(L, "__fcc_os_remove");
+}
+static int osRenameGuarded(lua_State* L) {
+    const char* from = luaL_checkstring(L, 1);
+    const char* to = luaL_checkstring(L, 2);
+    if (!pluginIoAllowed(from, true) || !pluginIoAllowed(to, true)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "os.rename blocked by security policy: %s -> %s", from, to);
+        return 2;
+    }
+    return ioGuardForward(L, "__fcc_os_rename");
+}
+// 用 guard 替换 mod.fn; 原函数存 registry("__fcc_<mod>_<fn>")
+static void ioGuardInstall(lua_State* L, const char* mod, const char* fn, lua_CFunction guard) {
+    lua_getglobal(L, mod);
+    if (!lua_istable(L, -1)) { lua_pop(L, 1); return; }
+    lua_getfield(L, -1, fn);
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 2); return; }
+    std::string key = std::string("__fcc_") + mod + "_" + fn;
+    lua_setfield(L, LUA_REGISTRYINDEX, key.c_str());
+    lua_pushcfunction(L, guard);
+    lua_setfield(L, -2, fn);
+    lua_pop(L, 1);
+}
+// luaL_openlibs 后调用: 安装全部 io/os 文件操作 guard
+static void installIoOsGuards(lua_State* L) {
+    ioGuardInstall(L, "io", "open", ioOpenGuarded);
+    ioGuardInstall(L, "io", "lines", ioLinesGuarded);
+    ioGuardInstall(L, "io", "input", ioInputGuarded);
+    ioGuardInstall(L, "io", "output", ioOutputGuarded);
+    ioGuardInstall(L, "os", "remove", osRemoveGuarded);
+    ioGuardInstall(L, "os", "rename", osRenameGuarded);
+}
 static lua_State* g_L = nullptr;
 static bool g_luaReady = false;
 
@@ -859,24 +956,29 @@ static bool hostVfsStat(const char* path, int64_t& mtime, int64_t& size) {
 // read_file(path) → string or nil
 static int l_read_file(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
+    const bool ioAllowed = pluginIoAllowed(path, false);
 #ifdef _WIN32
     // UTF-8 → UTF-16 for Windows path support (Chinese/Unicode)
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
     if (wlen <= 0) { lua_pushnil(L); return 1; }
     std::wstring wpath(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
-    FILE* f = fcc::wfopen(wpath.c_str(), L"rb");
+    FILE* f = ioAllowed ? fcc::wfopen(wpath.c_str(), L"rb") : nullptr;
 #else
-    FILE* f = fcc::fileOpen(path, "rb");
+    FILE* f = ioAllowed ? fcc::fileOpen(path, "rb") : nullptr;
 #endif
     if (!f) {
+        // 仅白名单通过时保留VFS回退(相对资源寻址; vfsRead首级可直读磁盘,
+        // 拒绝路径不得经VFS绕过 #3367)
         std::string buf;
-        if (hostVfsRead(path, buf)) {
+        if (ioAllowed && hostVfsRead(path, buf)) {
             lua_pushlstring(L, buf.data(), buf.size());
             return 1;
         }
         lua_pushnil(L);
-        return 1;
+        if (!ioAllowed)
+            lua_pushfstring(L, "io blocked by security policy: %s", path);
+        return ioAllowed ? 1 : 2;
     }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -895,6 +997,11 @@ static int l_write_file(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     size_t len;
     const char* data = luaL_checklstring(L, 2, &len);
+    if (!pluginIoAllowed(path, true)) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "io blocked by security policy: %s", path);
+        return 2;
+    }
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
     if (wlen <= 0) { lua_pushnil(L); return 1; }
@@ -914,6 +1021,10 @@ static int l_write_file(lua_State* L) {
 // file_exists(path) → bool
 static int l_file_exists(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
+    if (!pluginIoAllowed(path, false)) {  // v54: 拒绝(vfsExists含readDisk直读,拒绝路径不得经VFS探测)
+        lua_pushboolean(L, 0);
+        return 1;
+    }
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
     if (wlen <= 0) { lua_pushboolean(L, 0); return 1; }
@@ -935,6 +1046,10 @@ static int l_file_exists(lua_State* L) {
 // 素材变更检测无需再读全文件; write_time精度=秒, 与资源热重载FileSig同语义)
 static int l_file_stat(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
+    if (!pluginIoAllowed(path, false)) {  // v54: 拒绝(vfsStat含readDisk直读,拒绝路径不得经VFS探测)
+        lua_pushnil(L);
+        return 1;
+    }
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
     if (wlen <= 0) { lua_pushnil(L); return 1; }
@@ -1159,6 +1274,11 @@ static void readOGGTags(const uint8_t* d, size_t n, std::string& title, std::str
 // read_music_tags(path) → title, artist (or nil if unsupported format)
 static int l_read_music_tags(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
+    if (!pluginIoAllowed(path, false)) {  // v54: 媒体标签读取白名单
+        lua_pushnil(L);
+        lua_pushfstring(L, "io blocked by security policy: %s", path);
+        return 2;
+    }
     std::vector<uint8_t> data;
     if (!readFileVec(path, data)) { lua_pushnil(L); return 1; }
 
@@ -4075,6 +4195,11 @@ static int l_compile(lua_State* L) {
     const char* srcPath = luaL_checkstring(L, 1);
     const char* dstPath = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
     int strip = lua_isnoneornil(L, 3) ? 1 : lua_toboolean(L, 3);
+    if (!pluginIoAllowed(srcPath, false)) {  // v54: .lua不在白名单(发布工具, 开"安全"开关后可用)
+        lua_pushnil(L);
+        lua_pushfstring(L, "compile source blocked by security policy: %s", srcPath);
+        return 2;
+    }
     FILE* f = fcc::wfopen(utf8ToPath(srcPath).wstring().c_str(), L"rb");
     if (!f) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", srcPath); return 2; }
     fseek(f, 0, SEEK_END);
@@ -4109,6 +4234,12 @@ static int l_compile(lua_State* L) {
     const char* bc = lua_tolstring(L, -1, &blen);
     if (!bc) { lua_pushnil(L); lua_pushstring(L, "dump failed"); return 2; }
     if (dstPath) {
+        if (!pluginIoAllowed(dstPath, true)) {  // v54: 字节码落盘白名单
+            lua_pop(L, 1);
+            lua_pushnil(L);
+            lua_pushfstring(L, "compile output blocked by security policy: %s", dstPath);
+            return 2;
+        }
         FILE* o = fcc::wfopen(utf8ToPath(dstPath).wstring().c_str(), L"wb");
         if (!o) { lua_pop(L, 1); lua_pushnil(L); lua_pushfstring(L, "cannot write %s", dstPath); return 2; }
         fwrite(bc, 1, blen, o);
@@ -5322,6 +5453,8 @@ static bool pluginInit(const FccHostApi* host) {
     g_L = luaL_newstate();
     if (!g_L) { host->log("[Lua] Failed to create Lua state"); return false; }
     luaL_openlibs(g_L);
+    // v54 (#3367): io/os 文件操作白名单包装(防绕过 fcc.read/write_file)
+    installIoOsGuards(g_L);
     // Register fcc module as global (Lua 5.1 / LuaJIT compatible)
     luaopen_fcc(g_L);
     lua_setglobal(g_L, "fcc");
