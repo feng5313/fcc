@@ -742,10 +742,24 @@ static void editorRenderLiveGrp(Layer* sl, const std::vector<VecGrp>& grps,
     sl->curveAnchors={render};
     sl->curveIsRect={false};
     sl->curveInverted={false};
-    // 实时形态=收尾形态(零跳变): 线框笔画(closeMode=1)锚点≥3即闭合渲染,
-    // 画线框过程闭环跟随光标(同overlay闭合预览); 锚点不足退开弧(点按浓斑有效)
-    sl->curveOpen={(forceClosed&&render.size()>=3)?0:1};
-    sl->curveStyles={liveSt};
+    // (#3386风主令) size=0自动渐变填充: 实时锚点≥3即恒闭合渲染(首尾直连弓形
+    // 随笔画演化成完整形状), 控制点=实时bbox对角(与收尾终化同口径) — 画闭合
+    // 线框过程中未抬起即见填充, 避免盲画; Alt强制开放(openMode=2)无预设不受影响
+    bool autoFill=liveSt.gradFill&&liveSt.size<=0.01f;
+    Layer::VectorStyle st=liveSt;
+    if(autoFill&&render.size()>=3){
+        float bx0=1e9f,by0=1e9f,bx1=-1e9f,by1=-1e9f;
+        for(const auto&a:render){
+            bx0=std::min(bx0,a.x);bx1=std::max(bx1,a.x);
+            by0=std::min(by0,a.y);by1=std::max(by1,a.y);
+        }
+        st.gx1=bx0;st.gy1=by0;st.gx2=bx1;st.gy2=by1;
+    }
+    // 实时形态=收尾形态(零跳变): 线框笔画(closeMode=1)/自动填充(size=0)锚点
+    // ≥3即闭合渲染, 画线框过程闭环跟随光标(同overlay闭合预览);
+    // 锚点不足退开弧(点按浓斑有效)
+    sl->curveOpen={((forceClosed||autoFill)&&render.size()>=3)?0:1};
+    sl->curveStyles={st};
     VectorCurveData data;
     if(layerVectorData(*sl,data))
         renderVectorCurvesToRT(ctx.canvasW,ctx.canvasH,data,sl->vectorTexHandle,
@@ -767,7 +781,12 @@ static void editorRenderLiveRect(Layer* sl,float x0,float y0,float x1,float y1,
     sl->curveIsRect={true};
     sl->curveInverted={false};
     sl->curveOpen={0};
-    sl->curveStyles={liveSt};
+    // (#3386风主令) size=0自动渐变填充: 控制点=矩形bbox对角(实时与终化同口径)
+    Layer::VectorStyle st=liveSt;
+    if(st.gradFill&&st.size<=0.01f){
+        st.gx1=x0/cw;st.gy1=y0/ch;st.gx2=x1/cw;st.gy2=y1/ch;
+    }
+    sl->curveStyles={st};
     VectorCurveData data;
     if(layerVectorData(*sl,data))
         renderVectorCurvesToRT(ctx.canvasW,ctx.canvasH,data,sl->vectorTexHandle,
@@ -1368,6 +1387,39 @@ static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts
 
 
 
+// (#3386风主令) 画笔size=0闭合线框自动渐变填充: 边线不可见(size<=0.01, 与
+// 渲染端editor_vector.cpp renderEdge可见谓词同口径)的闭合曲线原本无任何可见
+// 输出, 收尾自动启用渐变填充 — 参数与Shift+左键矢量渐变填充(applyVectorGradientFill)
+// 同口径: gc1=当前前景色, gc2=当前背景色, gradMode=当前渐变模式; 渐变控制点
+// 统一=线框bbox对角(归一化坐标, 线性/角度全跨度覆盖, 径向=左上角圆心)。
+// 实时预设路径(起笔liveSt.gradFill, 未闭合清除见下)收尾统一重算控制点。
+static void vectorAutoGradFillOnClose(Layer* hostLayer, int ci, const EditorContext& ctx){
+    if(!hostLayer||ci<0||ci>=(int)hostLayer->curveStyles.size())return;
+    Layer::VectorStyle& st=hostLayer->curveStyles[ci];
+    bool open=ci<(int)hostLayer->curveOpen.size()?hostLayer->curveOpen[ci]!=0:false;
+    if(open){   // (#3386风主令) 未闭合清除实时预设(开放曲线无填充语义, 避免
+                // 后续编辑闭合时意外填充; RPC路径无预设=空操作)
+        if(st.gradFill&&st.size<=0.01f)st.gradFill=false;
+        return;
+    }
+    if(st.size>0.01f)return;   // 边线可见=非自动填充目标(不干预用户曲线)
+    if(ci>=(int)hostLayer->curveAnchors.size()||hostLayer->curveAnchors[ci].empty())return;
+    if(!st.gradFill){          // 非预设路径(RPC/起笔预设失败): 按当前渐变参数启用
+        st.gradFill=true;
+        memcpy(st.gc1,ctx.brush.color,4);        // 起始色=前景色(applyVectorGradientFill同口径)
+        memcpy(st.gc2,ctx.gradient.c2,4);        // 终止色=背景色
+        st.gradMode=std::clamp(ctx.gradient.type,0,2);
+        g_viewer.showToast(_("闭合线框已按当前渐变参数填充"));
+    }
+    // 控制点统一=终化锚点bbox对角(实时预设与RPC两路径收尾同口径)
+    float x0=1e9f,y0=1e9f,x1=-1e9f,y1=-1e9f;
+    for(const auto&a:hostLayer->curveAnchors[ci]){
+        x0=std::min(x0,a.x);x1=std::max(x1,a.x);
+        y0=std::min(y0,a.y);y1=std::max(y1,a.y);
+    }
+    st.gx1=x0;st.gy1=y0;st.gx2=x1;st.gy2=y1;
+}
+
 // (#2830/#2878/#14591/#2896) 矢量图笔迹收尾: 层已是矢量层(实时渲染就绪)。
 // 绘制结束一律执行**通用控制点合并链**(vecStrokeMergeAnchors, 所有画笔共用):
 // 实时密集锚点/RPC原始点 → 稀疏贝塞尔控制点(几何RDP拟合+压力可插值性判据),
@@ -1527,6 +1579,13 @@ void editorFinishVectorStroke(Layer* strokeLayer,
             ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
         ctx.sanitizeSelection();
     }
+    // (#3386风主令) 画笔size=0闭合线框自动渐变填充: 合并/自立终化后统一检查
+    // (覆盖自动闭合/closeMode=1线框终化/closeMode=3矩形全部闭合路径)
+    if(target>=0)
+        vectorAutoGradFillOnClose(ctx.layers[target].get(),
+            (int)ctx.layers[target]->curveStyles.size()-1, ctx);
+    else
+        vectorAutoGradFillOnClose(strokeLayer, 0, ctx);
     syncOverlayFromCurveLayers();            // 层结构变化必须同步overlay
     ctx.markDirty();g_viewer.needsUpdate=true;
     pushHistorySnapshot();
@@ -12765,6 +12824,16 @@ static void canvasBrushVecStroke(EditorContext& ctx, bool lDown, bool lRel, bool
             if(s_rmbPaint){
                 memcpy(s_vecStroke.liveSt.color,ctx.gradient.c2,4);
                 s_vecStroke.liveSt.opacity=ctx.gradient.c2[3]/255.f;
+            }
+            // (#3386风主令) size=0画笔=无形画笔: 起笔即预设当前渐变填充参数
+            // (gc1=前景 gc2=背景 gradMode=当前渐变模式), 实时渲染以填充模式
+            // 跟随笔画避免盲画; Alt强制开放(closeMode=2)不预设; 收尾未闭合
+            // 清除预设(vectorAutoGradFillOnClose), 闭合=终化bbox控制点
+            if(s_vecStroke.liveSt.size<=0.01f&&s_vecStroke.closeMode!=2){
+                s_vecStroke.liveSt.gradFill=true;
+                memcpy(s_vecStroke.liveSt.gc1,ctx.brush.color,4);
+                memcpy(s_vecStroke.liveSt.gc2,ctx.gradient.c2,4);
+                s_vecStroke.liveSt.gradMode=std::clamp(ctx.gradient.type,0,2);
             }
             // (#14591) 首组→实时渲染(单组退化, 起笔即矢量渲染,
             // 全程唯一组序列渲染链; 喷枪起笔停留浓度实时渐浓可见)
