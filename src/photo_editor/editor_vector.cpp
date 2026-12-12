@@ -725,10 +725,26 @@ static void svgDashOnRanges(float total, const float* dash, int cnt, float off,
 
 // 主构造: 采样折线→描边带边集。px=RT像素, closed含尾→首闭合段(sampleClosedCurve
 // 不含末点重复, 环走模n)。dash值须已×ss(RT像素)。
-static void svgStrokeBandEdges(const std::vector<ImVec2>& px, bool closed, float r,
+static void svgStrokeBandEdges(const std::vector<ImVec2>& pxIn, bool closed, float r,
                                int cap, int join, float miterLimit,
                                const float* dash, int dashCount, float dashOff,
                                std::vector<float>& edges) {
+    // (#3353根修) 近重合采样点去重: CR参数化退化(高拐角)与动画变换烘焙浮点抖动
+    // 产生近重复点(间距<eps)→退化段矩形(零面积边)+bandDirScan噪声方向→join楔形
+    // 位移/退化=描边拐角破面根因。eps=0.05px远小于任何描边半宽, 不丢真实拐角;
+    // 静态路径精确重合点(≤1e-6)同被清理。
+    const float kDedupEpsSq = 0.05f * 0.05f;
+    std::vector<ImVec2> px;
+    px.reserve(pxIn.size());
+    for (const ImVec2& p : pxIn) {
+        if (px.empty()) { px.push_back(p); continue; }
+        float dx = p.x - px.back().x, dy = p.y - px.back().y;
+        if (dx * dx + dy * dy >= kDedupEpsSq) px.push_back(p);
+    }
+    if (closed && px.size() >= 2) {   // 闭合环尾首近重合去重(避免零长闭合段)
+        float dx = px.front().x - px.back().x, dy = px.front().y - px.back().y;
+        if (dx * dx + dy * dy < kDedupEpsSq) px.pop_back();
+    }
     const int n = (int)px.size();
     if (n < 2 || r <= 0.01f) return;
     const int segs = closed ? n : n - 1;
