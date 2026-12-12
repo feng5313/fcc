@@ -19,6 +19,7 @@
 #include "worker_pool.h"   // #3115 命名线程生命周期（常驻落盘线程可停可join）
 #include "mmap_file.h"  // MappedFile 20G大文件零拷贝
 #include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
+#include "image_list.h" // (#3383) splitSourcePageKey — 多页页键剥离
 #include "svg_anim.h"   // (#3067 F5) svganim::parseNums(帧样条keySplines解析)
 #include <nlohmann/json.hpp>  // 元数据 manifest.json 序列化/解析
 
@@ -2599,6 +2600,49 @@ static bool readZipCdEntriesFile(FILE* raw, long long sz, std::vector<ZipFileEnt
     }
     return !entries.empty();
 }
+// (#3383风主令) 轻量画布尺寸查询: 定点读尾窗EOCD+中央目录+stack.xml文本,
+// 零全档读/零像素解码(毫秒级) — 快显cap=fit屏幕显示尺寸的原图口径探测用。
+// 页键#pN先拆分(splitSourcePageKey); 返回false=非fcp/解析失败。
+bool probeFcpCanvasSize(const std::string& path, int& outW, int& outH) {
+    outW = outH = 0;
+    std::string physPath;
+    int pageFilter = -1;
+    splitSourcePageKey(path, physPath, pageFilter);
+    FILE* raw = openFileRbImpl(physPath);
+    if (!raw) return false;
+    std::unique_ptr<FILE, decltype(&fclose)> guard(raw, fclose);
+#ifdef _WIN32
+    if (_fseeki64(raw, 0, SEEK_END) != 0) return false;
+    long long sz = _ftelli64(raw);
+#else
+    if (fseeko(raw, 0, SEEK_END) != 0) return false;
+    off_t sz = ftello(raw);
+#endif
+    if (sz < 22) return false;
+    std::vector<ZipFileEntry> entries;
+    if (!readZipCdEntriesFile(raw, sz, entries)) return false;
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    std::vector<uint8_t> mtb;
+    if (!readZipEntryAt(raw, entries[mtIdx], mtb)) return false;
+    if (std::string(mtb.begin(), mtb.end()) != kMimetype) return false;
+    int sIdx = zipFindFile(entries, "stack.xml");
+    if (sIdx < 0) return false;
+    std::vector<uint8_t> xb;
+    if (!readZipEntryAt(raw, entries[sIdx], xb)) return false;
+    std::vector<uint8_t> xPlain;
+    if (!crypto::plainEntryBytes(physPath, xb.data(), xb.size(), xPlain)) return false;
+    std::string stackXml(xPlain.begin(), xPlain.end());
+    auto imgPos = stackXml.find("<image");
+    if (imgPos == std::string::npos) return false;
+    auto imgEnd = stackXml.find('>', imgPos);
+    if (imgEnd == std::string::npos) return false;
+    std::string imgTag = stackXml.substr(imgPos, imgEnd - imgPos);
+    outW = std::atoi(extractAttr(imgTag, "w").c_str());
+    outH = std::atoi(extractAttr(imgTag, "h").c_str());
+    return outW > 0 && outH > 0;
+}
+
 
 // (#3045①大图秒开) 渐进首屏: 容器缩略图条目文件级定点直读 — 详见
 // fcp_format.h 声明处注释。失败一律 false, 调用方回退全量解码路径。

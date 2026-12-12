@@ -193,11 +193,19 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
 /// maxDim>0 时对结果做 box-filter 降采样（origW/origH 保留真实原始尺寸）
 PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim);
 
+/// (#3383风主令) 头尺寸探测(零像素解码): 读前64KB头, WIC系统编解码器优先,
+/// stbi_info回退(png/jpg/gif/bmp/webp等)。返回false=无法探测。
+bool probeImageHeaderSize(const std::string& path, int& outW, int& outH);
+
 /// 快速解码为屏幕尺寸缩略图（用于渐进式加载首屏预览）
 /// Windows 下 JPEG/PNG/WebP/TIFF/BMP 走 WIC IWICBitmapScaler；
 /// 其它格式 (SVG/ICO/PCX/GIF) 回退到 decodeFileDownsampled (box-filter maxDim)
 /// origW/origH 始终是真实原始尺寸，w/h 是缩略尺寸，downsampled 标识是否需要后续升级
-PixelData decodeFileQuick(const std::string& path, int maxDim);
+/// (#3383) standaloneFx保留兼容参数(已无效): .fcc快显底图恒含矢量烘焙像素 —
+/// fp==0期(层缓存未就绪, renderer跳过矢量overlay)笔迹唯一显示来源; hi-res
+/// 完成时同批产出无烘焙底图+fp, 自洽切换零双画窗口
+PixelData decodeFileQuick(const std::string& path, int maxDim,
+                          bool standaloneFx = true);
 
 /// 读取文件为字节数组（Windows 下 Unicode 安全）
 std::vector<unsigned char> readFileBytes(const std::string& path);

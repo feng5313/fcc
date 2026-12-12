@@ -238,6 +238,34 @@ static int readSidecarRotation(const std::string& imgPathUtf8) {
     return v;
 }
 
+
+// (#3383风主令) 快显解码cap = 图片fit屏幕后的**显示长边**(对齐屏幕清晰度的精确口径):
+// · 小图(长边≤屏): firstFit=100%原尺寸显示 → cap=原图长边 → 全分辨率解码(不降采样,
+//   风主"只有图片分辨率远大于屏幕分辨率才需要降低分辨率到对齐屏幕");
+// · 大图: cap=fit显示长边 → jpg DCT档选择"长边≥cap的最大档"结果∈[cap,2cap) ≥显示
+//   需求 → GPU下采样显示=清晰; 旧口径"屏幕短边×0.8"(4K=1728)对屏满16:9图恒2.2x
+//   放大=糊, 而直接取屏长边又会把7008px级大图撞进DCT 1/1全量(1.66s=#2567痛点)。
+// probe: .fcc=probeFcpCanvasSize(stack.xml画布, 定点读毫秒级); 其它=
+// probeImageHeaderSize(WIC/stbi头探测)。失败回退旧口径。sidecar旋转已折算。
+// navFit=true: WARP期换图口径(navFitDisplaySize, 带fitMargin不放大)。
+static int quickCapForFile(const std::string& pathUtf8, int screenW, int screenH,
+                           bool navFit) {
+    int fallback = std::min(screenW, screenH) * 8 / 10;
+    if (fallback < 512) fallback = 512;
+    int w = 0, h = 0;
+    if (!fcp::probeFcpCanvasSize(pathUtf8, w, h) &&
+        !probeImageHeaderSize(pathUtf8, w, h))
+        return fallback;
+    int rot = readSidecarRotation(pathUtf8);
+    if (rot == 90 || rot == 270) std::swap(w, h);
+    float dw = 0, dh = 0;
+    if (navFit) navFitDisplaySize(w, h, screenW, screenH, &dw, &dh);
+    else firstFitDisplaySize(w, h, screenW, screenH, &dw, &dh);
+    int cap = (int)std::ceil(std::max(dw, dh));
+    if (cap < 512) cap = 512;
+    return cap;
+}
+
 // src(RGBA top-down) → dst(fbW×fbH 预乘BGRA top-down) 任意目标矩形版:
 // 图片双线性缩放到 [x0,y0,x0+dispW,y0+dispH)(自动裁剪到屏内), 矩形外不写
 // (调用方负责清底)。rowB/rowE=裁剪后绘制范围内的相对行号(并行条带用, 默认全部)。
@@ -599,14 +627,13 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         // decodeFileQuick 与主链同口径: jpg 走 WIC DCT 缩放(80MP ~100ms),
         // webp(libwebp)/avif(libavif)/fcc(首帧合成)/tiff/gif 全覆盖 — 旧版
         // stbi 解不了 webp 且 WIC 无 WebP 编解码器, .webp 先行图恒失败。
-        // (#2678) 先行图口径 = 屏幕短边×0.8: DCT精确档位选择下落进"长边≥该值"
-        // 的最大缩放档(7008x4672→1/4档~350ms, 旧4096口径撞1/1全量实测1.66s =
-        // xin"4秒才出图"主凶)。糊一瞬由主链切图接管后hi-res升级补锐(缓存<cap
-        // 自动触发enqueueHiResUpgrade)。先行期交互重合成吃本像素, 过渡画质
-        // 可接受; 与预加载器同口径(preloader.cpp screenDisplayDim)。
+        // (#2678) 先行图口径(#3383风主令改版) = 图片fit屏幕后的显示长边
+        // (quickCapForFile: 头探测毫秒级): 小图不降采样(全分辨率), 大图DCT档
+        // 结果长边∈[fit,2×fit) ≥显示需求=GPU下采样显示(清晰); 探测失败回退
+        // 旧"屏幕短边×0.8"。先行期交互重合成吃本像素; 主链接管后hi-res升级
+        // (缓存<uploadCapDim自动触发enqueueHiResUpgrade)继续补锐。
         {
-            int cap = std::min(fbW, fbH) * 8 / 10;
-            if (cap < 512) cap = 512;
+            int cap = quickCapForFile(path, screenW, screenH, false);
             PixelData pd;
             if (!pixelCacheGet(path, pd)) {
                 bool dup = false;
@@ -616,7 +643,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     if (!dup) g_decoding.insert(path);
                 }
                 if (!dup) {
-                    pd = decodeFileQuick(path, cap);
+                    pd = decodeFileQuick(path, cap, /*standaloneFx=*/true);
                     {
                         std::lock_guard<std::mutex> lk(g_decodingMutex);
                         g_decoding.erase(path);
@@ -1326,10 +1353,10 @@ void switchImage(const char* pathUtf8) {
         int origW = 0, origH = 0;   // (#2678B) 原图尺寸(pd块外捕获)
         std::shared_ptr<std::vector<uint8_t>> wicHold;
         {
-            // (#2678) 与阶段1同款快速档(屏幕短边×0.8 → DCT最大缩放档),
-            // 先行期连按next/prev逐张秒换; hi-res补锐由主链接管路径负责
-            int cap = std::min(s.screenW, s.screenH) * 8 / 10;
-            if (cap < 512) cap = 512;
+            // (#2678→#3383) 与阶段1同款fit-aware快速档(quickCapForFile navFit
+            // 口径: 显示≤屏×(1-2·fitMargin)不放大), 先行期连按next/prev逐张
+            // 秒换; hi-res补锐由主链接管路径负责
+            int cap = quickCapForFile(path, s.screenW, s.screenH, true);
             PixelData pd;
             if (!pixelCacheGet(path, pd)) {
                 bool dup = false;
@@ -1339,7 +1366,7 @@ void switchImage(const char* pathUtf8) {
                     if (!dup) g_decoding.insert(path);
                 }
                 if (!dup) {
-                    pd = decodeFileQuick(path, cap);
+                    pd = decodeFileQuick(path, cap, /*standaloneFx=*/true);
                     {
                         std::lock_guard<std::mutex> lk(g_decodingMutex);
                         g_decoding.erase(path);

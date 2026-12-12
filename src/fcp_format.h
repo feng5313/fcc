@@ -562,6 +562,11 @@ bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>&
 // 返回 false=非fcp/读失败(out保持默认)
 bool loadFcpCanvasOrient(const std::string& path, FcpCanvasOrient& out);
 
+// (#3383风主令) 轻量画布尺寸查询: 定点读尾窗CD+stack.xml文本, 零全档读/零像素
+// 解码(毫秒级) — 快显cap=fit屏幕显示尺寸的探测用(页键#pN自动剥离)。
+// 返回 false=非fcp/解析失败(outW/outH=0)
+bool probeFcpCanvasSize(const std::string& path, int& outW, int& outH);
+
 // ============================================================================
 // 动画帧元数据(纯stack.xml文本解析, 零像素解码) — 渐进播放管线用
 // onlyFirstAnimFrame的loadFcp只保留首帧层, 其余帧的dur/interp拿不到;
