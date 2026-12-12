@@ -274,6 +274,10 @@ static void svgPreScanShapes(const std::string& text,
                 xfStack.resize(xfStack.size() - 6);
                 clipStack.pop_back();
                 useStack.pop_back();
+                frameFilterSlot.pop_back();   // (#3353) filter 槽位栈随退栈弹出(与 parentIds lockstep);
+                                              // 防已闭合带 filter 组的槽位经 pushFrame lastF 泄漏给后续
+                                              // 兄弟组(r3 speedLines 继承 pelican softShadow 误画阴影根因)。
+                                              // frameFilter 保持 append-only(槽位索引稳定,frameFilter[fs]有效)
                 // frameShape0/frameShapeEnd/frameXf append-only(槽位不随退栈弹出)
             }
             pos = gt + 1;
@@ -2381,20 +2385,32 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                 c.groups = pairForShape[visIdx].groups;
                 c.docShapeIdx = pairForShape[visIdx].docShapeIdx;
             }
-            // (#3182④) filter="url(#gid)" 引用→辉光σ(feGaussianBlur stdDeviation)
-            if (!c.srcXml.empty() && !filterBlurs.empty()) {
-                std::string fv;
-                if (svgExtractAttr(c.srcXml, "filter", fv) && !fv.empty()) {
-                    std::string gid = svgUrlId(fv);
-                    auto it = filterBlurs.find(gid);
-                    if (it != filterBlurs.end()) c.glowSigma = it->second;
-                    // (#3182①) 同引用→毛绒参数(feTurbulence+feDisplacementMap)
-                    auto itf = filterFurs.find(gid);
-                    if (itf != filterFurs.end()) {
-                        c.furScale = std::get<0>(itf->second);
-                        c.furFreq = std::get<1>(itf->second);
-                        c.furOct = std::get<2>(itf->second);
-                        c.furSeed = std::get<3>(itf->second);
+            // (#3182④/#3353) filter 引用→辉光σ(feGaussianBlur)/毛绒(feTurbulence+feDisplacementMap)。
+            // 双通道: 形状级(c.srcXml filter 属性)优先, 祖先组级(pr.shadowFilter=最近带
+            // filter 祖先)兜底 — s6 furFilter 挂在组上(子形状无 filter 属性)需组级生效。
+            // 毛绒检测不再被 glow 滤镜存在性门控(fur-only/water-only 滤镜亦须生效)。
+            {
+                std::string gid;
+                if (!c.srcXml.empty()) {
+                    std::string fv;
+                    if (svgExtractAttr(c.srcXml, "filter", fv) && !fv.empty())
+                        gid = svgUrlId(fv);
+                }
+                if (gid.empty() && visIdx >= 0 && visIdx < (int)pairForShape.size())
+                    gid = pairForShape[visIdx].shadowFilter;   // 祖先组级 filter 引用
+                if (!gid.empty()) {
+                    if (!filterBlurs.empty()) {
+                        auto it = filterBlurs.find(gid);
+                        if (it != filterBlurs.end()) c.glowSigma = it->second;
+                    }
+                    if (!filterFurs.empty()) {
+                        auto itf = filterFurs.find(gid);
+                        if (itf != filterFurs.end()) {
+                            c.furScale = std::get<0>(itf->second);
+                            c.furFreq = std::get<1>(itf->second);
+                            c.furOct = std::get<2>(itf->second);
+                            c.furSeed = std::get<3>(itf->second);
+                        }
                     }
                 }
             }
