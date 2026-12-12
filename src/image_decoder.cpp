@@ -3022,6 +3022,11 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
     // desc=后代shape计数(组区间回填); ei=组元素在elems的索引
     struct ElStack { std::string tag, id; int desc = 0; int ei = -1; };
     std::vector<ElStack> elStack;
+    // (#3363 stop-color/baseFrequency) 全元素id归属栈: 任意非自闭合开始标签入栈
+    // (tag,id) — stop/feTurbulence等defs内元素的"p"=所属带iddefs容器(linearGradient/
+    // filter), 供宿主渐变stop色与毛绒噪声频率轨的目标解析。形状标签SVG实践全自
+    // 闭合不入栈 → 现有组级p链(容器语义)不受影响; defs容器入栈=defs内p语义增强。
+    std::vector<std::pair<std::string, std::string>> openIdStack;
     int shapeCount = 0;   // (#3363) 文档序shape累计(组元素"cs"=开启时值)
     while (p < text.size()) {
         const size_t lt = text.find('<', p);
@@ -3036,6 +3041,14 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
                 std::string nm = body.substr(1);
                 size_t e2 = nm.find_first_of(" \t\r\n");
                 if (e2 != std::string::npos) nm.resize(e2);
+                // (#3363 defs归属) 全元素栈配平: 尾部同名tag弹出(良构XML精确匹配;
+                // 中间未闭合畸形项连带弹出兜底 — 与elStack同容错语义)
+                for (size_t i = openIdStack.size(); i-- > 0; ) {
+                    if (openIdStack[i].first == nm) {
+                        openIdStack.resize(i);
+                        break;
+                    }
+                }
                 if (nm == "g" || nm == "svg" || nm == "a") {   // 仅入栈容器配平(非容器闭合不弹)
                     while (!elStack.empty() && elStack.back().tag != nm) {
                         // (#3363) 畸形嵌套兜底弹栈: 中途组也回填区间
@@ -3099,10 +3112,12 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n != "id") attrs[n] = svgDecodeEntities(v);
         });
-        std::string pid;   // (#3363) 最近带id祖先
-        for (size_t i = elStack.size(); i-- > 0; )
-            if (!elStack[i].id.empty()) { pid = elStack[i].id; break; }
+        std::string pid;   // (#3363) 最近带id祖先(全元素栈: defs内元素=所属defs容器id)
+        for (size_t i = openIdStack.size(); i-- > 0; )
+            if (!openIdStack[i].second.empty()) { pid = openIdStack[i].second; break; }
         nlohmann::json je = {{"id", id}, {"tag", tag}, {"p", pid}, {"attrs", std::move(attrs)}};
+        if (!selfClose)   // (#3363 defs归属) 非自闭合元素入全元素栈(id可空占位)
+            openIdStack.push_back({tag, id});
         bool isContainer = !selfClose && (tag == "g" || tag == "svg" || tag == "a");
         if (isContainer) {   // 组开启: 记录当前shape计数(后代区间起点)
             je["cs"] = shapeCount;

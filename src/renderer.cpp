@@ -1067,6 +1067,12 @@ struct ViewerVecCacheEntry {
     // (#3363) 组id→后代叶曲线并集(e快照"p"链上溯): JS组级setAttribute(组transform/
     // opacity等)展开到组内全部后代叶(浏览器语义: 组属性影响子孙显示)
     std::unordered_map<std::string, std::vector<int>> groupDesc;
+    // (#3363 stop-color/baseFrequency) defs引用映射: 渐变stop id→(渐变id, offset)
+    // feTurbulence id→filter id; 渐变/filter id→引用曲线集(曲线srcXml fill/filter=
+    // "url(#id)"提取) — JS驱动渐变stop色与毛绒噪声频率的目标解析。
+    std::unordered_map<std::string, std::pair<std::string, float>> stopToGrad;
+    std::unordered_map<std::string, std::string> turbToFilter;
+    std::unordered_map<std::string, std::vector<int>> defToCurves;
     std::list<svganim::Track> jsSynth;
     uint64_t jsGen = 0;
     // (#3363交互) 元素命中表(绘制序, topmost=末位): id+归一化bbox(画布域,
@@ -1309,6 +1315,57 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                     kv.second.erase(std::unique(kv.second.begin(), kv.second.end()),
                                     kv.second.end());
                 }
+                // (#3363 stop-color/baseFrequency) defs元素归属(e快照): stop id→
+                // (渐变id=p, offset), feTurbulence id→filter id=p — JS驱动渐变stop
+                // 色与毛绒噪声频率的目标解析链第一环。
+                for (const auto& el : jp2["e"]) {
+                    if (!el.is_object() || !el.contains("tag") || !el.contains("id")) continue;
+                    std::string tag = el["tag"].get<std::string>();
+                    std::string eid = el["id"].get<std::string>();
+                    std::string pid = el.value("p", std::string());
+                    if (eid.empty() || pid.empty()) continue;
+                    if (tag == "stop") {
+                        float off = -1.f;   // 未解析=中间(旁路)
+                        if (el.contains("attrs") && el["attrs"].is_object() &&
+                            el["attrs"].contains("offset") && el["attrs"]["offset"].is_string()) {
+                            std::string os = el["attrs"]["offset"].get<std::string>();
+                            float f = (float)atof(os.c_str());
+                            if (os.find('%') != std::string::npos) f *= 0.01f;   // 先归一后clamp
+                            off = std::clamp(f, 0.f, 1.f);
+                        }
+                        ns.stopToGrad[eid] = {pid, off};
+                    } else if (tag == "feTurbulence") {
+                        ns.turbToFilter[eid] = pid;
+                    }
+                }
+                // 曲线srcXml fill/filter="url(#id)" → 渐变/filter id→引用曲线集
+                {
+                    auto urlId = [](const std::string& v) {
+                        if (v.size() > 6 && v.compare(0, 5, "url(#") == 0) {
+                            size_t e = v.find(')', 5);
+                            if (e != std::string::npos) return v.substr(5, e - 5);
+                        }
+                        return std::string();
+                    };
+                    for (size_t i = 0; i < n; i++) {
+                        const std::string& sx = ns.vd.styles[i].srcXml;
+                        if (sx.empty()) continue;
+                        std::string v;
+                        if (svganim::extractAttr(sx, "fill", v)) {
+                            std::string gid = urlId(v);
+                            if (!gid.empty()) ns.defToCurves[gid].push_back((int)i);
+                        }
+                        if (svganim::extractAttr(sx, "filter", v)) {
+                            std::string fid = urlId(v);
+                            if (!fid.empty()) ns.defToCurves[fid].push_back((int)i);
+                        }
+                    }
+                    for (auto& kv : ns.defToCurves) {   // 去重(一曲线可能双属性同引用)
+                        std::sort(kv.second.begin(), kv.second.end());
+                        kv.second.erase(std::unique(kv.second.begin(), kv.second.end()),
+                                        kv.second.end());
+                    }
+                }
             }
         }
         // (#3363交互) 命中表: 元素曲线锚点包络(归一化)按最大曲线序(绘制序)排序
@@ -1403,7 +1460,8 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
         }
         static const char* const kJsAttrs[] = {
             "fill", "stroke", "opacity", "fill-opacity", "stroke-opacity",
-            "stroke-width", "stroke-dashoffset", "transform"
+            "stroke-width", "stroke-dashoffset", "transform",
+            "stop-color", "base", "baseFrequency"
         };
         if (std::none_of(std::begin(kJsAttrs), std::end(kJsAttrs),
                          [&](const char* a) { return ch.attr == a; })) {
@@ -1412,9 +1470,45 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                 LOGD("[svgjs] 属性旁路(非显示轨道面): %s#%s\n", ch.id.c_str(), ch.attr.c_str());
             continue;
         }
+        // (#3363 stop-color/baseFrequency) defs目标解析: 渐变stop色→fill-g1/g2轨
+        // (双端覆盖, 中间stop二分近似); 毛绒"base"→baseFrequency轨。目标=引用该
+        // 渐变/filter的曲线(defToCurves链); idToCurve/groupDesc不含defs内元素。
+        std::string effAttr = ch.attr;
+        const std::vector<int>* defTg = nullptr;
+        bool defAttr = false;
+        if (ch.attr == "stop-color") {
+            auto sit = ve.stopToGrad.find(ch.id);
+            if (sit != ve.stopToGrad.end()) {
+                // 首末双端机制(fill-g1/g2): 中间stop旁路(观感由首末插值近似)
+                if (sit->second.second <= 0.f || sit->second.second >= 1.f) {
+                    auto dit = ve.defToCurves.find(sit->second.first);
+                    if (dit != ve.defToCurves.end() && !dit->second.empty()) {
+                        effAttr = (sit->second.second <= 0.f) ? "fill-g1" : "fill-g2";
+                        defTg = &dit->second;
+                        defAttr = true;
+                    }
+                } else {
+                    static std::unordered_set<std::string> s_bypassMid;
+                    if (s_bypassMid.insert(ch.id + "#" + ch.attr).second)
+                        LOGD("[svgjs] 中间stop旁路(首末双端插值近似): %s#%s\n",
+                             ch.id.c_str(), ch.attr.c_str());
+                    continue;
+                }
+            }
+        } else if (ch.attr == "base" || ch.attr == "baseFrequency") {
+            effAttr = "baseFrequency";
+            auto tit = ve.turbToFilter.find(ch.id);
+            if (tit != ve.turbToFilter.end()) {
+                auto dit = ve.defToCurves.find(tit->second);
+                if (dit != ve.defToCurves.end() && !dit->second.empty()) {
+                    defTg = &dit->second;
+                    defAttr = true;
+                }
+            }
+        }
         svganim::Track* hit = nullptr;
         for (auto& tr : ve.jsSynth)
-            if (tr.targetId == ch.id && tr.attribute == ch.attr) { hit = &tr; break; }
+            if (tr.targetId == ch.id && tr.attribute == effAttr) { hit = &tr; break; }
         if (hit) {
             if (hit->keys.empty()) hit->keys.resize(1);
             hit->keys[0].value = ch.value;   // 原位更新(下帧求值生效)
@@ -1423,20 +1517,22 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
         }
         auto it = ve.idToCurve.find(ch.id);
         const bool isGroup = (it == ve.idToCurve.end() || it->second.empty());
-        if (isGroup) {   // (#3363) 组级变更: 展开到后代叶曲线并集
-            auto git = ve.groupDesc.find(ch.id);
-            if (git == ve.groupDesc.end() || git->second.empty()) {
-                static std::unordered_set<std::string> s_bypass2;   // 节流: 未知id每帧狂刷(sr2 12MB)
-                if (s_bypass2.insert(ch.id + "#" + ch.attr).second)
-                    LOGD("[svgjs] 变更无目标曲线: %s#%s\n", ch.id.c_str(), ch.attr.c_str());
-                continue;
+        if (!defAttr) {   // defs轨(stop-color/base)已定目标, 不走id/组解析
+            if (isGroup) {   // (#3363) 组级变更: 展开到后代叶曲线并集
+                auto git = ve.groupDesc.find(ch.id);
+                if (git == ve.groupDesc.end() || git->second.empty()) {
+                    static std::unordered_set<std::string> s_bypass2;   // 节流: 未知id每帧狂刷(sr2 12MB)
+                    if (s_bypass2.insert(ch.id + "#" + ch.attr).second)
+                        LOGD("[svgjs] 变更无目标曲线: %s#%s\n", ch.id.c_str(), ch.attr.c_str());
+                    continue;
+                }
+                it = git;   // 组后代曲线集作目标
             }
-            it = git;   // 组后代曲线集作目标
         }
         ve.jsSynth.emplace_back();
         svganim::Track& tr = ve.jsSynth.back();
         tr.targetId = ch.id;
-        tr.attribute = ch.attr;
+        tr.attribute = effAttr;   // defs映射后生效属性(fill-g1/g2/baseFrequency)
         tr.dur = 1e9f;             // 恒活跃区间 [0, dur) — 文档时间全程覆盖
         tr.begin = 0.f;
         tr.repeatCount = 1;
@@ -1444,7 +1540,7 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
         tr.keys[0].t = 0.f;
         tr.keys[0].calcMode = 1;   // discrete
         tr.keys[0].value = ch.value;
-        tr.targetCurves = it->second;
+        tr.targetCurves = defAttr ? *defTg : it->second;   // defs轨=引用曲线/其余=id/组解析
         tr.jsGroupXf = isGroup && ch.attr == "transform";   // 组transform: 求值序先于叶轨(DOM层级)
         for (int ci : tr.targetCurves)
             if (ci >= 0 && ci < (int)ve.perCurve.size()) {
@@ -1452,8 +1548,9 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                 else ve.perCurve[ci].push_back(&tr);
             }
         touched = true;
-        LOGD("[svgjs] 合成轨道: %s#%s → %zu 曲线%s\n", ch.id.c_str(), ch.attr.c_str(),
-             tr.targetCurves.size(), isGroup ? "(组级)" : "");
+        LOGD("[svgjs] 合成轨道: %s#%s → %zu 曲线%s\n", ch.id.c_str(), effAttr.c_str(),
+             tr.targetCurves.size(),
+             defAttr ? "(defs引用)" : (isGroup ? "(组级)" : ""));
     }
     if (touched) ve.jsGen = ++s_jsGenClock;
 }
