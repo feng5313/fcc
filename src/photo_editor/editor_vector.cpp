@@ -521,7 +521,10 @@ static void bucketEdgeDabs(const std::vector<float>& dabX, const std::vector<flo
             float p = (k + 0.5f) * (kSprayMax / kBuckets);
             bucketOpa *= std::clamp(p, 1.f, kSprayMax);
         } else {
-            float p = (k + 0.5f) / kBuckets;
+            // (#3383) 顶桶代表压力取1.0: 鼠标满压p=1落桶31, 旧中心31.5/32=0.984
+            // →opa=pow(0.984,hardness)<1→"透明=1仍半透明"根因; 其余桶保持中心
+            // (压感笔stroke近似不变)。
+            float p = (k == kBuckets - 1) ? 1.f : (k + 0.5f) / kBuckets;
             if (modH >= 0.f) {
                 radius *= std::max(0.05f, std::pow(p, 0.75f * (1.f - modH)));
                 bucketOpa *= std::max(0.02f, std::pow(p, modH));
@@ -1166,6 +1169,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         static std::vector<float> pxPg;                  // SVG无压感, 采样接口占位
         for (size_t ci = a; ci < b; ci++) {
             const Layer::VectorStyle& st = data.styles[ci];
+            if (st.dispNone && !st.animDispOn) continue;   // (#3363) display:none 隐藏态跳过
             bool rect = ci < data.isRect.size() && data.isRect[ci];
             bool open = ci < data.isOpen.size() && data.isOpen[ci];
             sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
@@ -1216,6 +1220,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     auto processCurve = [&](size_t ci) {
         static const Layer::VectorStyle kNoStyle{};
         const Layer::VectorStyle& st = (ci < data.styles.size()) ? data.styles[ci] : kNoStyle;
+        if (st.dispNone && !st.animDispOn) return;   // (#3363) display:none 隐藏态跳过
         bool rect = ci < data.isRect.size() && data.isRect[ci];
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
         bool inv = ci < data.isInverted.size() && data.isInverted[ci];
@@ -1655,10 +1660,14 @@ float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
     if (want < 1.f) want = 1.f;   // 缩小于100%: 可见区域=整画布, 按画布分辨率光栅
     (void)canvasW; (void)canvasH;
     if (want == st.latch) return st.latch;
-    auto now = std::chrono::steady_clock::now();
-    if (st.pending != want) { st.pending = want; st.since = now; }
-    if (zoomActive || now - st.since < std::chrono::milliseconds(150))
-        return st.latch;                        // 手势中/未静定: 保持现有RT
+    if (zoomActive) return st.latch;   // 手势中保持现有RT(零churn语义不变;
+                                       // 结束帧needsUpdate保证补渲染)
+    // (#3383风主令) 非手势=目标即真值: 立即精确latch — 旧150ms静定窗在DX接管
+    // 首帧(目标已稳定)仍按初始latch=1.0建RT, 场景转静态后渲染门控跳帧, latch
+    // 到期也无人重渲 → 低分辨率糊RT滞留直到用户缩放(风主"出DX图后矢量笔迹边
+    // 缘模糊, 缩放重绘才改善"根因)。
+    st.pending = want;
+    st.since = std::chrono::steady_clock::now();
     st.latch = want;
     return want;
 }
@@ -1713,7 +1722,11 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
     if (canvasW <= 0 || canvasH <= 0) return false;
     const float show = showScale > 1e-4f ? showScale : out.rasterScale;
     float target = out.rasterScale;
-    if (fboW > 0 && fboH > 0 && show > 1.f) {
+    // (#3383验收) show>=1含100%点对点: 初始出图show=1旧版跳过supersample
+    // (rs=1, dab AA带仅1px=锯齿)而缩放往返后scale浮点脏值微>1却走2x分支
+    // (抗锯齿正确效果) = 风主"初始模糊/锯齿、缩放重绘才改善+两截图不一致"
+    // 根因。>=统一两态同质量。
+    if (fboW > 0 && fboH > 0 && show >= 1.f) {
         // 视口四角 → 画布坐标(逆 buildCanvasLayerShowMVP: p=c+Rinv(s-fbo/2-off)/show)
         const double rad = (double)viewRot * 3.14159265358979323846 / 180.0;
         const float rc = (float)std::cos(rad), rsin = (float)std::sin(rad);
@@ -1748,8 +1761,18 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
             // RT尺寸有界(≤视口): 手势期允许欠采样(覆盖完整优先于清晰)
             target = std::min(target, (float)fboW / std::max(1.f, mxX - mnX));
         } else {
-            target = std::min(std::max(target, show),
-                              (float)fboW / std::max(1.f, mxX - mnX));
+            // (#3383风主令) 非手势=屏幕级2x supersample: show=1:1texel时dab
+            // 边缘仅1px AA带=锯齿观感(放大后rs>1超采样平滑=风主"缩放重绘才
+            // 改善"的物理根源)。RT=2x显示密度 → 线性下采样显示=高质量AA;
+            // 上限同步x2(尾部26M像素预算自动clamp大画布场景防内存爆炸)。
+            target = std::min(std::max(target, show * 2.0f),
+                              (float)fboW * 2.0f / std::max(1.f, mxX - mnX));
+            // (#3383验收) 非手势区域整数量化: 缩放往返scale浮点脏值
+            // (1.0→1.1→1.00000002)的区域微差→RT签名抖动=每次往返重渲
+            // (亚像素coverage差→RGBA8边界像素灰阶漂移→逐字节不一致)。
+            // 量化后同屏恒同区域→同sig→RT缓存命中零重渲。
+            mnX = std::floor(mnX); mnY = std::floor(mnY);
+            mxX = std::ceil(mxX);  mxY = std::ceil(mxY);
         }
         out.x0 = mnX; out.y0 = mnY; out.x1 = mxX; out.y1 = mxY;
     }
@@ -2049,7 +2072,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
                               VectorCurveData& vd, int canvasW, int canvasH,
                               const std::vector<int>* curveDom) {
     // (#3359) 每帧重置动画仿射标记(scratch拷贝源为静态快照, 防御性清零)
-    for (auto& st0 : vd.styles) st0.animXfSet = false;
+    for (auto& st0 : vd.styles) { st0.animXfSet = false; st0.animDispOn = false; }
     for (size_t i = 0; i < vd.styles.size() && i < perCurve.size(); i++) {
         if (perCurve[i].empty()) continue;
         auto& st = vd.styles[i];
@@ -2083,6 +2106,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         }
         svganim::Overrides ovr;
         svganim::applyTarget(perCurve[i], t, bs, ovr);
+        if (ovr.displaySet) st.animDispOn = ovr.display;   // (#3363) display 显隐轨
         // StyleIO 双向映射(共享 applyOverridesToStyle: alpha链除权/paint覆盖/stroke系/宽度)
         svganim::StyleIO io;
         memcpy(io.gc1, st.gc1, 4); memcpy(io.gc2, st.gc2, 4);
@@ -2452,6 +2476,13 @@ static bool animVecSyncJsTracks(AnimVecSlot& slot,
                 owned->keys[0].value = lt.keys[0].value;
                 nUpd++;
             }
+            // (#3363) line 几何轨 geoKeys 同步(值+锚点表成对更新, 旧注释
+            // "合成轨无 geoKeys"已失效 — line x1/y1/x2/y2 合成轨携带单帧锚点表)
+            if (owned->geoKeys != lt.geoKeys) {
+                owned->geoKeys = lt.geoKeys;
+                owned->geoSubOf = lt.geoSubOf;
+                nUpd++;
+            }
             continue;
         }
         slot.ownedSynth.push_back(lt);
@@ -2468,6 +2499,7 @@ static bool animVecSyncJsTracks(AnimVecSlot& slot,
             for (int ci : nt->targetCurves)
                 if (ci >= (int)g.curveBegin && ci < (int)g.curveEnd) {
                     g.tracks.push_back(nt);
+                    if (!nt->geoKeys.empty()) g.hasGeo = true;   // (#3363) line几何轨→动态边重建
                     break;
                 }
         nNew++;
@@ -2478,6 +2510,27 @@ static bool animVecSyncJsTracks(AnimVecSlot& slot,
              (unsigned long long)gen, nUpd, nNew, nDel, slot.ownedSynth.size());
     s_syncLog++;
     return (nNew | nUpd | nDel) != 0;
+}
+
+// (#3363) 组级 display:none 透明化: 组含隐藏曲线且无激活 display 轨 → 组样式
+// alpha 清零(GPU shade 链输出透明=不可见, edges 照常画=零结构变更); display 轨
+// 激活(ovr.displaySet&&ovr.display)后恢复。CPU 链曲线级由 svgAnimApplyToVectorData
+// (animDispOn)+renderVectorCurvesToRT 跳过承接; 此处=GPU 链(animVecRenderGpu/
+// 动态组链共用)。
+static bool svgGrpHasDispNone(const AnimVecSlot& slot, const AnimVecGroup& g) {
+    for (int k = g.curveBegin; k < g.curveEnd; k++)
+        if (k >= 0 && k < (int)slot.baseVd.styles.size() &&
+            slot.baseVd.styles[k].dispNone)
+            return true;
+    return false;
+}
+static void svgGrpDispFade(const AnimVecSlot& slot, const AnimVecGroup& g,
+                           const svganim::Overrides& ovr,
+                           Layer::VectorStyle& fst, Layer::VectorStyle& sst) {
+    if (!svgGrpHasDispNone(slot, g)) return;
+    if (ovr.displaySet && ovr.display) return;
+    fst.gc1[3] = 0; fst.gc2[3] = 0; fst.opacity = 0.f;
+    sst.gc1[3] = 0; sst.gc2[3] = 0; sst.opacity = 0.f;
 }
 
 // (#3191) 定向profiling: animVecRenderGpu各段CPU耗时累计+gpuprof GPU分段
@@ -2761,6 +2814,7 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
             svganim::Overrides ov2;
             animVecApplyStyle(g2.fillSt, g2.fillBase, g2.tracks, t, fst2, ov2);
             animVecApplyStyle(g2.strokeSt, g2.strokeBase, g2.tracks, t, sst2, ov2);
+            svgGrpDispFade(slot, g2, ov2, fst2, sst2);   // (#3363) display:none 组透明化
             float m[6];
             bool dyn = g2.hasGeo || (g2.bandedDash && !g2.tracks.empty());
             if (dyn) {
@@ -2887,6 +2941,7 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         svganim::Overrides ovr;
         animVecApplyStyle(g.fillSt, g.fillBase, g.tracks, t, fst, ovr);
         animVecApplyStyle(g.strokeSt, g.strokeBase, g.tracks, t, sst, ovr);
+        svgGrpDispFade(slot, g, ovr, fst, sst);   // (#3363) display:none 组透明化
         s_animVecProf.styleNs += profSinceMs(stT0) * 1e6;
         if (s_svgGeoDbg && s_animVecProf.frames % 120 == 0) {   // (#3191取证) 脚蹼xform域+阴影白圈样式dump
             const auto& a0 = g.curveBegin < slot.baseVd.anchors.size()

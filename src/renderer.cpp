@@ -1079,7 +1079,7 @@ struct ViewerVecCacheEntry {
     // (#3363交互) 元素命中表(绘制序, topmost=末位): id+归一化bbox(画布域,
     // 基础锚点静态包络, 含解码烘焙的静态transform)。事件时叠加 jsSynth 实时
     // transform(与渲染同矩阵语义) = 命中所见即所得。
-    struct JsHit { std::string id; float x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+    struct JsHit { std::string id; float x0 = 0, y0 = 0, x1 = 0, y1 = 0; int depth = 0; };
     std::vector<JsHit> jsHits;
     // (#3380) SVG文字图层 — 'X' token烘焙承载(复用fccedit::bakeTextItems现有文字机制,
     // 非glyph曲化): textItems=文字项(JS textContent更新源+重烘焙输入); textIdToIdx=元素id→
@@ -1314,11 +1314,55 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         for (int ci : tg) if (ci >= 0 && ci < (int)n) ns.perCurve[ci].push_back(&tr);
     }
     if (ns.hasJs) {   // (#3363) JS元素id → 曲线索引(合成轨道目标解析)
+        // (#3363+/−) 父链表(hasJs块级: jsHits构建的depth计算同用)
+        std::unordered_map<std::string, std::string> parentOf;
         for (size_t i = 0; i < n; i++) {
             std::string idv;
             if (!ns.vd.styles[i].srcXml.empty() &&
                 svganim::extractAttr(ns.vd.styles[i].srcXml, "id", idv) && !idv.empty())
                 ns.idToCurve[idv].push_back((int)i);
+        }
+        // (#3363) line 几何快照(data-fcc-line, line→path 转换时写入): 局部端点
+        // +均匀烘焙矩阵解算 — JS setAttribute(x1/y1/x2/y2) 重建 geoKeys 锚点表的
+        // 局部域基准。锚点=画布域(归一化×画布尺寸), 两点解 s=|p2-p1|/|l2-l1|,
+        // t=p1-s·l1(均匀缩放+平移近似, 含viewBox缩放; 旋转线退化为近似)。
+        for (size_t i = 0; i < n; i++) {
+            auto& st = ns.vd.styles[i];
+            std::string lg;
+            if (st.srcXml.empty() ||
+                !svganim::extractAttr(st.srcXml, "data-fcc-line", lg) || lg.empty())
+                continue;
+            if (i >= ns.vd.anchors.size() || ns.vd.anchors[i].size() < 2) continue;
+            float lv[4] = {0, 0, 0, 0};
+            {   // "x1,y1,x2,y2" 手动逗号分割(sscanf 规避 C4996)
+                int vi = 0;
+                size_t ps = 0;
+                for (size_t q = 0; q <= lg.size() && vi < 4; q++) {
+                    if (q == lg.size() || lg[q] == ',') {
+                        lv[vi++] = (float)atof(lg.substr(ps, q - ps).c_str());
+                        ps = q + 1;
+                    }
+                }
+                if (vi != 4) continue;
+            }
+            float lx1 = lv[0], ly1 = lv[1], lx2 = lv[2], ly2 = lv[3];
+            const auto& a0 = ns.vd.anchors[i].front();
+            const auto& a1 = ns.vd.anchors[i].back();
+            // SVG 矢量层=全画布层(l.w/h=画布尺寸, 锚点归一化分母同源)
+            float p1x = a0.x * (float)l.w, p1y = a0.y * (float)l.h;
+            float p2x = a1.x * (float)l.w, p2y = a1.y * (float)l.h;
+            float dlx = lx2 - lx1, dly = ly2 - ly1;
+            float dpx = p2x - p1x, dpy = p2y - p1y;
+            float dl = std::sqrt(dlx * dlx + dly * dly);
+            float dp = std::sqrt(dpx * dpx + dpy * dpy);
+            if (dl < 1e-4f || dp < 1e-4f) continue;
+            float s = dp / dl;
+            st.isLine = true;
+            st.lineL[0] = lx1; st.lineL[1] = ly1;
+            st.lineL[2] = lx2; st.lineL[3] = ly2;
+            st.lineMat[0] = s; st.lineMat[1] = 0.f;
+            st.lineMat[2] = 0.f; st.lineMat[3] = s;
+            st.lineMat[4] = p1x - s * lx1; st.lineMat[5] = p1y - s * ly1;
         }
         // (#3363) 组id→后代叶曲线并集: e快照"p"链上溯(带id叶) + 组元素"ci"精确
         // 曲线表(解码侧docShapeIdx区间匹配, 覆盖组内无id叶)。每叶沿链对每祖先并一次。
@@ -1326,7 +1370,6 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             std::string jt2 = svganim::extractJsToken(l.curves);
             nlohmann::json jp2 = nlohmann::json::parse(jt2, nullptr, false);
             if (!jp2.is_discarded() && jp2.contains("e") && jp2["e"].is_array()) {
-                std::unordered_map<std::string, std::string> parentOf;
                 for (const auto& el : jp2["e"]) {
                     if (el.is_object() && el.contains("id") && el.contains("p"))
                         parentOf[el["id"].get<std::string>()] =
@@ -1359,9 +1402,53 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                     kv.second.erase(std::unique(kv.second.begin(), kv.second.end()),
                                     kv.second.end());
                 }
+                // (#3363) display:none 级联推导: 元素或祖先 display="none" → 其
+                // 曲线集(groupDesc 后代并集/idToCurve 精确)标隐藏初态。渲染跳过
+                // dispNone&&!animDispOn — JS 插件异步加载前不闪现, display 轨
+                // 激活后显示(CPU animDispOn/GPU 组透明化双通道)。
+                {
+                    std::unordered_set<std::string> noneIds;
+                    for (const auto& el : jp2["e"])
+                        if (el.is_object() && el.contains("id") &&
+                            el.contains("attrs") && el["attrs"].is_object() &&
+                            el["attrs"].contains("display") &&
+                            el["attrs"]["display"].is_string() &&
+                            el["attrs"]["display"].get<std::string>() == "none")
+                            noneIds.insert(el["id"].get<std::string>());
+                    if (!noneIds.empty()) {
+                        auto hiddenChain = [&](const std::string& id) {
+                            std::string cur = id;
+                            for (int depth = 0; depth < 32; depth++) {   // 防环
+                                if (noneIds.count(cur)) return true;
+                                auto it = parentOf.find(cur);
+                                if (it == parentOf.end() || it->second.empty()) break;
+                                cur = it->second;
+                            }
+                            return false;
+                        };
+                        for (const auto& el : jp2["e"]) {
+                            if (!el.is_object() || !el.contains("id")) continue;
+                            std::string eid = el["id"].get<std::string>();
+                            if (!hiddenChain(eid)) continue;
+                            auto mark = [&](const std::vector<int>& cs) {
+                                for (int ci : cs)
+                                    if (ci >= 0 && ci < (int)ns.vd.styles.size())
+                                        ns.vd.styles[ci].dispNone = true;
+                            };
+                            auto git = ns.groupDesc.find(eid);
+                            if (git != ns.groupDesc.end() && !git->second.empty())
+                                mark(git->second);
+                            else {
+                                auto iit = ns.idToCurve.find(eid);
+                                if (iit != ns.idToCurve.end()) mark(iit->second);
+                            }
+                        }
+                    }
+                }
                 // (#3363 stop-color/baseFrequency) defs元素归属(e快照): stop id→
                 // (渐变id=p, offset), feTurbulence id→filter id=p — JS驱动渐变stop
                 // 色与毛绒噪声频率的目标解析链第一环。
+                std::map<float, std::string> turbBaseToFilter;   // (#3363根修) turb初频(×2)→filter id
                 for (const auto& el : jp2["e"]) {
                     if (!el.is_object() || !el.contains("tag") || !el.contains("id")) continue;
                     std::string tag = el["tag"].get<std::string>();
@@ -1378,9 +1465,23 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                             off = std::clamp(f, 0.f, 1.f);
                         }
                         ns.stopToGrad[eid] = {pid, off};
-                    } else if (tag == "feTurbulence") {
-                        ns.turbToFilter[eid] = pid;
+                } else if (tag == "feTurbulence") {
+                    ns.turbToFilter[eid] = pid;
+                    // (#3363根修) 初频收集(×2同#3208解码口径): 组级毛绒filter的
+                    // 曲线归组依据(styles[i].furFreq同源解析匹配)
+                    if (el.contains("attrs") && el["attrs"].is_object() &&
+                        el["attrs"].contains("baseFrequency") &&
+                        el["attrs"]["baseFrequency"].is_string()) {
+                        const std::string& bf =
+                            el["attrs"]["baseFrequency"].get<std::string>();
+                        size_t sp2 = bf.find(' ');
+                        float fr = (sp2 != std::string::npos)
+                                       ? (float)(atof(bf.c_str()) +
+                                                 atof(bf.c_str() + sp2 + 1)) * 0.5f
+                                       : (float)atof(bf.c_str());
+                        if (fr > 1e-4f) turbBaseToFilter[fr * 2.f] = pid;
                     }
+                }
                 }
                 // 曲线srcXml fill/filter="url(#id)" → 渐变/filter id→引用曲线集
                 {
@@ -1404,6 +1505,17 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                             if (!fid.empty()) ns.defToCurves[fid].push_back((int)i);
                         }
                     }
+                    // (#3363根修) 组级毛绒filter补链: fur挂容器组(g filter=url(#fur),
+                    // 曲线srcXml无filter属性, 载体token亦不携filter id) → 按初频匹配
+                    // (styles[i].furFreq==turb初值×2, 同源同口径解析) → JS改
+                    // baseFrequency 时组级毛绒目标可达(风主 sr2 furApply 无效实锤)
+                    for (size_t i = 0; i < n; i++) {
+                        float ff = ns.vd.styles[i].furFreq;
+                        if (ff <= 1e-4f) continue;
+                        auto bit = turbBaseToFilter.find(ff);
+                        if (bit != turbBaseToFilter.end())
+                            ns.defToCurves[bit->second].push_back((int)i);
+                    }
                     for (auto& kv : ns.defToCurves) {   // 去重(一曲线可能双属性同引用)
                         std::sort(kv.second.begin(), kv.second.end());
                         kv.second.erase(std::unique(kv.second.begin(), kv.second.end()),
@@ -1414,6 +1526,19 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         }
         // (#3363交互) 命中表: 元素曲线锚点包络(归一化)按最大曲线序(绘制序)排序
         {   std::vector<std::pair<int, ViewerVecCacheEntry::JsHit>> tmp;
+            // (#3363+/−) 元素嵌套深度(父链长): 命中同区多元素时取最深层(DOM最内)
+            auto depthOf = [&](const std::string& id) {
+                int d = 0;
+                std::string cur = id;
+                for (int k = 0; k < 32; k++) {   // 防环
+                    auto it = parentOf.find(cur);
+                    if (it == parentOf.end()) break;
+                    cur = it->second;
+                    if (cur.empty()) break;
+                    d++;
+                }
+                return d;
+            };
             for (auto& kv : ns.idToCurve) {
                 float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
                 int maxCi = -1;
@@ -1426,7 +1551,26 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                     }
                 }
                 if (maxCi < 0 || x1 < x0 || y1 < y0) continue;
-                tmp.push_back({maxCi, {kv.first, x0, y0, x1, y1}});
+                tmp.push_back({maxCi, {kv.first, x0, y0, x1, y1, depthOf(kv.first)}});
+            }
+            // (#3363+/−修复) 组级命中条目: groupDesc容器组(按钮<g id=bsp>等——
+            // 子shape无id不入idToCurve)以后代曲线并集bbox入表, 绘制序=后代maxCi。
+            // 点击+/−按钮区(无id子rect)→命中组→组监听器直接触发; bw组子wr带id
+            // 者组条目maxCi≥子条目(排序居后=topmost)→组优先命中, 与组监听语义
+            // 一致; 子监听器经 parentOf 冒泡链兜底并存。
+            for (auto& kv : ns.groupDesc) {
+                float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+                int maxCi = -1;
+                for (int ci : kv.second) {
+                    if (ci < 0 || ci >= (int)ns.vd.anchors.size()) continue;
+                    if (ci > maxCi) maxCi = ci;
+                    for (const auto& p : ns.vd.anchors[ci]) {
+                        x0 = std::min(x0, p.x); y0 = std::min(y0, p.y);
+                        x1 = std::max(x1, p.x); y1 = std::max(y1, p.y);
+                    }
+                }
+                if (maxCi < 0 || x1 < x0 || y1 < y0) continue;
+                tmp.push_back({maxCi, {kv.first, x0, y0, x1, y1, depthOf(kv.first)}});
             }
             std::sort(tmp.begin(), tmp.end(),
                       [](const std::pair<int, ViewerVecCacheEntry::JsHit>& a,
@@ -1509,7 +1653,8 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
         static const char* const kJsAttrs[] = {
             "fill", "stroke", "opacity", "fill-opacity", "stroke-opacity",
             "stroke-width", "stroke-dashoffset", "transform",
-            "stop-color", "base", "baseFrequency"
+            "stop-color", "base", "baseFrequency",
+            "display", "x1", "y1", "x2", "y2"   // (#3363) display显隐 + line几何
         };
         if (std::none_of(std::begin(kJsAttrs), std::end(kJsAttrs),
                          [&](const char* a) { return ch.attr == a; })) {
@@ -1524,6 +1669,67 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
         std::string effAttr = ch.attr;
         const std::vector<int>* defTg = nullptr;
         bool defAttr = false;
+        // (#3363) display 显隐: 值域预转换(none/hidden→"0", 其余→"1"), 走通用
+        // 轨流程(targetCurves=id/组解析) — applyTarget display 分支消费。
+        std::string jsVal = ch.value;
+        if (ch.attr == "display")
+            jsVal = (ch.value == "none" || ch.value == "hidden") ? "0" : "1";
+        // (#3363) line 几何(x1/y1/x2/y2): geoKeys 锚点表通道(#3158 evalTrackGeo
+        // 既有替换机制)。局部端点快照(lineL)更新单分量 → lineMat 正变换 → 2 点
+        // 画布px 单帧 discrete 轨。applyTarget 值分支无此属性名=空贡献(几何由
+        // 锚点替换通道独立生效)。
+        if (ch.attr == "x1" || ch.attr == "y1" ||
+            ch.attr == "x2" || ch.attr == "y2") {
+            auto lit = ve.idToCurve.find(ch.id);
+            if (lit == ve.idToCurve.end() || lit->second.empty()) continue;
+            int lci = lit->second.front();
+            if (lci < 0 || lci >= (int)ve.vd.styles.size() ||
+                lci >= (int)ve.vd.anchors.size())
+                continue;
+            auto& lst = ve.vd.styles[lci];
+            if (!lst.isLine) {   // 非 line→path 转换曲线: 旁路(每对一次)
+                static std::unordered_set<std::string> s_geoBypass;
+                if (s_geoBypass.insert(ch.id + "#" + ch.attr).second)
+                    LOGD("[svgjs] line几何旁路(非line转换曲线): %s#%s\n",
+                         ch.id.c_str(), ch.attr.c_str());
+                continue;
+            }
+            int lidx = (ch.attr == "x1") ? 0 : (ch.attr == "y1") ? 1
+                     : (ch.attr == "x2") ? 2 : 3;
+            lst.lineL[lidx] = (float)atof(jsVal.c_str());
+            float exy[2][2];
+            for (int k = 0; k < 2; k++) {
+                float lx = lst.lineL[k * 2], ly = lst.lineL[k * 2 + 1];
+                const float* m = lst.lineMat;
+                exy[k][0] = m[0] * lx + m[2] * ly + m[4];
+                exy[k][1] = m[1] * lx + m[3] * ly + m[5];
+            }
+            svganim::Track* hit2 = nullptr;
+            // (#3363) 单元素单几何轨(固定attribute): x2+y2 连续 setAttribute 共享
+            // 一轨(lineL 快照全量正变换), 避免 svgAnimApplyToVectorData 多 geoKey
+            // 轨取首生效时旧值轨遮蔽新值轨(x2 水平轨遮蔽 y2 倾斜轨实测)。
+            for (auto& tr : ve.jsSynth)
+                if (tr.targetId == ch.id && tr.attribute == "fcc-line-geo") { hit2 = &tr; break; }
+            if (!hit2) {
+                ve.jsSynth.emplace_back();
+                hit2 = &ve.jsSynth.back();
+                hit2->targetId = ch.id;
+                hit2->attribute = "fcc-line-geo";
+                hit2->dur = 1e9f;
+                hit2->begin = 0.f;
+                hit2->repeatCount = 1;
+                hit2->keys.resize(1);
+                hit2->keys[0].t = 0.f;
+                hit2->keys[0].calcMode = 1;   // discrete
+                hit2->targetCurves.push_back(lci);
+                hit2->geoSubOf.push_back(0);
+            }
+            hit2->keys[0].value = jsVal;
+            hit2->geoKeys.assign(1, std::vector<std::vector<float>>(
+                1, std::vector<float>{exy[0][0], exy[0][1], exy[1][0], exy[1][1]}));
+            touched = true;
+            continue;
+        }
         if (ch.attr == "stop-color") {
             auto sit = ve.stopToGrad.find(ch.id);
             if (sit != ve.stopToGrad.end()) {
@@ -1559,7 +1765,7 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
             if (tr.targetId == ch.id && tr.attribute == effAttr) { hit = &tr; break; }
         if (hit) {
             if (hit->keys.empty()) hit->keys.resize(1);
-            hit->keys[0].value = ch.value;   // 原位更新(下帧求值生效)
+            hit->keys[0].value = jsVal;   // 原位更新(下帧求值生效; display已预转换)
             touched = true;
             continue;
         }
@@ -1587,7 +1793,7 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
         tr.keys.resize(1);
         tr.keys[0].t = 0.f;
         tr.keys[0].calcMode = 1;   // discrete
-        tr.keys[0].value = ch.value;
+        tr.keys[0].value = jsVal;
         tr.targetCurves = defAttr ? *defTg : it->second;   // defs轨=引用曲线/其余=id/组解析
         tr.jsGroupXf = isGroup && ch.attr == "transform";   // 组transform: 求值序先于叶轨(DOM层级)
         for (int ci : tr.targetCurves)
@@ -1705,8 +1911,14 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
         qy = it->rcy + wy / (s_jsHitScale * it->layerSY);
         const ViewerVecCacheEntry* ve = svgJsFindVe(it->key);
         const ViewerVecCacheEntry::JsHit* cand = nullptr;
+        int candDepth = -1;
+        // (#3363+/−) 同区多命中取最深嵌套(DOM最内层); 同深取后遍历(绘制序topmost)
         for (const auto& h : it->hits)
-            if (svgJsHitRect(ve, h, it->canvasW, it->canvasH, qx, qy)) cand = &h;
+            if (svgJsHitRect(ve, h, it->canvasW, it->canvasH, qx, qy) &&
+                h.depth >= candDepth) {
+                cand = &h;
+                candDepth = h.depth;
+            }
         if (cand) { hl = &*it; hit = cand; break; }
     }
     int button = 0;
@@ -1908,10 +2120,46 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         s_settleLastT = nowT;
     }
     const bool zoomSettled = (nowT - s_settleLastT) >= 0.1;
+    // (#3383验收) 静定态入历史栈: 初始fit/直接设scale/即时缩放等所有非动画
+    // 静定路径统一在此登记(动画收敛帧自登记, 此处查重防重复入栈)。缩放
+    // 往返吸附查栈依赖本栈含初始fit值(1.0,0,0)。
+    // 排除offsetAnimating/isDragging: 打开飞入动画期间showScale已稳定但
+    // offset仍在动画(实测入栈了-1091中间态→吸附还原错位)。
+    if (zoomSettled && !g_viewer.offsetAnimating && !g_viewer.isDragging &&
+        !g_viewer.zoomAnimating) {
+        auto& vv = g_viewer;
+        int sameScaleIdx = -1;
+        for (int i = 0; i < vv.settledHistN && sameScaleIdx < 0; i++)
+            if (std::fabs(vv.settledScaleHist[i] - showScale) <= showScale * 1e-5f)
+                sameScaleIdx = i;
+        if (sameScaleIdx >= 0) {
+            // 同scale静定但offset被拖拽改变 → 更新栈内off(平移语义保留:
+            // 后续缩放往返吸附恢复的是最新平移位)
+            float dx = vv.settledOffXHist[sameScaleIdx] - vv.offsetX;
+            float dy = vv.settledOffYHist[sameScaleIdx] - vv.offsetY;
+            if (std::fabs(dx) > 0.01f || std::fabs(dy) > 0.01f) {
+                vv.settledOffXHist[sameScaleIdx] = vv.offsetX;
+                vv.settledOffYHist[sameScaleIdx] = vv.offsetY;
+            }
+        } else {
+            int idx = vv.settledHistN < vv.kSettledHistMax ?
+                      vv.settledHistN : (vv.settledHistN % vv.kSettledHistMax);
+            vv.settledScaleHist[idx] = showScale;
+            vv.settledOffXHist[idx] = vv.offsetX;
+            vv.settledOffYHist[idx] = vv.offsetY;
+            vv.settledHistN++;
+        }
+    }
     // (#2878风主令·四模式渲染统一) 换代清理+RT缓存全部移交进程级共享缓存
     // (editor::ensureVectorDisplayRTShared): 与编辑模式/WARP同一张RT
     // (同内容同区域键) → 所有模式渲染结果逐位一致; 旧s_slots独立缓存废除
     editor::vectorDisplayCacheReset(ls.fp, ls.canvasW, ls.canvasH);
+    // (#3383验收) 文档换代=旧静定栈失效(新图fit值不同) → 清栈防跨文档误吸附
+    static uint64_t s_settledFp = 0;
+    if (ls.fp != s_settledFp) {
+        s_settledFp = ls.fp;
+        g_viewer.settledHistN = 0;
+    }
     // 显示载体: mesh变形路径=g_mesh(deform buffer保持主图renderMesh后的
     // 全局状态=矢量随布料扭曲与图内容同步); 平面路径=编辑器quad+清deform。
     // 其余(RT/区域/MVP数学/签名/采样)四模式完全同一。
@@ -1927,6 +2175,8 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     }
     B->setBlendMode(0);
     // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
+    // (#3383) 该初值仅对"RT密度≈显示密度"成立; supersample RT由循环内按
+    // reg.rasterScale逐层重设(2x RT nearest抽点=锯齿更糟, 必须线性下采样)。
     float halfStep = std::round(showScale * 2.f) * 0.5f;
     B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
     // (#3085 F11 统一链) .fcc 矢量帧动画 = **复用编辑播放装载求值链同一份代码**:
@@ -2022,14 +2272,21 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 ur[3] = -(warpPadY * ky * iy + reg.y0 * reg.rasterScale / (float)reg.H);
                 uvRect = ur;
             }
-            editor::drawVectorLayerQuad(
-                (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
-                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
-                (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
-                hl->rotation, hl->scaleX, hl->scaleY,   // (#3318) 图层变换(旋转/缩放)应用 — 与编辑渲染quad同数学
-                mesh, warpMvp, uvRect, l.opacity);
+            // (#3383) supersample RT(rasterScale>showScale)必须线性下采样显示;
+            // 1:1 texel 保持nearest(缩放到位/半整数倍点对点判据不变)。
+            B->setNearestFilter(std::abs(reg.rasterScale - showScale) < 0.02f &&
+                                (showScale >= 1.0f ||
+                                 std::abs(showScale - halfStep) < 0.01f));
+        editor::drawVectorLayerQuad(
+            (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
+            fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+            (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
+            l.rotation, l.scaleX, l.scaleY,   // (#3318) 图层变换(旋转/缩放)应用
+            mesh, warpMvp, uvRect, l.opacity);
         }
     };
+    // (#3383) 循环内按RT密度重设过滤 → 尾部恢复初值(后续绘制依赖调用前态)
+    B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
     // (#15235风主令) 静态显示=当前组(与像素合成循环同口径): 矢量层跟随当前帧/页组
     const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
     // (#3092) 文档时钟激活键: 任一矢量层含轨道 → 以该层内容键激活(旧逐层
@@ -2963,9 +3220,49 @@ void updateViewerFrameLogic() {
         float lerp = 0.4f;
         float diff = v.targetScale - v.scale;
         if (std::abs(diff) < 0.001f) {
-            v.scale = v.targetScale;
+            // (#3383验收) 往返吸附: target落在历史静定scale±2%内(滚轮档位
+            // ×1.1/÷1.1浮点脏值误差~1e-7)→scale/offset位精确还原该静定值
+            // →同region同sig→RT缓存命中零重渲→DX11出图缩放往返两截图
+            // 逐字节一致。真档位跳变(≥10%)不误吸附。
+            int hit = -1;
+            for (int i = 0; i < v.settledHistN; i++) {
+                float s0 = v.settledScaleHist[i];
+                if (s0 > 0.f && std::fabs(v.targetScale - s0) <= s0 * 0.02f) {
+                    hit = i; break;
+                }
+            }
+            if (hit >= 0) {
+                // (#3383) scale+offset都位精确还原: region含viewOff(offset)
+                // 漂移破坏RT签名命中; offset由栈恢复(拖拽语义由静定入栈
+                // 查重条件保off更新承接, 见zoomSettled登记处)。
+                v.scale = v.settledScaleHist[hit];
+                v.targetScale = v.scale;
+                v.offsetX = v.settledOffXHist[hit];
+                v.offsetY = v.settledOffYHist[hit];
+            } else {
+                v.scale = v.targetScale;
+                // 非吸附收敛=新静定值入栈(环式)
+                int idx = v.settledHistN < v.kSettledHistMax ?
+                          v.settledHistN : (v.settledHistN % v.kSettledHistMax);
+                v.settledScaleHist[idx] = v.scale;
+                v.settledOffXHist[idx] = v.offsetX;
+                v.settledOffYHist[idx] = v.offsetY;
+                v.settledHistN++;
+            }
             v.zoomAnimating = false;
+            v.zoomAnimAnchorSet = false;
         } else {
+            // (#3383) 解析式锚点补偿: 锚点画布坐标u/v首帧快照, 每帧
+            // off = mouse - scale*u (消旧递推式逐帧浮点累积→缩回漂移
+            // 0.104px根因)。首帧scale==startScale时u=off/startScale,
+            // 后续帧严格保持锚点画布点。
+            if (!v.zoomAnimAnchorSet) {
+                float cx0 = v.screenW * 0.5f, cy0 = v.screenH * 0.5f;
+                float mx0 = (float)v.zoomAnimMouseX, my0 = (float)v.zoomAnimMouseY;
+                v.zoomAnimAnchorU = (mx0 - cx0 - v.offsetX) / v.scale;
+                v.zoomAnimAnchorV = (my0 - cy0 - v.offsetY) / v.scale;
+                v.zoomAnimAnchorSet = true;
+            }
             float oldScale = v.scale;
             v.scale += diff * lerp;
             // 编辑器模式: 严禁跳过50%整数倍(actualZoom空间), 若跨过则吸附
@@ -2982,12 +3279,13 @@ void updateViewerFrameLogic() {
             }
             float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
             float mx = (float)v.zoomAnimMouseX, my = (float)v.zoomAnimMouseY;
-            v.offsetX = mx - cx - (mx - cx - v.offsetX) * (1.0f + (v.scale - oldScale) / oldScale);
-            v.offsetY = my - cy - (my - cy - v.offsetY) * (1.0f + (v.scale - oldScale) / oldScale);
+            v.offsetX = mx - cx - v.scale * v.zoomAnimAnchorU;
+            v.offsetY = my - cy - v.scale * v.zoomAnimAnchorV;
         }
     } else if (v.isDragging && v.zoomAnimating) {
         v.zoomAnimating = false;
         v.scale = v.targetScale;
+        v.zoomAnimAnchorSet = false;
     }
 
     // 旋转动画

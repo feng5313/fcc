@@ -37,6 +37,7 @@
 #include "mmap_file.h"  // (#3045) .fcc mmap零拷贝读取
 #include <chrono>       // (#3045) 缩略图秒开路径计时
 #include "thumb_guard.h"  // (#15378) 加密fcc缩略图占位/加密层排除
+#include "js_facade.h"  // (#3363) JS可用性门控(隐藏元素产曲线仅JS文档)
 
 namespace fs = std::filesystem;
 
@@ -87,9 +88,14 @@ bool isAnimatedGif(const std::string& path) {
 // ============================================================================
 // SVG 解码（nanosvg）
 // ============================================================================
-static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText);   // 定义在矢量导出节
+// (#3363) 组帧区间表: svgPreScan(rewText口径, use展开与曲线域一致)的
+// 带id容器(g/svg/a)→后代shape文档序区间[start,end) — 组级ci映射唯一权威
+using SvgGroupRanges = std::vector<std::pair<std::string, std::pair<int, int>>>;
+static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText,
+                              SvgGroupRanges* groupRanges = nullptr, bool srcHasJs = false);   // 定义在矢量导出节
 static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& doc);
-static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out);   // (#3363) 定义在矢量导出节(内嵌JS扫描)
+static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
+                             const SvgGroupRanges& groupRanges);   // 定义在矢量导出节(内嵌JS扫描)
 
 // 解析源（文件优先，失败回退 vfs/内存字节）— decodeSVG 与 decodeSvgVectors 共用
 // (#3037 #15372) outText: 输出 SVG 源文本(矢量旁路/D token/文档级原文需要; 已去BOM)
@@ -193,7 +199,8 @@ void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]);   // (#
 // shape 记录引用 clipPath id + 累积坐标链(user space, 含自身 transform)。
 static void svgPreScanShapes(const std::string& text,
                              std::vector<SvgSrcElem>& shapes,
-                             std::vector<SvgAnimRaw>* anims) {
+                             std::vector<SvgAnimRaw>* anims,
+                             SvgGroupRanges* groupRanges = nullptr) {
     shapes.clear();
     if (anims) anims->clear();
     size_t pos = 0, defsDepth = 0;
@@ -240,6 +247,10 @@ static void svgPreScanShapes(const std::string& text,
         frameFilter.push_back(filterId);   // (#3199) filter 帧栈与最近带 filter 祖先槽位
         int lastF = frameFilterSlot.empty() ? -1 : frameFilterSlot.back();
         frameFilterSlot.push_back(!filterId.empty() ? (int)frameShape0.size() - 1 : lastF);
+        // (#3363根修) 带id容器帧→区间表(尾部回填终点): 与曲线docShapeIdx同遍历
+        // 同口径(use展开/隐藏shape一致), 组级ci映射权威来源
+        if (!pid.empty() && groupRanges)
+            groupRanges->push_back({pid, {(int)frameShape0.size() - 1, -1}});
     };
 
     while (pos < text.size()) {
@@ -336,7 +347,9 @@ static void svgPreScanShapes(const std::string& text,
             // (#3353) opacity=0 形状照常收集(与提取侧 visShapes/提取循环口径对齐,
             // 防 pass2 文档序兜底配对错位): 内嵌 opacity 动画者产曲线经动画显现,
             // 无动画者烘焙 alpha=0 不产曲线(静态不可见语义不变)。
-            if (disp != "none") {
+            // (#3363) display:none 形状亦恒收集(JS 文档隐藏元素产曲线, 与
+            // visShapes/提取循环三方口径一致; 提取侧 srcHasJs 门控产出)。
+            {
                 SvgSrcElem se;
                 se.id = idv;
                 se.raw = text.substr(lt, endPos - lt);
@@ -418,6 +431,17 @@ static void svgPreScanShapes(const std::string& text,
             }
             for (int k = s; k < e && k < total; k++)
                 a.shapeIdx.push_back(shapes[k].docShapeIdx);
+        }
+    }
+    // (#3363根修) 组帧区间回填: 槽位→[frameShape0, frameShapeEnd)(未闭合=全部)
+    if (groupRanges) {
+        const int total = (int)shapes.size();
+        for (auto& gr : *groupRanges) {
+            int slot = gr.second.first;
+            int s = (slot >= 0 && slot < (int)frameShape0.size()) ? frameShape0[slot] : 0;
+            int e = (slot >= 0 && slot < (int)frameShapeEnd.size() && frameShapeEnd[slot] >= 0)
+                        ? frameShapeEnd[slot] : total;
+            gr.second = {s, e};
         }
     }
 }
@@ -774,6 +798,37 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
         svgExtractAttr(body, "display", disp);
         if (svgIsNoRenderTag(nm)) {          // 整支剥离(渲染无关; clipPath 另行映射)
             pos = endPos; continue;
+        }
+        // (#3363根修) line→path 等价转换: nanosvg 不解析 <line> → 雨滴等 line 元素
+        // 零曲线(JS 组级 opacity/逐滴 transform 目标全断, 风主 sr2 雨无效实锤)。
+        // 转换 M x1 y1 L x2 y2, 其余属性(id/stroke/opacity...)原样透传 — svgPreScan
+        // (rewText 口径)与 nanosvg 同见 path, docShapeIdx/组帧区间保持一致。
+        if (nm == "line" && disp != "none") {
+            std::string x1, y1v, x2, y2;
+            svgExtractAttr(body, "x1", x1);
+            svgExtractAttr(body, "y1", y1v);
+            svgExtractAttr(body, "x2", x2);
+            svgExtractAttr(body, "y2", y2);
+            if (!x1.empty() && !y1v.empty() && !x2.empty() && !y2.empty()) {
+                static const char* const kLineGeoAttr[] = {"x1", "y1", "x2", "y2"};
+                // (#3363根修) 剥离前导tag名再解析: body含tag名"line"(无值键),
+                // svgScanAttrPairs 对无值键只 p++1 → "id"的'i'被吞 → "d"成键,
+                // id 全灭(取证 kept=[ d="rd0"] 实锤)
+                std::string attrsBody = body;
+                size_t sp3 = attrsBody.find_first_of(" \t\r\n");
+                if (sp3 != std::string::npos) attrsBody = attrsBody.substr(sp3 + 1);
+                else attrsBody.clear();
+                std::string kept;
+                svgScanAttrPairs(attrsBody, kLineGeoAttr, 4, kept);
+                // (#3363) 局部端点快照(JS setAttribute x1/y1/x2/y2 动态重建锚点
+                // 表用): 渲染侧 getViewerVecCache 从 srcXml 提取, 与曲线锚点
+                // (画布域)两点解算均匀烘焙矩阵(lineMat), data-* 属性浏览器忽略。
+                std::string prod = "<path" + kept + " data-fcc-line=\"" + x1 + "," +
+                                   y1v + "," + x2 + "," + y2 + "\" d=\"M " + x1 +
+                                   " " + y1v + " L " + x2 + " " + y2 + "\"/>";
+                out += prod;
+                pos = endPos; continue;
+            }
         }
         if (nm == "use" && disp != "none") {
             std::string hrefv;
@@ -1628,7 +1683,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
             pos = endPos; continue;
         }
 
-        if (svgIsShapeTag(nm)) { if (disp != "none") shapeCount++; pos = endPos; continue; }
+        if (svgIsShapeTag(nm)) { shapeCount++; pos = endPos; continue; }   // (#3363) 含隐藏(prescan口径一致)
 
         // 其余容器(g/svg/a/use…): 入栈(闭合出栈), transform/opacity 累积
         if (!selfClose) {
@@ -1842,8 +1897,11 @@ PixelData decodeSVG(const std::string& path, bool stripAnimated) {
         if (pp.has_parent_path()) baseDir = pp.parent_path().string();
         svgScanTextImages(rewText, baseDir, viewT, vdoc);
     }
-    svgExtractVectors(image, vdoc, rewText);
-    svgScanJsPayload(srcText, vdoc);   // (#3363) 内嵌JS脚本+DOM快照(原文口径; 供J token)
+    SvgGroupRanges grpRanges;
+    bool srcHasJs = js::available() &&
+                    srcText.find("<script") != std::string::npos;
+    svgExtractVectors(image, vdoc, rewText, &grpRanges, srcHasJs);
+    svgScanJsPayload(srcText, vdoc, grpRanges);   // (#3363) 内嵌JS脚本+DOM快照(原文口径; 供J token)
     svgCacheViewerLayers(path, vdoc);
 
     nsvgDeleteRasterizer(rast);
@@ -2241,12 +2299,15 @@ static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcTex
 // (#3037 #15372) srcText: SVG 源文本 — 预扫描形状元素原文与 shapes 配对(id优先/
 // 顺序兜底), 填充 SVG 原生语义旁路字段(多stop渐变/焦点/spread/fillRule/cap/join/
 // miter/paintOrder/dash/元素原文), 供 fcc 持久化与导出无损还原。
-static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText) {
+static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText,
+                              SvgGroupRanges* groupRanges, bool srcHasJs) {
     out.width = out.height = 0;
     out.curves.clear();
     out.clipRefs.clear();     // (#3041) clipPath 引用展开实例(clipDefs 由扫描器先行收集)
     std::map<std::string, int> clipInst;   // (#3041) clipId+坐标链[+oBB bounds] → 共享蒙版实例序
     if (!image) return;
+    // (#3363根修) srcHasJs 由调用点按**文档级原文**(srcText)判定传入 — 本函数
+    // 收到的是渲染重写文本(rewText), script 已被剥离, 本地 find("<script") 恒空。
 
     int w = (int)image->width;
     int h = (int)image->height;
@@ -2259,7 +2320,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     // (#3037) 元素原文配对: 可见 shape 序与预扫描列表匹配(主循环跳过条件同步)
     std::vector<SvgSrcElem> srcElems;
     std::vector<SvgAnimRaw> animRaw;
-    svgPreScanShapes(srcText, srcElems, &animRaw);
+    svgPreScanShapes(srcText, srcElems, &animRaw, groupRanges);
     // (#3182④) filter defs 辉光扫描(feGaussianBlur stdDeviation; shape filter引用解析)
     std::map<std::string, float> filterBlurs;
     svgScanFilterBlurs(srcText, filterBlurs);
@@ -2273,9 +2334,10 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     svgScanFilterShadow(srcText, filterShadows);
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
-        if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
-        // (#3353) opacity=0 形状亦入列(与 srcElems/提取循环口径对齐防配对错位);
-        // 可见性由提取侧烘焙(alpha)+动画 opMult 决定
+        // (#3363) display:none 形状亦入列(JS 文档隐藏元素产曲线, srcHasJs 门控
+        // 见提取循环) — 与 srcElems(prescan 恒收集)/提取循环三方口径一致, 防
+        // pass2 文档序配对错位。可见性语义由渲染侧 dispNone 标记承接(e 快照
+        // display 属性级联推导), 不再由配对域过滤表达。
         visShapes.push_back(s);
     }
     // (#3041) 配对携带扩展信息(use 组耦合/clip 引用/文档序); firstShapeIdx=最早配对序
@@ -2339,15 +2401,25 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
 
     int visIdx = -1;
     std::vector<int> curveVisIdx;   // (#3158) 曲线序 → 配对 shape 序(fill/stroke 双曲线同序)
+    // (#3363根修) JS文档隐藏元素产曲线: op=0+文档含script(JS可动态显示) →
+    // 照常产曲线(paint alpha烘焙op=1, #3353 SMIL同款机制)。JS首轮强制设组
+    // opacity建合成轨(sr2 cOp=-1初值) → base.op=0时ovr.op绝对驱动显隐。
+    // js::available()门控: 插件缺失=纯静态降级, 维持不产(不闪现隐藏元素)。
+    // srcHasJs 由调用点按文档级原文判定(rewText 已剥离 script 无法本地判)。
     for (NSVGshape* sh = image->shapes; sh != NULL; sh = sh->next) {
-        if (!(sh->flags & NSVG_FLAGS_VISIBLE)) continue;
+        // (#3363) display:none 形状: srcHasJs(JS文档) 照常产曲线 — 显隐由渲染侧
+        // display 合成轨接管(e 快照 dispNone 推导 + ovr.display 驱动); 静态文档
+        // 维持不产(插件缺失降级不闪现)。visIdx 照常递增(配对域=全 shape 序,
+        // 与 visShapes/srcElems 三方一致)。
+        const bool dispNoneShape = !(sh->flags & NSVG_FLAGS_VISIBLE);
+        if (dispNoneShape && !srcHasJs) continue;
         float op = nsvg__clampf(sh->opacity, 0.0f, 1.0f);
         visIdx++;
         // (#3353) opacity=0 且内嵌 opacity 动画的形状: 烘焙 paint 原 alpha(op=1),
         // 由动画绝对驱动显现(opMult=ovr.op); 无 opacity 动画者维持 op=0 →
         // alpha=0 → hasFill/hasStroke=false → 不产曲线(静态不可见语义不变)。
         if (op <= 0.0f && visIdx >= 0 && visIdx < (int)pairForShape.size() &&
-            svgHasOpacityAnim(pairForShape[visIdx].raw))
+            (svgHasOpacityAnim(pairForShape[visIdx].raw) || srcHasJs))
             op = 1.0f;
 
         // (#3037) shape级 SVG 原生属性旁路(nanosvg 已解析; 两条曲线共享同一份)
@@ -2969,7 +3041,11 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
 //   getAttribute 语义) → elementsJson(JS 数组字面量; dump ensure_ascii →
 //   U+2028/29 亦 JS 安全)。供 QuickJS 插件异步执行消费; 插件缺失时旁路
 //   保留(载体/导出不受影响)。
-static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
+// (#3363根修) 组元素"ci"(后代曲线索引表): 区间取svgPreScan(rewText口径)的
+//   带id容器帧区间[groupRanges]→曲线.docShapeIdx命中 — use展开/隐藏shape
+//   与曲线域同口径。原快照自计数(原文口径, use不展开)错位废弃。
+static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
+                             const SvgGroupRanges& groupRanges) {
     out.scripts.clear();
     out.elementsJson.clear();
     nlohmann::json elems = nlohmann::json::array();
@@ -3018,16 +3094,11 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
                s == "application/ecmascript" || s == "module" || s == "text/jscript";
     };
     size_t p = 0;
-    // (#3363) 容器层级栈: 每带id元素记录"p"=最近带id祖先(JS组级属性→后代叶映射)
-    // desc=后代shape计数(组区间回填); ei=组元素在elems的索引
-    struct ElStack { std::string tag, id; int desc = 0; int ei = -1; };
-    std::vector<ElStack> elStack;
-    // (#3363 stop-color/baseFrequency) 全元素id归属栈: 任意非自闭合开始标签入栈
-    // (tag,id) — stop/feTurbulence等defs内元素的"p"=所属带iddefs容器(linearGradient/
-    // filter), 供宿主渐变stop色与毛绒噪声频率轨的目标解析。形状标签SVG实践全自
-    // 闭合不入栈 → 现有组级p链(容器语义)不受影响; defs容器入栈=defs内p语义增强。
+    // (#3363) 全元素id归属栈: 任意非自闭合开始标签入栈(tag,id) — 带id元素的
+    // "p"=最近带id祖先(JS组级属性→后代叶映射); stop/feTurbulence等defs内元素
+    // 的"p"=所属带iddefs容器(linearGradient/filter), 供宿主渐变stop色与毛绒
+    // 噪声频率轨的目标解析。形状标签SVG实践全自闭合不入栈。
     std::vector<std::pair<std::string, std::string>> openIdStack;
-    int shapeCount = 0;   // (#3363) 文档序shape累计(组元素"cs"=开启时值)
     while (p < text.size()) {
         const size_t lt = text.find('<', p);
         if (lt == std::string::npos) break;
@@ -3042,24 +3113,11 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
                 size_t e2 = nm.find_first_of(" \t\r\n");
                 if (e2 != std::string::npos) nm.resize(e2);
                 // (#3363 defs归属) 全元素栈配平: 尾部同名tag弹出(良构XML精确匹配;
-                // 中间未闭合畸形项连带弹出兜底 — 与elStack同容错语义)
+                // 中间未闭合畸形项连带弹出兜底)
                 for (size_t i = openIdStack.size(); i-- > 0; ) {
                     if (openIdStack[i].first == nm) {
                         openIdStack.resize(i);
                         break;
-                    }
-                }
-                if (nm == "g" || nm == "svg" || nm == "a") {   // 仅入栈容器配平(非容器闭合不弹)
-                    while (!elStack.empty() && elStack.back().tag != nm) {
-                        // (#3363) 畸形嵌套兜底弹栈: 中途组也回填区间
-                        if (elStack.back().ei >= 0)
-                            elems[(size_t)elStack.back().ei]["desc"] = elStack.back().desc;
-                        elStack.pop_back();
-                    }
-                    if (!elStack.empty()) {
-                        if (elStack.back().ei >= 0)   // 后代shape数回填(组→曲线区间)
-                            elems[(size_t)elStack.back().ei]["desc"] = elStack.back().desc;
-                        elStack.pop_back();
                     }
                 }
             }
@@ -3105,9 +3163,7 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n == "id" && id.empty()) id = svgDecodeEntities(v);
         });
-        // (#3363) shape计数(组级后代曲线区间): 组元素带"cs"=开启时文档shape序,
-        // 组内每个shape(含无id)使全部开着的组计数+1 → 宿主组→曲线区间近似映射
-        if (!svgIsShapeTag(tag)) { if (id.empty()) continue; }
+        if (id.empty()) continue;   // (#3363根修) 无id不入快照(组ci已由groupRanges承载)
         nlohmann::json attrs = nlohmann::json::object();
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n != "id") attrs[n] = svgDecodeEntities(v);
@@ -3118,25 +3174,12 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
         nlohmann::json je = {{"id", id}, {"tag", tag}, {"p", pid}, {"attrs", std::move(attrs)}};
         if (!selfClose)   // (#3363 defs归属) 非自闭合元素入全元素栈(id可空占位)
             openIdStack.push_back({tag, id});
-        bool isContainer = !selfClose && (tag == "g" || tag == "svg" || tag == "a");
-        if (isContainer) {   // 组开启: 记录当前shape计数(后代区间起点)
-            je["cs"] = shapeCount;
-            je["si"] = (int)elems.size();   // elems索引(闭合回填终点用)
-            elems.push_back(std::move(je));
-            elStack.push_back({tag, id, 0, (int)elems.size() - 1});
-        } else {
-            if (svgIsShapeTag(tag)) {   // shape(含无id): 全部开着的组计数+1
-                shapeCount++;
-                for (auto& s : elStack) s.desc++;
-            }
-            if (!id.empty()) elems.push_back(std::move(je));
-        }
+        elems.push_back(std::move(je));
     }
-    // (#3363) 组闭合回填已完成于弹栈处(见上方); 文档截断残组兜底回填
-    for (auto& s : elStack)
-        if (s.ei >= 0) elems[(size_t)s.ei]["desc"] = s.desc;
-    // (#3363) 组元素"ci"=后代曲线索引表(精确: 曲线.docShapeIdx∈组shape区间[cs,cs+desc);
-    // 宿主组级属性展开用——覆盖组内无id叶(仅带id叶的p链映射不足))
+    // (#3363根修) 组元素"ci"=后代曲线索引表: 区间取svgPreScan(rewText口径, use
+    // 展开与曲线docShapeIdx域一致)的带id容器帧区间[groupRanges]→曲线命中——
+    // 覆盖组内无id叶(仅带id叶的p链映射不足)。原快照自计数(原文口径, use不
+    // 展开)与曲线域错位(28个use展开偏移→按钮组区间全空→+/−无命中)已废弃。
     if (!out.curves.empty() && !elems.empty()) {
         std::map<int, std::vector<int>> shapeToCurves;
         for (size_t ci = 0; ci < out.curves.size(); ci++) {
@@ -3144,18 +3187,20 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
             if (dsi >= 0) shapeToCurves[dsi].push_back((int)ci);
         }
         for (auto& je : elems) {
-            if (!je.contains("cs") || !je.contains("desc")) continue;
-            int cs = -1, dn = 0;
-            if (je.contains("cs") && je["cs"].is_number_integer()) cs = je["cs"].get<int>();
-            if (je["desc"].is_number_integer()) dn = je["desc"].get<int>();
-            if (cs < 0 || dn <= 0) continue;
+            std::string gid = je.value("id", std::string());
+            if (gid.empty()) continue;
+            int s0 = -1, s1 = -1;
+            for (const auto& gr : groupRanges)
+                if (gr.first == gid) { s0 = gr.second.first; s1 = gr.second.second; break; }
+            if (s0 < 0 || s1 <= s0) continue;
             std::set<int> uniq;
-            for (int s = cs; s < cs + dn; s++) {
+            for (int s = s0; s < s1; s++) {
                 auto it = shapeToCurves.find(s);
                 if (it != shapeToCurves.end())
                     for (int ci : it->second) uniq.insert(ci);
             }
-            je["ci"] = std::vector<int>(uniq.begin(), uniq.end());
+            if (!uniq.empty())
+                je["ci"] = std::vector<int>(uniq.begin(), uniq.end());
         }
     }
     if (!elems.empty())
@@ -3184,8 +3229,11 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
         if (pp.has_parent_path()) baseDir = pp.parent_path().string();
         svgScanTextImages(rewText, baseDir, viewT, out);
     }
-    svgExtractVectors(image, out, rewText);
-    svgScanJsPayload(srcText, out);   // (#3363) 内嵌JS脚本+DOM快照(原文口径, sourceXml move前)
+    SvgGroupRanges grpRanges;
+    bool srcHasJs = js::available() &&
+                    srcText.find("<script") != std::string::npos;
+    svgExtractVectors(image, out, rewText, &grpRanges, srcHasJs);
+    svgScanJsPayload(srcText, out, grpRanges);   // (#3363) 内嵌JS脚本+DOM快照(原文口径, sourceXml move前)
     out.sourceXml = std::move(srcText);
     nsvgDelete(image);
     if (out.curves.empty() && out.textItems.empty() && out.imageItems.empty()) {
@@ -3454,6 +3502,55 @@ static IWICImagingFactory* getDecoderWICFactory() {
         return SUCCEEDED(hr) ? factory : nullptr;
     }();
     return s_factory;
+}
+
+// (#3383风主令) 头尺寸探测(零像素解码): 快显cap=fit屏幕显示尺寸的原图口径用。
+// WIC系统编解码器优先(jpg/png/webp/tiff/heif/ico等, 64KB头缓冲覆盖JPEG EXIF
+// 后的SOF段, 截断流GetFrame头解析照常); 失败回退stbi_info(png/jpg/bmp/gif/
+// webp/tga/pnm/psd≈)。跨线程安全: WIC工厂thread_local(#3383同款), stbi无状态。
+bool probeImageHeaderSize(const std::string& path, int& outW, int& outH) {
+    outW = outH = 0;
+    std::vector<unsigned char> bytes;
+    {   // 前64KB头(整档不读; 64KB覆盖JPEG EXIF后的SOF段)
+        std::ifstream f(utf8ToPath(path), std::ios::binary);
+        if (!f) return false;
+        bytes.resize(65536);
+        f.read(reinterpret_cast<char*>(bytes.data()), (std::streamsize)bytes.size());
+        bytes.resize((size_t)f.gcount());
+        if (bytes.empty()) return false;
+    }
+#ifdef _WIN32
+    {
+        IWICImagingFactory* factory = getDecoderWICFactory();
+        if (factory) {
+            IWICStream* stream = nullptr;
+            IWICBitmapDecoder* dec = nullptr;
+            IWICBitmapFrameDecode* frame = nullptr;
+            UINT w = 0, h = 0;
+            if (SUCCEEDED(factory->CreateStream(&stream)) && stream &&
+                SUCCEEDED(stream->InitializeFromMemory(bytes.data(),
+                                                       (DWORD)bytes.size())) &&
+                SUCCEEDED(factory->CreateDecoderFromStream(
+                    stream, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) &&
+                dec && SUCCEEDED(dec->GetFrame(0, &frame)) && frame &&
+                SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h < 65536 &&
+                h > 0 && w < 65536) {
+                outW = (int)w;
+                outH = (int)h;
+            }
+            if (frame) frame->Release();
+            if (dec) dec->Release();
+            if (stream) stream->Release();
+            if (outW > 0) return true;
+        }
+    }
+#endif
+    int comp = 0;
+    if (stbi_info_from_memory(bytes.data(), (int)bytes.size(), &outW, &outH, &comp) &&
+        outW > 0 && outH > 0)
+        return true;
+    outW = outH = 0;
+    return false;
 }
 
 // ============================================================================
@@ -5267,7 +5364,10 @@ PixelData decodeFile(const std::string& path) {
 // ============================================================================
 // decodeFileQuick — 渐进式加载首屏：快速生成屏幕尺寸缩略图
 // ============================================================================
-PixelData decodeFileQuick(const std::string& path, int maxDim) {
+PixelData decodeFileQuick(const std::string& path, int maxDim, bool standaloneFx) {
+    (void)standaloneFx;   // (#3383) 快显底图恒含矢量烘焙像素: fp==0期(层缓存未就绪,
+                          // renderer跳过矢量overlay)唯一笔迹来源; hi-res完成时同批产出
+                          // 无烘焙底图+fp(同函数产出自洽切换, 零双画窗口)。
     PixelData empty;
 
     // 内嵌图片由 loadTextureSync 直接从内存处理
@@ -5317,20 +5417,40 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
         // 缩略图条目同样加密锁定, 免无谓尝试与"fcp文件损坏"误导日志;
         // 密码弹框由 showImage gate / main_dx11 启动前移 gate 驱动, 解锁后照常解码。
         if (fcp::crypto::needsPassword(physPathFcc)) return empty;
+        // (#3383风主令) 容器缩略图恒256px(保存侧fcp_format.cpp: 短边封顶256),
+        // 零解码快路径仅当需求分辨率≤缩略图实有才可用 — 256px放大上屏=WARP
+        // 快显/主链quick"4K屏显示小图却极低分辨率"根因(矢量笔迹糊淡)。
+        // 需求=min(画布,maxDim): 画布≤maxDim(图不大于屏)=须画布全分辨率,
+        // 仅画布>>maxDim才允许降到maxDim对齐屏幕。
         std::vector<uint8_t> rgba;
         int w = 0, h = 0, cw = 0, chh = 0;
         auto t0 = std::chrono::steady_clock::now();
         if (fcp::loadFcpThumbnailQuick(physPathFcc, rgba, w, h, cw, chh, pageFcc, physPathFcc)) {
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - t0).count();
-            LOGI("[解码] (#3045) fcp缩略图秒开: %s (%dx%d←画布%dx%d) 耗时%lldms\n",
-                     path.c_str(), w, h, cw, chh, (long long)ms);
-            PixelData r;
-            r.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
-            r.w = w; r.h = h;
-            r.origW = cw; r.origH = chh;
-            r.downsampled = true;  // 容器缩略图恒为降采样预览, 全量替换待后台
-            return r;
+            int capNeed = maxDim > 0 ? std::min(std::max(cw, chh), maxDim)
+                                     : std::max(cw, chh);
+            if (std::max(w, h) >= capNeed) {
+                LOGI("[解码] (#3045) fcp缩略图秒开: %s (%dx%d←画布%dx%d) 耗时%lldms\n",
+                         path.c_str(), w, h, cw, chh, (long long)ms);
+                PixelData r;
+                r.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+                r.w = w; r.h = h;
+                r.origW = cw; r.origH = chh;
+                r.downsampled = true;  // 容器缩略图恒为降采样预览, 全量替换待后台
+                return r;
+            }
+            // (#3383) 缩略图分辨率不足需求 → 丢弃, 走全量合成(下方
+            // decodeFileDownsampled: parse+compositeFcp后applyMaxDim只降不升)。
+            // 合成恒含矢量烘焙像素(standaloneFx恒真语义见函数头) — fp==0期
+            // (层缓存未就绪, renderer跳过overlay)笔迹唯一来源; hi-res完成时
+            // 同批产出无烘焙底图+fp(renderer.cpp fp==0跳overlay判定自洽)。
+            // 合成耗时=画布尺寸线性, 小画布毫秒级。
+            LOGI("[解码] (#3383) fcp缩略图%dx%d不足需求长边%d → 全量合成: "
+                     "%s (缩略图耗时%lldms)\n",
+                     w, h, capNeed, path.c_str(),
+                     (long long)ms);
+            return decodeFileDownsampled(path, maxDim, true, 0);
         }
     }
 
