@@ -1041,6 +1041,11 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
         if (boxW > 0.f && visW < boxW && it.textAlign > 0)
             return (it.textAlign == 1) ? boxL + (boxW - visW) * 0.5f
                                        : boxL + boxW - visW;
+        // (#16375) SVG text-anchor: 无框宽(it.w=0,boxW==0)→锚点居中/右对齐(boxL=it.x*canvasW=锚点x像素)。
+        // middle: 以锚点为中心(boxL-visW/2); end: 右缘对齐锚点(boxL-visW)。
+        // boxW<=0守卫: 仅SVG文字(无框)走锚点; 编辑器有框文字(boxW>0)溢出仍return bx(原行为不变)。
+        if (boxW <= 0.f && it.textAlign == 1) return boxL - visW * 0.5f;
+        if (boxW <= 0.f && it.textAlign == 2) return boxL - visW;
         return bx;
     };
     float baseline = baselineWithDC(gs, it, canvasH);
