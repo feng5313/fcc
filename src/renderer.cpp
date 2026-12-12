@@ -2120,46 +2120,10 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         s_settleLastT = nowT;
     }
     const bool zoomSettled = (nowT - s_settleLastT) >= 0.1;
-    // (#3383验收) 静定态入历史栈: 初始fit/直接设scale/即时缩放等所有非动画
-    // 静定路径统一在此登记(动画收敛帧自登记, 此处查重防重复入栈)。缩放
-    // 往返吸附查栈依赖本栈含初始fit值(1.0,0,0)。
-    // 排除offsetAnimating/isDragging: 打开飞入动画期间showScale已稳定但
-    // offset仍在动画(实测入栈了-1091中间态→吸附还原错位)。
-    if (zoomSettled && !g_viewer.offsetAnimating && !g_viewer.isDragging &&
-        !g_viewer.zoomAnimating) {
-        auto& vv = g_viewer;
-        int sameScaleIdx = -1;
-        for (int i = 0; i < vv.settledHistN && sameScaleIdx < 0; i++)
-            if (std::fabs(vv.settledScaleHist[i] - showScale) <= showScale * 1e-5f)
-                sameScaleIdx = i;
-        if (sameScaleIdx >= 0) {
-            // 同scale静定但offset被拖拽改变 → 更新栈内off(平移语义保留:
-            // 后续缩放往返吸附恢复的是最新平移位)
-            float dx = vv.settledOffXHist[sameScaleIdx] - vv.offsetX;
-            float dy = vv.settledOffYHist[sameScaleIdx] - vv.offsetY;
-            if (std::fabs(dx) > 0.01f || std::fabs(dy) > 0.01f) {
-                vv.settledOffXHist[sameScaleIdx] = vv.offsetX;
-                vv.settledOffYHist[sameScaleIdx] = vv.offsetY;
-            }
-        } else {
-            int idx = vv.settledHistN < vv.kSettledHistMax ?
-                      vv.settledHistN : (vv.settledHistN % vv.kSettledHistMax);
-            vv.settledScaleHist[idx] = showScale;
-            vv.settledOffXHist[idx] = vv.offsetX;
-            vv.settledOffYHist[idx] = vv.offsetY;
-            vv.settledHistN++;
-        }
-    }
     // (#2878风主令·四模式渲染统一) 换代清理+RT缓存全部移交进程级共享缓存
     // (editor::ensureVectorDisplayRTShared): 与编辑模式/WARP同一张RT
     // (同内容同区域键) → 所有模式渲染结果逐位一致; 旧s_slots独立缓存废除
     editor::vectorDisplayCacheReset(ls.fp, ls.canvasW, ls.canvasH);
-    // (#3383验收) 文档换代=旧静定栈失效(新图fit值不同) → 清栈防跨文档误吸附
-    static uint64_t s_settledFp = 0;
-    if (ls.fp != s_settledFp) {
-        s_settledFp = ls.fp;
-        g_viewer.settledHistN = 0;
-    }
     // 显示载体: mesh变形路径=g_mesh(deform buffer保持主图renderMesh后的
     // 全局状态=矢量随布料扭曲与图内容同步); 平面路径=编辑器quad+清deform。
     // 其余(RT/区域/MVP数学/签名/采样)四模式完全同一。
@@ -2175,8 +2139,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     }
     B->setBlendMode(0);
     // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
-    // (#3383) 该初值仅对"RT密度≈显示密度"成立; supersample RT由循环内按
-    // reg.rasterScale逐层重设(2x RT nearest抽点=锯齿更糟, 必须线性下采样)。
     float halfStep = std::round(showScale * 2.f) * 0.5f;
     B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
     // (#3085 F11 统一链) .fcc 矢量帧动画 = **复用编辑播放装载求值链同一份代码**:
@@ -2272,11 +2234,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 ur[3] = -(warpPadY * ky * iy + reg.y0 * reg.rasterScale / (float)reg.H);
                 uvRect = ur;
             }
-            // (#3383) supersample RT(rasterScale>showScale)必须线性下采样显示;
-            // 1:1 texel 保持nearest(缩放到位/半整数倍点对点判据不变)。
-            B->setNearestFilter(std::abs(reg.rasterScale - showScale) < 0.02f &&
-                                (showScale >= 1.0f ||
-                                 std::abs(showScale - halfStep) < 0.01f));
         editor::drawVectorLayerQuad(
             (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
             fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
@@ -2285,9 +2242,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             mesh, warpMvp, uvRect, l.opacity);
         }
     };
-    // (#3383) 循环内按RT密度重设过滤 → 尾部恢复初值(后续绘制依赖调用前态)
-    B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
-    // (#15235风主令) 静态显示=当前组(与像素合成循环同口径): 矢量层跟随当前帧/页组
     const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
     // (#3092) 文档时钟激活键: 任一矢量层含轨道 → 以该层内容键激活(旧逐层
     // setActive 最后层覆盖=多层文档最后无动画层把时钟覆盖停走)
@@ -3220,49 +3174,9 @@ void updateViewerFrameLogic() {
         float lerp = 0.4f;
         float diff = v.targetScale - v.scale;
         if (std::abs(diff) < 0.001f) {
-            // (#3383验收) 往返吸附: target落在历史静定scale±2%内(滚轮档位
-            // ×1.1/÷1.1浮点脏值误差~1e-7)→scale/offset位精确还原该静定值
-            // →同region同sig→RT缓存命中零重渲→DX11出图缩放往返两截图
-            // 逐字节一致。真档位跳变(≥10%)不误吸附。
-            int hit = -1;
-            for (int i = 0; i < v.settledHistN; i++) {
-                float s0 = v.settledScaleHist[i];
-                if (s0 > 0.f && std::fabs(v.targetScale - s0) <= s0 * 0.02f) {
-                    hit = i; break;
-                }
-            }
-            if (hit >= 0) {
-                // (#3383) scale+offset都位精确还原: region含viewOff(offset)
-                // 漂移破坏RT签名命中; offset由栈恢复(拖拽语义由静定入栈
-                // 查重条件保off更新承接, 见zoomSettled登记处)。
-                v.scale = v.settledScaleHist[hit];
-                v.targetScale = v.scale;
-                v.offsetX = v.settledOffXHist[hit];
-                v.offsetY = v.settledOffYHist[hit];
-            } else {
-                v.scale = v.targetScale;
-                // 非吸附收敛=新静定值入栈(环式)
-                int idx = v.settledHistN < v.kSettledHistMax ?
-                          v.settledHistN : (v.settledHistN % v.kSettledHistMax);
-                v.settledScaleHist[idx] = v.scale;
-                v.settledOffXHist[idx] = v.offsetX;
-                v.settledOffYHist[idx] = v.offsetY;
-                v.settledHistN++;
-            }
+            v.scale = v.targetScale;
             v.zoomAnimating = false;
-            v.zoomAnimAnchorSet = false;
         } else {
-            // (#3383) 解析式锚点补偿: 锚点画布坐标u/v首帧快照, 每帧
-            // off = mouse - scale*u (消旧递推式逐帧浮点累积→缩回漂移
-            // 0.104px根因)。首帧scale==startScale时u=off/startScale,
-            // 后续帧严格保持锚点画布点。
-            if (!v.zoomAnimAnchorSet) {
-                float cx0 = v.screenW * 0.5f, cy0 = v.screenH * 0.5f;
-                float mx0 = (float)v.zoomAnimMouseX, my0 = (float)v.zoomAnimMouseY;
-                v.zoomAnimAnchorU = (mx0 - cx0 - v.offsetX) / v.scale;
-                v.zoomAnimAnchorV = (my0 - cy0 - v.offsetY) / v.scale;
-                v.zoomAnimAnchorSet = true;
-            }
             float oldScale = v.scale;
             v.scale += diff * lerp;
             // 编辑器模式: 严禁跳过50%整数倍(actualZoom空间), 若跨过则吸附
@@ -3279,13 +3193,12 @@ void updateViewerFrameLogic() {
             }
             float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
             float mx = (float)v.zoomAnimMouseX, my = (float)v.zoomAnimMouseY;
-            v.offsetX = mx - cx - v.scale * v.zoomAnimAnchorU;
-            v.offsetY = my - cy - v.scale * v.zoomAnimAnchorV;
+            v.offsetX = mx - cx - (mx - cx - v.offsetX) * (1.0f + (v.scale - oldScale) / oldScale);
+            v.offsetY = my - cy - (my - cy - v.offsetY) * (1.0f + (v.scale - oldScale) / oldScale);
         }
     } else if (v.isDragging && v.zoomAnimating) {
         v.zoomAnimating = false;
         v.scale = v.targetScale;
-        v.zoomAnimAnchorSet = false;
     }
 
     // 旋转动画

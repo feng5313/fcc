@@ -1722,11 +1722,7 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
     if (canvasW <= 0 || canvasH <= 0) return false;
     const float show = showScale > 1e-4f ? showScale : out.rasterScale;
     float target = out.rasterScale;
-    // (#3383验收) show>=1含100%点对点: 初始出图show=1旧版跳过supersample
-    // (rs=1, dab AA带仅1px=锯齿)而缩放往返后scale浮点脏值微>1却走2x分支
-    // (抗锯齿正确效果) = 风主"初始模糊/锯齿、缩放重绘才改善+两截图不一致"
-    // 根因。>=统一两态同质量。
-    if (fboW > 0 && fboH > 0 && show >= 1.f) {
+    if (fboW > 0 && fboH > 0 && show > 1.f) {
         // 视口四角 → 画布坐标(逆 buildCanvasLayerShowMVP: p=c+Rinv(s-fbo/2-off)/show)
         const double rad = (double)viewRot * 3.14159265358979323846 / 180.0;
         const float rc = (float)std::cos(rad), rsin = (float)std::sin(rad);
@@ -1761,18 +1757,8 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
             // RT尺寸有界(≤视口): 手势期允许欠采样(覆盖完整优先于清晰)
             target = std::min(target, (float)fboW / std::max(1.f, mxX - mnX));
         } else {
-            // (#3383风主令) 非手势=屏幕级2x supersample: show=1:1texel时dab
-            // 边缘仅1px AA带=锯齿观感(放大后rs>1超采样平滑=风主"缩放重绘才
-            // 改善"的物理根源)。RT=2x显示密度 → 线性下采样显示=高质量AA;
-            // 上限同步x2(尾部26M像素预算自动clamp大画布场景防内存爆炸)。
-            target = std::min(std::max(target, show * 2.0f),
-                              (float)fboW * 2.0f / std::max(1.f, mxX - mnX));
-            // (#3383验收) 非手势区域整数量化: 缩放往返scale浮点脏值
-            // (1.0→1.1→1.00000002)的区域微差→RT签名抖动=每次往返重渲
-            // (亚像素coverage差→RGBA8边界像素灰阶漂移→逐字节不一致)。
-            // 量化后同屏恒同区域→同sig→RT缓存命中零重渲。
-            mnX = std::floor(mnX); mnY = std::floor(mnY);
-            mxX = std::ceil(mxX);  mxY = std::ceil(mxY);
+            target = std::min(std::max(target, show),
+                              (float)fboW / std::max(1.f, mxX - mnX));
         }
         out.x0 = mnX; out.y0 = mnY; out.x1 = mxX; out.y1 = mxY;
     }
