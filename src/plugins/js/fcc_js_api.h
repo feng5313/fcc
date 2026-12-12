@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define FCC_JS_API_VERSION 1
+#define FCC_JS_API_VERSION 2
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +48,18 @@ typedef struct FccJsApi {
     // 执行到期回调: requestAnimationFrame(下帧≈t+1/60s) / setTimeout(ms)。
     // 回调内 setAttribute 效果经 poll_changes 浮现。tSec=文档时间(秒)。
     void (*tick)(const char* contextId, double tSec);
+
+    // ---- SVG DOM 事件投递(异步, worker线程执行; v2) ----
+    // 宿主命中测试后调用: targetId=元素id, eventType="click"/"mousedown"/
+    // "mousemove"/"mouseover"/"mouseout"/"mouseenter"/"mouseleave"/"dblclick"/
+    // "mouseup" 等浏览器事件名; x/y=SVG画布px坐标(事件对象 clientX/clientY)。
+    // button=0左/1中/2右; detail=点击计数(单击1/双击2)。
+    // 派发链: 元素DOM0属性(onXxx)→元素addEventListener监听→document监听
+    // (stopPropagation可中断)。回调内 setAttribute → poll_changes → 宿主渲染。
+    // 返回 false=插件未就绪/参数空。
+    bool (*dispatch_event)(const char* contextId, const char* targetId,
+                           const char* eventType, double x, double y,
+                           int button, int detail);
 
     // ---- 属性变更排空(同步, 线程安全, 不执行JS) ----
     // 取一条待处理 setAttribute 变更; 返回 false=无更多。

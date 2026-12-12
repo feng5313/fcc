@@ -226,15 +226,16 @@ static void svgPreScanShapes(const std::string& text,
         return nullptr;
     };
     auto pushFrame = [&](const std::string& pid, const float* child,
-                         const std::string& clip, const std::string& useRaw,
-                         const std::string& filterId = std::string()) {
+                          const std::string& clip, const std::string& useRaw,
+                          const std::string& filterId = std::string()) {
+        float cf[6]; memcpy(cf, child, 24);   // (#3363) 自引用防护: defs分支传xfStack尾指针, insert触发realloc后child悬垂=UAF(PageHeap实证崩点)
         parentIds.push_back(pid);
-        xfStack.insert(xfStack.end(), child, child + 6);
+        xfStack.insert(xfStack.end(), cf, cf + 6);
         clipStack.push_back(clip);
         useStack.push_back({useRaw, false});
         frameShape0.push_back((int)shapes.size());
         frameShapeEnd.push_back(-1);
-        frameXf.insert(frameXf.end(), child, child + 6);
+        frameXf.insert(frameXf.end(), cf, cf + 6);
         frameSlotStack.push_back((int)frameShape0.size() - 1);   // append-only 槽位
         frameFilter.push_back(filterId);   // (#3199) filter 帧栈与最近带 filter 祖先槽位
         int lastF = frameFilterSlot.empty() ? -1 : frameFilterSlot.back();
@@ -1341,6 +1342,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
     // ---- <text> 内容递归游标(tspan 嵌套/续段并入/实体解码) ----
     int penDocShape = 0;   // 当前 text 元素入文档时的 shape 计数(闭包捕获快照)
     std::string curTextRaw; // 当前 text 元素原文(签名/溯源旁路)
+    std::string curTextId;  // 当前 text 元素 id(JS textContent 动态映射用, 空=无id)
     struct PenState { float x = 0.f, y = 0.f; int openItem = -1; };
     std::function<void(const std::string&, const float*, const std::map<std::string, std::string>&,
                        float, PenState&)> walkText =
@@ -1391,6 +1393,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
                 if (!parsePaint(fillStr, fillOp, op, it.color, it.fillRef)) return;   // none/透明=不可见
                 it.docShapeIdx = penDocShape;
                 it.srcXml = curTextRaw;
+                it.id = curTextId;
                 out.textItems.push_back(std::move(it));
                 pen.openItem = (int)out.textItems.size() - 1;
             };
@@ -1553,6 +1556,7 @@ static void svgScanTextImages(const std::string& text, const std::string& baseDi
             if (svgExtractAttr(body, "y", v)) svgFirstNum(v, pen.y);
             penDocShape = (int)shapeCount;
             curTextRaw = text.substr(lt, endPos - lt);
+            curTextId = idv;
             walkText(closeAt != std::string::npos ? text.substr(gt + 1, closeAt - (gt + 1)) : std::string(),
                      chain, merged, op, pen);
             pos = endPos; continue;
@@ -3014,6 +3018,11 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
                s == "application/ecmascript" || s == "module" || s == "text/jscript";
     };
     size_t p = 0;
+    // (#3363) 容器层级栈: 每带id元素记录"p"=最近带id祖先(JS组级属性→后代叶映射)
+    // desc=后代shape计数(组区间回填); ei=组元素在elems的索引
+    struct ElStack { std::string tag, id; int desc = 0; int ei = -1; };
+    std::vector<ElStack> elStack;
+    int shapeCount = 0;   // (#3363) 文档序shape累计(组元素"cs"=开启时值)
     while (p < text.size()) {
         const size_t lt = text.find('<', p);
         if (lt == std::string::npos) break;
@@ -3021,8 +3030,28 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
         if (gt == std::string::npos) break;
         p = gt + 1;
         std::string body = text.substr(lt + 1, gt - lt - 1);
-        // 结束标签/声明/注释: 跳过
-        if (!body.empty() && (body[0] == '/' || body[0] == '?' || body[0] == '!')) continue;
+        // 结束标签/声明/注释: 跳过(结束标签弹层级栈到同名容器)
+        if (!body.empty() && (body[0] == '/' || body[0] == '?' || body[0] == '!')) {
+            if (body[0] == '/') {
+                std::string nm = body.substr(1);
+                size_t e2 = nm.find_first_of(" \t\r\n");
+                if (e2 != std::string::npos) nm.resize(e2);
+                if (nm == "g" || nm == "svg" || nm == "a") {   // 仅入栈容器配平(非容器闭合不弹)
+                    while (!elStack.empty() && elStack.back().tag != nm) {
+                        // (#3363) 畸形嵌套兜底弹栈: 中途组也回填区间
+                        if (elStack.back().ei >= 0)
+                            elems[(size_t)elStack.back().ei]["desc"] = elStack.back().desc;
+                        elStack.pop_back();
+                    }
+                    if (!elStack.empty()) {
+                        if (elStack.back().ei >= 0)   // 后代shape数回填(组→曲线区间)
+                            elems[(size_t)elStack.back().ei]["desc"] = elStack.back().desc;
+                        elStack.pop_back();
+                    }
+                }
+            }
+            continue;
+        }
         const bool selfClose = !body.empty() && body.back() == '/';
         if (selfClose) body.pop_back();
         const size_t sp = body.find_first_of(" \t\r\n");
@@ -3063,12 +3092,56 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out) {
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n == "id" && id.empty()) id = svgDecodeEntities(v);
         });
-        if (id.empty()) continue;
+        // (#3363) shape计数(组级后代曲线区间): 组元素带"cs"=开启时文档shape序,
+        // 组内每个shape(含无id)使全部开着的组计数+1 → 宿主组→曲线区间近似映射
+        if (!svgIsShapeTag(tag)) { if (id.empty()) continue; }
         nlohmann::json attrs = nlohmann::json::object();
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n != "id") attrs[n] = svgDecodeEntities(v);
         });
-        elems.push_back({{"id", id}, {"tag", tag}, {"attrs", std::move(attrs)}});
+        std::string pid;   // (#3363) 最近带id祖先
+        for (size_t i = elStack.size(); i-- > 0; )
+            if (!elStack[i].id.empty()) { pid = elStack[i].id; break; }
+        nlohmann::json je = {{"id", id}, {"tag", tag}, {"p", pid}, {"attrs", std::move(attrs)}};
+        bool isContainer = !selfClose && (tag == "g" || tag == "svg" || tag == "a");
+        if (isContainer) {   // 组开启: 记录当前shape计数(后代区间起点)
+            je["cs"] = shapeCount;
+            je["si"] = (int)elems.size();   // elems索引(闭合回填终点用)
+            elems.push_back(std::move(je));
+            elStack.push_back({tag, id, 0, (int)elems.size() - 1});
+        } else {
+            if (svgIsShapeTag(tag)) {   // shape(含无id): 全部开着的组计数+1
+                shapeCount++;
+                for (auto& s : elStack) s.desc++;
+            }
+            if (!id.empty()) elems.push_back(std::move(je));
+        }
+    }
+    // (#3363) 组闭合回填已完成于弹栈处(见上方); 文档截断残组兜底回填
+    for (auto& s : elStack)
+        if (s.ei >= 0) elems[(size_t)s.ei]["desc"] = s.desc;
+    // (#3363) 组元素"ci"=后代曲线索引表(精确: 曲线.docShapeIdx∈组shape区间[cs,cs+desc);
+    // 宿主组级属性展开用——覆盖组内无id叶(仅带id叶的p链映射不足))
+    if (!out.curves.empty() && !elems.empty()) {
+        std::map<int, std::vector<int>> shapeToCurves;
+        for (size_t ci = 0; ci < out.curves.size(); ci++) {
+            int dsi = out.curves[ci].docShapeIdx;
+            if (dsi >= 0) shapeToCurves[dsi].push_back((int)ci);
+        }
+        for (auto& je : elems) {
+            if (!je.contains("cs") || !je.contains("desc")) continue;
+            int cs = -1, dn = 0;
+            if (je.contains("cs") && je["cs"].is_number_integer()) cs = je["cs"].get<int>();
+            if (je["desc"].is_number_integer()) dn = je["desc"].get<int>();
+            if (cs < 0 || dn <= 0) continue;
+            std::set<int> uniq;
+            for (int s = cs; s < cs + dn; s++) {
+                auto it = shapeToCurves.find(s);
+                if (it != shapeToCurves.end())
+                    for (int ci : it->second) uniq.insert(ci);
+            }
+            je["ci"] = std::vector<int>(uniq.begin(), uniq.end());
+        }
     }
     if (!elems.empty())
         out.elementsJson = elems.dump(-1, ' ', true);   // ensure_ascii=JS 安全字面量
@@ -3263,6 +3336,35 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
                                              nullptr, false);
             std::string jsTok = js.dump(-1, ' ', true);
             if (!jsTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(jsTok, 'J');
+        }
+    }
+    {   // (#3380) SVG文字文档级承载: curvesStr 尾 'X' token(JSON载荷:
+        // {"t":[{id,x,y,w,h,text,font,size,weight,italic,align,ls,color}]}), 锚点归一化
+        // (同 editorLoadSvgVector 口径: y=框顶=基线−0.8em)+字号/字距画布px。看图侧提取→
+        // fccedit::TextItem→bakeTextItems烘焙→矢量叠加链之上渲染; JS textContent 动态重烘焙。
+        if (!doc.textItems.empty()) {
+            nlohmann::json tj;
+            auto& arr = tj["t"] = nlohmann::json::array();
+            for (const SvgTextItem& t : doc.textItems) {
+                if (t.text.empty() || t.color[3] == 0) continue;   // 空/透明不可见
+                nlohmann::json e;
+                e["id"] = t.id;
+                e["x"] = (double)(t.x / iw);
+                e["y"] = (double)((t.y - 0.8f * t.fontSizePx) / ih);
+                e["w"] = 0.0;
+                e["h"] = (double)(1.25f * t.fontSizePx / ih);
+                e["text"] = t.text;
+                e["font"] = t.fontFamily;
+                e["size"] = (double)t.fontSizePx;
+                e["weight"] = t.weight;
+                e["italic"] = t.italic;
+                e["align"] = t.textAlign;
+                e["ls"] = (double)t.letterSpacingPx;
+                e["color"] = {t.color[0], t.color[1], t.color[2], t.color[3]};
+                arr.push_back(std::move(e));
+            }
+            std::string txtTok = tj.dump(-1, ' ', true);
+            if (!txtTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(txtTok, 'X');
         }
     }
     {   // (#3158 诊断) 载体段计数(定位 doc.curves→curvesStr 丢段)

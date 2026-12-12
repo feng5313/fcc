@@ -78,6 +78,11 @@ struct Track {
     std::vector<float> motionPts;   // 扁平化折线 flat xy(路径局部域)
     std::vector<float> motionCum;   // 各点累计弧长(与 motionPts/2 平行)
     float motionLen = 0.f;          // 总弧长(0=无效路径)
+    // (#3363) JS 组级 transform 合成轨: 目标=组后代叶曲线并集(组id非叶id)。
+    // perCurve 登记插队首 = 求值序先于叶轨(DOM 层级序: 叶矩阵右乘组矩阵) —
+    // 与脚本 setAttribute 顺序无关(属性按 DOM 结构复合, 非到达序)。仅JS合成轨
+    // 置位, SMIL 轨恒默认(false)。
+    bool jsGroupXf = false;
 };
 
 // ── SMIL 解析 ──
@@ -142,6 +147,10 @@ void xformDomAdjust(const float hostL[6], const float hostR[6],
 // transform 轨道值→2D仿射(translate/scale/rotate(cx,cy)/skewX/skewY)
 // values 每关键帧可为 "tx,ty" 等参数表; additive/accumulate 由调用方按矩阵合成。
 bool trackToMatrix(const Track& tr, const Value& v, float out[6]);
+
+// (#3363交互) transform 函数列表串 → 仿射(applyTarget 同解析: translate/scale/
+// rotate(a[,cx,cy])/skewX/skewY/matrix 序列左乘; 供宿主命中测试与渲染同矩阵语义)。
+bool parseXformMatrix(const std::string& list, float out[6]);
 
 // 单目标(曲线)的动画合成结果: 逐轨道求值→属性分派(后者覆盖/transform累积)
 struct Overrides {

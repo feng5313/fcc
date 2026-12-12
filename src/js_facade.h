@@ -27,6 +27,14 @@ void destroySvgContext(const std::string& contextId);
 // 每帧驱动文档时钟: 执行到期 rAF/setTimeout(异步, 效果经 drainChanges 浮现)
 void tickSvgContext(const std::string& contextId, double tSec);
 
+// ---- (#3363交互) SVG DOM 事件投递(异步, worker执行监听器) ----
+// 宿主命中测试后调用: targetId=元素id, type=click/mousedown/mousemove/
+// mouseover/mouseout/mouseenter/mouseleave/dblclick/mouseup 浏览器事件名;
+// x/y=SVG画布px(事件对象 clientX/clientY); button=0左/1中/2右; detail=点击计数。
+bool dispatchSvgEvent(const std::string& contextId, const std::string& targetId,
+                      const std::string& type, double x, double y,
+                      int button = 0, int detail = 1);
+
 // ---- setAttribute 变更排空(每帧调用, 线程安全, 不执行 JS) ----
 struct Change { std::string id, attr, value; };
 std::vector<Change> drainChanges(const std::string& contextId);

@@ -1408,6 +1408,11 @@ static bool parseXformList(const std::string& s, float m[6]) {
     return any;
 }
 
+// (#3363交互) parseXformList 导出面(命中测试: 与渲染同矩阵语义应用到元素bbox)
+bool parseXformMatrix(const std::string& s, float out[6]) {
+    return parseXformList(s, out);
+}
+
 // ── 目标合成 ──
 void applyTarget(const std::vector<const Track*>& tracks, double t,
                  const Base& base, Overrides& ovr) {

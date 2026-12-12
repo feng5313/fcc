@@ -19,6 +19,7 @@
 #include "../rand_util.h"   // frand (ensureVintageScratchSeed)
 #include <set>
 #include <map>       // (#14960) insertedAnchors: 插入页 id→锚点
+#include <list>      // (#3363) svgAnimVectorDisplayFrame jsLive: JS合成轨道活性同步
 #include <atomic>    // (#2944) 惰性页背景: 线程产出标志
 #include <thread>    // (#2944) 惰性页背景: 后台渲染线程
 #include <mutex>     // (#2955) stratum 结果互斥(弃用在飞 detach 并存期)
@@ -1501,13 +1502,21 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
 // 非仿射安全内容(非刚体仿射/stroke-width/dash动画/非SVG曲线)自动退化CPU
 // 物化(仍持久RT零churn)。frameSig=逐帧内容戳(动画值变=变, 供调用方脏标记)。
 uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
-                                   const VectorCurveData& baseVd,
-                                   const std::vector<std::vector<const svganim::Track*>>& perCurve,
-                                   const std::vector<svganim::Base>& base,
-                                   double t, int canvasW, int canvasH,
-                                   const VectorDisplayRegion& region,
-                                   uint64_t* frameSig = nullptr,
-                                   const std::vector<int>* curveDom = nullptr);
+                                    const VectorCurveData& baseVd,
+                                    const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                                    const std::vector<svganim::Base>& base,
+                                    double t, int canvasW, int canvasH,
+                                    const VectorDisplayRegion& region,
+                                    uint64_t* frameSig = nullptr,
+                                    const std::vector<int>* curveDom = nullptr,
+                                    const std::list<svganim::Track>* jsLive = nullptr,
+                                    uint64_t jsGen = 0);
+// (#3363) jsLive/jsGen — SVG内嵌JS合成轨道**活性同步**参数(仅看图JS层传):
+// jsLive=宿主侧活轨道表(每帧可变: 值原位更新/新轨追加); jsGen=宿主编号(任一
+// 变更递增)。渲染槽深拷贝轨道(ownedTracks)本与宿主表隔离 — JS值非时间函数,
+// 槽必须逐帧回流: gen≠槽记录值时槽内 ownedSynth(list节点稳定)与 live 对齐
+// (值更新/新轨登记 perCurve+组区间/失效注销), GPU/CPU 求值链即时取到新值。
+// 默认 nullptr/0 = 不参与(编辑路径零改动)。
 // (#2878风主令·四模式渲染统一) 进程级矢量显示RT**唯一共享缓存**: 编辑/看图/
 // WARP/退出交接全部模式共用 — 键=内容签名(区域已混入), 同内容同区域=同一张
 // RT → 跨模式命中(进编辑复用看图RT/退出编辑看图复用编辑RT=逐位一致零跳变);

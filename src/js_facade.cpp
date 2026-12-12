@@ -115,6 +115,15 @@ void tickSvgContext(const std::string& contextId, double tSec) {
     if (a && a->tick) a->tick(contextId.c_str(), tSec);
 }
 
+bool dispatchSvgEvent(const std::string& contextId, const std::string& targetId,
+                      const std::string& type, double x, double y,
+                      int button, int detail) {
+    const FccJsApi* a = api();
+    return a && a->dispatch_event &&
+           a->dispatch_event(contextId.c_str(), targetId.c_str(), type.c_str(),
+                             x, y, button, detail);
+}
+
 std::vector<Change> drainChanges(const std::string& contextId) {
     std::vector<Change> out;
     const FccJsApi* a = api();

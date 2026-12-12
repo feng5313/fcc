@@ -29,6 +29,7 @@
 #include <cstdlib>   // _strdup / free (apiPollChange/apiFreeStr)
 #include <cstdio>    // snprintf / vsnprintf
 #include <cstring>
+#include <eh.h>       // (#3363) _set_se_translator (worker SEH现场打印+降级)
 #include <future>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>  // (#3363) GetModuleHandleExA (SEH现场模块定位)
+#endif
 
 namespace {
 
@@ -103,6 +107,15 @@ struct JsContext {
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> elements;
     std::vector<JsTimer> timers;                 // rAF/setTimeout 待触发(JS值归ctx)
     double lastT = 0.0;                          // 最近 tick 文档时间(秒)
+    // (#3363交互) 持久元素对象(id→JSValue, getElementById 返回同一身份 —
+    // 监听器/属性绑定不因重复查询丢失) + 事件监听器表((id,type)→[fn], JS值
+    // 归ctx) + document 级监听(type→[fn], 事件冒泡末端) + document对象引用。
+    std::unordered_map<std::string, JSValue> elementObjs;
+    // (#3380) textContent 存储(id→文本; 访问器getter返回/setter更新 — 动态SVG文字)。
+    std::unordered_map<std::string, std::string> textContents;
+    std::map<std::pair<std::string, std::string>, std::vector<JSValue>> listeners;
+    std::map<std::string, std::vector<JSValue>> docListeners;
+    JSValue docObj = JS_UNDEFINED;
 };
 
 JSRuntime* g_rt = nullptr;
@@ -112,13 +125,16 @@ std::unordered_map<JSContext*, JsContext*> g_ctxToState;   // worker 独占(C函
 // ---------------------------------------------------------------------------
 // 任务队列(任意线程入队 → worker 执行)
 // ---------------------------------------------------------------------------
-enum TaskKind { TK_SETUP, TK_DESTROY, TK_TICK, TK_EVAL };
+enum TaskKind { TK_SETUP, TK_DESTROY, TK_TICK, TK_EVAL, TK_EVENT };
 struct Task {
     TaskKind kind = TK_SETUP;
     std::string contextId;
-    std::string payload;    // setup: elementsJs | eval: code
-    std::string payload2;   // setup: scripts
+    std::string payload;    // setup: elementsJs | eval: code | event: targetId
+    std::string payload2;   // setup: scripts | event: eventType
     double time = 0.0;      // tick: 文档时间(秒)
+    double evX = 0.0, evY = 0.0;   // (#3363) event: SVG画布px坐标(clientX/Y)
+    int button = 0;         // event: 鼠标键(0左/1中/2右)
+    int detail = 1;         // event: 点击计数(单击1/双击2)
     int64_t taskId = 0;     // eval: 结果id
 };
 
@@ -230,15 +246,140 @@ JSValue jsSetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
-JSValue jsGetElementById(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    std::string id = argc > 0 ? toStdString(ctx, argv[0]) : std::string();
+// (#3363交互) 监听器注册/注销: 元素级(按 this.id)与 document 级(document 对象
+// 无 id → 各自入口)。注销按函数对象身份(指针)匹配。JS值 Dup 入表(destroy 释放)。
+JSValue jsAddEventListener(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "addEventListener: (type, listener) required");
+    JsContext* st = stateForCtx(ctx);
+    if (!st || !JS_IsFunction(ctx, argv[1])) return JS_UNDEFINED;
+    std::string id = thisId(ctx, thisVal);
+    std::string type = toStdString(ctx, argv[0]);
+    st->listeners[{id, type}].push_back(JS_DupValue(ctx, argv[1]));
+    return JS_UNDEFINED;
+}
+
+static bool sameFunction(JSContext* ctx, JSValueConst a, JSValueConst b) {
+    if (!JS_IsFunction(ctx, a) || !JS_IsFunction(ctx, b)) return false;
+    return JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);
+}
+
+JSValue jsRemoveEventListener(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "removeEventListener: (type, listener) required");
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_UNDEFINED;
+    std::string id = thisId(ctx, thisVal);
+    std::string type = toStdString(ctx, argv[0]);
+    auto it = st->listeners.find({id, type});
+    if (it == st->listeners.end()) return JS_UNDEFINED;
+    for (size_t i = it->second.size(); i-- > 0; )
+        if (sameFunction(ctx, it->second[i], argv[1])) {
+            JS_FreeValue(ctx, it->second[i]);
+            it->second.erase(it->second.begin() + (long)i);
+        }
+    if (it->second.empty()) st->listeners.erase(it);
+    return JS_UNDEFINED;
+}
+
+JSValue jsDocAddEventListener(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "addEventListener: (type, listener) required");
+    JsContext* st = stateForCtx(ctx);
+    if (!st || !JS_IsFunction(ctx, argv[1])) return JS_UNDEFINED;
+    std::string type = toStdString(ctx, argv[0]);
+    st->docListeners[type].push_back(JS_DupValue(ctx, argv[1]));
+    return JS_UNDEFINED;
+}
+
+JSValue jsDocRemoveEventListener(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "removeEventListener: (type, listener) required");
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_UNDEFINED;
+    std::string type = toStdString(ctx, argv[0]);
+    auto it = st->docListeners.find(type);
+    if (it == st->docListeners.end()) return JS_UNDEFINED;
+    for (size_t i = it->second.size(); i-- > 0; )
+        if (sameFunction(ctx, it->second[i], argv[1])) {
+            JS_FreeValue(ctx, it->second[i]);
+            it->second.erase(it->second.begin() + (long)i);
+        }
+    if (it->second.empty()) st->docListeners.erase(it);
+    return JS_UNDEFINED;
+}
+
+// (#3363交互) 事件对象控制面: stopPropagation 置标志(派发链检查),
+// preventDefault no-op(宿主无默认行为可取消, DOM 兼容面补齐)
+JSValue jsStopPropagation(JSContext* ctx, JSValueConst thisVal, int, JSValueConst*) {
+    JS_SetPropertyStr(ctx, thisVal, "_stopped", JS_NewBool(ctx, 1));
+    return JS_UNDEFINED;
+}
+JSValue jsPreventDefault(JSContext*, JSValueConst, int, JSValueConst*) {
+    return JS_UNDEFINED;
+}
+
+// (#3380) textContent 访问器 — 动态SVG文字: el.textContent=值 捕获为变更回流宿主
+// (svgJsDrive textContent分支→更新文字项+bakeTextItems重烘焙)。getter返回已存文本(未设=空)。
+JSValue jsTextContentGetter(JSContext* ctx, JSValueConst thisVal, int, JSValueConst*) {
+    std::string id = thisId(ctx, thisVal);
+    JsContext* st = stateForCtx(ctx);
+    if (st) {
+        auto it = st->textContents.find(id);
+        if (it != st->textContents.end()) return JS_NewString(ctx, it->second.c_str());
+    }
+    return JS_NewString(ctx, "");
+}
+
+JSValue jsTextContentSetter(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    std::string id = thisId(ctx, thisVal);
+    std::string value = (argc > 0) ? toStdString(ctx, argv[0]) : std::string();
+    JsContext* st = stateForCtx(ctx);
+    if (st) {
+        st->textContents[id] = value;
+        { std::lock_guard<std::mutex> lk(st->cq->mtx); st->cq->items.push_back({id, "textContent", value}); }
+    }
+    return JS_UNDEFINED;
+}
+
+// 元素对象工厂: id + get/setAttribute + add/removeEventListener
+// (DOM0 onclick 等属性为普通 JS 属性, 派发时读取 — 无需 C 钩子)
+JSValue jsNewElementObj(JSContext* ctx, const std::string& id) {
     JSValue obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, obj, "id", JS_NewString(ctx, id.c_str()));
     JS_SetPropertyStr(ctx, obj, "getAttribute",
                       JS_NewCFunction(ctx, jsGetAttribute, "getAttribute", 1));
     JS_SetPropertyStr(ctx, obj, "setAttribute",
                       JS_NewCFunction(ctx, jsSetAttribute, "setAttribute", 2));
+    JS_SetPropertyStr(ctx, obj, "addEventListener",
+                      JS_NewCFunction(ctx, jsAddEventListener, "addEventListener", 2));
+    JS_SetPropertyStr(ctx, obj, "removeEventListener",
+                      JS_NewCFunction(ctx, jsRemoveEventListener, "removeEventListener", 2));
+    // (#3380) textContent 访问器(el.textContent=值 → 变更队列; 动态SVG文字重烘焙)
+    {
+        JSAtom tcAtom = JS_NewAtom(ctx, "textContent");
+        JSValue tcGet = JS_NewCFunction(ctx, jsTextContentGetter, "get textContent", 0);
+        JSValue tcSet = JS_NewCFunction(ctx, jsTextContentSetter, "set textContent", 1);
+        // JS_DefinePropertyGetSet内部已FreeValue getter/setter(所有权转移, quickjs.c:11787) —
+        // 不可再FreeValue(双重释放→属性引用refcount提前归0→访问器失效setter不触发)。atom不被内部释放, 仍FreeAtom配平NewAtom。
+        JS_DefinePropertyGetSet(ctx, obj, tcAtom, tcGet, tcSet, 0);
+        JS_FreeAtom(ctx, tcAtom);
+    }
     return obj;
+}
+
+// (#3363交互) 持久身份: 同 id 返回同一对象(监听器/属性绑定跨查询存活)
+JSValue jsGetElementById(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    std::string id = argc > 0 ? toStdString(ctx, argv[0]) : std::string();
+    JsContext* st = stateForCtx(ctx);
+    if (st) {
+        auto it = st->elementObjs.find(id);
+        if (it != st->elementObjs.end()) return JS_DupValue(ctx, it->second);
+        JSValue obj = jsNewElementObj(ctx, id);
+        st->elementObjs[id] = JS_DupValue(ctx, obj);   // 槽持引用(destroy释放)
+        return obj;
+    }
+    return jsNewElementObj(ctx, id);
 }
 
 JSValue jsRequestAnimationFrame(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -275,6 +416,11 @@ void buildShim(JSContext* ctx) {
     JSValue doc = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, doc, "getElementById",
                       JS_NewCFunction(ctx, jsGetElementById, "getElementById", 1));
+    // (#3363交互) document 级监听(事件冒泡末端, addEventListener 同名语义)
+    JS_SetPropertyStr(ctx, doc, "addEventListener",
+                      JS_NewCFunction(ctx, jsDocAddEventListener, "addEventListener", 2));
+    JS_SetPropertyStr(ctx, doc, "removeEventListener",
+                      JS_NewCFunction(ctx, jsDocRemoveEventListener, "removeEventListener", 2));
     JS_SetPropertyStr(ctx, global, "document", doc);
     JS_SetPropertyStr(ctx, global, "requestAnimationFrame",
                       JS_NewCFunction(ctx, jsRequestAnimationFrame, "requestAnimationFrame", 1));
@@ -290,6 +436,10 @@ void buildShim(JSContext* ctx) {
     JS_SetPropertyStr(ctx, global, "console", console);
     JS_SetPropertyStr(ctx, global, "window", JS_DupValue(ctx, global));
     JS_SetPropertyStr(ctx, global, "self", JS_DupValue(ctx, global));
+    // (#3363交互) document 对象持久引用(事件冒泡 this=document 用; destroy释放)
+    if (JsContext* st = stateForCtx(ctx)) {
+        st->docObj = JS_GetPropertyStr(ctx, global, "document");
+    }
     JS_FreeValue(ctx, global);
 }
 
@@ -301,6 +451,17 @@ void destroyContext(JsContext* st) {
     JSContext* ctx = st->ctx;
     for (auto& tm : st->timers) JS_FreeValue(ctx, tm.fn);
     st->timers.clear();
+    // (#3363交互) 持久元素对象/监听器表/document引用释放(值归ctx)
+    for (auto& kv : st->elementObjs) JS_FreeValue(ctx, kv.second);
+    st->elementObjs.clear();
+    for (auto& kv : st->listeners)
+        for (JSValue fn : kv.second) JS_FreeValue(ctx, fn);
+    st->listeners.clear();
+    for (auto& kv : st->docListeners)
+        for (JSValue fn : kv.second) JS_FreeValue(ctx, fn);
+    st->docListeners.clear();
+    if (!JS_IsUndefined(st->docObj)) JS_FreeValue(ctx, st->docObj);
+    st->docObj = JS_UNDEFINED;
     g_ctxToState.erase(ctx);
     JS_FreeContext(ctx);
     if (st->cq) {
@@ -380,6 +541,90 @@ void handleTick(const Task& t) {
     for (auto& tm : due) JS_FreeValue(ctx, tm.fn);
 }
 
+// (#3363交互) 宿主命中测试后投递的 DOM 事件: 事件对象(浏览器语义面:
+// type/target/currentTarget/clientX/clientY/x/y/button/detail + 控制面
+// stopPropagation/preventDefault) → 三级派发:
+//   ① DOM0 属性 on<type>(元素对象普通属性, 派发时读取)
+//   ② 元素 addEventListener 监听(快照+Dup: 回调内可注销自身)
+//   ③ document 级监听(冒泡末端) — stopPropagation 置 _stopped 后逐级中断
+// 回调内 setAttribute → 变更队列 → 宿主 drainChanges → 渲染回流(下帧上屏)。
+void handleEvent(const Task& t) {
+    auto it = g_contexts.find(t.contextId);
+    if (it == g_contexts.end()) return;
+    JsContext* st = it->second;
+    JSContext* ctx = st->ctx;
+    JSValue elem;
+    auto eo = st->elementObjs.find(t.payload);
+    if (eo != st->elementObjs.end()) {
+        elem = JS_DupValue(ctx, eo->second);
+    } else {   // 事件先于脚本 getElementById: 持久建对象(后续查询同身份)
+        elem = jsNewElementObj(ctx, t.payload);
+        st->elementObjs[t.payload] = JS_DupValue(ctx, elem);
+    }
+    JSValue ev = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, ev, "type", JS_NewString(ctx, t.payload2.c_str()));
+    JS_SetPropertyStr(ctx, ev, "target", JS_DupValue(ctx, elem));
+    JS_SetPropertyStr(ctx, ev, "currentTarget", JS_DupValue(ctx, elem));
+    JS_SetPropertyStr(ctx, ev, "clientX", JS_NewFloat64(ctx, t.evX));
+    JS_SetPropertyStr(ctx, ev, "clientY", JS_NewFloat64(ctx, t.evY));
+    JS_SetPropertyStr(ctx, ev, "x", JS_NewFloat64(ctx, t.evX));
+    JS_SetPropertyStr(ctx, ev, "y", JS_NewFloat64(ctx, t.evY));
+    JS_SetPropertyStr(ctx, ev, "button", JS_NewInt32(ctx, t.button));
+    JS_SetPropertyStr(ctx, ev, "detail", JS_NewInt32(ctx, t.detail));
+    JS_SetPropertyStr(ctx, ev, "stopPropagation",
+                      JS_NewCFunction(ctx, jsStopPropagation, "stopPropagation", 0));
+    JS_SetPropertyStr(ctx, ev, "preventDefault",
+                      JS_NewCFunction(ctx, jsPreventDefault, "preventDefault", 0));
+    auto stopped = [&ctx, &ev]() {
+        JSValue v = JS_GetPropertyStr(ctx, ev, "_stopped");
+        bool s = JS_ToBool(ctx, v) > 0;
+        JS_FreeValue(ctx, v);
+        return s;
+    };
+    auto callFn = [&](JSValueConst fn, JSValueConst thisVal) {
+        JSValue r = JS_Call(ctx, fn, thisVal, 1, &ev);
+        if (JS_IsException(r))
+            jsLog("[js] 事件回调异常: %s#%s: %s\n", t.payload.c_str(),
+                  t.payload2.c_str(), exceptionText(ctx).c_str());
+        JS_FreeValue(ctx, r);
+    };
+    armInterrupt(10);
+    // ① DOM0 属性
+    {
+        std::string prop = "on" + t.payload2;
+        JSValue h = JS_GetPropertyStr(ctx, elem, prop.c_str());
+        if (JS_IsFunction(ctx, h)) callFn(h, elem);
+        JS_FreeValue(ctx, h);
+    }
+    // ② 元素监听
+    if (!stopped()) {
+        auto lit = st->listeners.find({t.payload, t.payload2});
+        if (lit != st->listeners.end() && !lit->second.empty()) {
+            std::vector<JSValue> fns = lit->second;
+            for (auto& fn : fns) JS_DupValue(ctx, fn);
+            for (JSValue fn : fns) {
+                if (!stopped()) callFn(fn, elem);
+                JS_FreeValue(ctx, fn);
+            }
+        }
+    }
+    // ③ document 冒泡
+    if (!stopped() && !JS_IsUndefined(st->docObj)) {
+        auto dit = st->docListeners.find(t.payload2);
+        if (dit != st->docListeners.end() && !dit->second.empty()) {
+            std::vector<JSValue> fns = dit->second;
+            for (auto& fn : fns) JS_DupValue(ctx, fn);
+            for (JSValue fn : fns) {
+                if (!stopped()) callFn(fn, st->docObj);
+                JS_FreeValue(ctx, fn);
+            }
+        }
+    }
+    disarmInterrupt();
+    JS_FreeValue(ctx, ev);
+    JS_FreeValue(ctx, elem);
+}
+
 void handleEval(const Task& t) {
     std::string text;
     auto it = g_contexts.find(t.contextId);
@@ -411,6 +656,28 @@ void workerLoop() {
     // runtime 在宿主扫描线程创建 → 栈顶快照属于创建线程; worker 起点先对齐
     // 本线程栈(JS_UpdateStackTop), 此后每次处理任务前刷新(任务处理深度一致)。
     JS_UpdateStackTop(g_rt);
+    // (#3363) worker线程SEH翻译器: 引擎深栈UAF时打印现场(模块+rva, 供反汇编)
+    // 并经顶层catch优雅降级(销毁全部上下文, 不崩死进程; SVG JS静态显示)。
+    _set_se_translator([](unsigned int code, _EXCEPTION_POINTERS* ep) {
+        void* addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+        HMODULE m = nullptr; char mp[MAX_PATH] = "";
+        if (addr) GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                     (LPCSTR)addr, &m);
+        const char* base = "unknown";
+        unsigned long long rva = 0;
+        if (m) {
+            rva = (unsigned long long)((char*)addr - (char*)m);
+            if (GetModuleFileNameA(m, mp, MAX_PATH) > 0) {
+                base = mp; const char* s = mp + strlen(mp);
+                while (s > mp && s[-1] != '\\' && s[-1] != '/') s--;
+                base = s;
+            }
+        }
+        jsLog("[js] worker SEH code=0x%08X at=%p mod=%s rva=%llX\n",
+              code, addr, base, rva);
+        throw std::runtime_error("js-worker-seh");
+    });
     while (true) {
         Task t;
         {
@@ -423,15 +690,29 @@ void workerLoop() {
             g_tasks.pop();
         }
         JS_UpdateStackTop(g_rt);   // 栈顶=本线程当前帧(与执行点一致)
-        switch (t.kind) {
-        case TK_SETUP: handleSetup(t); break;
-        case TK_DESTROY: {
-            auto it = g_contexts.find(t.contextId);
-            if (it != g_contexts.end()) { destroyContext(it->second); g_contexts.erase(it); }
-            break;
-        }
-        case TK_TICK: handleTick(t); break;
-        case TK_EVAL: handleEval(t); break;
+        try {
+            switch (t.kind) {
+            case TK_SETUP: handleSetup(t); break;
+            case TK_DESTROY: {
+                auto it = g_contexts.find(t.contextId);
+                if (it != g_contexts.end()) { destroyContext(it->second); g_contexts.erase(it); }
+                break;
+            }
+            case TK_TICK: handleTick(t); break;
+            case TK_EVAL: handleEval(t); break;
+            case TK_EVENT: handleEvent(t); break;
+            }
+        } catch (const std::exception& e) {
+            // 引擎/上下文状态可疑: 全量销毁防复崩(JS SVG静态降级, 新setup可重建)
+            jsLog("[js] worker任务异常(上下文全量销毁): %s kind=%d\n",
+                  e.what(), (int)t.kind);
+            for (auto& kv : g_contexts) {
+                auto q = kv.second->cqKey;
+                destroyContext(kv.second);
+                std::lock_guard<std::mutex> lk(g_cqMutex);
+                g_changeQueues.erase(q);
+            }
+            g_contexts.clear();
         }
     }
 }
@@ -465,6 +746,23 @@ void apiTick(const char* id, double tSec) {
     t.contextId = id;
     t.time = tSec;
     enqueue(std::move(t));
+}
+
+bool apiDispatchEvent(const char* id, const char* targetId, const char* type,
+                      double x, double y, int button, int detail) {
+    if (!g_running.load(std::memory_order_relaxed) || !id || !targetId || !type)
+        return false;
+    Task t;
+    t.kind = TK_EVENT;
+    t.contextId = id;
+    t.payload = targetId;
+    t.payload2 = type;
+    t.evX = x;
+    t.evY = y;
+    t.button = button;
+    t.detail = detail;
+    enqueue(std::move(t));
+    return true;
 }
 
 int64_t apiEval(const char* id, const char* code) {
@@ -520,7 +818,7 @@ const char* apiRuntimeVersion() { return JS_GetVersion(); }
 
 static const FccJsApi kJsApi = {
     FCC_JS_API_VERSION,
-    apiSetup, apiDestroy, apiTick,
+    apiSetup, apiDestroy, apiTick, apiDispatchEvent,
     apiPollChange, apiEval, apiPollResult,
     apiFreeStr, apiContextCount, apiRuntimeVersion,
     {},

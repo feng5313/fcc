@@ -88,6 +88,7 @@ struct SvgVecCurve {
 // 按文档序提取(与 svgPreScanShapes 同源扫描技术)。坐标已含 viewBox 换算与祖先
 // transform, y=首行基线; 字号/字距已换算画布px。
 struct SvgTextItem {
+    std::string id;                     // 元素id(<text>的id属性; JS textContent动态映射用, 空=无id)
     float x = 0.f, y = 0.f;             // 锚点画布px(y=基线; text-anchor 语义: start=左端/middle=中心/end=右端)
     std::string text;                   // UTF-8(XML 实体已解码; 多行以 \n 分隔)
     std::string fontFamily;             // font-family 首候选(空=默认)

@@ -26,6 +26,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <list>             // (#3363) AnimVecSlot::ownedSynth — JS活性同步节点稳定
+#include <unordered_set>   // (#3363) miss建槽 live 指针过滤
 
 namespace editor {
 
@@ -1878,9 +1880,17 @@ struct AnimVecSlot {
     // 轨道深拷贝归槽所有(调用方轨道表生命周期不随槽 — 编辑暂停卸载播放装载
     // 轨道重建后同层槽命中, 外部指针悬垂=UAF)
     std::vector<svganim::Track> ownedTracks;
+    // (#3363) JS合成轨道活性同步: 宿主 jsSynth 表值非时间函数(脚本任意改),
+    // 深拷贝隔离=槽渲染旧值(sr1.svg画面静止根因)。ownedSynth=槽内活拷贝
+    // (std::list 节点地址稳定: 追加/摘除不使 perCurve/groups.tracks 指针悬垂,
+    // 与 vector growth 不同); synthReg=已登记节点地址表(注销摘引用);
+    // jsGen=已同步宿主代(调用方任一变更递增, ≠即同步)。
+    std::list<svganim::Track> ownedSynth;
+    std::vector<const svganim::Track*> synthReg;
+    uint64_t jsGen = 0;
     // CPU兜底数据(静态基数据: 播放期锚点/基础样式不变)
     VectorCurveData baseVd;
-    std::vector<std::vector<const svganim::Track*>> perCurve;   // 指针指入ownedTracks
+    std::vector<std::vector<const svganim::Track*>> perCurve;   // 指针指入ownedTracks/ownedSynth
     std::vector<svganim::Base> baseArr;
     std::vector<int> curveDom;          // (#3158) 曲线序→轨道targetCurves域索引(空=恒等)
     double lastT = -1e18;
@@ -2378,6 +2388,87 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
     // dashOff/width/transform烘焙→CR采样→边→polygonCoveragePass区域映射xform+
     // vectorShadePass), 精确还原动画语义。仅非SVG曲线(dab链)仍CPU兜底。
     return true;
+}
+
+// (#3363) JS合成轨道活性同步: 宿主 jsSynth 表(值非时间函数, 脚本任意改) →
+// 槽 ownedSynth 对齐。身份=(targetId, attribute); 三种操作:
+//   ①注销: 槽已登记但 live 不再有(宿主上下文换血) → perCurve/groups 摘指针+删节点
+//   ②值更新: 命中槽内拷贝 → keys[0].value 原位改(单键离散轨, 求值链当帧即取新值)
+//   ③新轨: 整拷贝入 ownedSynth(list 追加=节点地址稳定) + perCurve[目标曲线]
+//     + 覆盖目标曲线的组 g.tracks(GPU求值链=animVecApplyStyle(g.tracks);
+//     CPU兜底链=slot.perCurve; 组内多目标曲线经 break 去重=元素级一次应用)
+// 合成轨无 geoKeys → 组 hasGeo 不变; dash组动画 dashOff 经 ovr.dashOffSet 由
+// animVecRebuildDynEdges bandDyn 分支承接。gen=宿主代(槽记录值相等=零开销直返)。
+// 返回=本次是否改槽(新轨/值变更/注销; true=调用方须重物化)。
+static bool animVecSyncJsTracks(AnimVecSlot& slot,
+                                const std::list<svganim::Track>& live, uint64_t gen) {
+    if (slot.jsGen == gen) return false;   // 本帧无变更
+    slot.jsGen = gen;
+    auto findOwned = [&slot](const std::string& id,
+                             const std::string& attr) -> svganim::Track* {
+        for (auto& tr : slot.ownedSynth)
+            if (tr.targetId == id && tr.attribute == attr) return &tr;
+        return nullptr;
+    };
+    // ①注销 live 不再含有的槽内合成轨
+    int nDel = 0;
+    for (size_t i = slot.synthReg.size(); i-- > 0; ) {
+        const svganim::Track* tr = slot.synthReg[i];
+        bool found = false;
+        for (const auto& lt : live)
+            if (lt.targetId == tr->targetId && lt.attribute == tr->attribute) {
+                found = true; break;
+            }
+        if (found) continue;
+        for (auto& pc : slot.perCurve) {
+            for (size_t j = pc.size(); j-- > 0; )
+                if (pc[j] == tr) pc.erase(pc.begin() + (long)j);
+        }
+        for (auto& g : slot.groups) {
+            for (size_t j = g.tracks.size(); j-- > 0; )
+                if (g.tracks[j] == tr) g.tracks.erase(g.tracks.begin() + (long)j);
+        }
+        for (auto it = slot.ownedSynth.begin(); it != slot.ownedSynth.end(); ++it)
+            if (&*it == tr) { slot.ownedSynth.erase(it); break; }
+        slot.synthReg.erase(slot.synthReg.begin() + (long)i);
+        nDel++;
+    }
+    // ②③值更新/新轨登记
+    int nNew = 0, nUpd = 0;
+    for (const auto& lt : live) {
+        svganim::Track* owned = findOwned(lt.targetId, lt.attribute);
+        if (owned) {
+            if (owned->keys.size() == 1 && lt.keys.size() == 1 &&
+                owned->keys[0].value != lt.keys[0].value) {
+                owned->keys[0].value = lt.keys[0].value;
+                nUpd++;
+            }
+            continue;
+        }
+        slot.ownedSynth.push_back(lt);
+        svganim::Track* nt = &slot.ownedSynth.back();
+        slot.synthReg.push_back(nt);
+        for (int ci : nt->targetCurves)
+            if (ci >= 0 && ci < (int)slot.perCurve.size()) {
+                if (nt->jsGroupXf)   // (#3363) 组级transform: 求值序先于叶轨(DOM层级)
+                    slot.perCurve[ci].insert(slot.perCurve[ci].begin(), nt);
+                else
+                    slot.perCurve[ci].push_back(nt);
+            }
+        for (auto& g : slot.groups)
+            for (int ci : nt->targetCurves)
+                if (ci >= (int)g.curveBegin && ci < (int)g.curveEnd) {
+                    g.tracks.push_back(nt);
+                    break;
+                }
+        nNew++;
+    }
+    static int s_syncLog = 0;
+    if (s_syncLog < 5 || (s_syncLog % 300) == 0)
+        LOGD("[svgjs] 槽同步: gen=%llu 值更新=%d 新轨=%d 注销=%d 槽内合成轨=%zu\n",
+             (unsigned long long)gen, nUpd, nNew, nDel, slot.ownedSynth.size());
+    s_syncLog++;
+    return (nNew | nUpd | nDel) != 0;
 }
 
 // (#3191) 定向profiling: animVecRenderGpu各段CPU耗时累计+gpuprof GPU分段
@@ -3051,13 +3142,15 @@ bool animVecRenderCpu(AnimVecSlot& slot, double t) {
 // 边光栅化主导(#3204 CS路径+bbox scissor限域, svgcov 0.4-3ms), RT尺寸仅影响
 // ClearUAV带宽(视口级≈MB/帧可忽略)。返回texture句柄。
 uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
-                                   const VectorCurveData& baseVd,
-                                   const std::vector<std::vector<const svganim::Track*>>& perCurve,
-                                   const std::vector<svganim::Base>& base,
-                                   double t, int canvasW, int canvasH,
-                                   const VectorDisplayRegion& region,
-                                   uint64_t* frameSig,
-                                   const std::vector<int>* curveDom) {
+                                    const VectorCurveData& baseVd,
+                                    const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                                    const std::vector<svganim::Base>& base,
+                                    double t, int canvasW, int canvasH,
+                                    const VectorDisplayRegion& region,
+                                    uint64_t* frameSig,
+                                    const std::vector<int>* curveDom,
+                                    const std::list<svganim::Track>* jsLive,
+                                    uint64_t jsGen) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || region.W <= 0 || region.H <= 0) return 0;
     if (baseVd.anchors.empty()) return 0;
@@ -3070,6 +3163,11 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
     for (auto& s : s_animVecSlots)
         if (s.key == key) { s.use = ++s_animVecClock; slot = &s; break; }
     if (!slot) {
+        // (#3363诊断) miss原因取证: key构成(内容键^区域键)+区域参数(定位每帧miss)
+        LOGD("[svganim][dbg] 槽MISS key=%llX content=%llX regMix=%llX reg=(%.1f,%.1f)-(%.1f,%.1f) rs=%.3f W=%d H=%d 槽数=%zu\n",
+             (unsigned long long)key, (unsigned long long)contentKey,
+             (unsigned long long)(key ^ contentKey), reg.x0, reg.y0, reg.x1, reg.y1,
+             reg.rasterScale, reg.W, reg.H, s_animVecSlots.size());
         // miss: 建槽(持久RT+静态几何), 成功光栅化首帧才登记(LRU淘汰超限)
         AnimVecSlot ns;
         ns.key = key;
@@ -3078,6 +3176,19 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         ns.W = reg.W; ns.H = reg.H;
         ns.baseVd = baseVd;
         ns.perCurve = perCurve;
+        // (#3363) JS活性轨道不入 ownedTracks 深拷贝(由 animVecSyncJsTracks 归
+        // ownedSynth 活管; 双登记=transform 双重应用)。miss 重建时 live 表常非空
+        // (槽被LRU淘汰而宿主缓存条目仍存续=合成轨已就绪)。
+        if (jsLive && !jsLive->empty()) {
+            std::unordered_set<const svganim::Track*> liveSet;
+            for (const auto& lt : *jsLive) liveSet.insert(&lt);
+            for (auto& pc : ns.perCurve)
+                pc.erase(std::remove_if(pc.begin(), pc.end(),
+                            [&liveSet](const svganim::Track* tr) {
+                                return liveSet.count(tr) != 0;
+                            }),
+                         pc.end());
+        }
         // 轨道深拷贝归槽所有 + perCurve重指(见AnimVecSlot.ownedTracks注释)
         {
             std::vector<const svganim::Track*> order;
@@ -3102,6 +3213,7 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         if (rt == render::INVALID_TEX) return 0;
         ns.tex = (uint32_t)rt;
         bool gpuOk = animVecBuildSlot(ns, baseVd, ns.perCurve, base);
+        if (jsLive) animVecSyncJsTracks(ns, *jsLive, jsGen);   // (#3363) 首帧即带JS当前值
         if (gpuOk) gpuOk = animVecRenderGpu(ns, t);
         if (!gpuOk) animVecRenderCpu(ns, t);
         ns.lastT = t;
@@ -3152,11 +3264,16 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                 }
             }
         }
-    } else if (slot->lastT != t) {
-        // 命中且时间前进: 逐帧物化(GPU优先, 非安全整帧CPU兜底)
-        bool gpuOk = !slot->groups.empty() && animVecRenderGpu(*slot, t);
-        if (!gpuOk) animVecRenderCpu(*slot, t);
-        slot->lastT = t;
+    } else {
+        // (#3363) JS活性同步先于渲染: gen 变更或时间前进任一即重物化(时钟暂停
+        // 期 JS 事件回调改值也能当帧上屏)
+        bool synthChg = jsLive ? animVecSyncJsTracks(*slot, *jsLive, jsGen) : false;
+        if (slot->lastT != t || synthChg) {
+            // 命中且时间前进: 逐帧物化(GPU优先, 非安全整帧CPU兜底)
+            bool gpuOk = !slot->groups.empty() && animVecRenderGpu(*slot, t);
+            if (!gpuOk) animVecRenderCpu(*slot, t);
+            slot->lastT = t;
+        }
     }
     if (frameSig) {
         uint64_t h = key;

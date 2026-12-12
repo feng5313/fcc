@@ -921,7 +921,9 @@ void splitArtifactMesh(const ParticleMesh& src, int kind,
             const float e2z = p.nx * e1y - p.ny * e1x;
             struct P2 { float u, v; uint32_t id; };
             std::vector<P2> pts;
-            for (size_t i = 0; i < c.v.size(); i++) {
+            // 越界根修: addCap逐j重入, 前轮已push cap顶点使 c.v.size()>used.size()
+            // (used=cap前快照) — 以 used.size() 为界: cap新顶点本就不参与本轮hull
+            for (size_t i = 0; i < used.size(); i++) {
                 if (!used[i] || c.tag[i] != j) continue;
                 P2 q;
                 q.u = c.v[i].x * e1x + c.v[i].y * e1y + c.v[i].z * e1z;
