@@ -35,6 +35,8 @@
 ## 2. P0 — 正确性批次（数据竞争/UAF/静默失效，~4.5~5.5 人日）
 
 > 工时口径（#3283 二轮注记）：细项 1~8 定量合计约 3.5~4.5d，标题与 §9 分组值的差额为项 9「渐进」组与逐条复核缓冲预留；#3284 补收条目（mainThreadSync/svg_anim/blur_ps/softbody_render）并入对应细项不单列工时。
+>
+> **完成状态总注记（#3291 10:53）**：下方条目行的 ⌛ 为立项时历史标注，**实际完成状态以 §9 进度表为准——项 1~22 已全部完成**（第一批 P0~P3 #3292~#3314、第二批遗留 #3319~#3323、第三批 #3338~#3343，提交链与验收见 §9/§10/§11）。条目行保留 ⌛ 仅作原始需求记录，勿据此误判待办（史鉴：Z1 曾因此误派项18重复单，实际已由 K#3305 落地）。
 
 1. **粒子激活集断链修复**（0.5d）⌛：particle_system_dx11.cpp:5888-5929 typeFilesFor() 中 bb_call 族仅注册 efield/rain/vol——case10 火焰 bb_fn_fire/bb_call_fire 均缺、case7 雨缺 bb_call_splash/bb_call_ripple（注释自认"call 片段无连带"）、case12 烟雾注册 bb_fn_fire 却缺 bb_call_fire → 与 res/shaders/README.md:124「同生共死」矛盾：纯火焰场景 vType==10 走 fs_particle.hlsl:262 分支无调用→a=0 全透明输出（:276 对 vType==10u 豁免 discard、:282 fragSet×a）=火焰 billboard 不可见+VS 白烧顶点。方案：补齐三 case 注册缺口（case10 需补 bb_fn_fire+bb_call_fire）+ 编译期同生共死校验（bb_fn_x 激活⇔bb_call_x 激活断言；firework 路径豁免：宿主 fs_particle.hlsl:254-255 恒全量 include bb_call_firework、不走激活集，不豁免则误报）。验收：纯火焰发射器场景截图可见火焰；校验断言零触发。
 2. **s_thumbRetry string 跨线程无锁**（10min）⌛：capture_recorder.cpp:453-455 worker 无锁 swap vs :575 主线程赋值=std::string UB。方案：并入既有 s_thumbMtx。验收：build+冒烟。
@@ -108,7 +110,7 @@ worktree fcc-wtU~Y（分支 refine3/p4a~p4e，基于 4f91d0186），全部 --no-
 
 合并后验收（#3291 主工作区）：install.bat exit0 零新警告(仅存量 getenv×3)+CTest 10/10+安装器 0.50.442 生成签名；冒烟纯色图 --exit-sec 5 exit0+粒子链路(active 423/kill_type/面板)+编辑器进出+new_canvas→layer.inherit→set_pixels 物化跟随 3600/3600 红px+undo 反向跟随归零+redo+perf idle 单核 0.92% 无回归。
 
-遗留：renderLeftPanel/renderRightPanel 主体仍>1000 行(工具 switch/图层列表深度耦合块,可继续按域细化)；sky trail gen/rad 两场写-only 无采样点——若批准可整体移除再省~134MB+2 全屏 pass/帧；animMode 帧组 GPU 合成路径未 RPC 端到端触发(无 RPC 暴露,代码为已验证路径直接镜像)。
+遗留（已全部于第三批消化，见§11）：renderLeftPanel/renderRightPanel 主体已由 #3340 拆分至 173/480 行；sky trail gen/rad 写-only 场已由 #3341 整体移除（实测-31.8MiB/-2pass/帧）；animMode 帧组 GPU 合成路径触发口已由 #3318 解决+#3343 端到端验证。
 
 后续补录：merge 59e340f18 含 anyFishBio 重复定义（编译失败修复未及时 commit），由风主 192868deb(18:43) 落库；V#3320 纯搬运丢色板 csActual（矩形高度 0→预设色板变线条+#2951 热区失效），由 #3327(69be20301) 修复——纯搬运拆分仍须 diff 逐块核对教训。
 
