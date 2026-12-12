@@ -125,6 +125,6 @@ worktree fcc-wtU~Y（分支 refine3/p4a~p4e，基于 4f91d0186），全部 --no-
 
 合并后验收（#3291 主工作区）：install.bat exit0 **零新警告**+CTest 10/10+安装器0.50.453生成签名安装；冒烟纯色图--exit-sec 5 exit0+编辑器进出RPC(active:true/layers:1)+粒子面板+发射器添加。
 
-遗留（供后续参考）：ensureEditorInitialized commit3可选未做（svg矢量+blit尾~150行/ora doc setup~112行仍内联，主函数已≤500达成）；worktree fcc-wtZ1~Z5及分支refine3/p5a~p5e已合并可清理（连同第一批fcc-wtA~T/第二批fcc-wtU~Y）。
+遗留：ensureEditorInitialized commit3 已由 #3356 完成（43a96b00e SVG矢量+blit尾段149行→editorInitSvgBlitTail + 2459eb3aa ora doc setup 112行→editorInitOraDocSetup，主函数355→89行调度器化，verify LOST=0+字节级自校验+冒烟全过，合并后 install.bat 0.50.456 零新警告+CTest 10/10+编辑器进出RPC验证）；worktree fcc-wtZ1~Z6及分支refine3/p5a~p6已合并可清理（连同第一批fcc-wtA~T/第二批fcc-wtU~Y）。
 
 工时口径注记（#3283 二轮）：分组预估值与行内细项加总存在 0.3~0.5d 级舍入偏差（「2~6 ~2d」细项定量 ~1.6d；「7~9 2~3d」细项定量 1.5~2.5d+项 9 渐进），冲突时以细项为准；#3284 补收条目并入对应细项，本表预估值不变。
