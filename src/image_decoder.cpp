@@ -1052,7 +1052,8 @@ static void svgScanFilterBlurs(const std::string& text, std::map<std::string, fl
 // in2=noise scale=振幅) = SVG毛绒质感的标准写法; 渲染端对采样点做坐标
 // 重映射扰动近似。
 static void svgScanFilterFur(const std::string& text,
-                              std::map<std::string, std::tuple<float, float, int, int>>& out) {
+                              std::map<std::string, std::tuple<float, float, int, int>>& out,
+                              std::vector<svganim::Track>* animOut = nullptr) {
     size_t pos = 0;
     while (pos < text.size()) {
         size_t lt = text.find("<filter", pos);
@@ -1109,8 +1110,37 @@ static void svgScanFilterFur(const std::string& text,
                     if (!ov.empty()) seed = atoi(ov.c_str());
                 }
             }
-            if (scale > 0.01f && freq > 1e-4f)
+            if (scale > 0.01f && freq > 1e-4f) {
                 out[idv] = {scale, freq, oct, seed};
+                // (#3358) feTurbulence 内嵌 animate(attributeName="baseFrequency")
+                // 提取: 水面涟漪等 filter 噪声动画轨。defs 内非 shape 元素,
+                // 常规轨道扫描(svgPreScanShapes)不采集 → 就地提取后并入轨道集
+                // (调用点 2297+), 目标配对由 S3 的 filter 引用规则完成。
+                if (animOut && ft != std::string::npos) {
+                    size_t tgt = svgTagEnd(inner, ft);
+                    if (tgt != std::string::npos) {
+                        std::string tagBody = inner.substr(ft + 1, tgt - ft - 1);
+                        std::string elem;
+                        if (!tagBody.empty() && tagBody.back() == '/') {
+                            elem = inner.substr(ft, tgt - ft);  // 自闭合=仅开标签
+                        } else {
+                            size_t tc = svgMatchClose(inner, tgt + 1, "feTurbulence");
+                            size_t tcEnd = (tc == std::string::npos)
+                                         ? inner.size() : tc + 14;  // len("</feTurbulence>")
+                            elem = inner.substr(ft, tcEnd - ft);
+                        }
+                        std::vector<svganim::Track> tmp;
+                        svganim::extractEmbeddedTracks(elem, idv, tmp);
+                        for (auto& t : tmp) {
+                            if (t.attribute != "baseFrequency") continue;
+                            // 宿主为 defs 内 filter 元素而非渲染 shape: 清 hostElem,
+                            // targetId=filter id → S3 按 filter="url(#id)" 找目标曲线。
+                            t.hostElem.clear();
+                            animOut->push_back(std::move(t));
+                        }
+                    }
+                }
+            }
         }
         pos = c + 1;
     }
@@ -2229,7 +2259,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     svgScanFilterBlurs(srcText, filterBlurs);
     // (#3182①) filter defs 毛绒扫描(feTurbulence+feDisplacementMap)
     std::map<std::string, std::tuple<float, float, int, int>> filterFurs;
-    svgScanFilterFur(srcText, filterFurs);
+    // (#3358) feTurbulence 内嵌 baseFrequency 动画轨(水面涟漪), 随扫描提取
+    std::vector<svganim::Track> furAnimTracks;
+    svgScanFilterFur(srcText, filterFurs, &furAnimTracks);
     // (#3199) filter defs feDropShadow 组投影扫描(组级 filter 引用解析)
     std::map<std::string, SvgDropShadowParams> filterShadows;
     svgScanFilterShadow(srcText, filterShadows);
@@ -2295,6 +2327,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         svganim::extractEmbeddedTracks(se.raw, se.id, out.anims);
     }
     svganim::parseCssAnimations(srcText, out.anims);
+    // (#3358) filter defs 内 feTurbulence 的内嵌动画轨(水面涟漪 baseFrequency)
+    // 并入轨道集: attribute 独占(furFreq), 追加序不影响其他轨的文档序合成。
+    for (auto& t : furAnimTracks) out.anims.push_back(std::move(t));
 
     int visIdx = -1;
     std::vector<int> curveVisIdx;   // (#3158) 曲线序 → 配对 shape 序(fill/stroke 双曲线同序)
@@ -2700,16 +2735,37 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                  for (size_t i = 0; i < out.curves.size(); i++)
                      if (xmlHasId(out.curves[i].srcXml, tr.targetId)) tr.targetCurves.push_back((int)i);
              }
-             // ②' (#3065 F4) 渐变 stop 轨道: targetId=gradient id →
-             // 引用该渐变的 path(fill="url(#gid)")=宿主曲线
-             if (tr.targetCurves.empty() && !tr.targetId.empty() &&
-                 (tr.attribute == "fill-g1" || tr.attribute == "fill-g2"
-                  || tr.attribute == "fill-gpos")) {
-                 const std::string url = "fill=\"url(#" + tr.targetId + ")\"";
-                 for (size_t i = 0; i < out.curves.size(); i++)
-                     if (out.curves[i].srcXml.find(url) != std::string::npos)
-                         tr.targetCurves.push_back((int)i);
-             }
+              // ②' (#3065 F4) 渐变 stop 轨道: targetId=gradient id →
+              // 引用该渐变的 path(fill="url(#gid)")=宿主曲线
+              if (tr.targetCurves.empty() && !tr.targetId.empty() &&
+                  (tr.attribute == "fill-g1" || tr.attribute == "fill-g2"
+                   || tr.attribute == "fill-gpos")) {
+                  const std::string url = "fill=\"url(#" + tr.targetId + ")\"";
+                  for (size_t i = 0; i < out.curves.size(); i++)
+                      if (out.curves[i].srcXml.find(url) != std::string::npos)
+                          tr.targetCurves.push_back((int)i);
+              }
+              // ②'' (#3358) feTurbulence 噪声频率轨(水面涟漪): targetId=filter id
+              // → 引用该 filter 的曲线=宿主。双通道与滤镜参数应用(形状级
+              // filter="url(#fid)" / 祖先组 shadowFilter)同口径; 同源拆分对由
+              // 后续 sibling 扩展补齐。
+              if (tr.targetCurves.empty() && !tr.targetId.empty() &&
+                  tr.attribute == "baseFrequency") {
+                  for (size_t i = 0; i < out.curves.size(); i++) {
+                      std::string gid, fv;
+                      if (!out.curves[i].srcXml.empty() &&
+                          svgExtractAttr(out.curves[i].srcXml, "filter", fv) &&
+                          !fv.empty())
+                          gid = svgUrlId(fv);
+                      if (gid.empty()) {
+                          int vi = (i < curveVisIdx.size()) ? curveVisIdx[i] : -1;
+                          if (vi >= 0 && vi < (int)pairForShape.size())
+                              gid = pairForShape[vi].shadowFilter;
+                      }
+                      if (!gid.empty() && gid == tr.targetId)
+                          tr.targetCurves.push_back((int)i);
+                  }
+              }
             // ③ "@shapeN"(CSS 扫描对无 id 元素的文档序合成目标)
             if (tr.targetCurves.empty() && tr.targetId.size() >= 7 &&
                 tr.targetId.compare(0, 6, "@shape") == 0) {

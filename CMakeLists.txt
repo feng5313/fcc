@@ -1838,6 +1838,11 @@ target_compile_definitions(fcc_updater_tests PRIVATE UPDATER_TESTS UPDATER_CORE_
 add_executable(fcc_viewer_geom_tests tests/viewer_geom/viewer_geom_tests.cpp)
 target_include_directories(fcc_viewer_geom_tests PRIVATE src)
 
+# (#3358) svg_anim 动画轨道核心单测: feTurbulence 内嵌 baseFrequency 动画轨
+# (水面涟漪) 提取→求值→覆盖→样式应用 全链程序化验证(svg_anim.cpp 自足依赖)
+add_executable(fcc_svg_anim_tests tests/svg_anim/svg_anim_tests.cpp src/svg_anim.cpp)
+target_include_directories(fcc_svg_anim_tests PRIVATE src)
+
 if(MSVC)
     target_compile_definitions(fcc_compat_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(fcc_crash_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -1846,6 +1851,7 @@ if(MSVC)
     target_compile_definitions(fcc_selfinst_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(fcc_updater_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(fcc_viewer_geom_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_svg_anim_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
 add_test(NAME i18n_parity COMMAND fcc_i18n_tests)
@@ -1857,14 +1863,15 @@ add_test(NAME log COMMAND fcc_log_tests)
 add_test(NAME selfinst COMMAND fcc_selfinst_tests)
 add_test(NAME updater COMMAND fcc_updater_tests)
 add_test(NAME viewer_geom COMMAND fcc_viewer_geom_tests)
-set_tests_properties(i18n_parity engine_core compat crash crypto log selfinst updater viewer_geom
+add_test(NAME svg_anim COMMAND fcc_svg_anim_tests)
+set_tests_properties(i18n_parity engine_core compat crash crypto log selfinst updater viewer_geom svg_anim
     PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # 伞目标：一次构建全部测试 exe（供 CI/本地显式 --target fcc_tests）
 add_custom_target(fcc_tests DEPENDS
     fcc_i18n_tests fcc_engine_tests
     fcc_compat_tests fcc_crash_tests fcc_crypto_tests fcc_log_tests
-    fcc_selfinst_tests fcc_updater_tests fcc_viewer_geom_tests)
+    fcc_selfinst_tests fcc_updater_tests fcc_viewer_geom_tests fcc_svg_anim_tests)
 
 # #3110 优化5: i18n 键完整性审计纳入 CTest（防再漂移，enable_testing已由#3107启用）
 # ----------------------------------------------------------------------------

@@ -2019,6 +2019,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         memcpy(bs.fill, st.gc1, 4);
         memcpy(bs.stroke, st.color, 4);
         bs.width = st.size; bs.dashOff = st.dashOff;
+        bs.furFreq = st.furFreq;  // (#3358) 毛绒噪声频率基准(to/additive相对)
         if (i < base.size()) {
             bs.fillOp = base[i].fillOp;
             bs.strokeOp = base[i].strokeOp;
@@ -2035,6 +2036,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         memcpy(io.stopCol, st.stopCol, sizeof(io.stopCol));
         for (int k = 0; k < st.nstops && k < 16; k++) io.stopPos[k] = st.stopPos[k];
         io.gpos[0] = st.gx1; io.gpos[1] = st.gy1; io.gpos[2] = st.gx2; io.gpos[3] = st.gy2;
+        io.furFreq = st.furFreq;  // (#3358) 静态值载入, furFreqSet轨覆盖后回读
         svganim::applyOverridesToStyle(ovr, bs, io);
         memcpy(st.gc1, io.gc1, 4); memcpy(st.gc2, io.gc2, 4);
         st.color[0] = io.lineRGB[0]; st.color[1] = io.lineRGB[1]; st.color[2] = io.lineRGB[2];
@@ -2043,6 +2045,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         memcpy(st.stopCol, io.stopCol, sizeof(st.stopCol));
         for (int k = 0; k < st.nstops && k < 16; k++) st.stopPos[k] = io.stopPos[k];
         st.gx1 = io.gpos[0]; st.gy1 = io.gpos[1]; st.gx2 = io.gpos[2]; st.gy2 = io.gpos[3];
+        st.furFreq = io.furFreq;  // (#3358) 时变毛绒噪声频率(baseFrequency动画轨)
         if (ovr.xformSet && i < vd.anchors.size()) {   // transform→锚点仿射(画布px域)+线宽随缩放
             const float* m = ovr.xform;
             for (auto& pt : vd.anchors[i]) {
@@ -2090,6 +2093,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     memcpy(bs.stroke, baseSt.color, 4);
     bs.width = baseSt.size; bs.dashOff = baseSt.dashOff;
     bs.fillOp = base.fillOp; bs.strokeOp = base.strokeOp; bs.op = base.op;
+    bs.furFreq = baseSt.furFreq;  // (#3358) 毛绒噪声频率基准(to/additive相对)
     svganim::applyTarget(tracks, t, bs, ovr);
     svganim::StyleIO io;
     memcpy(io.gc1, baseSt.gc1, 4); memcpy(io.gc2, baseSt.gc2, 4);
@@ -2101,6 +2105,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     for (int k = 0; k < baseSt.nstops && k < 16; k++) io.stopPos[k] = baseSt.stopPos[k];
     io.gpos[0] = baseSt.gx1; io.gpos[1] = baseSt.gy1;
     io.gpos[2] = baseSt.gx2; io.gpos[3] = baseSt.gy2;
+    io.furFreq = baseSt.furFreq;  // (#3358) 静态值载入, furFreqSet轨覆盖后回读
     svganim::applyOverridesToStyle(ovr, bs, io);
     memcpy(outSt.gc1, io.gc1, 4); memcpy(outSt.gc2, io.gc2, 4);
     outSt.color[0] = io.lineRGB[0]; outSt.color[1] = io.lineRGB[1];
@@ -2111,6 +2116,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     for (int k = 0; k < io.nstops && k < 16; k++) outSt.stopPos[k] = io.stopPos[k];
     outSt.gx1 = io.gpos[0]; outSt.gy1 = io.gpos[1];
     outSt.gx2 = io.gpos[2]; outSt.gy2 = io.gpos[3];
+    outSt.furFreq = io.furFreq;  // (#3358) 时变毛绒噪声频率(baseFrequency动画轨)
 }
 
 // 填充上色参数(与renderVectorCurvesToRT的shade lambda逐位同数学)
@@ -2930,6 +2936,11 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
             // (#3199/#3204) fur像素域(feDisplacementMap精确语义): 共用furPixelPass
             // (invXf噪声场随组旋转/缩放+bb限域, 详见其注释)。
             if (fst.furScale > 0.01f && fst.furFreq > 1e-4f) {
+                // (#3358) 水面涟漪取证: baseFrequency 动画轨 → furFreq 随文档
+                // 时间 t 变化(时变噪声生效证明; 静态轨=恒等于 base 不变)。
+                if (s_svgGeoDbg && s_animVecProf.frames % 30 == 0)
+                    LOGD("[furbf] t=%.3f furFreq=%.5f base=%.5f scale=%.2f oct=%d\n",
+                         t, fst.furFreq, g.fillSt.furFreq, fst.furScale, fst.furOct);
                 if (furPixelPass(sp, fst.furScale, fst.furFreq, fst.furOct, fst.furSeed))
                     return true;
                 // shader未就绪→落到直shade(毛绒缺失一帧, 下一帧恢复)

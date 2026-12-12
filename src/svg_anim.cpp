@@ -1566,6 +1566,18 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
             for (int i = 0; i < 4 && i < (int)v.nums.size(); i++)
                 ovr.fillGpos[i] = v.nums[i];
             ovr.fillGposSet = true;
+        } else if (a == "baseFrequency" &&
+                   (v.kind == Value::Num ||
+                    (v.kind == Value::NumList && !v.nums.empty()))) {
+            // (#3358) feTurbulence 噪声频率轨(水面涟漪): 宿主=引用该 filter 的曲线,
+            // 轨道由 svgScanFilterFur 从 filter defs 内嵌 animate 提取(见 image_decoder)。
+            // 值域口径与静态提取一致(#3208): 单值×2, 两分量 a+b → 毛绒噪声频率。
+            float f = (v.kind == Value::Num) ? v.num * 2.f
+                     : (v.nums.size() >= 2 ? v.nums[0] + v.nums[1]
+                                            : v.nums[0] * 2.f);
+            ovr.furFreq = tr.toAnim ? base.furFreq + (f - base.furFreq) * u
+                                    : (vsum ? base.furFreq + f : f);
+            ovr.furFreqSet = true;
         } else if (tr.attribute.empty() && tr.keys.size() == 1 && tr.isCss == false) {
             // set(无 attributeName): 单值离散, 由调用方忽略
         }
@@ -1643,6 +1655,10 @@ bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) 
     }
     if (ovr.fillGposSet) {
         for (int i = 0; i < 4; i++) st.gpos[i] = ovr.fillGpos[i];
+        chg = true;
+    }
+    if (ovr.furFreqSet) {  // (#3358) feTurbulence baseFrequency 轨 → 毛绒噪声频率
+        st.furFreq = ovr.furFreq;
         chg = true;
     }
     if (!ovr.fillSet && (foMult != 1.f || opMult != 1.f)) {

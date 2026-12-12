@@ -158,6 +158,10 @@ struct Overrides {
     bool fillG1Set = false;  uint8_t fillG1[4] = {0, 0, 0, 255};
     bool fillG2Set = false;  uint8_t fillG2[4] = {0, 0, 0, 255};
     bool fillGposSet = false; float fillGpos[4] = {0, 0, 1, 1};    // gx1,gy1,gx2,gy2
+    // (#3358) feTurbulence 噪声频率轨(水面涟漪): attributeName="baseFrequency"
+    // 的 animate 轨求值结果 → 毛绒位移噪声频率(与静态提取同口径:
+    // 单值×2 / 两分量 a+b, 见 svgScanFilterFur #3208)
+    bool furFreqSet = false; float furFreq = 0.f;
 };
 // 基础值(调用方从曲线当前样式+原文属性提取; to-only/additive/accumulate 相对基准)
 struct Base {
@@ -169,6 +173,7 @@ struct Base {
     float width = 0.f;                   // 当前描边宽(画布px)
     float dashOff = 0.f;                 // 当前 dashoffset
     float xform[6] = {1, 0, 0, 1, 0, 0}; // 当前(基础)仿射
+    float furFreq = 0.f;                 // (#3358) 当前毛绒噪声频率(静态提取口径)
 };
 // 按轨道文档序求值合成(只消费 displayable 属性, transform 逐轨乘入 xform;
 // to-only=base→值按进度插值; additive/accumulate transform 矩阵合成)
@@ -190,6 +195,8 @@ struct StyleIO {
     int nstops = 0, snstops = 0;
     bool gradFill = false;
     float gpos[4] = {0.f, 0.f, 1.f, 1.f}; // (#3065) 渐变端点 gx1,gy1,gx2,gy2(归一)
+    float furFreq = 0.f;                 // (#3358) 毛绒噪声频率(调用方载入静态值,
+                                        // furFreqSet 轨覆盖后回读; 单值×2/两分量a+b)
 };
 // srcXml 原生 opacity 系基础值(fill-opacity/stroke-opacity/opacity, 未设=1)
 void baseFromXml(const std::string& srcXml, Base& b);
