@@ -6157,12 +6157,14 @@ static void editorInitOraParseLayers(EditorContext& ctx, const std::string& path
     }
 }
 
-bool ensureEditorInitialized() {
-    auto& ctx = g_ctx;
-    if (ctx.pendingImagePath.empty()) return true;
-    std::string path = ctx.pendingImagePath;
+// (#3003风主令 msg#15259) SVG矢量 + (#2678风主令·进入即时) 即时进入blit + 异步
+// 全量解码: ensureEditorInitialized 尾段的三条加载路径。SVG=矢量文档: 进入编辑
+// 必须转为**矢量图编辑**(锚点曲线+填充/描边样式)，而不是编辑 nanosvg 光栅化后的
+// 像素，解析失败/无可见形状 → 落到像素路径兜底; 显示档纹理可用 → GPU拉伸进画布
+// 尺寸自有RT纹理即时进入+全量后台补齐(pollEditorFullUpgrade); 否则异步全量解码。
+static bool editorInitSvgBlitTail(EditorContext& ctx, const std::string& path) {
     // (#2678F) pendingImagePath 保持到初始化真正完成(全量解码在飞期逐帧重试),
-    // 各成功分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
+    // 各成功/失败分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
     auto finishInit = [&ctx] { ctx.pendingImagePath.clear(); };
     // (#2778) 普通图(jpg/png)标准元数据(EXIF/XMP/COM/tEXt)读取 → 工具面板
     // "元数据"类别; fcp/ora有自己的manifest条目语义, supportsFileMeta排除。
@@ -6172,6 +6174,163 @@ bool ensureEditorInitialized() {
         if (file_meta::readFileMeta(p, ctx.metadataItems, ctx.sourceExif))
             ctx.fileMetaLoaded = true;
     };
+    // (#3003风主令 msg#15259) SVG=矢量文档: 进入编辑必须转为**矢量图编辑**
+    // (锚点曲线+填充/描边样式)，而不是编辑 nanosvg 光栅化后的像素。解析失败/
+    // 无可见形状 → 落到下方像素路径兜底。
+    {
+        std::string extSvg = path;
+        auto dotS = extSvg.find_last_of('.');
+        if (dotS != std::string::npos) {
+            extSvg = extSvg.substr(dotS);
+            std::transform(extSvg.begin(), extSvg.end(), extSvg.begin(), ::tolower);
+            if (extSvg == ".svg") {
+                // 动画态先复位再载入(#3054 S3): SVG载入可转换出帧图层(动画轨道
+                // 物化), 转换按新文档缺省fps取末帧时长并置animMode — 复位必须在
+                // editorLoadSvgVector之前, 载入后复位会清掉转换结果
+                ctx.previewMode = false;
+                ctx.animMode = false;
+                ctx.animFps = 12.0;
+                ctx.animGlobalInterp = 0;
+                SvgVectorDoc vd;
+                if (decodeSvgVectors(path, vd) && editorLoadSvgVector(ctx, path, vd)) {
+                    loadFileMetaIntoEditor(path);   // (#2778) svg无标准元数据=空操作
+                    clearHistory();          // 矢量基线快照(undo回到载入态)
+                    pushHistorySnapshot();
+                    ctx.backupDirty = false;
+                    finishInit();
+                    return true;
+                }
+            }
+        }
+    }
+    // (#2678风主令·进入即时) 进入编辑器**不等全量解码**：显示档像素(pixelCache)已
+    // 解码且纹理已上屏(g_textureCache) → GPU 拉伸该纹理进画布尺寸的自有 RT 纹理，
+    // 即时可看可画；全量分辨率后台解码 + 逐帧有界分块上传补齐(pollEditorFullUpgrade)。
+    // "编辑保存不允许改变分辨率"由保存路径 waitForEditorFullBase() 保证。
+    if (!ctx.basePixelsMissing()) {
+        PixelData disp;
+        if (pixelCacheGet(path, disp) && disp.pixels && disp.w > 0 && disp.h > 0) {
+            TexCacheEntry gt = loadTextureFromCache(path);   // 主线程：已上传的显示档纹理
+            if (gt.id && render::g_backend) {
+                int cw = (disp.origW > 0 ? disp.origW : disp.w);
+                int ch = (disp.origH > 0 ? disp.origH : disp.h);
+                auto tCreate0 = std::chrono::steady_clock::now();
+                render::TexHandle canvas = render::g_backend->createStagingTexture(cw, ch);
+                double msCreate = std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - tCreate0).count();
+                bool blitted = false;
+                if (canvas != render::INVALID_TEX) {
+                    initEditorMesh();   // 4顶点quad（避免512²变形网格开销）
+                    if (g_editorMesh != render::INVALID_MESH &&
+                        render::g_backend->beginPaintTarget(canvas)) {
+                        auto tBlit0 = std::chrono::steady_clock::now();
+                        render::g_backend->setDeformBuffer(nullptr, 0);
+                        render::g_backend->setBlendMode(0);
+                        render::g_backend->setForceOpaque(false);
+                        render::g_backend->setNearestFilter(false);   // 显示档→画布线性拉伸
+                        render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                        render::Mat4 mvp;
+                        buildImageMVP_FBO(mvp, (float)cw, (float)ch, 1.0f, 0.0f,
+                                          0.0f, 0.0f, (float)cw, (float)ch, 0.0f);
+                        render::g_backend->renderMesh(g_editorMesh,
+                            (render::TexHandle)(uint32_t)gt.id, mvp, 1.f, 0, 0, 0);
+                        render::g_backend->endPaintTarget();
+                        blitted = true;
+                        dbgPrint("[editor] 画布blit: %.1fms\n",
+                                 std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - tBlit0).count());
+                    } else {
+                        render::g_backend->destroyTexture(canvas);
+                    }
+                }
+                if (!blitted) {
+                    dbgPrint("[editor] 即时进入失败(画布纹理%.0fms/blit) → 全量解码路径\n", msCreate);
+                } else {
+                    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+                    ctx.sourceImagePath = path;
+                    ctx.initCanvas(cw, ch);
+                    std::string layerName = _("背景");
+                    const size_t npos = std::string::npos;  // (#2665代修C2275: 语义等价)
+                    auto slash = path.find_last_of("\\/");
+                    std::string fn = (slash != npos) ? path.substr(slash + 1) : path;
+                    auto dot = fn.find_last_of('.');
+                    if (dot != npos) fn = fn.substr(0, dot);
+                    if (!fn.empty()) layerName = fn;
+                    auto bg = std::make_unique<Layer>(layerName, cw, ch);
+                    bg->pixels.clear();      // 补齐期无CPU像素（内容在GPU画布纹理，可看可画）
+                    bg->texHandle = (uint32_t)canvas;   // 自有 SRV|RT 纹理（画笔可描边）
+                    bg->texDirty = false;
+                    ctx.layers.push_back(std::move(bg));
+                    ctx.activeLayerIdx = 0;
+                    ctx.baseFullPending = true;
+                    ctx.previewMode = false;
+                    ctx.animMode = false;
+                    ctx.animFps = 12.0;
+                    ctx.animGlobalInterp = 0;
+                    loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
+                    startEditorFullDecode(path);   // 全量档后台解码（最低优先级让路）
+                    clearHistory();                // 补齐前无基线可撤销；补齐完成后建初始快照
+                    finishInit();
+                    dbgPrint("[editor] 即时进入: 画布%dx%d纹理(%.0fms)←显示档%dx%d blit, 全量后台补齐 (%s)\n",
+                             cw, ch, msCreate, disp.w, disp.h, path.c_str());
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 显示档不可用（冷图/特殊格式）→ 异步全量解码路径（主循环不阻塞，逐帧重试）
+    if (!s_editorDecode || s_editorDecode->path != path) {
+        startEditorFullDecode(path);
+        g_viewer.showToast(_("图片载入中…"));
+        g_viewer.needsUpdate = true;
+        return false;
+    }
+    if (!s_editorDecode->done.load(std::memory_order_acquire)) {
+        g_viewer.needsUpdate = true;   // 解码在飞: 逐帧重试(主循环不阻塞)
+        return false;
+    }
+    PixelData pd = std::move(s_editorDecode->pd);
+    s_editorDecode.reset();
+    setPreloadPaused(false);   // (#2678F) 消费即恢复(reset后worker的post判等失败不再恢复)
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        dbgPrint("[editor] decode failed: %s\n", path.c_str());
+        ctx.active = false;
+        finishInit();   // (#2678F) 失败也清空(否则每帧无限重试解码)
+        return false;
+    }
+    // 安全校验: 像素缓冲区大小必须匹配 w*h*4
+    size_t expectedSize = (size_t)pd.w * pd.h * 4;
+    if (pd.pixels->size() < expectedSize) {
+        dbgPrint("[editor] decode buffer mismatch: %s got %zu expected %zu\n", path.c_str(), pd.pixels->size(), expectedSize);
+        ctx.active = false;
+        finishInit();   // (#2678F) 失败也清空
+        return false;
+    }
+    dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
+    // (#2678F) 落地阶段(图层像素接管 + GPU纹理上传)预算窗口 — 弱机秒级
+    watchdog::selfBudget(6000);
+    ctx.loadFromPixelData(pd, path);   // 唯一引用=move接管, 无拷贝
+    // 加载完成后push初始快照, 确保能undo到最初状态
+    ctx.previewMode = false;
+    ctx.animMode = false;
+    ctx.animFps = 12.0;
+    ctx.animGlobalInterp = 0;
+    loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
+    clearHistory();
+    pushHistorySnapshot();
+    ctx.backupDirty = false; // 加载完成, 无未保存变更
+    finishInit();           // (#2678F) 初始化完成→清空pending
+    return true;
+}
+
+bool ensureEditorInitialized() {
+    auto& ctx = g_ctx;
+    if (ctx.pendingImagePath.empty()) return true;
+    std::string path = ctx.pendingImagePath;
+    // (#2678F) pendingImagePath 保持到初始化真正完成(全量解码在飞期逐帧重试),
+    // 各成功分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
+    auto finishInit = [&ctx] { ctx.pendingImagePath.clear(); };
     // 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
     ctx.metadataItems.clear();
     ctx.metadataDirty = false;
@@ -6362,155 +6521,7 @@ bool ensureEditorInitialized() {
         return true;
     }
 
-    // (#3003风主令 msg#15259) SVG=矢量文档: 进入编辑必须转为**矢量图编辑**
-    // (锚点曲线+填充/描边样式)，而不是编辑 nanosvg 光栅化后的像素。解析失败/
-    // 无可见形状 → 落到下方像素路径兜底。
-    {
-        std::string extSvg = path;
-        auto dotS = extSvg.find_last_of('.');
-        if (dotS != std::string::npos) {
-            extSvg = extSvg.substr(dotS);
-            std::transform(extSvg.begin(), extSvg.end(), extSvg.begin(), ::tolower);
-            if (extSvg == ".svg") {
-                // 动画态先复位再载入(#3054 S3): SVG载入可转换出帧图层(动画轨道
-                // 物化), 转换按新文档缺省fps取末帧时长并置animMode — 复位必须在
-                // editorLoadSvgVector之前, 载入后复位会清掉转换结果
-                ctx.previewMode = false;
-                ctx.animMode = false;
-                ctx.animFps = 12.0;
-                ctx.animGlobalInterp = 0;
-                SvgVectorDoc vd;
-                if (decodeSvgVectors(path, vd) && editorLoadSvgVector(ctx, path, vd)) {
-                    loadFileMetaIntoEditor(path);   // (#2778) svg无标准元数据=空操作
-                    clearHistory();          // 矢量基线快照(undo回到载入态)
-                    pushHistorySnapshot();
-                    ctx.backupDirty = false;
-                    finishInit();
-                    return true;
-                }
-            }
-        }
-    }
-
-    // (#2678风主令·进入即时) 进入编辑器**不等全量解码**：显示档像素(pixelCache)已
-    // 解码且纹理已上屏(g_textureCache) → GPU 拉伸该纹理进画布尺寸的自有 RT 纹理，
-    // 即时可看可画；全量分辨率后台解码 + 逐帧有界分块上传补齐(pollEditorFullUpgrade)。
-    // "编辑保存不允许改变分辨率"由保存路径 waitForEditorFullBase() 保证。
-    if (!ctx.basePixelsMissing()) {
-        PixelData disp;
-        if (pixelCacheGet(path, disp) && disp.pixels && disp.w > 0 && disp.h > 0) {
-            TexCacheEntry gt = loadTextureFromCache(path);   // 主线程：已上传的显示档纹理
-            if (gt.id && render::g_backend) {
-                int cw = (disp.origW > 0 ? disp.origW : disp.w);
-                int ch = (disp.origH > 0 ? disp.origH : disp.h);
-                auto tCreate0 = std::chrono::steady_clock::now();
-                render::TexHandle canvas = render::g_backend->createStagingTexture(cw, ch);
-                double msCreate = std::chrono::duration<double, std::milli>(
-                                     std::chrono::steady_clock::now() - tCreate0).count();
-                bool blitted = false;
-                if (canvas != render::INVALID_TEX) {
-                    initEditorMesh();   // 4顶点quad（避免512²变形网格开销）
-                    if (g_editorMesh != render::INVALID_MESH &&
-                        render::g_backend->beginPaintTarget(canvas)) {
-                        auto tBlit0 = std::chrono::steady_clock::now();
-                        render::g_backend->setDeformBuffer(nullptr, 0);
-                        render::g_backend->setBlendMode(0);
-                        render::g_backend->setForceOpaque(false);
-                        render::g_backend->setNearestFilter(false);   // 显示档→画布线性拉伸
-                        render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
-                        render::Mat4 mvp;
-                        buildImageMVP_FBO(mvp, (float)cw, (float)ch, 1.0f, 0.0f,
-                                          0.0f, 0.0f, (float)cw, (float)ch, 0.0f);
-                        render::g_backend->renderMesh(g_editorMesh,
-                            (render::TexHandle)(uint32_t)gt.id, mvp, 1.f, 0, 0, 0);
-                        render::g_backend->endPaintTarget();
-                        blitted = true;
-                        dbgPrint("[editor] 画布blit: %.1fms\n",
-                                 std::chrono::duration<double, std::milli>(
-                                     std::chrono::steady_clock::now() - tBlit0).count());
-                    } else {
-                        render::g_backend->destroyTexture(canvas);
-                    }
-                }
-                if (!blitted) {
-                    dbgPrint("[editor] 即时进入失败(画布纹理%.0fms/blit) → 全量解码路径\n", msCreate);
-                } else {
-                    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
-                    ctx.sourceImagePath = path;
-                    ctx.initCanvas(cw, ch);
-                    std::string layerName = _("背景");
-                    const size_t npos = std::string::npos;  // (#2665代修C2275: 语义等价)
-                    auto slash = path.find_last_of("\\/");
-                    std::string fn = (slash != npos) ? path.substr(slash + 1) : path;
-                    auto dot = fn.find_last_of('.');
-                    if (dot != npos) fn = fn.substr(0, dot);
-                    if (!fn.empty()) layerName = fn;
-                    auto bg = std::make_unique<Layer>(layerName, cw, ch);
-                    bg->pixels.clear();      // 补齐期无CPU像素（内容在GPU画布纹理，可看可画）
-                    bg->texHandle = (uint32_t)canvas;   // 自有 SRV|RT 纹理（画笔可描边）
-                    bg->texDirty = false;
-                    ctx.layers.push_back(std::move(bg));
-                    ctx.activeLayerIdx = 0;
-                    ctx.baseFullPending = true;
-                    ctx.previewMode = false;
-                    ctx.animMode = false;
-                    ctx.animFps = 12.0;
-                    ctx.animGlobalInterp = 0;
-                    loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
-                    startEditorFullDecode(path);   // 全量档后台解码（最低优先级让路）
-                    clearHistory();                // 补齐前无基线可撤销；补齐完成后建初始快照
-                    finishInit();
-                    dbgPrint("[editor] 即时进入: 画布%dx%d纹理(%.0fms)←显示档%dx%d blit, 全量后台补齐 (%s)\n",
-                             cw, ch, msCreate, disp.w, disp.h, path.c_str());
-                    return true;
-                }
-            }
-        }
-    }
-
-    // 显示档不可用（冷图/特殊格式）→ 异步全量解码路径（主循环不阻塞，逐帧重试）
-    if (!s_editorDecode || s_editorDecode->path != path) {
-        startEditorFullDecode(path);
-        g_viewer.showToast(_("图片载入中…"));
-        g_viewer.needsUpdate = true;
-        return false;
-    }
-    if (!s_editorDecode->done.load(std::memory_order_acquire)) {
-        g_viewer.needsUpdate = true;   // 解码在飞: 逐帧重试(主循环不阻塞)
-        return false;
-    }
-    PixelData pd = std::move(s_editorDecode->pd);
-    s_editorDecode.reset();
-    setPreloadPaused(false);   // (#2678F) 消费即恢复(reset后worker的post判等失败不再恢复)
-    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-        dbgPrint("[editor] decode failed: %s\n", path.c_str());
-        ctx.active = false;
-        finishInit();   // (#2678F) 失败也清空(否则每帧无限重试解码)
-        return false;
-    }
-    // 安全校验: 像素缓冲区大小必须匹配 w*h*4
-    size_t expectedSize = (size_t)pd.w * pd.h * 4;
-    if (pd.pixels->size() < expectedSize) {
-        dbgPrint("[editor] decode buffer mismatch: %s got %zu expected %zu\n", path.c_str(), pd.pixels->size(), expectedSize);
-        ctx.active = false;
-        finishInit();   // (#2678F) 失败也清空
-        return false;
-    }
-    dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
-    // (#2678F) 落地阶段(图层像素接管 + GPU纹理上传)预算窗口 — 弱机秒级
-    watchdog::selfBudget(6000);
-    ctx.loadFromPixelData(pd, path);   // 唯一引用=move接管, 无拷贝
-    // 加载完成后push初始快照, 确保能undo到最初状态
-    ctx.previewMode = false;
-    ctx.animMode = false;
-    ctx.animFps = 12.0;
-    ctx.animGlobalInterp = 0;
-    loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
-    clearHistory();
-    pushHistorySnapshot();
-    ctx.backupDirty = false; // 加载完成, 无未保存变更
-    finishInit();           // (#2678F) 初始化完成→清空pending
-    return true;
+    return editorInitSvgBlitTail(ctx, path);
 }
 
 // ============================================================================
