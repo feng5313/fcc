@@ -7330,28 +7330,9 @@ static void renderAboutTab() {
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 6));
 
-      // 用户协议: 展开/收起按钮 + LICENSE 全文（#13868：完全展开无内滚动条，
+      // 用户协议: 展开/收起按钮 + i18n 版全文（#13868：完全展开无内滚动条，
       // 外部 about_scroll 滚动；点击文本框外部收起）
       {
-        // (#16312/#16313 风主令) 用户协议 i18n 键 — 中文源即键(tr 缺译回退
-        // 中文原文)。安装程序/分享程序会话(临时/分享 exe 旁无磁盘 LICENSE)
-        // 以此显示 i18n 版协议; 非中文版内含"与中文版不一致以中文版为准"
-        // 条款, 并在下方补充中文版全文(取自安装包尾部, LICENSE 文件不变)。
-        static const char* kUaSummary =
-            "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
-            "\n"
-            "《用户协议》(后付费原则) 摘要:\n"
-            "  · 本软件源码开放, 但非免费软件。\n"
-            "  · 任何人均可获取源码自行编译运行, 但不得分发源码或编译产物。\n"
-            "  · 您需自行承担运行本软件的一切风险; 不得使用软件内未提供的"
-            "沟通方式打扰作者。\n"
-            "  · 连续使用满一年且满意, 请为这一年付费。\n"
-            "  · 不满意可不付费, 但不应继续使用。\n"
-            "\n"
-            "完整条款: https://github.com/feng5313/fcc/blob/main/LICENSE";
-        static const char* kUaZhPrevails =
-            "如与中文版描述不一致，以中文版为准。";
-        static const char* kUaZhSection = "中文版：";
         static bool s_uaShown = false;
         static int s_uaOpenFrame = -1;
         if (ImGui::Button(s_uaShown ? _("隐藏用户协议") : _("用户协议"))) {
@@ -7359,71 +7340,16 @@ static void renderAboutTab() {
           if (s_uaShown) s_uaOpenFrame = ImGui::GetFrameCount();
         }
         if (s_uaShown) {
-          // LICENSE: 运行期读取(安装版 <exe>/ → 开发树 <root>/),
-          // 不编译进 exe(防文档漂移)。i18n 版随语言切换重组(切换语言后
-          // 重新展开即生效)。
-          static std::string s_uaText;
-          static std::string s_uaLang;   // 组装语言(空=未组装)
-          const std::string uaLang = I18n::instance().currentLanguageCode();
-          if (s_uaText.empty() || s_uaLang != uaLang) {
-            s_uaLang = uaLang;
-            s_uaText.clear();
-            bool got = false;
-            // 安装程序/分享程序会话: 无磁盘 LICENSE → i18n 版用户协议
-            if (selfinst::g_installerMode || selfinst::g_shareMode) {
-              std::vector<uint8_t> lic;
-              const bool hasLic =
-                  selfinst::readFile("LICENSE", lic) && !lic.empty();
-              if (uaLang == "zh_CN") {
-                if (hasLic)
-                  s_uaText.assign((const char*)lic.data(), lic.size());
-                else
-                  s_uaText = _s(kUaSummary);
-              } else {
-                // 非中文版: 本地化概要 + 以中文版为准条款 + 下方中文版全文
-                s_uaText = _s(kUaSummary);
-                s_uaText += "\n\n";
-                s_uaText += _s(kUaZhPrevails);
-                if (hasLic) {
-                  s_uaText += "\n\n";
-                  s_uaText += _s(kUaZhSection);
-                  s_uaText += "\n";
-                  s_uaText.append((const char*)lic.data(), lic.size());
-                }
-              }
-              got = true;
-            }
-            auto tryRead = [&](const std::filesystem::path& p) {
-              std::error_code ec;
-              if (got || !std::filesystem::exists(p, ec) ||
-                  !std::filesystem::is_regular_file(p, ec))
-                return;
-              std::ifstream f(p, std::ios::binary);
-              if (!f) return;
-              std::ostringstream ss;
-              ss << f.rdbuf();
-              s_uaText = ss.str();
-              got = !s_uaText.empty();
-            };
-            tryRead(fcc::utf8ToPath(s_aboutExeDir) / "LICENSE");
-            if (!got) {  // 开发树: exe 在 build/*, LICENSE 在 <root>/
-              std::filesystem::path q = fcc::utf8ToPath(s_aboutExeDir);
-              for (int up = 0; up < 6 && !got; up++) {
-                tryRead(q / "LICENSE");
-                std::filesystem::path parent = q.parent_path();
-                if (parent == q) break;
-                q = parent;
-              }
-            }
-            if (!got)
-              s_uaText = _("用户协议文件缺失，重新安装程序可恢复");
-          }
+          // (#16316 风主令) 与安装/分享向导协议页统一: i18n 版用户协议
+          // (selfinst::userAgreementText 组装, zh=LICENSE 中文全文,
+          // 非中文=本地化概要+以中文版为准+中文全文; 语言切换后重新
+          // 展开即生效)。
+          const std::string& ua = selfinst::userAgreementText();
           if (ImGui::BeginChild(
                   "##uaFull", ImVec2(-1, 0),
                   ImGuiChildFlags_FrameStyle | ImGuiChildFlags_AutoResizeY)) {
             ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-            ImGui::TextUnformatted(s_uaText.c_str(),
-                                   s_uaText.c_str() + s_uaText.size());
+            ImGui::TextUnformatted(ua.c_str(), ua.c_str() + ua.size());
             ImGui::PopTextWrapPos();
           }
           ImGui::EndChild();

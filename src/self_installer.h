@@ -58,6 +58,12 @@ const std::vector<Entry>& files();
 // 读取尾部某文件内容(安装版)。找不到返回 false。
 bool readFile(const std::string& name, std::vector<uint8_t>& out);
 
+// 用户协议 i18n 组装文本(安装/分享向导协议页 + 设置 About 页共用):
+// zh_CN = LICENSE 中文全文(缺失时概要兜底); 非中文 = 本地化概要 +
+// "以中文版为准"条款 + "中文版："节头 + LICENSE 中文全文。
+// 静态缓存 + 语言键控(切换语言后重新取用即重组)。
+const std::string& userAgreementText();
+
 // 基础 exe 大小(= 原始 fcc.exe 字节数; 已安装版=文件大小)
 uint64_t baseExeSize();
 

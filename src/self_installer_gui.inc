@@ -2918,89 +2918,133 @@ int silentInstall(bool fxUnlock) {
     return 0;
 }
 
-// 兜底概要(仅 LICENSE 文件完全缺失时显示; 正常场景都能读到全文):
-static const char* kLicZh =
-    "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
-    "\n"
-    "《用户协议》(后付费原则) 摘要:\n"
-    "  · 本软件源码开放, 但非免费软件。\n"
-    "  · 任何人均可获取源码自行编译运行, 但不得分发源码或编译产物。\n"
-    "  · 您需自行承担运行本软件的一切风险; 不得使用软件内未提供的\n"
-    "    沟通方式打扰作者。\n"
-    "  · 连续使用满一年且满意, 请为这一年付费。\n"
-    "  · 不满意可不付费, 但不应继续使用。\n"
-    "\n"
-    "完整条款: https://github.com/feng5313/fcc/blob/main/LICENSE\n"
-    "安装目录中的 LICENSE 文件包含完整协议文本。";
-static const char* kLicEn =
-    "Fan See See (fcc)  Copyright (c) 2024-2026 Feng\n"
-    "\n"
-    "User Agreement (post-payment principle) summary:\n"
-    "  * The software is source-available, but not free software.\n"
-    "  * Anyone may obtain the source, build and run it personally;\n"
-    "    redistribution of source or builds is not permitted.\n"
-    "  * You run this software entirely at your own risk; do not\n"
-    "    contact the author via channels not provided in the software.\n"
-    "  * If satisfied after one full year of use, please pay for it.\n"
-    "  * If not satisfied, you need not pay — but should stop using it.\n"
-    "\n"
-    "Full terms: https://github.com/feng5313/fcc/blob/main/LICENSE\n"
-    "The LICENSE file in the install folder contains full terms.";
-
-// 完整 LICENSE 全文加载(惰性一次): 尾部文件 → exe目录 → 向上3级 → 概要兜底
-static const std::string& licenseFullText() {
+// (#16312/#16316 风主令) 用户协议完整标准 i18n — 安装/分享向导协议页与
+// 设置 About 页共用。中文源键照抄 LICENSE 中文区(字符级一致); 非中文 =
+// 完整本地化协议(8键翻译) + "以中文版为准"条款 + "中文版："节头 +
+// LICENSE 原文(中文在前)。zh = LICENSE 全文。LICENSE 文件本体不改动。
+const std::string& userAgreementText() {
+    static const char* kUaHead =
+        "风吹吹（FCC/Fan See See)\n"
+        "Copyright (c) 2024-2026 Feng\n"
+        "Source: https://github.com/feng5313/fcc\n"
+        "\n"
+        "用户协议（具有约束力的完整条款）";
+    static const char* kUaNotice =
+        "重要提示：本《用户协议》（下称\"本协议\"）是您与版权人（下称\"作者\"）之间就使用\"风吹吹\"（Fan See See / fcc，下称\"本软件\"）订立的具有法律约束力的合同。获取、编译、安装或以任何方式使用本软件，即表示您已阅读、理解并同意受本协议全部条款的约束。若您不同意本协议，请勿获取、编译、安装或使用本软件，并应立即删除其全部拷贝。";
+    static const char* kUaSec1 =
+        "第一条 源码开放与后付费\n"
+        "  1.1 本软件源码开放（source-available），但非免费软件，任何人均可获取本软件源代码用于阅读、学习、验证与自行编译，但不得分享、传播或分发修改过的代码或编译产物。\n"
+        "  1.2 从任何渠道获取本软件源码后，不得修改、删除本软件和付费相关的代码。\n"
+        "  1.3 本软件对全部用户（不分个人或商业）统一适用后付费原则（第二条）。";
+    static const char* kUaSec2 =
+        "第二条 后付费原则\n"
+        "  2.1 本软件采用后付费原则：先使用，后付费。计费主体为指定电脑和账户。\n"
+        "  2.2 自您开始使用之日起使用满一年，且对使用体验感到满意的，请为该使用年度支付费用，金额以付费界面为准。\n"
+        "  2.3 若您不满意，可不支付费用，但应当停止使用本软件并删除其全部拷贝。\n"
+        "  2.4 支付费用代表您认可本软件的过往使用体验；作者不因接受支付而产生任何后续义务。\n"
+        "  2.5 使用本软件源码自行编译的产物，不能免除付费义务。\n"
+        "  2.6 使用未满一年提前支付费用的，超过计费时间的部分视为无条件捐赠，不可退款。但捐赠者有机会享受随机倍率的免费时长。\n"
+        "  2.7 操作系统重置、注册表变更、硬件更换等行为可能会导致计费重置，或使免费时长失效，用户应知悉并承担相应后果。";
+    static const char* kUaSec3 =
+        "第三条 再分发限制\n"
+        "  3.1 您不得修改、删除或掩盖本软件中的版权声明与许可信息。\n"
+        "  3.2 未经作者事先书面许可，您不得以任何形式、通过任何渠道再分发本软件的源代码或其编译产物，包括但不限于：上传至其他代码托管或下载站点、打包再发布、随其他软件或设备一同分发。\n"
+        "  3.3 本条不限制源码托管平台（如 GitHub）依其服务条款正常运行所必需的复制行为（如 fork、clone）。复制行为不改变本软件代码和编译产物的版权归属。";
+    static const char* kUaSec4 =
+        "第四条 风险自担与免责声明\n"
+        "  4.1 本软件按\"现状\"（AS IS）提供，不附带任何明示或默示的担保，包括但不限于对适销性、特定用途适用性及不侵权的担保。\n"
+        "  4.2 使用者须自行承担运行本软件的一切风险与后果。对于因使用或无法使用本软件而产生的任何直接、间接、附带、特殊或惩罚性损失（包括数据丢失、利润损失等），作者不承担任何责任。";
+    static const char* kUaSec5 =
+        "第五条 沟通方式\n"
+        "  5.1 作者仅通过本软件内部提供的沟通方式接收反馈（如适用）。\n"
+        "  5.2 您不得使用软件内未提供的沟通方式联系或打扰作者。";
+    static const char* kUaSec6 =
+        "第六条 其他\n"
+        "  6.1 本协议由位于中华人民共和国大陆地区的作者发布并履行；未尽事宜适用中华人民共和国法律，履约地与争议解决地均为作者所在地。中华人民共和国大陆地区以人民币计价，其他地区以美元计价，币种表述差异或定价差异不构成条款差异。\n"
+        "  6.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；继续使用即视为接受修改后的协议。\n"
+        "  6.3 若本协议任何条款被具有实权的法律机构认定为无效，不影响其余条款的效力。\n"
+        "  6.4 本协议分中文和英文版本，如果表述或理解不一致的，以中文版为准。";
+    static const char* kUaZhPrevails =
+        "如与中文版描述不一致，以中文版为准。";
+    static const char* kUaZhSection = "中文版：";
     static std::string s_text;
-    static bool s_loaded = false;
-    if (s_loaded) return s_text;
-    s_loaded = true;
-    // ① 安装程序版: 自身尾部文件表
-    std::vector<uint8_t> data;
-    if (readFile("LICENSE", data) && !data.empty()) {
-        s_text.assign((const char*)data.data(), data.size());
-        LOGD("[wiz] LICENSE 全文取自安装程序尾部 (%zu 字节)\n",
-                 data.size());
-        return s_text;
+    static std::string s_lang;   // 组装语言(空=未组装)
+    const std::string lang = I18n::instance().currentLanguageCode();
+    if (!s_text.empty() && s_lang == lang) return s_text;
+    s_lang = lang;
+    // LICENSE 中文全文: 安装程序版自身尾部文件表 → 磁盘 exe 旁+向上6级
+    // (开发树 build\Release → 仓库根) → 空(概要兜底)
+    std::string licFull;
+    {
+        std::vector<uint8_t> data;
+        if (readFile("LICENSE", data) && !data.empty())
+            licFull.assign((const char*)data.data(), data.size());
     }
-    // ②磁盘: exe 目录 + 向上最多3级(开发树 build\Release → 仓库根)
-    wchar_t wexe[MAX_PATH * 4];
-    DWORD n = GetModuleFileNameW(nullptr, wexe, MAX_PATH * 4);
-    if (n > 0 && n < MAX_PATH * 4) {
-        fs::path q = fs::path(wexe).parent_path();
-        std::error_code ec;
-        for (int up = 0; up <= 3; up++) {
-            fs::path cand = q / "LICENSE";
-            if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
-                std::ifstream f(cand, std::ios::binary | std::ios::ate);
-                if (f) {
-                    auto sz = f.tellg();
-                    if (sz > 0 && sz < (std::streamoff)(16 << 20)) {
-                        f.seekg(0);
-                        data.resize((size_t)sz);
-                        f.read((char*)data.data(), (std::streamsize)sz);
-                        if (f.good() || f.eof()) {
-                            s_text.assign((const char*)data.data(),
-                                          data.size());
-                            LOGD("[wiz] LICENSE 全文取自磁盘 %s (%lld 字节)\n",
-                                     fcc::pathToUtf8(cand).c_str(),
-                                     (long long)sz);
-                            return s_text;
+    if (licFull.empty()) {
+        std::vector<uint8_t> data;
+        wchar_t wexe[MAX_PATH * 4];
+        DWORD n = GetModuleFileNameW(nullptr, wexe, MAX_PATH * 4);
+        if (n > 0 && n < MAX_PATH * 4) {
+            fs::path q = fs::path(wexe).parent_path();
+            std::error_code ec;
+            for (int up = 0; up < 6; up++) {
+                fs::path cand = q / "LICENSE";
+                if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
+                    std::ifstream f(cand, std::ios::binary | std::ios::ate);
+                    if (f) {
+                        auto sz = f.tellg();
+                        if (sz > 0 && sz < (std::streamoff)(16 << 20)) {
+                            f.seekg(0);
+                            data.resize((size_t)sz);
+                            f.read((char*)data.data(), (std::streamsize)sz);
+                            if (f.good() || f.eof())
+                                licFull.assign((const char*)data.data(),
+                                               data.size());
                         }
-                        data.clear();
                     }
                 }
+                q = q.parent_path();
             }
-            q = q.parent_path();
         }
     }
-    // ③兜底概要(中文界面中文/否则英文)
-    LOGW("[wiz] LICENSE 文件未找到, 协议页显示内置概要兜底\n");
-    s_text = I18n::instance().currentLanguageCode() == "zh_CN" ? kLicZh
-                                                               : kLicEn;
+    s_text.clear();
+    if (lang == "zh_CN") {
+        // 中文: LICENSE 全文即 i18n 版; 缺失时 8 段键原文组装兜底
+        if (licFull.empty()) {
+            const char* secs[8] = {kUaHead,  kUaNotice, kUaSec1, kUaSec2,
+                                   kUaSec3, kUaSec4,   kUaSec5, kUaSec6};
+            for (int i = 0; i < 8; i++) {
+                s_text += _s(secs[i]);
+                s_text += "\n\n";
+            }
+            if (!s_text.empty()) s_text.resize(s_text.size() - 2);
+        } else {
+            s_text = licFull;
+        }
+    } else {
+        // 非中文: 完整本地化协议(8 键翻译) + 以中文版为准 + 中文版全文
+        const char* secs[8] = {kUaHead,  kUaNotice, kUaSec1, kUaSec2,
+                               kUaSec3, kUaSec4,   kUaSec5, kUaSec6};
+        for (int i = 0; i < 8; i++) {
+            s_text += _s(secs[i]);
+            s_text += "\n\n";
+        }
+        s_text += _s(kUaZhPrevails);
+        if (!licFull.empty()) {
+            s_text += "\n\n";
+            s_text += _s(kUaZhSection);
+            s_text += "\n";
+            s_text += licFull;
+        }
+    }
+    LOGD("[wiz] UA i18n 组装: lang=%s zh=%d licFull=%zu total=%zu\n",
+         lang.c_str(), lang == "zh_CN" ? 1 : 0, licFull.size(),
+         s_text.size());
     return s_text;
 }
 
 static const char* licenseText() {
-    return licenseFullText().c_str();
+    return userAgreementText().c_str();
 }
 
 // (#2219) 旋转弧 spinner — DrawList 分段直绘尾部渐隐, 不依赖字体 glyph。
