@@ -1,7 +1,8 @@
 // fcc Uninstaller — Minimal standalone EXE (~100KB).
 // Embedded as RCDATA in installer, extracted at install time.
 // No embedded files, no GDI+, no wizard UI — just uninstall logic + confirmation dialog.
-// Localized: Chinese locale → Chinese UI, otherwise English.
+// Localized: 6 official languages (zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES),
+// language chain mirrors the main app (fcc.json "language" → system UI language).
 //
 // POLICY: uninstall only removes files that the installer put down (kInstallFiles,
 // kept in sync with installer's G_F[] extraction manifest). User-generated data
@@ -36,16 +37,95 @@
 #pragma comment(lib,"runtimeobject.lib")  // #2624: WinRT C-ABI(RoGetActivationFactory/WindowsCreateString)
 #pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-// === Localization ===
-static bool IsZh(){return PRIMARYLANGID(GetUserDefaultUILanguage())==LANG_CHINESE;}
-static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Fan See See";}
-struct L10n{const wchar_t* zh;const wchar_t* en;};
-static const wchar_t* L(const L10n&s){return IsZh()?s.zh:s.en;}
+// === Localization — 6官方语言(与主程序 i18n.h Language 枚举/官方json一致) ===
+// 语言链与主程序一致: 安装目录 fcc.json "language"(用户在设置界面选择,
+// main_startup.cpp 启动读取)优先 → 否则 GetUserDefaultUILanguage() 按
+// PRIMARYLANGID 映射(与 i18n.cpp I18n::init() 同款)。卸载器保持极简
+// (不引JSON库): fcc.json "language" 用轻量字段探测(仿
+// JsonDesktopWallpaperEnabled), 文案全部内置6语言表。
+enum {LNG_EN=0,LNG_ZH,LNG_JA,LNG_FR,LNG_DE,LNG_ES};
+static int g_lang=LNG_EN;
+struct L10n{const wchar_t* v[6];};  // [en,zh,ja,fr,de,es] — 与 LNG_* 序一致
+static const wchar_t* L(const L10n&s){return s.v[g_lang];}
 static const L10n
-    S_UnConf ={L"\u786e\u5b9a\u8981\u5378\u8f7d\u5417\uff1f\n\n\u5c06\u5220\u9664\u5b89\u88c5\u7684\u7a0b\u5e8f\u6587\u4ef6\u3001\u7f13\u5b58\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002",
-                L"Are you sure you want to uninstall?\n\nInstalled program files, cache, shortcuts and file associations will be removed."},
-    S_UnTitle={L"\u5378\u8f7d",  L"Uninstall"};
+    S_AppName ={{L"Fan See See",L"\u98ce\u5439\u5439",L"Fan See See",L"Fan See See",L"Fan See See",L"Fan See See"}},
+    S_UnConf  ={{L"Are you sure you want to uninstall?\n\nInstalled program files, cache, shortcuts and file associations will be removed.",
+                 L"\u786e\u5b9a\u8981\u5378\u8f7d\u5417\uff1f\n\n\u5c06\u5220\u9664\u5b89\u88c5\u7684\u7a0b\u5e8f\u6587\u4ef6\u3001\u7f13\u5b58\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002",
+                 L"アンインストールしてもよろしいですか？\n\nインストールされたプログラムファイル、キャッシュ、ショートカット、ファイルの関連付けが削除されます。",
+                 L"Voulez-vous vraiment désinstaller ?\n\nLes fichiers du programme installés, le cache, les raccourcis et les associations de fichiers seront supprimés.",
+                 L"Möchten Sie wirklich deinstallieren?\n\nInstallierte Programmdateien, Cache, Verknüpfungen und Dateizuordnungen werden entfernt.",
+                 L"¿Seguro que desea desinstalar?\n\nSe eliminarán los archivos del programa instalados, la caché, los accesos directos y las asociaciones de archivos."}},
+    S_UnTitle ={{L"Uninstall",L"\u5378\u8f7d",L"アンインストール",L"Désinstaller",L"Deinstallieren",L"Desinstalar"}},
+    S_Msix    ={{L"\n\nThe fcc app (MSIX installer) will also be removed.",
+                 L"\n\n将同时移除 fcc 应用（MSIX 安装程序）。",
+                 L"\n\nfcc アプリ（MSIX インストーラー）も削除されます。",
+                 L"\n\nL'application fcc (installateur MSIX) sera également supprimée.",
+                 L"\n\nDie fcc-App (MSIX-Installer) wird ebenfalls entfernt.",
+                 L"\n\nLa aplicación fcc (instalador MSIX) también se eliminará."}},
+    S_SealFail={{L"Integrity check failed: uninstaller corrupted or tampered, reinstall before uninstalling",
+                 L"文件校验失败: 卸载程序已损坏或被篡改, 请重新安装后再卸载",
+                 L"整合性チェックに失敗しました: アンインストーラーが破損または改ざされています。再インストールしてからアンインストールしてください",
+                 L"Échec de la vérification d'intégrité : le désinstalleur est corrompu ou altéré, réinstallez avant de désinstaller",
+                 L"Integritätsprüfung fehlgeschlagen: Deinstallationsprogramm beschädigt oder manipuliert, bitte neu installieren",
+                 L"Error de verificación de integridad: el desinstalador está dañado o alterado, reinstale antes de desinstalar"}};
     // (静默卸载: 无成功提示文案)
+
+// 轻量探测 fcc.json "language":"xx_XX" — 不引JSON解析(保持卸载器
+// 极简), 仅匹配6官方语言代码; 遍历全部"language"出现处(防嵌套无关
+// 字段在前遮挡顶层值), 皆非官方code(custom)/缺文件 → -1 回退系统语言。
+static int JsonLang(const std::wstring& jsonPath){
+    HANDLE hf=CreateFileW(jsonPath.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    if(hf==INVALID_HANDLE_VALUE)return -1;
+    DWORD sz=GetFileSize(hf,nullptr);
+    if(sz==0||sz>4*1024*1024){CloseHandle(hf);return -1;}
+    std::string data(sz,'\0');DWORD rd=0;
+    BOOL ok=ReadFile(hf,&data[0],sz,&rd,nullptr);CloseHandle(hf);
+    if(!ok||rd==0)return -1;
+    data.resize(rd);
+    size_t pos=0;
+    for(;;){
+        size_t p=data.find("\"language\"",pos);
+        if(p==std::string::npos)return -1;
+        pos=p+10;
+        size_t c=data.find(':',p);
+        if(c==std::string::npos||c>p+40)continue;  // 窗口防跨字段误匹配
+        size_t i=c+1;
+        while(i<data.size()&&(data[i]==' '||data[i]=='\t'||data[i]=='\r'||data[i]=='\n'))i++;
+        if(i>=data.size()||data[i]!='"')continue;
+        size_t e=data.find('"',i+1);
+        if(e==std::string::npos)continue;
+        std::string code=data.substr(i+1,e-i-1);
+        if(code=="en_US")return LNG_EN;
+        if(code=="zh_CN")return LNG_ZH;
+        if(code=="ja_JP")return LNG_JA;
+        if(code=="fr_FR")return LNG_FR;
+        if(code=="de_DE")return LNG_DE;
+        if(code=="es_ES")return LNG_ES;
+        // 非官方code(如custom) — 继续找下一个"language"(顶层值可能在后)
+    }
+}
+
+// 一次性检测(所有UI文案之前调用; --cleanup/--thumb-ext-unregister 等
+// 无UI分支不依赖语言, 检测失败静默回退英文)。
+static void DetectLang(){
+    wchar_t self[MAX_PATH]{};
+    if(GetModuleFileNameW(0,self,MAX_PATH)){
+        std::wstring d(self);
+        size_t p=d.find_last_of(L'\\');
+        if(p!=std::wstring::npos){
+            int j=JsonLang(d.substr(0,p)+L"\\fcc.json");
+            if(j>=0){g_lang=j;return;}
+        }
+    }
+    switch(PRIMARYLANGID(GetUserDefaultUILanguage())){
+    case LANG_CHINESE: g_lang=LNG_ZH;break;
+    case LANG_JAPANESE:g_lang=LNG_JA;break;
+    case LANG_FRENCH:  g_lang=LNG_FR;break;
+    case LANG_GERMAN:  g_lang=LNG_DE;break;
+    case LANG_SPANISH: g_lang=LNG_ES;break;
+    default:           g_lang=LNG_EN;break;
+    }
+}
 
 static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
 static const wchar_t* CFGK=L"Software\\FlowSeeSee";
@@ -672,15 +752,13 @@ static bool DoUninstall(){
 
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    DetectLang();  // i18n: 6语言检测(fcc.json优先), 所有UI文案之前
 #ifdef FCC_SELF_SEAL
     // #2413(风主令): Release 运行期自校验 — 自身 PE 代码段 MD5 封印比对
     {
         const char* why = nullptr;
         if (!selfseal::verifySelfPath(nullptr, &why)) {
-            MessageBoxW(0,
-                L"文件校验失败: 卸载程序已损坏或被篡改, 请重新安装后再卸载\n"
-                L"Integrity check failed: uninstaller corrupted or tampered",
-                L"fcc", MB_ICONERROR | MB_OK);
+            MessageBoxW(0, L(S_SealFail), L"fcc", MB_ICONERROR | MB_OK);
             return 1;
         }
     }
@@ -741,15 +819,14 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
            (q[2]==0||q[2]==L' ')){silent=true;break;}
     }
     if(silent){DoUninstall();return 0;}
-    std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
-    std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
+    std::wstring an=std::wstring(L(S_AppName))+L" "+FCC_APP_VERSION;
+    std::wstring ut=std::wstring(L(S_UnTitle))+L" "+L(S_AppName);
     std::wstring uc=an+L"\n"+L(S_UnConf);
     // #2624: 检测到 MSIX 包装包 → 提示联动移除 fcc 应用安装入口
     {
         std::wstring fam;
         if(RegReadMsixFamily(fam))
-            uc+=IsZh()?L"\n\n将同时移除 fcc 应用（MSIX 安装程序）。"
-                      :L"\n\nThe fcc app (MSIX installer) will also be removed.";
+            uc+=L(S_Msix);
     }
     if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION)==IDYES){
         DoUninstall();
