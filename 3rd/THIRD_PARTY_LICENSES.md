@@ -45,6 +45,7 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 | [fireworks](https://github.com/Lallassu/fireworks) | `src/particle` (ported, not vendored) | MIT | GPU firework particle system reference, ported from the WebGL/ThreeJS original (`fireworks.js`); firework sound clips in `res/sounds/firework/` come from the repo's `sounds/` directory |
 | [GodotOceanWaves](https://github.com/2Retr0/GodotOceanWaves) | `src/` (ported, not vendored) | MIT | FFT ocean-wave field (JONSWAP/TMA spectrum, clipmap grid, displacement/foam): ported to DX11 compute in `src/dx11_ocean_fft.cpp` / `src/dx11_ocean_grid.*` (#2100) |
 | [godot-volumetric-cloud-demo-v2](https://github.com/clayjohn/godot-volumetric-cloud-demo-v2) | `src/` (ported, not vendored) | MIT (Godot contributors; atmosphere shader © Fernando García Liñán) | Volumetric cloud reference: large/small-scale cloud-noise 3D textures regenerated on CPU in `src/dx11_sky.cpp` (#2100) |
+| [jquery.ripples](https://github.com/sirxemic/jquery.ripples) | `src/` (ported, not vendored) | MIT © 2017 Pim Schreurs | Image-area water-ripple height-field simulation (drop / update / render), ported from the WebGL/jQuery original to DX11 shaders in `src/dx11_ripples.*` and `res/shaders/hlsl/ripples/` |
 | [SunshineClouds2](https://github.com/Bonkahe/SunshineClouds2) |  (reference clone, not shipped) | MIT © 2025 David House | Volumetric-cloud compositor addon reference: multi-scale noise set (large/medium/small/extra-large, curl noise, blue-noise dither, height gradient) and brush-painted cloud density; informs the sky/cloud pipeline (`res/shaders/hlsl/sky/ps_clouds.hlsl`) and the cloud-interaction brush tool. Nothing vendored |
 | [godot4-oceanfft](https://github.com/tessarakkt/godot4-oceanfft) |  (reference clone, not shipped) | MIT © 2022 Tessa Avery, © 2021 Achal Pandey | Tessendorf FFT ocean waves + buoyancy in Godot 4 compute shaders; consulted as reference for the FFT wave field and the wave-surface buoyancy sampling used by particles/bodies (`src/dx11_ocean_fft.*`, #2412 / #10284). Nothing vendored |
 | [Godot-Foam-Water](https://github.com/antzGames/Godot-Foam-Water) |  (reference clone, not shipped) | MIT © 2025 Antz | Screen-space foam water shader reference for the ocean foam/shoreline chain (`res/shaders/hlsl/ocean/ocean_shared.inc.hlsl`). Nothing vendored |
@@ -54,6 +55,7 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 | ONNX Runtime (EDSR super-resolution, optional) | external plugin DLL | MIT | Loaded only if present |
 | OpenCV (plugin, optional) | external plugin DLL | Apache-2.0 | Loaded only if present |
 | [Python](https://www.python.org) (embedded bridge, optional) | external | PSF License | Loaded only if present |
+| [ripgrep](https://github.com/BurntSushi/ripgrep) | external (runtime download) | MIT © 2015 Andrew Gallant (dual MIT / Unlicense) | Optional code-search tool for the LLM agent (`src/llm/llm_agent.cpp`); downloaded from the official GitHub release (v14.1.1) into a temp dir when not present on PATH — not vendored or redistributed by fcc |
 
 Trademark notice: third-party names and logos are the property of their
 respective owners and are used here for identification only.
