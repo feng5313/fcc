@@ -1098,11 +1098,30 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         dp.amp = ampPx;                          // scale用户px→RT px
         dp.seed = (float)st.furSeed;
         dp.octaves = std::clamp(st.furOct, 1, 5);
-        dp.noiseBiasX = originX * ss * dp.freqOverSs;
-        dp.noiseBiasY = originY * ss * dp.freqOverSs;
-        // 静态无动画=恒等仿射(invA=I, invBias=origin×freq) — 与bias同值逐位旧口径
-        dp.invBiasX = dp.noiseBiasX;
-        dp.invBiasY = dp.noiseBiasY;
+        // (#3359根修) 动画帧CPU物化(svgAnimApplyToVectorData烘焙路径): 噪声场
+        // 锚定形状局部空间——animXf=该曲线动画仿射(画布px域), 噪声采样
+        // q = invA·(p/ss+origin)+t ·freq, 与GPU路径furPixelPass同数学。旧恒等
+        // 口径下CPU兜底帧毛绒随形状移动采样静态噪声场=GPU/CPU帧交替闪烁
+        // (风主#16279 s6.svg晃动闪烁; 静态文档animXfSet=false=逐位旧口径零回归)。
+        if (st.animXfSet) {
+            const float* m = st.animXf;
+            float det = m[0] * m[3] - m[1] * m[2];
+            if (std::fabs(det) >= 1e-12f) {   // 非奇异: 动画逆映射锚定
+                float i0 = m[3] / det, i1 = -m[2] / det;
+                float i2 = -m[1] / det, i3 = m[0] / det;
+                float tx = (m[2] * m[5] - m[3] * m[4]) / det;
+                float ty = (m[1] * m[4] - m[0] * m[5]) / det;
+                dp.invA0 = i0; dp.invA1 = i1; dp.invA2 = i2; dp.invA3 = i3;
+                dp.invBiasX = (i0 * originX + i1 * originY + tx) * st.furFreq;
+                dp.invBiasY = (i2 * originX + i3 * originY + ty) * st.furFreq;
+            } else {   // 奇异仿射=退化: 退恒等旧口径(invA默认I)
+                dp.noiseBiasX = dp.invBiasX = originX * ss * dp.freqOverSs;
+                dp.noiseBiasY = dp.invBiasY = originY * ss * dp.freqOverSs;
+            }
+        } else {   // 静态路径: 恒等=旧口径逐位(invA默认I, bias=origin×freq)
+            dp.noiseBiasX = dp.invBiasX = originX * ss * dp.freqOverSs;
+            dp.noiseBiasY = dp.invBiasY = originY * ss * dp.freqOverSs;
+        }
         if (!B->svgDisplacePass(fur0, fur1, W, H, dp, fbbox)) return false;
         B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0, 0xF, fbbox, true);   // (#3208) fur1=premul域
         return true;
@@ -1994,6 +2013,8 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
                               const std::vector<svganim::Base>& base, double t,
                               VectorCurveData& vd, int canvasW, int canvasH,
                               const std::vector<int>* curveDom) {
+    // (#3359) 每帧重置动画仿射标记(scratch拷贝源为静态快照, 防御性清零)
+    for (auto& st0 : vd.styles) st0.animXfSet = false;
     for (size_t i = 0; i < vd.styles.size() && i < perCurve.size(); i++) {
         if (perCurve[i].empty()) continue;
         auto& st = vd.styles[i];
@@ -2048,6 +2069,9 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         st.furFreq = io.furFreq;  // (#3358) 时变毛绒噪声频率(baseFrequency动画轨)
         if (ovr.xformSet && i < vd.anchors.size()) {   // transform→锚点仿射(画布px域)+线宽随缩放
             const float* m = ovr.xform;
+            // (#3359) 存动画仿射(画布px域)供furOverPass噪声锚定(毛绒相对形状刚性)
+            memcpy(st.animXf, m, sizeof(st.animXf));
+            st.animXfSet = true;
             for (auto& pt : vd.anchors[i]) {
                 float px = pt.x * canvasW, py = pt.y * canvasH;
                 pt.x = (m[0]*px + m[2]*py + m[4]) / canvasW;

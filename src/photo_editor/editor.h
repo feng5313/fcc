@@ -396,6 +396,12 @@ struct Layer {
         float furFreq = 0.f;              // (#3182①) 毛绒噪声频率(周期/px)
         int   furOct = 2;                 // (#3196) feTurbulence numOctaves(频谱层数)
         int   furSeed = 0;                // (#3199) feTurbulence seed(SVG缺省0; 段31)
+        // (#3359) 动画帧CPU物化仿射(画布px域; 运行期字段不序列化): furOverPass
+        // 噪声锚定用——毛绒噪声场须锚定形状局部空间(同GPU路径furPixelPass的
+        // ovr.xform逆映射), 否则CPU兜底帧毛绒随形状移动采样静态噪声场=
+        // GPU/CPU帧交替闪烁根因(风主#16279 s6.svg晃动闪烁)。
+        float animXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+        bool  animXfSet = false;
         // (#3199) feDropShadow组投影(段30; 祖先容器filter解析; shadowSigma>0=有)
         float shadowSigma = 0.f;          // stdDeviation(画布px; 0=无投影)
         float shadowDx = 0.f, shadowDy = 0.f;   // 阴影偏移(画布px)
