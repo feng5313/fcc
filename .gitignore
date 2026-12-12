@@ -103,3 +103,8 @@ secrets/
 __pycache__/
 *.pyc
 
+# 3373: peng事务工具本地产物目录
+.task/
+
+# 3373: fcc运行时媒体缓存目录, 任意资源子目录
+.fcc_cache/
