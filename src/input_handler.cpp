@@ -4453,9 +4453,7 @@ static bool pmInfoBarTextHotspots(ViewerState &v, const POINT &cursorPos) {
 static bool s_rmbWasDown = false;
 static double s_rmbDownTime = 0;
 static float s_rmbDownX = 0, s_rmbDownY = 0;
-static bool s_rmbDraggingParticle = false;
 static bool s_rmbLongPressed = false; // 右键长按已判定(松开时抑制单击检测)
-static bool s_dragInCurve = false;    // 拖动起点在曲线内
 static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
 static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
 static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
@@ -4536,7 +4534,6 @@ static void pmRmbGradPressEdge(ViewerState &v, const POINT &cursorPos,
     if (editor::editorVectorGradientPress((float)cursorPos.x, (float)cursorPos.y)) {
       g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
       s_rmbWasDown = true;     // 消费RMB按下沿: 旋转/主链/编辑工具映射全跳过
-      s_rmbDraggingParticle = false;
       s_rmbLongPressed = false;
       s_rmbDownTime = curTime;
       s_rmbDownX = (float)cursorPos.x;
@@ -4603,9 +4600,7 @@ static void pmRmbCtrlPtRotate(ViewerState &v, const POINT &cursorPos,
           s_rmbOnControlPoint = true;
           s_rmbControlPointCurveIdx = ci_rot;
           s_rmbControlPointAnchorIdx = ai_rot;
-          s_rmbDraggingParticle = false;
           s_rmbLongPressed = false;
-          s_dragInCurve = false;
           s_rmbDownTime = curTime;
           s_rmbDownX = (float)cursorPos.x;
           s_rmbDownY = (float)cursorPos.y;
@@ -4922,9 +4917,7 @@ static void pmRmbSkyRotate(ViewerState &v, const POINT &cursorPos,
           s_rmbDownTime = curTime;
           s_rmbDownX = (float)cursorPos.x;
           s_rmbDownY = (float)cursorPos.y;
-          s_rmbDraggingParticle = false;
           s_rmbLongPressed = false;
-          s_dragInCurve = false;
           s_rmbOnControlPoint = false;
           s_rmbControlPointCurveIdx = -1;
           s_rmbControlPointAnchorIdx = -1;
@@ -5001,9 +4994,7 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
     s_rmbDownTime = curTime;
     s_rmbDownX = (float)cursorPos.x;
     s_rmbDownY = (float)cursorPos.y;
-    s_rmbDraggingParticle = false;
     s_rmbLongPressed = false;
-    s_dragInCurve = false;
     s_rmbOnControlPoint = false;
     s_rmbControlPointCurveIdx = -1;
     s_rmbControlPointAnchorIdx = -1;
@@ -5025,36 +5016,6 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
       }
     }
 
-    // 右键拖拽质点: 通过keybind检查（默认右键 → rmb_drag_particle）
-    // 仅线框隐藏时生效(线框可见时用于绘制曲线)
-    // FBX 模式下右键已被拖拽旋转接管, 不进入柔体拖拽
-    if (!g_overlay.visible && v.dimsLoaded && g_softbody.active &&
-        !s_rmbOrbitFbx &&
-        v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-      int rmbMods = getCurrentMods();
-      auto rmbActions =
-          keybinds().findActions(BindInputType::Mouse, 1, rmbMods);
-      bool hasRmbDrag = std::find(rmbActions.begin(), rmbActions.end(),
-                                  "rmb_drag_particle") != rmbActions.end();
-      if (hasRmbDrag) {
-        s_rmbDraggingParticle = true;
-        // 判断按下位置在曲线内还是外
-        ImVec2 downN = pmScreenToNorm(v, cursorPos);
-        s_dragInCurve = false;
-        { // 容器读与异步move/lua worker互斥(#2492 g_sbDataMutex)
-        std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
-        for (const auto &curve : g_softbody.curves) {
-          if (downN.x >= curve.bbMin.x && downN.x <= curve.bbMax.x &&
-              downN.y >= curve.bbMin.y && downN.y <= curve.bbMax.y) {
-            if (pointInPolygon(downN.x, downN.y, curve.densePath)) {
-              s_dragInCurve = true;
-              break;
-            }
-          }
-        }
-        }
-      }
-    }
     // 线框可见时同时可以绘制曲线 (但右键在控制点上时不绘制)
     // FBX 模式右键=旋转模型, 不启动曲线绘制
     if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
@@ -5093,58 +5054,8 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
         s_rmbLongPressed = false;
       }
     }
-    // 拖拽优先于绘制: 先处理drag, 再处理绘制
-    if (s_rmbDraggingParticle) {
-      float curMoveDist =
-          std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
-                    (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-      if (curMoveDist > g_config.dragThreshold) {
-        ImVec2 npos = pmScreenToNorm(v, cursorPos);
-        float scale = g_config.sbScale;
-        float targetX = (npos.x * 2.0f - 1.0f) * scale;
-        float targetY = (npos.y * 2.0f - 1.0f) * scale;
-
-        // 截断检查: 拖拽距离过大则释放
-        float dragBreak;
-        if (g_softbody.hybridMode && s_dragInCurve) {
-          dragBreak = g_config.sbRmbDragBreak;
-        } else if (g_softbody.fullMeshMode) {
-          dragBreak = (!g_config.clothEnabled && !g_softbody.hybridMode)
-                          ? 0.0f
-                          : g_config.sbClothRmbDragBreak;
-        } else {
-          dragBreak = g_config.sbRmbDragBreak;
-        }
-        // 计算从按下点到当前的归一化位移
-        ImVec2 downNorm = pmScreenToNorm(v, {(LONG)s_rmbDownX, (LONG)s_rmbDownY});
-        float dispNDC =
-            sqrtf(powf(npos.x - downNorm.x, 2) + powf(npos.y - downNorm.y, 2));
-        if (dispNDC > dragBreak) {
-          s_rmbDraggingParticle = false;
-        } else {
-          // 混合模式: 曲线内drag用布料参数(更小半径=更局部化),
-          // 曲线外用全图布料参数
-          float dragRadius, dragStrength;
-          if (g_softbody.hybridMode && s_dragInCurve) {
-            dragRadius = g_config.sbRmbDragRadius;
-            dragStrength = g_config.sbRmbDragStrength;
-          } else if (g_softbody.fullMeshMode) {
-            dragRadius = g_config.sbClothRmbDragRadius;
-            dragStrength = g_config.sbClothRmbDragStrength;
-          } else {
-            dragRadius = g_config.sbRmbDragRadius;
-            dragStrength = g_config.sbRmbDragStrength;
-          }
-          // type编码: 2=全图布料drag, 12=曲线内drag
-          int dragType = (g_softbody.hybridMode && s_dragInCurve) ? 12 : 2;
-          setGPUInteraction(dragType, downNorm.x, downNorm.y, 0, dragRadius,
-                            targetX, targetY, dragStrength);
-          v.needsUpdate = true;
-        }
-      }
-    }
-    // 绘制曲线采样(拖拽时不绘制)
-    if (g_overlay.isDrawing && !s_rmbDraggingParticle) {
+    // 绘制曲线采样
+    if (g_overlay.isDrawing) {
       sampleDrawPoint((float)cursorPos.x, (float)cursorPos.y);
       v.needsUpdate = true;
     }
@@ -5160,24 +5071,17 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
       double drawDuration = curTime - s_rmbDownTime;
       finalizeOverlayDrawing(v, drawDuration, (float)cursorPos.x, (float)cursorPos.y);
     }
-    bool wasDragged = s_rmbDraggingParticle;
-    if (s_rmbDraggingParticle) {
-      g_softbody.releaseGrabbed();
-      s_rmbDraggingParticle = false;
-    }
-
     // 计算实际移动距离(用于判定是否为纯单击)
     float releaseMoveDist =
         std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                   (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-    wasDragged = wasDragged && (releaseMoveDist >= g_config.dragThreshold);
 
-    // 长按松开不触发单击检测(单击/菜单/冲量)
+    // 长按松开不触发单击检测(单击/菜单)
     if (!s_rmbLongPressed) {
       // 右键单击检测 (快速松开+无拖拽)
       double pressDur = curTime - s_rmbDownTime;
       float moveDist = releaseMoveDist;
-      if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged &&
+      if (pressDur < 0.3 && moveDist < g_config.dragThreshold &&
           !g_overlay.isDrawing) {
         // 设置控制点信息到全局变量（供右键菜单使用）
         extern int g_contextMenuCtrlPtCurve;
@@ -5193,61 +5097,13 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
         {
         // (#12470) 右键在插件事件capture矩形内(预览条经 fcc.events
         // capture认领其矩形内的RMB — 归缩略图右键菜单): 本轮右键单击
-        // 动作(软体冲量/主图片菜单)全部跳过。否则双路(ImGui层缩略图
+        // 动作(主图片菜单)全部跳过。否则双路(ImGui层缩略图
         // popup+主菜单)同帧竞争弹窗栈, 谁后开谁在顶 → "随机"弹出其一。
         // 只读查询(同#10830双击豁免的 queryMouseCapturedAt, 无副作用)。
         bool rmbCapturedByPlugin =
             plugins().queryMouseCapturedAt(2, (int)cursorPos.x, (int)cursorPos.y);
-        int rmbMods = getCurrentMods();
-        auto rmbActions =
-            keybinds().findActions(BindInputType::Mouse, 1, rmbMods);
-        bool didSoftbodyImpulse = false;
 
-        for (auto &rmbAction : rmbActions) {
-          if (rmbAction == "softbody_impulse" && !g_overlay.visible &&
-              g_softbody.active && v.dimsLoaded && !rmbCapturedByPlugin) {
-            // softbody_impulse: 对布料/全图布料施加深度冲量
-            ImVec2 npos = pmScreenToNorm(v, cursorPos);
-            bool clickInCurve = false;
-            if (g_softbody.hybridMode) {
-              std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex); // 容器读与异步move/lua worker互斥(#2492)
-              for (const auto &curve : g_softbody.curves) {
-                if (npos.x >= curve.bbMin.x && npos.x <= curve.bbMax.x &&
-                    npos.y >= curve.bbMin.y && npos.y <= curve.bbMax.y) {
-                  if (pointInPolygon(npos.x, npos.y, curve.densePath)) {
-                    clickInCurve = true;
-                    break;
-                  }
-                }
-              }
-            }
-            float impulse, radius;
-            if (g_softbody.hybridMode && clickInCurve) {
-              impulse = g_config.sbRmbImpulse * g_config.forceFactor;
-              radius = g_config.sbRmbImpulseRadius;
-            } else if (g_softbody.fullMeshMode) {
-              impulse = (!g_config.clothEnabled && !g_softbody.hybridMode)
-                            ? 0.0f
-                            : g_config.sbClothRmbImpulse * g_config.forceFactor;
-              radius = g_config.sbClothRmbImpulseRadius;
-            } else {
-              impulse = g_config.sbRmbImpulse * g_config.forceFactor;
-              radius = g_config.sbRmbImpulseRadius;
-            }
-            int pokeType = (g_softbody.hybridMode && clickInCurve) ? 11 : 1;
-            float radiusNorm = radius / (2.0f * g_config.sbScale);
-            setGPUInteraction(pokeType, npos.x, npos.y, impulse, radiusNorm, 0,
-                              0, 0);
-            // 物理碰撞事件广播(8=physics, key=pokeType)
-            plugins().broadcastInputEvent(8, pokeType, (int)cursorPos.x,
-                                          (int)cursorPos.y,
-                                          (int)impulse);
-            v.needsUpdate = true;
-            didSoftbodyImpulse = true;
-          }
-        } // end for rmbActions
-
-        // 如果没有执行softbody_impulse，弹出右键菜单
+        // 弹出右键菜单
         // 编辑器模式下的右键菜单抑制条件:
         // 1. 取色器: 右键取背景色
         // 2. 面板区域: 面板有自己的右键功能
@@ -5270,7 +5126,7 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
           suppressMenu = true;
         if (warpboot::interactionActive())
           suppressMenu = true;
-        if (!didSoftbodyImpulse && !suppressMenu) {
+        if (!suppressMenu) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
@@ -5278,9 +5134,9 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
                (float)cursorPos.x, (float)cursorPos.y, pressDur * 1000.0,
                moveDist);
         } else {
-          LOGD("[输入] 右键菜单抑制 (%.0f,%.0f) impulse=%d eyedropper=%d "
+          LOGD("[输入] 右键菜单抑制 (%.0f,%.0f) eyedropper=%d "
                "panel=%d rmbTool=%d plugin=%d warp=%d press=%.0fms move=%.1fpx\n",
-               (float)cursorPos.x, (float)cursorPos.y, (int)didSoftbodyImpulse,
+               (float)cursorPos.x, (float)cursorPos.y,
                (int)(editor::isEditorActive() &&
                      editor::editorCtx().currentTool == editor::Tool::Eyedropper),
                (int)rmbOnEditorPanel,

@@ -238,8 +238,6 @@ void KeyBindSystem::initDefaults() {
 
       // Mouse actions
       {"drag_whole_curve", "拖拽整条曲线而非单个控制点", "鼠标", false},
-      {"softbody_impulse", "对局部物理/全图动感施加深度冲击", "鼠标", false},
-      {"rmb_drag_particle", "拖拽局部物理/全图动感质点", "鼠标", false},
 
       // Media keys (merged into navigation/display actions)
       {"volume_up", "媒体键：音量增大", "媒体", false},
@@ -485,9 +483,6 @@ void KeyBindSystem::initDefaults() {
 
       // Mouse actions
       {BindInputType::Mouse, 0, BIND_MOD_ALT, "drag_whole_curve", "Alt+左键"},
-      {BindInputType::Mouse, 1, BIND_MOD_SHIFT, "softbody_impulse",
-       "Shift+右键"},
-      // rmb_drag_particle 无默认绑定, 可在键鼠设置中自定义
 
       // Media keys (merged: MediaPlay→toggle_pause, MediaPrev→video_seek_back,
       // MediaNext→video_seek_fwd)
