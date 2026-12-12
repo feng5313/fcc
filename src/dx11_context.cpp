@@ -6990,7 +6990,13 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // (上方 HIT 直接返回); miss 条目一律 bg kick 异步补编, 调用方回退链
     // (sky/ripple/softbody 均有"失败保留旧/降级"路径)维持首帧可渲染, 编译
     // 完成后下帧 HIT 热换装 — 前台画面与交互永不因编译冻结。
-    if (fcc::onMainThread()) {
+    // (#3366) 闸门仅拦 miss: HIT=blob已在手(纯文件读), 必须直接走下方落盘/出口
+    // 返回 true。旧代码 HIT 时仅 writeDir 空(gen 恒空)才提前返回, writeDir 非空
+    // (安装器GUI重定向 %TEMP%\fcc_installer\.cache)落穿至此被拒 false →
+    // DX11Backend::init compileShaders 失败 → "3D后端初始化失败" exit(-1),
+    // 安装向导永不出窗(0.50.463 实测复现: 卡死/秒退)。与 dx11_context.h
+    // #2228 契约"主线程+缓存 miss → 立即返回 false"对齐。
+    if (!loadedFromCache && fcc::onMainThread()) {
         // (#3081 出图链回归修复) 启动期(帧循环未开)miss 变体限时同步等待:
         // 投递 bg 后主线程等最多 600ms — 普通变体(实测 100~300ms)编完即
         // 重查缓存 HIT 返回, 恢复 0.50.189 启动期同步编译的出图速度(bg

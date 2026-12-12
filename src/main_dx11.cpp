@@ -6068,7 +6068,9 @@ static int mainImpl(int argc, char** argv) {
     beCfg.screenH = fbH;
     beCfg.meshDivisions = g_config.meshDivisions;
     if (!render::g_backend->init(nullptr, beCfg)) {
-        LOGW("3D 后端初始化失败\n");
+        // (#3366) 附上最近一次 shader 失败原因 — 编译被拒/超时/NULL 源在此
+        // 一眼可见(此前无任何细节, 安装器秒退排障全靠盲猜)。
+        LOGW("3D 后端初始化失败: %s\n", dx11LastShaderError());
         // #2247 同上: 排空detach的粒子init线程后force-exit(冷缓存机上它正持
         // ShBuild锁编译程序集, 可能还要跑mesh生成, 60s排空+兜底强杀)。
         drainParticleInitThread("3D后端初始化失败", 60.0);

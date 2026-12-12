@@ -40,3 +40,6 @@
 [submodule "3rd/psd_sdk"]
 	path = 3rd/psd_sdk
 	url = https://github.com/MolecularMatters/psd_sdk.git
+[submodule "3rd/quickjs"]
+	path = 3rd/quickjs
+	url = https://github.com/quickjs-ng/quickjs.git
