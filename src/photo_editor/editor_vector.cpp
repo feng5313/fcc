@@ -1504,7 +1504,15 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                        svgStyleChainable(data.styles[ci], data.styles[j])) j++;
                 // (#3199) feDropShadow组区间(同shadowGroup连续shape组): 组内容
                 // 渲染前垫阴影层(feMergeNode shadow在SourceGraphic下)
-                if (data.styles[ci].shadowGroup > 0) {
+                // (#3357根修) 仅阴影区间首组渲染一次: 旧版对区间内每个shape组首ci都调
+                // renderShadowGroup(ci, j2=区间末)→同帧嵌套重叠区间(松鼠车体[20,37),
+                // [21,37)...[36,37)共17次+腿2次)各自独立合成阴影层→重叠区最多合成N次
+                // 严重加黑。GPU路径renderShadowLayerGpu仅区间首组触发一次(正确), CPU
+                // 兜底帧嵌套加黑 vs GPU正常浅阴影随组47 skewX非刚体间歇兜底交替=加黑
+                // 闪烁。守卫对齐GPU首组判定: 前曲线shadowGroup异于当前=区间首组, 渲染
+                // 整区间[ci,j2)一次。
+                if (data.styles[ci].shadowGroup > 0 &&
+                    (ci == 0 || data.styles[ci - 1].shadowGroup != data.styles[ci].shadowGroup)) {
                     int grp = data.styles[ci].shadowGroup;
                     size_t j2 = j;
                     while (j2 < total && j2 < data.styles.size() && data.styles[j2].svg &&
