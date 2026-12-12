@@ -4177,12 +4177,18 @@ static void rfImgCornerBtns(ViewerState& v) {
     // 图片区域右上角"最小化/关闭"按钮 — 同信息栏右侧图标样式，
     // 默认隐藏，鼠标悬浮图片右上角触发区时淡入显示（见 computeImgCornerBtnGeom）。
     // 信息栏可见时不绘制（屏幕右上已有同款按钮，避免重叠）。
+    // (#3366) 安装程序（非分享程序）红叉关闭按钮常态显示：hover 淡入仅保留给
+    // 最小化；关闭 X 恒满 alpha（无悬停也可见可点），用户随时能关掉安装窗口。
     {
         ImgCornerBtnGeom geom = computeImgCornerBtnGeom();
-        bool show = geom.available && !v.infoBarVisible && s_imgCornerAlpha > 0.01f;
+        const bool installerCloseAlways =
+            selfinst::g_installerMode && !selfinst::g_shareMode;
+        bool show = geom.available && !v.infoBarVisible &&
+                    (s_imgCornerAlpha > 0.01f || installerCloseAlways);
         if (show) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             float alpha = s_imgCornerAlpha;
+            float closeAlpha = installerCloseAlways ? 1.0f : alpha;
             float bs = geom.btnSize;
             ImVec2 mp = ImGui::GetIO().MousePos;
             // 关闭（右）+ 最小化（左），两个相邻正方形贴图片右上角
@@ -4191,7 +4197,9 @@ static void rfImgCornerBtns(ViewerState& v) {
             float y1 = geom.stripT, y2 = geom.stripT + bs;
 
             // 最小化按钮 "—"（浅灰白横线，悬停加亮+半透明白底）
-            {
+            // (#3366) 未淡入时（如安装器常态只显示关闭 X）不绘制、矩形无效
+            // — 隐形按钮不可点，避免误触最小化。
+            if (alpha > 0.01f) {
                 bool hov = (mp.x >= minX1 && mp.x <= minX2 &&
                             mp.y >= y1 && mp.y <= y2);
                 if (hov) {
@@ -4208,6 +4216,8 @@ static void rfImgCornerBtns(ViewerState& v) {
                 g_imgCornerMinBtn.x1 = minX1; g_imgCornerMinBtn.y1 = y1;
                 g_imgCornerMinBtn.x2 = minX2; g_imgCornerMinBtn.y2 = y2;
                 g_imgCornerMinBtn.valid = true;
+            } else {
+                g_imgCornerMinBtn.valid = false;
             }
             // 关闭按钮 "✕"（红色 X，悬停加亮+半透明白底）
             {
@@ -4215,10 +4225,10 @@ static void rfImgCornerBtns(ViewerState& v) {
                             mp.y >= y1 && mp.y <= y2);
                 if (hov) {
                     dl->AddRectFilled(ImVec2(closeX1, y1), ImVec2(closeX2, y2),
-                                      IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+                                      IM_COL32(255, 255, 255, (int)(50 * closeAlpha)), 4.0f);
                 }
-                ImU32 xCol = hov ? IM_COL32(255, 110, 110, (int)(255 * alpha))
-                                 : IM_COL32(220, 90, 90, (int)(230 * alpha));
+                ImU32 xCol = hov ? IM_COL32(255, 110, 110, (int)(255 * closeAlpha))
+                                 : IM_COL32(220, 90, 90, (int)(230 * closeAlpha));
                 float inset = bs * 0.28f;
                 float tk = std::max(1.5f, bs * 0.09f);
                 dl->AddLine(ImVec2(closeX1 + inset, y1 + inset),
