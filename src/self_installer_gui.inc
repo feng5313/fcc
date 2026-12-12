@@ -2930,7 +2930,7 @@ static const char* kLicZh =
     "  · 连续使用满一年且满意, 请为这一年付费。\n"
     "  · 不满意可不付费, 但不应继续使用。\n"
     "\n"
-    "完整条款: https://github.com/nicengi/fcc/blob/main/LICENSE\n"
+    "完整条款: https://github.com/feng5313/fcc/blob/main/LICENSE\n"
     "安装目录中的 LICENSE 文件包含完整协议文本。";
 static const char* kLicEn =
     "Fan See See (fcc)  Copyright (c) 2024-2026 Feng\n"
@@ -2944,7 +2944,7 @@ static const char* kLicEn =
     "  * If satisfied after one full year of use, please pay for it.\n"
     "  * If not satisfied, you need not pay — but should stop using it.\n"
     "\n"
-    "Full terms: https://github.com/nicengi/fcc/blob/main/LICENSE\n"
+    "Full terms: https://github.com/feng5313/fcc/blob/main/LICENSE\n"
     "The LICENSE file in the install folder contains full terms.";
 
 // 完整 LICENSE 全文加载(惰性一次): 尾部文件 → exe目录 → 向上3级 → 概要兜底
