@@ -6157,12 +6157,136 @@ static void editorInitOraParseLayers(EditorContext& ctx, const std::string& path
     }
 }
 
-bool ensureEditorInitialized() {
-    auto& ctx = g_ctx;
-    if (ctx.pendingImagePath.empty()) return true;
-    std::string path = ctx.pendingImagePath;
+// (#2955/#3002/#3038/#2957) ora/fcc 文档装配: 页归属工程识别(惰性载入入口页) +
+// 工程字节缓存 + 画布初始化 + fcp版本/只读模式判定 + 动画与旋转翻转标记解析。
+// 由 ensureEditorInitialized 的 .ora/.fcc 分支在画布尺寸有效(canvasW/H>0)后调用。
+static void editorInitOraDocSetup(EditorContext& ctx, const std::string& path,
+                                  const std::string& ext,
+                                  const std::vector<uint8_t>& fdata,
+                                  const std::string& stackXml,
+                                  int canvasW, int canvasH) {
+    // (#2955) 页归属工程识别提前(层解析前): 惰性载入需要先知道入口页
+    // (当前显示页) — 非入口页层不解压像素(数据留工程 ZIP, lazySrc 记
+    // 条目名)。原识别段(层载入后)的重复部分删除, 后处理保留。
+    ctx.pdfEditPage = -1;
+    ctx.pdfSourcePages = 0;
+    ctx.pdfEditSource.clear();
+    ctx.projZip.reset();
+    cleanupPageThumbs(ctx);
+    cleanupFrameThumbs(ctx);   // (#2974) 帧缩略图随文档切换清理
+    cancelPageBgRequest(ctx);   // (#2944) 新文档: 取消在飞请求+清失败备忘
+    cancelPageFragRequest(ctx); // (#2960) 新文档: 增量页图层提取管线复位
+    cancelStratumRequests();    // (#15112) 新文档: stratum 管线复位
+    ctx.pageBgRmApplied.clear();   // (#2952 R4) 新文档: 会话删除集态复位
+    ctx.pageBgRmFailedSig.clear();
+    ctx.pendingDisplayPage = -1;      // (#15065) 待切页复位
+    ctx.pendingSelectPages.clear();   // (#2960/#15078) 待补选页复位
+    ctx.pendingSelectExclusive = false;
+    {
+        std::string meta = fcp::loadFcpMetadata(path);   // 轻量: 只解ZIP条目
+        if (meta.find("\"fcc_edit_source\"") != std::string::npos) {
+            int ep = 0, np = 0;
+            auto kp = meta.find("\"pdf_page\"");
+            if (kp != std::string::npos) {
+                auto kc = meta.find(':', kp + 10);
+                if (kc != std::string::npos) ep = std::atoi(meta.c_str() + kc + 1);
+            }
+            auto pp = meta.find("\"pdf_pages\"");
+            if (pp != std::string::npos) {
+                auto lb = meta.find('[', pp), rb = lb == std::string::npos ? lb : meta.find(']', lb);
+                if (lb != std::string::npos && rb != std::string::npos)
+                    for (size_t i = lb; i < rb; i++) if (meta[i] == '{') np++;
+            }
+            ctx.pdfEditPage = ep >= 0 ? ep : 0;
+            // (#3002风主令) 从看图逐页条目进入: 入口页=所看页(覆盖存档
+            // pdf_page — 惰性背景提取/独显页/新建归宿统一跟随入口页)
+            if (ctx.viewerEntryPage >= 0) ctx.pdfEditPage = ctx.viewerEntryPage;
+            ctx.pdfSourcePages = std::max(np, ctx.pdfEditPage + 1);
+            {
+                auto es = meta.find("\"fcc_edit_source\"");
+                auto c1 = meta.find(':', es + 17);
+                if (c1 != std::string::npos) {
+                    auto q1 = meta.find('"', c1);
+                    auto q2 = q1 == std::string::npos ? q1 : meta.find('"', q1 + 1);
+                    if (q1 != std::string::npos && q2 != std::string::npos)
+                        ctx.pdfEditSource = meta.substr(q1 + 1, q2 - q1 - 1);
+                }
+            }
+            editorDecodeInsertAnchors(meta, ctx.insertedAnchors);   // (#14960) 锚点链还原
+            // (#2955) 工程字节缓存: 惰性层按需解压(lazyLoadPagePixels)
+            // 与保存透传(fillFcpLayerInfo)的数据源
+            ctx.projZip = std::make_shared<const std::vector<uint8_t>>(fdata);
+        }
+    }
+    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+    ctx.sourceImagePath = path;
+    ctx.initCanvas(canvasW, canvasH);
+    // fcp动画模式全局属性 (<image fcc_anim/fcc_fps/fcc_interp>)
+    ctx.animMode = false;
+    ctx.animFps = 12.0;
+    ctx.animGlobalInterp = 0;
+    // FCP 格式版本判定（仅 .fcc；.ora 无 fcc_version 语义）。
+    // 缺失=1 历史文件；高于本版 → 只读打开（写功能禁用+Toast）
+    if (ext == ".fcc") {
+        ctx.fcpFileVersion = compat::stackXmlFccVersion(stackXml);
+        if (compat::fcpReadOnly(ctx.fcpFileVersion)) {
+            ctx.fcpReadOnly = true;
+            dbgPrint("[editor] fcc 只读打开: %s fcc_version=%d > 本版 %d\n",
+                     path.c_str(), ctx.fcpFileVersion,
+                     compat::kFcpFormatVersion);
+            g_viewer.showToast(_("editor.fcp_newer_readonly"));
+        }
+        // (#3038) 只读模式标志(security.bin bit0, 明文头免密码读取):
+        // true=禁止一切修改与保存; 取消需主密码验证(平移标签页)。
+        {
+            fcp::crypto::DocSecurity sec;
+            if (fcp::crypto::loadDocSecurity(path, &sec) && sec.readOnly) {
+                ctx.readOnlyMode = true;
+                g_viewer.showToast(_("此文件处于只读模式（修改需先取消只读）"));
+            }
+        }
+    }
+    {
+        auto imgPos0 = stackXml.find("<image");
+        if (imgPos0 != std::string::npos) {
+            // (#2957) 画布旋转/翻转标记取512字节头(完整覆盖
+            // w/h/fcc_version/orient/fcc_anim属性串)
+            std::string imgHead = stackXml.substr(imgPos0, 512);
+            if (imgHead.find("fcc_anim=\"1\"") != std::string::npos) {
+                ctx.animMode = true;
+                auto fpsPos = imgHead.find("fcc_fps=\"");
+                if (fpsPos != std::string::npos) {
+                    double f = std::atof(imgHead.c_str() + fpsPos + 9);
+                    if (f > 0) ctx.animFps = f;
+                }
+                auto interpPos0 = imgHead.find("fcc_interp=\"");
+                if (interpPos0 != std::string::npos)
+                    ctx.animGlobalInterp = std::atoi(imgHead.c_str() + interpPos0 + 12);
+            }
+            // 画布旋转/翻转(缺失=默认0/无翻转; .ora无此属性零影响)
+            if (ext == ".fcc") {
+                auto rotPos = imgHead.find("fcc_canvas_rot=\"");
+                if (rotPos != std::string::npos)
+                    ctx.canvasRot = std::atoi(imgHead.c_str() + rotPos + 16);
+                ctx.canvasRot = ((ctx.canvasRot % 360) + 360) % 360;
+                ctx.canvasFlipH = imgHead.find("fcc_canvas_flip_h=\"1\"") != std::string::npos;
+                ctx.canvasFlipV = imgHead.find("fcc_canvas_flip_v=\"1\"") != std::string::npos;
+                // (#2957 #15082) 进入即带标记: fit重算(显示区域
+                // 完整 — viewer fit按未旋转口径, 互换后溢出修正)
+                editorRefitAfterOrient();
+            }
+        }
+    }
+}
+
+// (#3003风主令 msg#15259) SVG矢量 + (#2678风主令·进入即时) 即时进入blit + 异步
+// 全量解码: ensureEditorInitialized 尾段的三条加载路径。SVG=矢量文档: 进入编辑
+// 必须转为**矢量图编辑**(锚点曲线+填充/描边样式)，而不是编辑 nanosvg 光栅化后的
+// 像素，解析失败/无可见形状 → 落到像素路径兜底; 显示档纹理可用 → GPU拉伸进画布
+// 尺寸自有RT纹理即时进入+全量后台补齐(pollEditorFullUpgrade); 否则异步全量解码。
+static bool editorInitSvgBlitTail(EditorContext& ctx, const std::string& path) {
     // (#2678F) pendingImagePath 保持到初始化真正完成(全量解码在飞期逐帧重试),
-    // 各成功分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
+    // 各成功/失败分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
     auto finishInit = [&ctx] { ctx.pendingImagePath.clear(); };
     // (#2778) 普通图(jpg/png)标准元数据(EXIF/XMP/COM/tEXt)读取 → 工具面板
     // "元数据"类别; fcp/ora有自己的manifest条目语义, supportsFileMeta排除。
@@ -6172,196 +6296,6 @@ bool ensureEditorInitialized() {
         if (file_meta::readFileMeta(p, ctx.metadataItems, ctx.sourceExif))
             ctx.fileMetaLoaded = true;
     };
-    // 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
-    ctx.metadataItems.clear();
-    ctx.metadataDirty = false;
-    ctx.sourceExif.clear();      // (#2778) 标准文件元数据状态一并复位
-    ctx.fileMetaLoaded = false;
-    // 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
-    ctx.fcpFileVersion = 0;
-    ctx.fcpReadOnly = false;
-    ctx.readOnlyMode = false;   // (#3038) 密码只读模式随文件重新判定
-
-    if (editorInitBlankDocument(ctx, path)) {
-        finishInit();
-        return true;
-    }
-
-    // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
-    {
-        std::string ext = path;
-        auto dot = ext.find_last_of('.');
-        if (dot != std::string::npos) {
-            ext = ext.substr(dot);
-            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-        }
-        if (ext == ".ora" || ext == ".fcc") {
-            auto fdata = readFileBytes(path);
-            if (!fdata.empty()) {
-                auto entries = zipReadEntries(fdata.data(), fdata.size());
-                // 读取stack.xml获取画布尺寸和图层信息
-                int sIdx = zipFindFile(entries, "stack.xml");
-                std::string stackXml;
-                if (sIdx >= 0) {
-                    // (#3038) FCE加密stack.xml经会话解密; 主槽无密钥 → 弹密码框并
-                    // 本帧失败返回(pendingImagePath保留, ensureEditorInitialized逐帧
-                    // 重试 → 解锁成功后自动完成载入)。
-                    auto xmlRaw = zipExtractFile(fdata.data(), fdata.size(), entries[sIdx]);
-                    std::vector<uint8_t> xmlPlain;
-                    if (!fcp::crypto::plainEntryBytes(path, xmlRaw.data(), xmlRaw.size(), xmlPlain)) {
-                        fcpui::openPwdDialog(path, _("打开加密的fcc工程"), 0, fcpui::PwdMode::Unlock);
-                        return false;
-                    }
-                    stackXml.assign(xmlPlain.begin(), xmlPlain.end());
-                }
-                // 解析画布尺寸
-                int canvasW = 0, canvasH = 0;
-                {
-                    auto pos = stackXml.find("w=\"");
-                    if (pos != std::string::npos) canvasW = std::atoi(stackXml.c_str() + pos + 3);
-                    pos = stackXml.find("h=\"");
-                    if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
-                }
-                if (canvasW > 0 && canvasH > 0) {
-                    // (#2955) 页归属工程识别提前(层解析前): 惰性载入需要先知道入口页
-                    // (当前显示页) — 非入口页层不解压像素(数据留工程 ZIP, lazySrc 记
-                    // 条目名)。原识别段(层载入后)的重复部分删除, 后处理保留。
-                    ctx.pdfEditPage = -1;
-                    ctx.pdfSourcePages = 0;
-                    ctx.pdfEditSource.clear();
-                    ctx.projZip.reset();
-                    cleanupPageThumbs(ctx);
-                    cleanupFrameThumbs(ctx);   // (#2974) 帧缩略图随文档切换清理
-                    cancelPageBgRequest(ctx);   // (#2944) 新文档: 取消在飞请求+清失败备忘
-                    cancelPageFragRequest(ctx); // (#2960) 新文档: 增量页图层提取管线复位
-                    cancelStratumRequests();    // (#15112) 新文档: stratum 管线复位
-                    ctx.pageBgRmApplied.clear();   // (#2952 R4) 新文档: 会话删除集态复位
-                    ctx.pageBgRmFailedSig.clear();
-                    ctx.pendingDisplayPage = -1;      // (#15065) 待切页复位
-                    ctx.pendingSelectPages.clear();   // (#2960/#15078) 待补选页复位
-                    ctx.pendingSelectExclusive = false;
-                    {
-                        std::string meta = fcp::loadFcpMetadata(path);   // 轻量: 只解ZIP条目
-                        if (meta.find("\"fcc_edit_source\"") != std::string::npos) {
-                            int ep = 0, np = 0;
-                            auto kp = meta.find("\"pdf_page\"");
-                            if (kp != std::string::npos) {
-                                auto kc = meta.find(':', kp + 10);
-                                if (kc != std::string::npos) ep = std::atoi(meta.c_str() + kc + 1);
-                            }
-                            auto pp = meta.find("\"pdf_pages\"");
-                            if (pp != std::string::npos) {
-                                auto lb = meta.find('[', pp), rb = lb == std::string::npos ? lb : meta.find(']', lb);
-                                if (lb != std::string::npos && rb != std::string::npos)
-                                    for (size_t i = lb; i < rb; i++) if (meta[i] == '{') np++;
-                            }
-                            ctx.pdfEditPage = ep >= 0 ? ep : 0;
-                            // (#3002风主令) 从看图逐页条目进入: 入口页=所看页(覆盖存档
-                            // pdf_page — 惰性背景提取/独显页/新建归宿统一跟随入口页)
-                            if (ctx.viewerEntryPage >= 0) ctx.pdfEditPage = ctx.viewerEntryPage;
-                            ctx.pdfSourcePages = std::max(np, ctx.pdfEditPage + 1);
-                            {
-                                auto es = meta.find("\"fcc_edit_source\"");
-                                auto c1 = meta.find(':', es + 17);
-                                if (c1 != std::string::npos) {
-                                    auto q1 = meta.find('"', c1);
-                                    auto q2 = q1 == std::string::npos ? q1 : meta.find('"', q1 + 1);
-                                    if (q1 != std::string::npos && q2 != std::string::npos)
-                                        ctx.pdfEditSource = meta.substr(q1 + 1, q2 - q1 - 1);
-                                }
-                            }
-                            editorDecodeInsertAnchors(meta, ctx.insertedAnchors);   // (#14960) 锚点链还原
-                            // (#2955) 工程字节缓存: 惰性层按需解压(lazyLoadPagePixels)
-                            // 与保存透传(fillFcpLayerInfo)的数据源
-                            ctx.projZip = std::make_shared<const std::vector<uint8_t>>(fdata);
-                        }
-                    }
-                    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
-                    ctx.sourceImagePath = path;
-                    ctx.initCanvas(canvasW, canvasH);
-                    // fcp动画模式全局属性 (<image fcc_anim/fcc_fps/fcc_interp>)
-                    ctx.animMode = false;
-                    ctx.animFps = 12.0;
-                    ctx.animGlobalInterp = 0;
-                    // FCP 格式版本判定（仅 .fcc；.ora 无 fcc_version 语义）。
-                    // 缺失=1 历史文件；高于本版 → 只读打开（写功能禁用+Toast）
-                    if (ext == ".fcc") {
-                        ctx.fcpFileVersion = compat::stackXmlFccVersion(stackXml);
-                        if (compat::fcpReadOnly(ctx.fcpFileVersion)) {
-                            ctx.fcpReadOnly = true;
-                            dbgPrint("[editor] fcc 只读打开: %s fcc_version=%d > 本版 %d\n",
-                                     path.c_str(), ctx.fcpFileVersion,
-                                     compat::kFcpFormatVersion);
-                            g_viewer.showToast(_("editor.fcp_newer_readonly"));
-                        }
-                        // (#3038) 只读模式标志(security.bin bit0, 明文头免密码读取):
-                        // true=禁止一切修改与保存; 取消需主密码验证(平移标签页)。
-                        {
-                            fcp::crypto::DocSecurity sec;
-                            if (fcp::crypto::loadDocSecurity(path, &sec) && sec.readOnly) {
-                                ctx.readOnlyMode = true;
-                                g_viewer.showToast(_("此文件处于只读模式（修改需先取消只读）"));
-                            }
-                        }
-                    }
-                    {
-                        auto imgPos0 = stackXml.find("<image");
-                        if (imgPos0 != std::string::npos) {
-                            // (#2957) 画布旋转/翻转标记取512字节头(完整覆盖
-                            // w/h/fcc_version/orient/fcc_anim属性串)
-                            std::string imgHead = stackXml.substr(imgPos0, 512);
-                            if (imgHead.find("fcc_anim=\"1\"") != std::string::npos) {
-                                ctx.animMode = true;
-                                auto fpsPos = imgHead.find("fcc_fps=\"");
-                                if (fpsPos != std::string::npos) {
-                                    double f = std::atof(imgHead.c_str() + fpsPos + 9);
-                                    if (f > 0) ctx.animFps = f;
-                                }
-                                auto interpPos0 = imgHead.find("fcc_interp=\"");
-                                if (interpPos0 != std::string::npos)
-                                    ctx.animGlobalInterp = std::atoi(imgHead.c_str() + interpPos0 + 12);
-                            }
-                            // 画布旋转/翻转(缺失=默认0/无翻转; .ora无此属性零影响)
-                            if (ext == ".fcc") {
-                                auto rotPos = imgHead.find("fcc_canvas_rot=\"");
-                                if (rotPos != std::string::npos)
-                                    ctx.canvasRot = std::atoi(imgHead.c_str() + rotPos + 16);
-                                ctx.canvasRot = ((ctx.canvasRot % 360) + 360) % 360;
-                                ctx.canvasFlipH = imgHead.find("fcc_canvas_flip_h=\"1\"") != std::string::npos;
-                                ctx.canvasFlipV = imgHead.find("fcc_canvas_flip_v=\"1\"") != std::string::npos;
-                                // (#2957 #15082) 进入即带标记: fit重算(显示区域
-                                // 完整 — viewer fit按未旋转口径, 互换后溢出修正)
-                                editorRefitAfterOrient();
-                            }
-                        }
-                    }
-                    bool hasCroppedLayer = false; // 检测Krita等第三方格式(图层尺寸<画布)
-                    // 动画帧序(fcc_anim_idx)→图层指针映射(帧级元数据分发用)
-                    std::vector<Layer*> animIdxLayer;
-                    // 按XML中的layer顺序加载各层
-                    editorInitOraParseLayers(ctx, path, fdata, entries, stackXml, canvasW,
-                                            canvasH, hasCroppedLayer, animIdxLayer);
-                    editorInitOraFccPostLoad(ctx, path, fdata, entries, canvasW, canvasH,
-                                             hasCroppedLayer, animIdxLayer);
-
-                    finishInit();           // (#2678F) 初始化完成→清空pending
-                    return true;
-                }
-            }
-            // ora解析失败, 回退到普通解码
-        }
-    }
-
-    if (editorInitLoadAnimFrames(ctx, path)) {
-        finishInit();
-        return true;
-    }
-
-    if (editorInitLoadPsd(ctx, path)) {
-        finishInit();
-        return true;
-    }
-
     // (#3003风主令 msg#15259) SVG=矢量文档: 进入编辑必须转为**矢量图编辑**
     // (锚点曲线+填充/描边样式)，而不是编辑 nanosvg 光栅化后的像素。解析失败/
     // 无可见形状 → 落到下方像素路径兜底。
@@ -6391,7 +6325,6 @@ bool ensureEditorInitialized() {
             }
         }
     }
-
     // (#2678风主令·进入即时) 进入编辑器**不等全量解码**：显示档像素(pixelCache)已
     // 解码且纹理已上屏(g_textureCache) → GPU 拉伸该纹理进画布尺寸的自有 RT 纹理，
     // 即时可看可画；全量分辨率后台解码 + 逐帧有界分块上传补齐(pollEditorFullUpgrade)。
@@ -6511,6 +6444,96 @@ bool ensureEditorInitialized() {
     ctx.backupDirty = false; // 加载完成, 无未保存变更
     finishInit();           // (#2678F) 初始化完成→清空pending
     return true;
+}
+
+bool ensureEditorInitialized() {
+    auto& ctx = g_ctx;
+    if (ctx.pendingImagePath.empty()) return true;
+    std::string path = ctx.pendingImagePath;
+    // (#2678F) pendingImagePath 保持到初始化真正完成(全量解码在飞期逐帧重试),
+    // 各成功分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
+    auto finishInit = [&ctx] { ctx.pendingImagePath.clear(); };
+    // 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
+    ctx.metadataItems.clear();
+    ctx.metadataDirty = false;
+    ctx.sourceExif.clear();      // (#2778) 标准文件元数据状态一并复位
+    ctx.fileMetaLoaded = false;
+    // 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
+    ctx.fcpFileVersion = 0;
+    ctx.fcpReadOnly = false;
+    ctx.readOnlyMode = false;   // (#3038) 密码只读模式随文件重新判定
+
+    if (editorInitBlankDocument(ctx, path)) {
+        finishInit();
+        return true;
+    }
+
+    // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
+    {
+        std::string ext = path;
+        auto dot = ext.find_last_of('.');
+        if (dot != std::string::npos) {
+            ext = ext.substr(dot);
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        }
+        if (ext == ".ora" || ext == ".fcc") {
+            auto fdata = readFileBytes(path);
+            if (!fdata.empty()) {
+                auto entries = zipReadEntries(fdata.data(), fdata.size());
+                // 读取stack.xml获取画布尺寸和图层信息
+                int sIdx = zipFindFile(entries, "stack.xml");
+                std::string stackXml;
+                if (sIdx >= 0) {
+                    // (#3038) FCE加密stack.xml经会话解密; 主槽无密钥 → 弹密码框并
+                    // 本帧失败返回(pendingImagePath保留, ensureEditorInitialized逐帧
+                    // 重试 → 解锁成功后自动完成载入)。
+                    auto xmlRaw = zipExtractFile(fdata.data(), fdata.size(), entries[sIdx]);
+                    std::vector<uint8_t> xmlPlain;
+                    if (!fcp::crypto::plainEntryBytes(path, xmlRaw.data(), xmlRaw.size(), xmlPlain)) {
+                        fcpui::openPwdDialog(path, _("打开加密的fcc工程"), 0, fcpui::PwdMode::Unlock);
+                        return false;
+                    }
+                    stackXml.assign(xmlPlain.begin(), xmlPlain.end());
+                }
+                // 解析画布尺寸
+                int canvasW = 0, canvasH = 0;
+                {
+                    auto pos = stackXml.find("w=\"");
+                    if (pos != std::string::npos) canvasW = std::atoi(stackXml.c_str() + pos + 3);
+                    pos = stackXml.find("h=\"");
+                    if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
+                }
+                if (canvasW > 0 && canvasH > 0) {
+                    editorInitOraDocSetup(ctx, path, ext, fdata, stackXml,
+                                          canvasW, canvasH);
+                    bool hasCroppedLayer = false; // 检测Krita等第三方格式(图层尺寸<画布)
+                    // 动画帧序(fcc_anim_idx)→图层指针映射(帧级元数据分发用)
+                    std::vector<Layer*> animIdxLayer;
+                    // 按XML中的layer顺序加载各层
+                    editorInitOraParseLayers(ctx, path, fdata, entries, stackXml, canvasW,
+                                            canvasH, hasCroppedLayer, animIdxLayer);
+                    editorInitOraFccPostLoad(ctx, path, fdata, entries, canvasW, canvasH,
+                                             hasCroppedLayer, animIdxLayer);
+
+                    finishInit();           // (#2678F) 初始化完成→清空pending
+                    return true;
+                }
+            }
+            // ora解析失败, 回退到普通解码
+        }
+    }
+
+    if (editorInitLoadAnimFrames(ctx, path)) {
+        finishInit();
+        return true;
+    }
+
+    if (editorInitLoadPsd(ctx, path)) {
+        finishInit();
+        return true;
+    }
+
+    return editorInitSvgBlitTail(ctx, path);
 }
 
 // ============================================================================
