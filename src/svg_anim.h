@@ -171,6 +171,11 @@ struct Overrides {
     // 的 animate 轨求值结果 → 毛绒位移噪声频率(与静态提取同口径:
     // 单值×2 / 两分量 a+b, 见 svgScanFilterFur #3208)
     bool furFreqSet = false; float furFreq = 0.f;
+    // (#3363) display 显隐轨(JS setAttribute('display',v)): discrete 显/隐开关。
+    // 值域=数值串("none"→"0"/其余→"1", svgJsDrive 预转换; SMIL set/animate
+    // display 数值同分支)。displaySet=false=无轨(维持基础可见态, 零回归)。
+    bool displaySet = false;
+    bool display = true;
 };
 // 基础值(调用方从曲线当前样式+原文属性提取; to-only/additive/accumulate 相对基准)
 struct Base {

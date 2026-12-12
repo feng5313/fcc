@@ -111,6 +111,9 @@ struct JsContext {
     // 监听器/属性绑定不因重复查询丢失) + 事件监听器表((id,type)→[fn], JS值
     // 归ctx) + document 级监听(type→[fn], 事件冒泡末端) + document对象引用。
     std::unordered_map<std::string, JSValue> elementObjs;
+    // (#3363冒泡) e快照父链: id→父id(组父)。handleEvent 派发后沿链向上冒泡
+    // (DOM标准: 组上监听器收到子元素点击), stopPropagation 中断。
+    std::unordered_map<std::string, std::string> parentOf;
     // (#3380) textContent 存储(id→文本; 访问器getter返回/setter更新 — 动态SVG文字)。
     std::unordered_map<std::string, std::string> textContents;
     std::map<std::pair<std::string, std::string>, std::vector<JSValue>> listeners;
@@ -342,6 +345,34 @@ JSValue jsTextContentSetter(JSContext* ctx, JSValueConst thisVal, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+// (#3363) style.display 访问器 — el.style.display='none'/'inline' → display
+// 变更队列(DOM 常用语义面, 与 el.setAttribute('display',v) 同链, 宿主白名单
+// display 轨消费); getter 经 elements 快照读(未设=null, 对齐 getAttribute 语义)。
+JSValue jsStyleDisplayGetter(JSContext* ctx, JSValueConst thisVal, int, JSValueConst*) {
+    std::string id = thisId(ctx, thisVal);
+    JsContext* st = stateForCtx(ctx);
+    if (st) {
+        auto itE = st->elements.find(id);
+        if (itE != st->elements.end()) {
+            auto itA = itE->second.find("display");
+            if (itA != itE->second.end()) return JS_NewString(ctx, itA->second.c_str());
+        }
+    }
+    return JS_NULL;
+}
+
+JSValue jsStyleDisplaySetter(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    std::string id = thisId(ctx, thisVal);
+    std::string value = (argc > 0) ? toStdString(ctx, argv[0]) : std::string();
+    JsContext* st = stateForCtx(ctx);
+    if (st) {
+        st->elements[id]["display"] = value;
+        std::lock_guard<std::mutex> lk(st->cq->mtx);
+        st->cq->items.push_back({id, "display", value});
+    }
+    return JS_UNDEFINED;
+}
+
 // 元素对象工厂: id + get/setAttribute + add/removeEventListener
 // (DOM0 onclick 等属性为普通 JS 属性, 派发时读取 — 无需 C 钩子)
 JSValue jsNewElementObj(JSContext* ctx, const std::string& id) {
@@ -364,6 +395,18 @@ JSValue jsNewElementObj(JSContext* ctx, const std::string& id) {
         // 不可再FreeValue(双重释放→属性引用refcount提前归0→访问器失效setter不触发)。atom不被内部释放, 仍FreeAtom配平NewAtom。
         JS_DefinePropertyGetSet(ctx, obj, tcAtom, tcGet, tcSet, 0);
         JS_FreeAtom(ctx, tcAtom);
+    }
+    // (#3363) style.display 访问器(el.style.display='none' → display 变更队列;
+    // styleObj 携带 id 供访问器 thisId 读取)
+    {
+        JSValue styleObj = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, styleObj, "id", JS_NewString(ctx, id.c_str()));
+        JSAtom dAtom = JS_NewAtom(ctx, "display");
+        JSValue dGet = JS_NewCFunction(ctx, jsStyleDisplayGetter, "get display", 0);
+        JSValue dSet = JS_NewCFunction(ctx, jsStyleDisplaySetter, "set display", 1);
+        JS_DefinePropertyGetSet(ctx, styleObj, dAtom, dGet, dSet, 0);
+        JS_FreeAtom(ctx, dAtom);
+        JS_SetPropertyStr(ctx, obj, "style", styleObj);
     }
     return obj;
 }
@@ -488,6 +531,17 @@ void handleSetup(const Task& t) {
     g_ctxToState[st->ctx] = st;
     buildShim(st->ctx);
     armInterrupt(10);
+    // (#3363冒泡) e快照父链: [{id,tag,p,attrs}] → id→父id(组父)。
+    // handleEvent 派发到命中元素后沿链向上(DOM冒泡语义)。
+    {
+        nlohmann::json jp = nlohmann::json::parse(t.payload, nullptr, false);
+        if (!jp.is_discarded() && jp.is_array())
+            for (const auto& el : jp)
+                if (el.is_object() && el.contains("id")) {
+                    std::string pid = el.value("p", std::string());
+                    if (!pid.empty()) st->parentOf[el["id"].get<std::string>()] = pid;
+                }
+    }
     // DOM 快照: 宿主数组字面量 → bootstrap 填充(初始属性不入变更队列)
     std::string boot =
         "(function(){var els=" + t.payload + ";"
@@ -517,6 +571,14 @@ void handleTick(const Task& t) {
     if (it == g_contexts.end()) return;
     JsContext* st = it->second;
     JSContext* ctx = st->ctx;
+    // (#3363风主) 时钟倒退检测(动画面板进度条回跳seek): timer全部注册在未来
+    // docTime域(rAF deadline=lastT+16.7ms), 宿主docTime倒退→全部永不到期→
+    // 画面卡死直到docTime自然追回旧播放点。倒退帧平移全部deadline同差值,
+    // 到期语义与连续播放一致(过期限timer当帧立即执行)。
+    if (t.time < st->lastT - 1e-4) {
+        const double back = st->lastT - t.time;
+        for (auto& tm : st->timers) tm.deadline -= back;
+    }
     st->lastT = t.time;
     // 到期回调移出(回调内可重注册新 timer, 不干扰本轮)
     std::vector<JsTimer> due;
@@ -589,22 +651,49 @@ void handleEvent(const Task& t) {
         JS_FreeValue(ctx, r);
     };
     armInterrupt(10);
-    // ① DOM0 属性
+    // (#3363冒泡) DOM事件冒泡: target→祖先链逐级派发(①DOM0属性②元素监听),
+    // ev.currentTarget 逐级更新(DOM标准), stopPropagation 中断; 链顶后走
+    // ③ document 级(冒泡末端, 原语义)。组上监听器因此收到子元素点击
+    // (sr2按钮 <g id=bw1><rect id=wr1/> — bind 绑组, 命中子 rect)。
     {
-        std::string prop = "on" + t.payload2;
-        JSValue h = JS_GetPropertyStr(ctx, elem, prop.c_str());
-        if (JS_IsFunction(ctx, h)) callFn(h, elem);
-        JS_FreeValue(ctx, h);
-    }
-    // ② 元素监听
-    if (!stopped()) {
-        auto lit = st->listeners.find({t.payload, t.payload2});
-        if (lit != st->listeners.end() && !lit->second.empty()) {
-            std::vector<JSValue> fns = lit->second;
-            for (auto& fn : fns) JS_DupValue(ctx, fn);
-            for (JSValue fn : fns) {
-                if (!stopped()) callFn(fn, elem);
-                JS_FreeValue(ctx, fn);
+        JSValue cur = JS_DupValue(ctx, elem);      // 当前级元素(引用自管)
+        std::string curId = t.payload;
+        for (int depth = 0; depth < 32; depth++) { // 32层防环
+            JS_SetPropertyStr(ctx, ev, "currentTarget", JS_DupValue(ctx, cur));
+            // ① DOM0 属性
+            {
+                std::string prop = "on" + t.payload2;
+                JSValue h = JS_GetPropertyStr(ctx, cur, prop.c_str());
+                if (JS_IsFunction(ctx, h)) callFn(h, cur);
+                JS_FreeValue(ctx, h);
+            }
+            // ② 元素监听
+            if (!stopped()) {
+                auto lit = st->listeners.find({curId, t.payload2});
+                if (lit != st->listeners.end() && !lit->second.empty()) {
+                    std::vector<JSValue> fns = lit->second;
+                    for (auto& fn : fns) JS_DupValue(ctx, fn);
+                    for (JSValue fn : fns) {
+                        if (!stopped()) callFn(fn, cur);
+                        JS_FreeValue(ctx, fn);
+                    }
+                }
+            }
+            if (stopped()) { JS_FreeValue(ctx, cur); break; }
+            // 下一级: 父链(组父)
+            auto pit = st->parentOf.find(curId);
+            if (pit == st->parentOf.end() || pit->second.empty()) {
+                JS_FreeValue(ctx, cur);
+                break;
+            }
+            curId = pit->second;
+            JS_FreeValue(ctx, cur);
+            auto eo2 = st->elementObjs.find(curId);
+            if (eo2 != st->elementObjs.end()) {
+                cur = JS_DupValue(ctx, eo2->second);
+            } else {   // 父元素对象脚本未查询过: 持久建对象(同身份语义)
+                cur = jsNewElementObj(ctx, curId);
+                st->elementObjs[curId] = JS_DupValue(ctx, cur);
             }
         }
     }

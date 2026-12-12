@@ -3882,6 +3882,13 @@ static int presentModeCached() {
     return m;
 }
 
+// (#3363根修) 遮挡挂起检测态: DWM 对被完全遮挡/最小化窗口跳过合成 →
+// retire 信号停/槽位永不释放 → 渲染停(风主多开 <3fps 实锤)。挂起帧计数>0 =
+// 自适应态(dx11RenderDue 恒放行 + 主循环 30fps 节律地板, 风主令动态≥30);
+// 快速帧递减恢复 vsync。导出 dx11PresentStalled() 供主循环节律消费。
+static int s_presentStallFrames = 0;
+bool dx11PresentStalled() { return s_presentStallFrames > 0; }
+
 // 渲染门控:
 // ① 垂直同步档(fpsMode=0, pmode0): 锁刷新率 — 重载恒渲染, 轻载槽位
 //   探询防提交超前积压(#2316)。
@@ -3999,6 +4006,21 @@ bool dx11RenderDue(bool contentChanged) {
             return true;
         }
         bool due = pkLatencySlotFree();
+        // (#3363根修) 遮挡自适应: 被遮挡/最小化窗口 DWM 跳过合成 → retire 信号
+        // 停 → 槽位永不释放 → 渲染停(风主多开 <3fps 实锤)。连续探询失败≥90次
+        // (≈1.5s) 判遮挡 → 恒放行渲染 + 主循环 30fps 节律地板(风主令动态≥30);
+        // 任一次成功(恢复可见)立即清零退回 vsync 节律。
+        static int s_slotFailN = 0;
+        if (due) {
+            s_slotFailN = 0;
+            s_presentStallFrames = 0;
+        } else if (++s_slotFailN >= 90) {
+            if (s_presentStallFrames < 2)
+                LOGI("[P9] 槽位探询连续失败%d次 → 遮挡自适应(恒放行+30fps地板)\n",
+                     s_slotFailN);
+            s_presentStallFrames = 600;   // ~10s维持(@30fps)
+            due = true;   // 恒放行: Present 恒 sync=0(5319 主循环恒传 0), 时钟照走
+        }
         pkDueFlag() = due;
         pkdiag::tickP0(due);
         return due;
@@ -4850,8 +4872,8 @@ static void dx11ExitWidComposition(HWND hwnd) {
              "UPLW会因SLWA/ULW互斥黑屏)\n");
 }
 
-void dx11Present(int syncInterval) {
-    // (#2345) 首帧呈现时刻 — 启动端到端唯一客观口径("N秒才出图"类反馈定位)
+// (#3363根修) 遮挡挂起检测态(声明与导出见 dx11RenderDue 上方)。
+void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动端到端唯一客观口径("N秒才出图"类反馈定位)
     static bool s_bootPresentLogged = false;
     if (!s_bootPresentLogged) {
         s_bootPresentLogged = true;
@@ -5520,8 +5542,20 @@ void dx11Present(int syncInterval) {
                     s_dragRestart = false;
                 }
                 double _p0 = platformGetTime();
-                g_dx11.swapChain->Present(syncInterval, pflags);
-                pkdiag::p0Result(platformGetTime() - _p0);
+                // (#3363根修) 遮挡自适应: 挂起态 Present(0) 立即交回(不再挂 DWM
+                // 合成队列), 主循环由 dx11PresentStalled() 抬 30fps 地板
+                int syncEff = (s_presentStallFrames > 0) ? 0 : syncInterval;
+                g_dx11.swapChain->Present(syncEff, pflags);
+                double _pMs = platformGetTime() - _p0;
+                if (_pMs > 0.080) {   // 挂起帧(≥80ms = DWM 跳合成特征)
+                    if (s_presentStallFrames < 2)
+                        LOGI("[P9] Present挂起%.0fms → 遮挡自适应(Present(0)+30fps地板)\n",
+                             _pMs * 1000.0);
+                    s_presentStallFrames = 600;   // ~10s维持(@30fps), 恢复可见快速退避
+                } else if (_pMs < 0.020 && s_presentStallFrames > 0) {
+                    s_presentStallFrames--;   // 恢复可见: 逐步退回 vsync 节律
+                }
+                pkdiag::p0Result(_pMs);
                 presented = true;
                 // (#2703) 拖动延迟测量链③呈现完成(pmode0路径) — 旧版仅
                 // pmode2 有打点, fpsMode=1(自定义上限, 用户最常用)恒走

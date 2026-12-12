@@ -1245,6 +1245,27 @@ bool evalTrack(const Track& tr, double t, Value& out, float* outU, int* outIter)
 // 值域=子路径锚点表(结构一致时逐点 lerp, 不一致退化离散帧切换)。
 bool evalTrackGeo(const Track& tr, double t, int curveIdx, std::vector<float>& outPts) {
     outPts.clear();
+    // (#3363) 堆踩坏防御: 轨道内vector指针域合法性(用户态范围; 空=0合法)。
+    // 布局敏感的越界写会把 begin 等字段踩成 -1/碎片 → 本函数读崩 → 每帧
+    // SEH 中断 physics 渲染链(路面/肢体残缺与实例挂死的直接成因)。踩坏时
+    // 跳过本轨求值并一次性告警(渲染链不中断); 根因(上游写越界)另行追查。
+    {
+        auto okPtr = [](const void* p) {
+            uintptr_t v = (uintptr_t)p;
+            return v == 0 || (v >= 0x10000 && v < 0x7FF000000000ull);
+        };
+        if (!okPtr(tr.targetCurves.data()) || !okPtr(tr.geoKeys.data()) ||
+            !okPtr(tr.geoSubOf.data()) || !okPtr(tr.keys.data())) {
+            static int s_bad = 0;
+            if (s_bad++ < 4)
+                fprintf(stderr, "[svganim] evalTrackGeo坏轨防御: tr=%p ci=%d tcData=%p "
+                                "gkData=%p gsData=%p keysData=%p (踩坏, 跳过)\n",
+                        (const void*)&tr, curveIdx, (const void*)tr.targetCurves.data(),
+                        (const void*)tr.geoKeys.data(), (const void*)tr.geoSubOf.data(),
+                        (const void*)tr.keys.data());
+            return false;
+        }
+    }
     if (tr.geoKeys.empty() || tr.targetCurves.empty()) return false;
     int sub = -1;
     for (size_t k = 0; k < tr.targetCurves.size() && k < tr.geoSubOf.size(); k++)
@@ -1583,6 +1604,11 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
             ovr.furFreq = tr.toAnim ? base.furFreq + (f - base.furFreq) * u
                                     : (vsum ? base.furFreq + f : f);
             ovr.furFreqSet = true;
+        } else if (a == "display" && v.kind == Value::Num) {
+            // (#3363) display 显隐轨: JS setAttribute('display') 合成轨(svgJsDrive
+            // 预转换 "none"→"0"/其余→"1") + SMIL set/animate display 数值同分支。
+            ovr.displaySet = true;
+            ovr.display = v.num > 0.5f;
         } else if (tr.attribute.empty() && tr.keys.size() == 1 && tr.isCss == false) {
             // set(无 attributeName): 单值离散, 由调用方忽略
         }

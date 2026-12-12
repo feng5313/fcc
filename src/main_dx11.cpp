@@ -5612,6 +5612,13 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
         if (!mediaMode && !vacc::pendingImage().path.empty() &&
             vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
             targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
+        // (#3363根修) 遮挡自适应节律地板: 槽位探询连续失败判遮挡(后台/被盖/最小
+        // 化窗口 DWM 不发 retire) — 恒放行渲染维持 30fps 动态(风主令: 非静止图片
+        // 禁止无脑省电, 动态 ≥30fps); 恢复可见(stalled 清零)自动退回用户节律。
+        // 置于全部节律设置之后, 不被 vsync/内容帧覆盖。
+        if (dx11PresentStalled() &&
+            (targetFrameTime <= 0.0 || targetFrameTime < 1.0 / 30.0))
+            targetFrameTime = 1.0 / 30.0;
         // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
         // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
         // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。

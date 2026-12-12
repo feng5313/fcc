@@ -403,6 +403,19 @@ struct Layer {
         // GPU/CPU帧交替闪烁根因(风主#16279 s6.svg晃动闪烁)。
         float animXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
         bool  animXfSet = false;
+        // (#3363) display:none 显隐(JS激活): dispNone=隐藏初态(getViewerVecCache
+        // 从J token e快照display属性沿parentOf级联推导), animDispOn=display 合成
+        // 轨当前值(svgAnimApplyToVectorData 每帧按 ovr.displaySet 置位)。渲染跳过
+        // dispNone&&!animDispOn 曲线 — JS 插件异步加载前隐藏元素不闪现。
+        bool dispNone = false;
+        bool animDispOn = false;
+        // (#3363) line 几何(JS setAttribute x1/y1/x2/y2): lineL=局部端点(用户域,
+        // srcXml data-fcc-line 属性), lineMat=均匀近似烘焙矩阵(s+平移; 锚点画布
+        // 域/局部域两点解算, 含viewBox缩放; 旋转线退化为近似)。svgJsDrive 据此
+        // 重建 geoKeys 锚点表(画布px), 复用 #3158 evalTrackGeo 锚点替换通道。
+        bool  isLine = false;
+        float lineL[4] = {0.f, 0.f, 0.f, 0.f};            // x1,y1,x2,y2 (局部域)
+        float lineMat[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f}; // 局部→画布(均匀s+平移)
         // (#3199) feDropShadow组投影(段30; 祖先容器filter解析; shadowSigma>0=有)
         float shadowSigma = 0.f;          // stdDeviation(画布px; 0=无投影)
         float shadowDx = 0.f, shadowDy = 0.f;   // 阴影偏移(画布px)

@@ -403,6 +403,11 @@ bool dx11MapStagingToBgra(ID3D11Texture2D* staging,
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
 
+/// (#3363根修) 遮挡挂起自适应态: DWM 对被遮挡/最小化窗口跳过合成使
+/// Present(sync=1) 挂死(<3fps 实锤)。挂起帧检测后本态维持 ~10s —
+/// 主循环据此抬 30fps 节律地板(风主令: 动态画面 ≥30fps), 恢复可见自动退避
+bool dx11PresentStalled();
+
 /// 渲染门控: 垂直同步档=槽位探询(锁刷新率)/重载恒渲染; 自定义FPS上限档=
 /// 恒渲染(节奏=主循环预睡); 无限制档=EMA间隔+退避(#2404)。contentChanged=
 /// true=本帧有内容变化(交互/脏): 强制放行(最小间隔对齐FPS模式节奏),
