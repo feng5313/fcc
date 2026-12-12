@@ -2697,7 +2697,7 @@ public:
     void compositeTexPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
                           int ox, int oy, int channelMask = 0xF,
                           const int bbox[4] = nullptr,
-                          bool srcPremul = false) override {
+                          int srcPremul = 0) override {
         if ((channelMask & 0xF) == 0) return;   // 无可写通道, 跳过
         if (!m_compositePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2743,7 +2743,7 @@ public:
         cb.p2[0] = clipSrv ? 1.f : 0.f;
         cb.p2[1] = (float)maskChannelOf(clipTex);
         cb.p2[2] = (float)(channelMask & 0xF);   // shader内复刻旧写掩码语义
-        cb.p2[3] = srcPremul ? 1.f : 0.f;        // (#3208) premul源over分支
+        cb.p2[3] = (float)srcPremul;             // (#3208/#3383) 0=straight 1=premul直出 2=premul源→straight出
 
         if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) return;   // 快照留在缓存
         if (!beginPaintTarget(dstRT)) return;                    // 快照留在缓存

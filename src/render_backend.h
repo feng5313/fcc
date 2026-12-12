@@ -452,14 +452,15 @@ public:
   // 偏移处(1:1纹素对齐, 越界discard)。clipTex可空, 非空时clip调制src的alpha
   // (按dstRT的uv采样, 通道判定同①)。channelMask=通道写入位掩码(bit0=R bit1=G
   // bit2=B bit3=A, 同paintDabs: 0x7=rgb 0x8=a 0xF=rgba)。
-  // (#3208) srcPremul=true: src为premul域(矢量链RT: fur/shadow/glow,
-  // vectorShadePass SRC_ALPHA blend写入), 走premul over直出;
-  // false=straight源(画笔dab链), 保持旧straight over公式
+  // (#3208) srcPremul: 0=straight源(画笔dab链), 保持旧straight over公式;
+  // 1=premul源(矢量链RT: fur/shadow/glow, vectorShadePass SRC_ALPHA blend写入),
+  // 走premul over直出; (#3383) 2=premul源+straight dst(像素层)→straight输出
+  // (像素模式烧录: vectorTex premul合成进straight像素层)
   virtual void compositeTexPass(TexHandle dstRT, TexHandle srcTex,
                                 TexHandle clipTex, int ox, int oy,
                                 int channelMask = 0xF,
                                 const int bbox[4] = nullptr,
-                                bool srcPremul = false) {
+                                int srcPremul = 0) {
     (void)dstRT; (void)srcTex; (void)clipTex; (void)ox; (void)oy;
     (void)channelMask; (void)bbox; (void)srcPremul;
   }

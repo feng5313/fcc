@@ -7,8 +7,10 @@
 // M=saturate(s.a/opacity)=挖除mask: 边线主体(s.a≥op)填充全让位=纯边线色
 // (#14489, 半透明边线按用户opacity透底); AA软边按覆盖度让位; 颗粒间隙
 // (s.a=0, 喷枪/粉笔)填充原样保留露出填充色(#14490)。
-// doErase=0(非闭合无填充): M=0=纯加法(边线独立叠加, d.a=0开放曲线时
-// 输出=边线straight原样)。
+// doErase=0(非闭合无填充): premul over(跨曲线遮盖语义; #3383风主重叠混合色
+// 根修: 旧M=0纯加法把前曲线RGB逐通道相加(绿51,255,0+橙255,153,0=钳位255,255,0
+// 纯黄, alpha相加钳1=观感半透明混合色) — 多条开放曲线重叠时加法彻底错误;
+// d空(首曲线/单曲线)时over与加法逐位等价=旧口径零回归)。
 // dst取快照纹理(C++侧copyTexture, 读写同纹理禁止, srv=t0), src=边线承载RT
 // (srv=t1)。Replace直写(无blend状态)。
 cbuffer EraseTexCB : register(b0) {
@@ -23,10 +25,18 @@ float4 main(PS_IN i) : SV_Target {
     float4 d = dstTex.Sample(etSamp, i.uv);
     float4 s = srcTex.Sample(etSamp, i.uv);
     float M = (eP0.y > 0.5f) ? saturate(s.a * eP0.x) : 0.0;
-    // premul加法: 让位残量+边线覆盖(无over的(1-s.a)二次衰减=零谷)
     float da = d.a * (1.0 - M);
-    float outA = da + s.a;
-    float3 outRGB = (d.rgb * da + s.rgb * s.a) / max(outA, 1e-4);
+    float outA; float3 outRGB;
+    if (eP0.y > 0.5f) {
+        // 闭合填充曲线: premul加法让位(fill↔edge互补=AA带零谷零黑缝, #2878九轮语义不变)
+        outA = da + s.a;
+        outRGB = d.rgb * (1.0 - M) + s.rgb * s.a;
+    } else {
+        // (#3383) 非闭合独立边线: premul over(后画曲线正确遮盖前画内容;
+        // RGB相加跨曲线钳位=重叠混合色根修)
+        outA = s.a + da * (1.0 - s.a);
+        outRGB = s.rgb * s.a + d.rgb * (1.0 - s.a);
+    }
     if (outA < 1e-4) outRGB = 0.0;   // 双空像素
     return float4(outRGB, outA);
 }

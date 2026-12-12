@@ -2479,8 +2479,10 @@ static void editorFinishPixelStroke(){
         render::TexHandle dst=tl->isCurveLayer?(render::TexHandle)tl->maskTexHandle
                                                :(render::TexHandle)tl->texHandle;
         if(B&&srcTex!=render::INVALID_TEX&&aligned&&dst){
-            // (#14080) 对齐层: 承载层(straight-alpha)over合成进目标层
-            B->compositeTexPass(dst,srcTex,s_paint.clipTex,0,0,0xF);
+            // (#14080/#3383) 对齐层: 承载层vectorTex(premul域,#3208铁律)over合成进
+            // 目标像素层(straight), srcPremul=2=premul源+straight dst→straight输出
+            // (旧srcPremul=0对premul源rgb*a二次乘=半透明笔迹偏深)
+            B->compositeTexPass(dst,srcTex,s_paint.clipTex,0,0,0xF,nullptr,2);
         }else{
             // (#2878) 变换层兜底: 统一链桶批次dab烧录(sl->curveAnchors=实时
             // 渲染锚点+pxLiveSt=实时样式 → 与绘画中vectorTex内容同图案)

@@ -41,7 +41,13 @@ float4 main(PS_IN i) : SV_Target {
     float invA = 1.0 - a;
     float outA = a + dstA * invA;
     float3 rgbOut = d.rgb;
-    if (coClip.w > 0.5) {
+    if (coClip.w > 1.5) {
+        // (#3383) mode2: src premul(矢量RT边线/填充) → dst straight(像素层) → 输出straight。
+        // premul over残量(d.rgb*dstA=dst premul)+straight归一 — 像素模式烧录: vectorTex
+        // premul合成进straight像素层(旧srcPremul=0对premul源rgb*a二次乘=半透明笔迹偏深)。
+        if (outA > 0.0)
+            rgbOut = (s.rgb + d.rgb * dstA * invA) / outA;
+    } else if (coClip.w > 0.5) {
         // (#3208) premul over: src已premul(矢量链RT), 输出保持premul域直出
         // (显示端premulSample=2不乘a) — 旧straight公式对premul源rgb*a二次乘
         // alpha(毛绒边缘/半透明fill over非透明dst=cov²暗化=条纹肚皮偏深根因)
