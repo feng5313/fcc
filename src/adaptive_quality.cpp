@@ -420,9 +420,18 @@ bool warmPending() { return s_warmPending.load(std::memory_order_relaxed); }
 bool msaaOff() { return effectsDisabledCore(); }
 int mode() { return s_mode; }
 
+// (#3410) 非顶层后台动态内容特效档位封顶(低档): 天空/海洋/水波按档查询分辨率/
+// 步数(每帧, 无rebuild风暴), 封顶低档压低其每帧渲染成本缓解双开GPU争用;
+// 回顶层 setBackgroundLoadReduced(false) 自动恢复全档。
+static int bgCapTier(int m) {
+    if (s_bgLoadReduced.load(std::memory_order_relaxed) && m > (int)Mode::Low)
+        return (int)Mode::Low;
+    return m;
+}
+
 int autoFx() {
-    if ((Mode)s_mode != Mode::Auto) return s_mode;
-    return s_autoFx.load();
+    int m = ((Mode)s_mode != Mode::Auto) ? s_mode : s_autoFx.load();
+    return bgCapTier(m);
 }
 
 bool autoFixed() {
@@ -481,8 +490,8 @@ bool fxSwitchLocked() {
 }
 
 int effectiveMode() {
-    if ((Mode)s_mode != Mode::Auto) return s_mode;
-    return s_autoFx.load();
+    int m = ((Mode)s_mode != Mode::Auto) ? s_mode : s_autoFx.load();
+    return bgCapTier(m);  // (#3410) 非顶层后台封顶低档(天空/海洋/水波分辨率/步数)
 }
 
 // 链档位(tooltip 显示): 无=12 低=7(低档渲染区间) 中=2 高=0
