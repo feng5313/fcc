@@ -117,9 +117,10 @@ KeyBindSystem::KeyBindSystem() { initDefaults(); }
 // ============================================================================
 // Default actions and bindings
 // ============================================================================
-void KeyBindSystem::initDefaults() {
+// 默认动作表(#3399重构: 抽为静态函数, initDefaults与类别恢复共用同一来源)
+static std::vector<ActionDef> defaultActionDefs() {
   // Define all actions with descriptions
-  m_actions = {
+  return {
       // Navigation
       {"next_image", "导航到下一张图片", "导航", false},
       {"prev_image", "导航到上一张图片", "导航", false},
@@ -237,6 +238,13 @@ void KeyBindSystem::initDefaults() {
        "全星座显示", "显示", false},
 
       // Mouse actions
+      // (#3399) 鼠标功能触发项: 设置按键后, 对应鼠标功能即由该按键触发
+      // (SendInput在当前光标位置合成, 与真实鼠标同一管线; 每项可多个绑定)
+      {"mouse_left_click", "左键单击", "鼠标", false},
+      {"mouse_left_doubleclick", "左键双击", "鼠标", false},
+      {"mouse_left_longpress", "左键长按", "鼠标", false},
+      {"mouse_right_doubleclick", "右键双击", "鼠标", false},
+      {"mouse_right_longpress", "右键长按", "鼠标", false},
       {"drag_whole_curve", "拖拽整条曲线而非单个控制点", "鼠标", false},
 
       // Media keys (merged into navigation/display actions)
@@ -283,9 +291,12 @@ void KeyBindSystem::initDefaults() {
       {"toggle_llm_chat", "打开/关闭AI助手窗口", "调试",
        false},
   };
+}
 
+// 默认绑定表(#3399重构: 抽为静态函数, initDefaults与类别恢复共用同一来源)
+static std::vector<KeyBinding> defaultBindings() {
   // Default bindings
-  m_bindings = {
+  return {
       // Navigation
       {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_NONE, "next_image",
        "→"},
@@ -539,6 +550,36 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Keyboard, GLFW_KEY_I, BIND_MOD_CTRL, "toggle_llm_chat",
        "Ctrl+I"},
   };
+}
+
+void KeyBindSystem::initDefaults() {
+  m_actions = defaultActionDefs();
+  m_bindings = defaultBindings();
+}
+
+// (#3399) 恢复某类别默认绑定: 清除该类别动作的全部绑定(固定绑定保留),
+// 再按默认表重新添加。插件注册动作不在默认表 → 不受影响。
+void KeyBindSystem::restoreCategoryDefaults(const std::string &category) {
+  std::set<std::string> catActions;
+  for (auto &a : defaultActionDefs())
+    if (a.category == category)
+      catActions.insert(a.name);
+  if (catActions.empty())
+    return;
+
+  m_bindings.erase(
+      std::remove_if(m_bindings.begin(), m_bindings.end(),
+                     [&](const KeyBinding &b) {
+                       return catActions.count(b.action) != 0 &&
+                              !isFixedBinding(b.action);
+                     }),
+      m_bindings.end());
+
+  for (auto &b : defaultBindings()) {
+    if (catActions.count(b.action) != 0 && !isFixedBinding(b.action))
+      m_bindings.push_back(b);
+  }
+  settingsSave();
 }
 
 void KeyBindSystem::init() {
@@ -1186,6 +1227,12 @@ void KeyBindSystem::renderTab() {
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), "%s",
                          _(currentCategory.c_str()));
+      // (#3399) 本类别恢复默认(与设置各标签页「恢复默认」按钮同位置风格)
+      ImGui::SameLine(0, 20);
+      std::string restoreId =
+          std::string(_("恢复默认##restore_")) + currentCategory;
+      if (ImGui::SmallButton(restoreId.c_str()))
+        restoreCategoryDefaults(currentCategory);
       ImGui::Separator();
       ImGui::NextColumn();
       ImGui::NextColumn();

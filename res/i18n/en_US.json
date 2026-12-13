@@ -788,6 +788,11 @@
     "视频截帧保存到图片目录": "Save video frame to Pictures",
     "视频暂停/播放切换": "Video play/pause toggle (Space)",
     "拖拽整条曲线而非单个控制点": "Drag entire curve instead of single point",
+    "左键单击": "Left Click",
+    "左键双击": "Left Double Click",
+    "左键长按": "Left Long Press",
+    "右键双击": "Right Double Click",
+    "右键长按": "Right Long Press",
 
     "媒体键：播放/暂停": "Media key: Play/Pause",
     "媒体键：后退5秒": "Media key: Seek back 5s",

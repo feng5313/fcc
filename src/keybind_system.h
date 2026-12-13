@@ -117,6 +117,9 @@ public:
     void removeBinding(int index);
     void clearBindingsForAction(const std::string& action);
 
+    // (#3399) 恢复某类别默认绑定(键鼠UI每类别「恢复默认」按钮)
+    void restoreCategoryDefaults(const std::string& category);
+
     // Check if a binding is fixed (cannot be removed)
     bool isFixedBinding(const std::string& action) const;
 
