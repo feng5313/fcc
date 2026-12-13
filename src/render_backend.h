@@ -599,6 +599,10 @@ public:
     int   nstops = 0;                   // (#3040①) stop表长度(0/1=双端, 2..16)
     int   hasFocus = 0;                 // (#3040①) 径向焦点有效(fx,fy≠圆心)
     float fx = 0, fy = 0;               // (#3040①) 径向焦点(RT像素坐标)
+    // (#3406) covTex子域映射(bbox级cov缓存): [0]=bbMinX,[1]=bbMinY(RT像素),
+    // [2]=bbW,[3]=bbH(子域像素宽高); [2]/[3]<=0.5=全域哨兵(共享cov RT原口径)。
+    // 渐变几何gx/gy/fx/fy仍为RT像素域(SV_POSITION) — 子域仅影响cov采样坐标。
+    float covXf[4] = {0, 0, 0, 0};
     float stopPos[16] = {};             // (#3040①) stop偏移(升序)
     float stopCol[64] = {};             // (#3040①) stop色 straight rgba×16
   };

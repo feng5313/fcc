@@ -1401,6 +1401,8 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
     xml += body;
     xml += "</svg>";
     // nanosvg光栅(与导入同源实现 — image_decoder TU提供IMPLEMENTATION, 直链)
+    // (#3406) JS动态层光栅化: 全画布分辨率(0.5x降采样被风主视觉验收否决——
+    // jsDyn层含锐利动态内容, 放大即模糊)。
     ve.jsDynRgba.assign((size_t)W * (size_t)H * 4, 0);
     {
         std::vector<char> buf(xml.begin(), xml.end());
@@ -1424,9 +1426,14 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
     // (#3380) 动态文字已从shapes overlay分离 → svgJsBakeDynTextAtScale按显示分辨率独立烘焙
     // (nanosvg不渲染<text>, mini-SVG内text元素被解析器忽略, 无双影; jsDynRgba=纯shapes)。
     svgPremulRgba(ve.jsDynRgba);   // straight→premul(同textRgba上屏采样域)
-    if (ve.jsDynTex != render::INVALID_TEX)   // 重建(同svgBakeTextAtScale口径)
-        render::g_backend->destroyTexture(ve.jsDynTex);
-    ve.jsDynTex = render::g_backend->createTexture(ve.jsDynRgba.data(), W, H);
+    // (#3406) 纹理复用替代销毁重建: JS动态层每帧刷新(天空渐变JS驱动), 旧路径
+    // 每帧 destroy+create 纹理churn(实测61次/s)→驱动侧系统内存持续膨胀(实例
+    // 120GB OOM死亡)。尺寸匹配走UpdateSubresource原地更新(GIF帧更新同款,
+    // 句柄稳定), 尺寸变化由updateTextureData就地重建 — 零churn。
+    if (ve.jsDynTex != render::INVALID_TEX)
+        render::g_backend->updateTextureData(ve.jsDynTex, ve.jsDynRgba.data(), W, H);
+    else
+        ve.jsDynTex = render::g_backend->createTexture(ve.jsDynRgba.data(), W, H);
 }
 
 // (#3380) 动态文字按显示分辨率烘焙(与shapes overlay分离, 镜像静态文字svgBakeTextAtScale口径):
@@ -1500,9 +1507,11 @@ static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, i
     ve.jsDynTextRgba.assign((size_t)cw * (size_t)ch * 4, 0);
     fccedit::bakeTextItems(titems, ve.jsDynTextRgba.data(), cw, ch, nullptr);
     svgPremulRgba(ve.jsDynTextRgba);   // straight→premul(premulSample=2采样域)
-    if (ve.jsDynTextTex != render::INVALID_TEX)   // 重建纹理
-        render::g_backend->destroyTexture(ve.jsDynTextTex);
-    ve.jsDynTextTex = render::g_backend->createTexture(ve.jsDynTextRgba.data(), cw, ch);
+    // (#3406) 同jsDynTex: 复用替代销毁重建(rebake时尺寸常变→就地重建分支)
+    if (ve.jsDynTextTex != render::INVALID_TEX)
+        render::g_backend->updateTextureData(ve.jsDynTextTex, ve.jsDynTextRgba.data(), cw, ch);
+    else
+        ve.jsDynTextTex = render::g_backend->createTexture(ve.jsDynTextRgba.data(), cw, ch);
     ve.jsDynTextCanvasW = cw; ve.jsDynTextCanvasH = ch; ve.jsDynTextBakeScale = ts;
 }
 

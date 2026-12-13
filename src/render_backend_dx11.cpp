@@ -3485,12 +3485,13 @@ public:
         if (cit == g_dx11Textures.end() || !cit->second.srv) return false;
         // CB布局与vector_shade_ps.hlsl一致: col0/col1/geom/ctrl/focus 各float4
         // (#3040①) ctrl.w=spread; focus=(fx,fy,hasFocus,nstops)
-        float cb[20];
+        float cb[24];
         cb[0] = p.col0[0]; cb[1] = p.col0[1]; cb[2] = p.col0[2]; cb[3] = p.col0[3];
         cb[4] = p.col1[0]; cb[5] = p.col1[1]; cb[6] = p.col1[2]; cb[7] = p.col1[3];
         cb[8] = p.gx0; cb[9] = p.gy0; cb[10] = p.gx1; cb[11] = p.gy1;
         cb[12] = p.mode; cb[13] = p.hasGrad; cb[14] = p.opacity; cb[15] = (float)p.spread;
         cb[16] = p.fx; cb[17] = p.fy; cb[18] = (float)p.hasFocus; cb[19] = (float)p.nstops;
+        cb[20] = p.covXf[0]; cb[21] = p.covXf[1]; cb[22] = p.covXf[2]; cb[23] = p.covXf[3];
         if (!writeCB(&m_vectorCB, sizeof(cb), cb)) return false;
         // (#3040①) stop表cbuffer(b1): pos[16](.x)+col[16](rgba), 表域外=端stop色
         if (p.nstops >= 2) {

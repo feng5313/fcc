@@ -1898,6 +1898,28 @@ struct AnimVecGroup {                   // SVG同shape组(sibling链)静态几�
     // 不退化CPU物化。
     size_t curveBegin = 0, curveEnd = 0;
     bool hasGeo = false;
+    // (#3406) coverage缓存(输出恒定组): covCacheOk=无轨道且无阴影/辉光/毛绒/
+    // dispNone → fill/stroke coverage(纯边函数, 组恒定)首帧光栅化入组级R32F
+    // RT(covFill/covStroke), 后续帧跳过polygonCoveragePass(边上传+CS dispatch
+    // +GPU光栅化=4K下svgcov主导项)直用缓存。shade照常每帧(序依赖不变, 输出
+    // 与无缓存逐位一致)。全局字节预算kCovCacheBudget超限→放弃缓存走原路径。
+    bool covCacheOk = false;
+    render::TexHandle covFill = render::INVALID_TEX;
+    render::TexHandle covStroke = render::INVALID_TEX;
+    bool covFillDone = false, covStrokeDone = false;
+    // (#3406) cov缓存域(bbox级): covBB=组bbox(RT像素, 光栅化时快照), covBytes=
+    // 本组缓存纹理字节数记账(分配配对减记, 免口径漂移)。fill/stroke共用组bb。
+    int covBB[4] = {0, 0, 0, 0};
+    // (#3406) 每纹理独立记账: cov=bbox域, fur=槽全RT(域不同须分记)
+    size_t covFillBytes = 0, covStrokeBytes = 0;
+    size_t furFillBytes = 0, furStrokeBytes = 0;
+    // (#3406) fur链缓存: 无轨道fur组(feTurbulence噪声=静态种子非时变)整链
+    // (cov+shade+svgDisplace)输出恒定 → 位移结果缓存furFill/furStroke(premul域,
+    // 同共享furRT语义), 每帧仅重发链终点compositeTexPass(同参同z序, 与逐帧
+    // 重算输出逐位一致)。预算共用kCovCacheBudget, 超限回退共享furRT逐帧链。
+    render::TexHandle furFill = render::INVALID_TEX;
+    render::TexHandle furStroke = render::INVALID_TEX;
+    bool furFillDone = false, furStrokeDone = false;
 };
 
 struct AnimVecSlot {
@@ -1936,6 +1958,52 @@ struct AnimVecSlot {
 // 转移, 缓冲地址不变。
 std::deque<AnimVecSlot> s_animVecSlots;
 uint64_t s_animVecClock = 0;
+// (#3406) 组级coverage缓存(R32F)全局字节预算: 4K单RT=33MB, 超限组放弃缓存
+// 走原共享cov路径(优雅回退)。槽销毁/vectorDisplayCacheReset时减记。
+size_t s_covCacheBytes = 0;
+constexpr size_t kCovCacheBudget = 1024ull * 1024ull * 1024ull;
+// (#3406) 组coverage缓存纹理销毁(字节减记)。backend失效时仅清零计数。
+// (#3406v2) bbox级缓存: 记账按组covBytes精确配对(旧口径freed*W*H在域尺寸≠
+// slot尺寸时漂移→账面虚低→预算失效→无限分配)。
+static void animVecFreeGroupCov(AnimVecSlot& s) {
+    auto* B = render::g_backend;
+    size_t freed = 0;
+    auto drop = [&](render::TexHandle& h, bool& done, size_t& bytes) {
+        if (h != render::INVALID_TEX) {
+            if (B) B->destroyTexture(h);
+            h = render::INVALID_TEX; done = false;
+            freed += bytes; bytes = 0;
+        }
+    };
+    for (auto& g : s.groups) {
+        drop(g.covFill, g.covFillDone, g.covFillBytes);
+        drop(g.covStroke, g.covStrokeDone, g.covStrokeBytes);
+        drop(g.furFill, g.furFillDone, g.furFillBytes);   // (#3406) fur链缓存同预算同记账
+        drop(g.furStroke, g.furStrokeDone, g.furStrokeBytes);
+        g.covBB[0] = g.covBB[1] = g.covBB[2] = g.covBB[3] = 0;
+    }
+    if (freed > 0) s_covCacheBytes -= freed;
+}
+// (#3406) 组获得JS合成轨(输出不再恒定)→就地失效并释放该组cov/fur缓存
+// (构建期covCacheOk=tracks.empty()在JS轨注入后过期, 不失效=JS动画冻结)。
+static void animVecInvalidateGroupCov(AnimVecSlot& slot, AnimVecGroup& g) {
+    auto* B = render::g_backend;
+    size_t freed = 0;
+    auto drop = [&](render::TexHandle& h, bool& done, size_t& bytes) {
+        if (h != render::INVALID_TEX) {
+            if (B) B->destroyTexture(h);
+            h = render::INVALID_TEX; done = false;
+            freed += bytes; bytes = 0;
+        }
+    };
+    drop(g.covFill, g.covFillDone, g.covFillBytes);
+    drop(g.covStroke, g.covStrokeDone, g.covStrokeBytes);
+    drop(g.furFill, g.furFillDone, g.furFillBytes);
+    drop(g.furStroke, g.furStrokeDone, g.furStrokeBytes);
+    g.covCacheOk = false;
+    g.covBB[0] = g.covBB[1] = g.covBB[2] = g.covBB[3] = 0;
+    if (freed > 0) s_covCacheBytes -= freed;
+}
 }   // namespace
 
 // 文档/画布换代清理(幂等; backend存活才销毁纹理, 否则等进程退出统一回收)
@@ -1947,8 +2015,10 @@ void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH) {
         for (auto& e : s_sharedVecRT)
             if (e.tex) B->destroyTexture((render::TexHandle)e.tex);
         // (#3092) 动画矢量持久槽同步清理(文档换代=轨道/几何/RT全部失效)
-        for (auto& s : s_animVecSlots)
+        for (auto& s : s_animVecSlots) {
             if (s.tex) B->destroyTexture((render::TexHandle)s.tex);
+            animVecFreeGroupCov(s);   // (#3406) 组coverage缓存同步销毁
+        }
     }
     s_sharedVecRT.clear();
     s_animVecSlots.clear();
@@ -2489,6 +2559,12 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             g.fillRule = (ci < vd.styles.size() && vd.styles[ci].fillRule) ? 1 : 0;
             g.paintStrokeFirst =
                 svgStrokePaintFirst(ci < vd.styles.size() ? vd.styles[ci].paintOrder : 0) ? 1 : 0;
+            // (#3406) coverage缓存资格: coverage=纯几何函数(边×bbox×fillRule×xform),
+            // 组无轨道→几何不随t变→恒定可缓存。阴影/辉光/毛绒/dispNone均为shade/
+            // 像素域特效, 不改变coverage本身 → 不排除(毛绒组cov同样可缓存, fur链
+            // 另有furFill/furStroke整体缓存)。JS合成轨后期加轨由
+            // animVecSyncJsTracks就地失效本标记。
+            g.covCacheOk = g.tracks.empty();
             slot.groups.push_back(std::move(g));
         }
         ci = j;
@@ -2586,6 +2662,7 @@ static bool animVecSyncJsTracks(AnimVecSlot& slot,
                 if (ci >= (int)g.curveBegin && ci < (int)g.curveEnd) {
                     g.tracks.push_back(nt);
                     if (!nt->geoKeys.empty()) g.hasGeo = true;   // (#3363) line几何轨→动态边重建
+                    animVecInvalidateGroupCov(slot, g);   // (#3406) 加轨=输出不再恒定, 失效组缓存
                     break;
                 }
         nNew++;
@@ -2624,6 +2701,9 @@ static void svgGrpDispFade(const AnimVecSlot& slot, const AnimVecGroup& g,
 // svg.proflog=1(默认0, debug-server env.set可开) — 稳态零输出零日志。
 static bool s_svgProfLog = false;
 static bool s_svgGeoDbg = false;
+// (#3406) 静态组coverage缓存运行时开关(默认开): 关=全部组逐帧重光栅化走
+// 共享cov原路径 — 同实例开/关对照验证正确性(同t消除跨实例时序偏移)与性能。
+static bool s_svgCovCache = true;
 static const bool s_svgProfReg = [] {
     Env::instance().registerBool(
         "svg.proflog", [] { return s_svgProfLog; },
@@ -2633,6 +2713,10 @@ static const bool s_svgProfReg = [] {
         "svg.geodbg", [] { return s_svgGeoDbg; },
         [](bool v) { s_svgGeoDbg = v; return true; },
         "svg动画几何取证: 星形/自交检测+组样式/xform域dump(#3191缺陷A/B/C)");
+    Env::instance().registerBool(
+        "svg.covcache", [] { return s_svgCovCache; },
+        [](bool v) { s_svgCovCache = v; return true; },
+        "svg动画静态组coverage缓存(#3406): 关=逐帧重光栅化(对照/验证用)");
     return true;
 }();
 struct AnimVecProfAcc {
@@ -3013,6 +3097,7 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         }
         for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
         const auto& g = slot.groups[grpIdx];
+        auto& gm = slot.groups[grpIdx];   // (#3406) 可变引用: 组coverage缓存字段写入(g保持const防御)
         // (#3199) shadow区间首组: 垫阴影层(成员正常渲染照旧)
         {
             int shG = grpShadowOf(g);
@@ -3100,16 +3185,78 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         if (bb[2] < bb[0] || bb[3] < bb[1]) continue;   // 完全移出RT
         bool doFill = useDyn ? !fillE->empty() : g.hasFill;
         bool doStroke = useDyn ? !bandE->empty() : g.hasStroke;
-        auto covPass = [&](const std::vector<float>& es, int fillRule) -> bool {
+            // (#3406) 本组coverage源: 缓存资格组→组级R32F缓存RT, 否则共享cov RT。
+            // covPass内赋值, fillPass/strokePass的shade读此句柄。
+            render::TexHandle covSrc = cov;
+            float covXf[4] = {0, 0, 0, 0};   // covSrc子域映射(共享cov=全域哨兵)
+            auto setXf = [&](const int b[4]) {
+                covXf[0] = (float)b[0]; covXf[1] = (float)b[1];
+                covXf[2] = (float)(b[2] - b[0] + 1);
+                covXf[3] = (float)(b[3] - b[1] + 1);
+            };
+            auto covPass = [&](const std::vector<float>& es, int fillRule,
+                               render::TexHandle* cache, bool* cacheDone) -> bool {
             if (es.empty()) return true;
+            covSrc = cov;
+            covXf[0] = covXf[1] = covXf[2] = covXf[3] = 0;
+            // (#3406) 输出恒定组coverage缓存: 首帧光栅化入组级R32F(done标记),
+            // 后续帧跳过polygonCoveragePass(边上传+CS dispatch+GPU光栅化)直用
+            // 缓存——coverage是纯边函数(组恒定), 缓存与逐帧重算逐位一致。
+            // (#3406v2) bbox级: 缓存纹理=组bb域(RT像素)而非全槽RT — 4K全RT
+            // 33MB/张 vs 组bbox均值~2MB(18倍省), 1GB预算可容纳全部静态组。
+            // 域映射经VectorShadeParams.covXf传给shade(PS子域采样); 光栅化走
+            // 局部坐标系(平移仿射+局部bbox)。预算超限/分配失败→回退共享cov原路径。
+            if (cache) {
+                if (!s_svgCovCache) cache = nullptr;   // (#3406) 运行时开关: 关=对照原路径
+                else {
+                if (*cacheDone && *cache != render::INVALID_TEX) {
+                    covSrc = *cache;
+                    setXf(gm.covBB);   // 命中: 恢复缓存域映射
+                    return true;
+                }
+                if (*cache == render::INVALID_TEX) {
+                    const int cw = bb[2] - bb[0] + 1, ch = bb[3] - bb[1] + 1;
+                    if (cw > 0 && ch > 0 && s_covCacheBytes + (size_t)cw * (size_t)ch * 4 <=
+                            kCovCacheBudget) {
+                        *cache = B->createStagingTextureR32F(cw, ch);
+                        if (*cache != render::INVALID_TEX) {
+                            const size_t bytes = (size_t)cw * (size_t)ch * 4;
+                            if (cache == &gm.covFill) gm.covFillBytes = bytes;
+                            else gm.covStrokeBytes = bytes;
+                            memcpy(gm.covBB, bb, sizeof gm.covBB);
+                            s_covCacheBytes += bytes;
+                        }
+                    }
+                }
+                if (*cache != render::INVALID_TEX) {
+                    covSrc = *cache;
+                    setXf(gm.covBB);
+                }
+                else cache = nullptr;
+                }
+            }
             auto cvT0 = std::chrono::steady_clock::now();
             // (#3191) 清零语义并入polygonCoveragePass内部: R32F+CS路径自ClearUAV,
             // RGBA8+PS路径自begin+clear — 调用方不再前置beginPaintTarget(cov)
             // (旧前置对R32F无RTV bind必失败=整帧CPU兜底根因, 已由运行时
             // cov失败计数+渲染槽日志铁证)。
-            bool ok = B->polygonCoveragePass(cov, slot.W, slot.H, es.data(),
-                                             (int)(es.size() / 4), bb, fillRule, mfull);
+            // (#3406v2) 缓存目标=bbox局部域: 仿射平移-bb原点+局部bbox; 共享cov
+            // =槽全RT原口径(逐位兼容)。
+            bool ok;
+            if (cache && covSrc == *cache) {
+                const int cw = gm.covBB[2] - gm.covBB[0] + 1;
+                const int ch = gm.covBB[3] - gm.covBB[1] + 1;
+                int lbb[4] = {0, 0, cw - 1, ch - 1};
+                float mCov[6] = { a, b2, c, d,
+                                  e - (float)gm.covBB[0], f - (float)gm.covBB[1] };
+                ok = B->polygonCoveragePass(covSrc, cw, ch, es.data(),
+                                            (int)(es.size() / 4), lbb, fillRule, mCov);
+            } else {
+                ok = B->polygonCoveragePass(covSrc, slot.W, slot.H, es.data(),
+                                            (int)(es.size() / 4), bb, fillRule, mfull);
+            }
             if (!ok && s_svgGeoDbg) gpFailHit(3, g.curveBegin, t);   // (#3191诊断)
+            if (cache && ok) *cacheDone = true;   // (#3406) 首帧成功→启用缓存
             s_animVecProf.covNs += profSinceMs(cvT0) * 1e6;
             s_animVecProf.covCalls++;
             long long nE = (long long)(es.size() / 4);
@@ -3143,21 +3290,46 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         // 的超集, 逐位兼容)。返回false=shader未就绪→调用方直shade兜底一帧。
         auto furPixelPass = [&](const render::Backend::VectorShadeParams& pp,
                                 float furScale, float furFreq, int furOct,
-                                int furSeed) -> bool {
+                                int furSeed, render::TexHandle* furCache,
+                                bool* furDone) -> bool {
             render::TexHandle fur0 = ensureFurRT(0, slot.W, slot.H);
-            render::TexHandle fur1 = ensureFurRT(1, slot.W, slot.H);
-            if (fur0 == render::INVALID_TEX || fur1 == render::INVALID_TEX ||
-                !B->beginPaintTarget(fur0))
-                return false;
-            B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
-            B->endPaintTarget();
-            if (!shadeTimed(fur0, cov, pp)) return false;
             float ampPx = furScale * slot.ss;
             int fpad = std::max(2, (int)std::ceil(ampPx) + 2);   // 位移扩散余量
             int fbbox[4] = { std::max(0, bb[0] - fpad), std::max(0, bb[1] - fpad),
                              std::min(slot.W - 1, bb[2] + fpad),
                              std::min(slot.H - 1, bb[3] + fpad) };
             if (fbbox[2] < fbbox[0] || fbbox[3] < fbbox[1]) return false;
+            // (#3406) 静态fur链缓存: 无轨道组噪声场(静态种子)不随t变 → 链输出
+            // 恒定。命中→仅重发链终点composite(同参同z序=输出逐位一致); 未命中→
+            // 位移写目标改组级缓存RT, 首帧链成功后置done。预算超限/分配失败→
+            // 回退共享furRT逐帧链(svg.covcache=0同走原路径供对照)。
+            if (furCache && s_svgCovCache) {
+                if (*furDone && *furCache != render::INVALID_TEX) {
+                    B->compositeTexPass(dstRT, *furCache, render::INVALID_TEX,
+                                        0, 0, 0xF, fbbox, true);
+                    return true;
+                }
+                if (*furCache == render::INVALID_TEX &&
+                    s_covCacheBytes + (size_t)slot.W * (size_t)slot.H * 4 <=
+                        kCovCacheBudget) {
+                    *furCache = B->createStagingTexture(slot.W, slot.H);
+                    if (*furCache != render::INVALID_TEX) {
+                        const size_t bytes = (size_t)slot.W * (size_t)slot.H * 4;
+                        if (furCache == &gm.furFill) gm.furFillBytes = bytes;
+                        else gm.furStrokeBytes = bytes;
+                        s_covCacheBytes += bytes;
+                    }
+                }
+            }
+            render::TexHandle fur1 = (furCache && *furCache != render::INVALID_TEX)
+                                         ? *furCache
+                                         : ensureFurRT(1, slot.W, slot.H);
+            if (fur0 == render::INVALID_TEX || fur1 == render::INVALID_TEX ||
+                !B->beginPaintTarget(fur0))
+                return false;
+            B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+            B->endPaintTarget();
+            if (!shadeTimed(fur0, covSrc, pp)) return false;
             render::Backend::SvgDisplaceParams dp;
             dp.freqOverSs = furFreq / slot.ss;
             dp.amp = ampPx;
@@ -3185,11 +3357,14 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
             if (!B->svgDisplacePass(fur0, fur1, slot.W, slot.H, dp, fbbox))
                 return false;
             B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0, 0xF, fbbox, true);   // (#3208) fur1=premul域
+            if (furCache && fur1 == *furCache) *furDone = true;   // (#3406) 首帧链成功→缓存生效
             return true;
         };
         auto fillPass = [&]() {
             if (!doFill) return true;
-            if (!covPass(*fillE, g.fillRule)) return false;
+            if (!covPass(*fillE, g.fillRule, gm.covCacheOk ? &gm.covFill : nullptr,
+                         gm.covCacheOk ? &gm.covFillDone : nullptr)) return false;
+            memcpy(sp.covXf, covXf, sizeof sp.covXf);   // (#3406v2) 子域映射传shade
             // (#3192②裁决) 辉光组: fill入glowRT→separable blur(σ=glowSigma,
             // radius=2σ·ss同blur_ps σ=radius/2语义)→over合成dstRT — 仿静态路径
             // renderGlowCurve; 直接shade=实心圆盘硬边界根因。同静态路径辉光组
@@ -3202,7 +3377,7 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                 if (!B->beginPaintTarget(glowRT)) return false;
                 B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
                 B->endPaintTarget();
-                if (!shadeTimed(glowRT, cov, sp)) return false;
+                if (!shadeTimed(glowRT, covSrc, sp)) return false;   // (#3406) covSrc=缓存组用组级cov
                 float radius = fst.glowSigma * 2.f * slot.ss;
                 // (#3204) blur/composite限域bb+blur扩散(2σ) — 辉光带只在bbox周边
                 int gpad = std::max(2, (int)std::ceil(fst.glowSigma * 2.f * slot.ss));
@@ -3222,21 +3397,27 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                 if (s_svgGeoDbg && s_animVecProf.frames % 30 == 0)
                     LOGD("[furbf] t=%.3f furFreq=%.5f base=%.5f scale=%.2f oct=%d\n",
                          t, fst.furFreq, g.fillSt.furFreq, fst.furScale, fst.furOct);
-                if (furPixelPass(sp, fst.furScale, fst.furFreq, fst.furOct, fst.furSeed))
+                if (furPixelPass(sp, fst.furScale, fst.furFreq, fst.furOct, fst.furSeed,
+                                 gm.covCacheOk ? &gm.furFill : nullptr,
+                                 gm.covCacheOk ? &gm.furFillDone : nullptr))
                     return true;
                 // shader未就绪→落到直shade(毛绒缺失一帧, 下一帧恢复)
             }
-            return shadeTimed(dstRT, cov, sp);
+            return shadeTimed(dstRT, covSrc, sp);   // (#3406) covSrc=缓存组用组级cov
         };
         auto strokePass = [&]() {
             if (!doStroke) return true;
-            if (!covPass(*bandE, 0)) return false;
+            if (!covPass(*bandE, 0, gm.covCacheOk ? &gm.covStroke : nullptr,
+                         gm.covCacheOk ? &gm.covStrokeDone : nullptr)) return false;
+            memcpy(sps.covXf, covXf, sizeof sps.covXf);   // (#3406v2) 子域映射传shade
             // (#3199/#3204) stroke带fur像素域(同fill, 样式取sst)
             if (sst.furScale > 0.01f && sst.furFreq > 1e-4f) {
-                if (furPixelPass(sps, sst.furScale, sst.furFreq, sst.furOct, sst.furSeed))
+                if (furPixelPass(sps, sst.furScale, sst.furFreq, sst.furOct, sst.furSeed,
+                                 gm.covCacheOk ? &gm.furStroke : nullptr,
+                                 gm.covCacheOk ? &gm.furStrokeDone : nullptr))
                     return true;
             }
-            return shadeTimed(dstRT, cov, sps);
+            return shadeTimed(dstRT, covSrc, sps);   // (#3406) covSrc=缓存组用组级cov
         };
         if (fst.glowSigma > 0.01f) { if (!fillPass()) return false; }   // 辉光组仅fill
         else if (g.paintStrokeFirst) { if (!strokePass()) return false; if (!fillPass()) return false; }
@@ -3377,6 +3558,7 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                 if (s_animVecSlots[i].use < s_animVecSlots[victim].use) victim = i;
             auto& v = s_animVecSlots[victim];
             if (v.tex) B->destroyTexture((render::TexHandle)v.tex);
+            animVecFreeGroupCov(v);   // (#3406) victim组coverage缓存同步销毁
             if (&v != &s_animVecSlots.back()) {
                 AnimVecSlot dead = std::move(v);              // victim旧态暂存(pop后析构)
                 v = std::move(s_animVecSlots.back());         // back槽整体转移(指针不变)

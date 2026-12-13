@@ -11,6 +11,10 @@ cbuffer VectorCB : register(b0) {
     float4 vGeom;    // 渐变控制点(RT像素坐标): x=g0.x, y=g0.y, z=g1.x, w=g1.y
     float4 vCtrl;    // x=mode(0线性 1径向 2角度), y=hasGrad(0纯色/1渐变), z=opacity, w=spread(0pad/1reflect/2repeat)
     float4 vFocus;   // x=fx, y=fy(径向焦点RT像素), z=hasFocus(0/1), w=nstops(0/1=双端, 2..16=stop表)
+    // (#3406) covTex子域映射(bbox级cov缓存): xy=域左上(RT像素), zw=域宽高(px);
+    // zw<=0.5=全域哨兵(走i.uv原口径, 逐位兼容)。缓存covTex只含组bbox区域,
+    // 采样坐标=(RT像素-域左上)/域宽高。渐变几何vGeom仍为RT像素域(SV_POSITION)。
+    float4 vCovXf;
 };
 cbuffer VectorStopsCB : register(b1) {
     float4 vStopPos[16];  // x=stop偏移(升序, 0~1), 其余pad
@@ -49,7 +53,12 @@ static float4 sampleStops(float t) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    float cov = covTex.Sample(covSamp, i.uv).r;
+    // (#3406) covTex域选择: vCovXf.zw>0.5=bbox级缓存子域((RT像素-域原点)/域宽高);
+    // 否则全域uv(原口径, 逐位兼容 — 共享cov RT路径)。
+    float2 cuv = (vCovXf.z > 0.5 || vCovXf.w > 0.5)
+                     ? ((i.pos.xy - vCovXf.xy) / vCovXf.zw)
+                     : i.uv;
+    float cov = covTex.Sample(covSamp, cuv).r;
     float alpha = cov * vCtrl.z;
     if (alpha <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
 
