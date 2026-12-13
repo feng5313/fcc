@@ -3561,6 +3561,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 void fccDragBeginAt(double x, double y);
 void fccDragMoveTo(double x, double y);
 void fccRequestSynthDrag(int phase, double x, double y);
+// (#3390 UI优先) renderer.cpp 实现: 按下点命中 SVG JS 交互元素(滑杆/按钮) —
+// 图片拖动启动判定用(滑杆拖动与视图pan冲突, 风主令: UI操作优先)。
+namespace svgjs { bool pointerCaptured(); }
 static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &s) {
   auto &v = g_viewer;
 
@@ -5397,7 +5400,7 @@ static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
       v.needsUpdate = true;
     }
     if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive() &&
-        !onInfoBarStrip) {
+        !onInfoBarStrip && !svgjs::pointerCaptured()) {   // (#3390 UI优先): SVG滑杆/按钮上按下不启动图片拖动
       // (#2678B/#12736) 按下=缩放意图终结: 动画未到位时一步收敛到终态
       // (scale 与锚点偏移同帧落定, 与逐帧插值的闭式终点一致)。旧版中间态
       // scale 被冻结帧沿用 → 平移源内容/几何与当前 scale 不符 = 大小衔接

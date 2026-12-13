@@ -2478,6 +2478,16 @@ static bool svgJsDynHitRectLive(const ViewerVecCacheEntry& ve,
            qy >= bb[1] * ch && qy <= bb[3] * ch;
 }
 
+// (#3390 UI优先) 按下点命中SVG**动态交互元素**(JS createElementNS的滑杆/按钮) —
+// 导出给 input_handler 的图片拖动启动判定: UI控件上的按下不启动视图pan
+// (滑杆拖动与图片拖动冲突, 风主令: UI操作优先)。静态元素(松鼠/树等装饰,
+// 无交互语义)不阻 pan — 图片拖动照常。
+static std::pair<std::string, std::string> s_jsDown;   // ctx → 按下元素id(click配对/隐式捕获)
+static bool s_jsDownDyn = false;                       // 按下元素是动态元素(UI控件)
+namespace svgjs {
+bool pointerCaptured() { return s_jsDownDyn; }
+}  // namespace svgjs
+
 // 指针事件处理(订阅回调, 主线程): 反变换→逐层命中(层序倒序=顶层优先, 层内
 // 绘制序末位=元素 topmost)→按类型派发。坐标语义=SVG画布px(clientX/clientY)。
 // click=down/up 同元素配对; dblclick=inputcore 双击语义事件(detail=2);
@@ -2492,7 +2502,6 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
     if (editor::isEditorActive()) return;           // 编辑模式输入归编辑器
     if (ImGui::GetIO().WantCaptureMouse) return;    // UI面板栈在顶: 不穿透
     static std::map<std::string, std::string> s_jsHover;    // ctx → hover元素id
-    static std::pair<std::string, std::string> s_jsDown;   // ctx → 按下元素id(click配对/隐式捕获)
     // (#3390) 隐式指针捕获: 按下落在元素上时, 拖动属于元素手势(滑杆拖拽) —
     // move/up 持续派发给按下目标(浏览器 pointer capture 语义)。捕获期豁免
     // 拖动手势护栏(否则按下移动即被吞, 滑杆永不响应)。
@@ -2580,7 +2589,12 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
     if (ev.type == inputcore::EvType::PointerDown) {
         s_jsDown = hit ? std::make_pair(hl->ctx, hit->id)
                        : std::make_pair(std::string(), std::string());
+        s_jsDownDyn = false;
         if (hit) {
+            // (#3390 UI优先) 动态元素(JS createElementNS=UI控件: 滑杆/按钮)
+            // 才阻止图片拖动 — 静态元素(松鼠/树/道路装饰, 无交互语义)不阻pan
+            const ViewerVecCacheEntry* ve = svgJsFindVe(hl->key);
+            s_jsDownDyn = ve && ve->dynElems.count(hit->id) != 0;
             dispatch(hl->ctx, hit->id, "pointerdown", button, 1);   // (#3390) pointer系列
             dispatch(hl->ctx, hit->id, "mousedown", button, 1);
         }
@@ -2597,6 +2611,7 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
             dispatch(upCtx, upId, "click", button, 1);
     }
     s_jsDown = std::make_pair(std::string(), std::string());
+    s_jsDownDyn = false;
 }
 
 // 输入订阅懒注册(一次; 渲染层循环首帧触发): frameBegin 主线程回调旁路观察
