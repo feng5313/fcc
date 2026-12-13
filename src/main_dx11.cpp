@@ -5457,8 +5457,8 @@ static double framePresentStep(bool doRender, bool frameContentDrawn,
 // 精确睡到渲染放行时刻/节流上限镜像自适应画质/hpWaitUntil媒体帧节律+空转Sleep。
 // s_vsyncFrameTime/s_lastQueryT statics内化; s_mediaFrameRenderT为文件级(present段写)。
 
-// (#3410) 动态内容判定 — 视频/动图/各动画播放器在播(非静态图片)。特效驱动的
-// 静态图运动不在此列(由遮挡stall地板兜底), 避免非顶层无谓烧GPU。
+// (#3410) 动态内容判定 — 视频/动图/各动画播放器在播, 或特效驱动的持续动画场景
+// (水波/海洋/摆动/挂饰)。静态无特效图片不在此列(可休眠省电)。
 static bool fccHasDynamicContent() {
     if (vacc::isVideo() || vacc::isAnimatedGif()) return true;
     if (vacc::gif().isLoaded() && vacc::gif().isAnimated()) return true;
@@ -5467,6 +5467,11 @@ static bool fccHasDynamicContent() {
     if (vacc::fcp().isLoaded() && vacc::fcp().isAnimated()) return true;
     if (vacc::webm().isLoaded() && vacc::webm().isAnimated()) return true;
     if (vacc::fbx().isLoaded() && vacc::fbx().isAnimated()) return true;
+    // 特效驱动的动态场景(静态图+水波/海洋/摆动/挂饰持续动画) — 视觉动态
+    if (!aq::effectsDisabled() &&
+        (dx11ripples::shouldRun() || dx11ocean::shouldRun() ||
+         dx11sway::shouldRun() || dx11orn::shouldRun()))
+        return true;
     return false;
 }
 
@@ -5633,12 +5638,14 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
         if (dx11PresentStalled() &&
             (targetFrameTime <= 0.0 || targetFrameTime < 1.0 / 30.0))
             targetFrameTime = 1.0 / 30.0;
-        // (#3410) 非顶层动态内容 ≥30fps 地板: 窗口不在顶层(被覆盖/失焦)时,
-        // 非静态内容(视频/动图/动画播放器)仍须保证流畅≥30fps — 节流/遮挡导致的
-        // 低帧率既卡顿又误导自适应画质降档。静态图片不强制(省电)。顶层独占
-        // (前台或壁纸模式)不适用, 按用户节律全速。置于stall地板之后, 同口径。
+        // (#3410) 非顶层动态内容锁定30fps节律: 窗口不在顶层(被覆盖/失焦)时,
+        // 非静态内容(视频/动图/动画播放器/特效动态场景)锁定30fps — ①地板保证
+        // 流畅≥30fps(节流/遮挡低帧率既卡顿又误导自适应画质降档); ②封顶把后台
+        // GPU需求从满帧压到30fps, 缓解双开GPU争用(顶层独占优先)。静态无特效
+        // 图片不强制(可休眠省电)。顶层独占(前台或壁纸模式)不适用, 按用户节律。
+        // 置于stall地板之后, 同口径。
         if (!platformWindowIsForeground() && !desktopWallpaperIsActive() &&
-            fccHasDynamicContent() && targetFrameTime > 1.0 / 30.0)
+            fccHasDynamicContent())
             targetFrameTime = 1.0 / 30.0;
         // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
         // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
