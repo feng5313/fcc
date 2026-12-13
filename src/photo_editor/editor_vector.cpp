@@ -1947,6 +1947,10 @@ struct AnimVecSlot {
     std::vector<int> curveDom;          // (#3158) 曲线序→轨道targetCurves域索引(空=恒等)
     double lastT = -1e18;
     uint64_t use = 0;
+    // (#3406) dyn槽(JS动态层)结构签名: 几何域哈希(anchors/flags/sibling, 不含
+    // styles)。纯样式帧(渐变stop色变)签名不变→组零重建+组级cov缓存命中, 仅
+    // 样式通道更新+shade重跑; 主槽恒0(不参与比较)。
+    uint64_t dynStructSig = 0;
 };
 // (#3385) 容器必须是deque(分段存储): push_back永不迁移既有槽元素 —
 // 槽内 perCurve/groups[].tracks/synthReg 指针与 ownedTracks/ownedSynth 缓冲
@@ -2560,11 +2564,20 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             g.paintStrokeFirst =
                 svgStrokePaintFirst(ci < vd.styles.size() ? vd.styles[ci].paintOrder : 0) ? 1 : 0;
             // (#3406) coverage缓存资格: coverage=纯几何函数(边×bbox×fillRule×xform),
-            // 组无轨道→几何不随t变→恒定可缓存。阴影/辉光/毛绒/dispNone均为shade/
-            // 像素域特效, 不改变coverage本身 → 不排除(毛绒组cov同样可缓存, fur链
-            // 另有furFill/furStroke整体缓存)。JS合成轨后期加轨由
-            // animVecSyncJsTracks就地失效本标记。
-            g.covCacheOk = g.tracks.empty();
+            // 几何域随t变的轨道(geo锚点morph/transform·motion域映射/dash带)排除;
+            // 渐变stop/opacity等纯样式轨不改变coverage → 可缓存(修正旧判
+            // tracks.empty()过严: 样式轨组被误排除→每帧重光栅=4K全屏svgcov
+            // 4.4ms的组成)。阴影/辉光/毛绒/dispNone均为shade/像素域特效, 不改变
+            // coverage本身 → 不排除。JS合成轨后期加轨由animVecSyncJsTracks
+            // 就地失效本标记。
+            bool covBlock = g.hasGeo || g.bandedDash;
+            if (!covBlock)
+                for (const svganim::Track* tr : g.tracks)
+                    if (tr && (tr->isMotion || tr->attribute == "transform")) {
+                        covBlock = true;
+                        break;
+                    }
+            g.covCacheOk = !covBlock;
             slot.groups.push_back(std::move(g));
         }
         ci = j;
@@ -3622,6 +3635,102 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         *frameSig = h ? h : 1;
     }
     return slot->tex;
+}
+
+// (#3406) dyn槽RT弱引用同步: ve侧句柄在槽LRU淘汰(销毁RT)后会悬空,
+// 渲染点非dirty帧逐帧查槽取当前句柄(淘汰→INVALID_TEX自然跳过上屏)。
+uint32_t svgJsDynSlotTex(uint64_t dynKey) {
+    if (!render::g_backend) return render::INVALID_TEX;
+    for (auto& s : s_animVecSlots)
+        if (s.key == dynKey) return s.tex;
+    return render::INVALID_TEX;
+}
+
+// (#3406) JS动态层dyn槽: dynElems(每帧拼mini-SVG→nsvgParse→VectorCurveData,
+// 与主矢量槽同模型)接入GPU矢量管线(animVecBuildSlot分组+cov CS光栅+shade PS)
+// ——替代#3390遗留CPU nsvgRasterize(8.4ms/帧@1280x720, 4K全屏35%最大单项)。
+// CPU只留JS attrs求值+拼装+parse(0.3ms)+anchors同源展平; 光栅化/着色全GPU。
+// 槽进s_animVecSlots(复用LRU淘汰/组级cov缓存记账/vectorDisplayCacheReset)。
+// structSig=几何域签名(不含styles): JS改渐变stop等纯样式帧→组零重建+cov缓存
+// 命中, 仅样式通道(styles→组基样式)+shade重跑; 几何变化帧→freeCov+buildSlot
+// 全量重建+cov重光栅(一帧)。GPU失败不掩盖(无CPU兜底, LOGW返回INVALID)。
+uint32_t svgJsDynDisplayFrame(uint64_t dynKey, const VectorCurveData& vd,
+                              uint64_t structSig, int canvasW, int canvasH,
+                              const VectorDisplayRegion& region, double t) {
+    if (!render::g_backend || vd.anchors.empty()) return render::INVALID_TEX;
+    AnimVecSlot* hit = nullptr;
+    for (auto& s : s_animVecSlots)
+        if (s.key == dynKey) { s.use = ++s_animVecClock; hit = &s; break; }
+    if (!hit) {
+        // miss→建槽(淘汰swap-and-pop同主槽口径)
+        if (s_animVecSlots.size() >= kAnimVecSlotMax) {
+            size_t victim = 0;
+            for (size_t i = 1; i < s_animVecSlots.size(); i++)
+                if (s_animVecSlots[i].use < s_animVecSlots[victim].use) victim = i;
+            auto& v = s_animVecSlots[victim];
+            animVecFreeGroupCov(v);
+            if (v.tex != render::INVALID_TEX)
+                render::g_backend->destroyTexture(v.tex);
+            if (&v != &s_animVecSlots.back())
+                v = std::move(s_animVecSlots.back());   // back槽整体转移(指针稳定)
+            s_animVecSlots.pop_back();
+        }
+        s_animVecSlots.push_back(AnimVecSlot{});
+        AnimVecSlot& ns = s_animVecSlots.back();
+        ns.key = dynKey;
+        ns.canvasW = canvasW; ns.canvasH = canvasH;
+        ns.ss = region.rasterScale; ns.ox = region.x0; ns.oy = region.y0;
+        ns.W = region.W; ns.H = region.H;
+        ns.dynStructSig = structSig;
+        ns.tex = render::g_backend->createStagingTexture(region.W, region.H);
+        if (ns.tex == render::INVALID_TEX) {
+            s_animVecSlots.pop_back();
+            return render::INVALID_TEX;
+        }
+        if (!animVecBuildSlot(ns, vd, {}, {})) {        // perCurve/base空=无轨道
+            animVecFreeGroupCov(ns);
+            render::g_backend->destroyTexture(ns.tex);
+            s_animVecSlots.pop_back();
+            LOGW("[svgjsdyn] dyn槽组构建失败(非SVG曲线?) key=%llx\n",
+                 (unsigned long long)dynKey);
+            return render::INVALID_TEX;
+        }
+        if (!animVecRenderGpu(ns, t)) {                 // 失败不掩盖(无CPU兜底)
+            LOGW("[svgjsdyn] dyn槽GPU渲染失败 key=%llx\n", (unsigned long long)dynKey);
+            return render::INVALID_TEX;
+        }
+        ns.lastT = t;
+        return ns.tex;
+    }
+    // 命中: 几何签名变→组重建(旧组cov释放); 不变→样式通道(组基样式每帧同步)
+    if (hit->dynStructSig != structSig) {
+        animVecFreeGroupCov(*hit);
+        hit->groups.clear();
+        if (!animVecBuildSlot(*hit, vd, {}, {})) {
+            LOGW("[svgjsdyn] dyn槽组重建失败 key=%llx\n", (unsigned long long)dynKey);
+            return render::INVALID_TEX;
+        }
+        hit->dynStructSig = structSig;
+    } else {
+        for (auto& g : hit->groups) {
+            size_t ci = g.curveBegin;
+            if (ci < vd.styles.size()) {
+                g.fillSt = vd.styles[ci];
+                g.strokeSt = vd.styles[ci];
+                // 填充/描边通道开关=几何域(fillEdges/bandEdges非空); 可见性由
+                // 样式alpha端控制(JS动画opacity→0=shade输出全透明, 无需关通道)
+                g.hasFill = !g.fillEdges.empty();
+                g.hasStroke = (vd.styles[ci].size > 0.01f &&
+                               vd.styles[ci].opacity > 0.01f && !g.bandEdges.empty());
+            }
+        }
+    }
+    if (!animVecRenderGpu(*hit, t)) {
+        LOGW("[svgjsdyn] dyn槽GPU渲染失败(命中) key=%llx\n", (unsigned long long)dynKey);
+        return render::INVALID_TEX;
+    }
+    hit->lastT = t;
+    return hit->tex;
 }
 
 // (#16257) 轨道表签名: 槽键须含轨道内容 — 编辑器变换修改/帧编辑→起播重新

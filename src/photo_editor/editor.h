@@ -1544,6 +1544,18 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
 // 统一缺口), 与regionMixKey异或构成共享缓存完整键
 uint64_t vectorCurveDataSignature(const VectorCurveData& vd);
 uint64_t regionMixKey(const VectorDisplayRegion& region);
+// (#3406) JS动态层dyn槽: dynElems(每帧拼mini-SVG→nsvgParse)→VectorCurveData
+// (anchors+styles, 与主矢量槽同模型)→GPU矢量管线(animVecBuildSlot分组+
+// cov CS光栅+shade PS), 替代#3390遗留CPU nsvgRasterize(8.4ms/帧)。
+// dynKey=宿主槽键^dyn专属标记^regionMixKey(区域口径变更自然换槽);
+// structSig=**几何域**签名(anchors/isRect/isOpen/sibling, 不含styles —
+// JS改渐变stop等纯样式帧: 组零重建+cov缓存命中, 仅样式通道更新+shade重跑)。
+// 返回RT句柄(=上屏纹理), INVALID_TEX=GPU失败(不掩盖, LOGE)。
+uint32_t svgJsDynDisplayFrame(uint64_t dynKey, const VectorCurveData& vd,
+                              uint64_t structSig, int canvasW, int canvasH,
+                              const VectorDisplayRegion& region, double t);
+// (#3406) dyn槽RT弱引用同步: 渲染点非dirty帧查槽(淘汰→INVALID跳过上屏)。
+uint32_t svgJsDynSlotTex(uint64_t dynKey);
 // (#2878十轮·风主令"所有模式共用渲染代码") 矢量显示**唯一上屏函数**:
 // 所有模式(看图/编辑/WARP/退出交接)的MVP数学+premul采样+RT收敛到此;
 // layerRot/layerSX/layerSY=层自身变换(编辑传Layer实际值, 看图fcp层无

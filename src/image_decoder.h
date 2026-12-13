@@ -159,6 +159,13 @@ struct SvgVectorDoc {
 /// (#3041) 有 textItems/imageItems 也算有效文档(纯文本/纯位图 SVG 可进编辑)。
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out);
 
+/// (#3406) NSVGpath 贝塞尔→固定密度折线(xy对, 画布px域, transform已烘入pts)。
+/// JS动态层mini-SVG→GPU矢量管线的anchors同源口径(kSvgGeoFlatPerSeg)。
+struct NSVGpath;
+void svgFlattenFixedSegs(NSVGpath* pa, int kPerSeg, std::vector<float>& flat);
+/// (#3406) NSVG色(u32 ABGR)→straight RGBA×shapeOpacity(与svgExtractVectors同源语义)。
+void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]);
+
 /// 通过 Win32 解码 ICO（仅 Windows）
 #ifdef _WIN32
 PixelData decodeICO(const std::string& path);

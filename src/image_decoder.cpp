@@ -191,7 +191,7 @@ static size_t svgTagEnd(const std::string& text, size_t lt);
 static size_t svgMatchClose(const std::string& text, size_t from, const std::string& nm);
 static std::string svgPctDec(const std::string& s);
 static std::string svgUrlId(const std::string& v);
-void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]);   // (#3199) feDropShadow flood色
+// svgUnpackColor前向声明已删(#3406): 定义上移全局(1925区)供renderer.cpp跨TU复用
 
 // (#3041) 下降遍历重写: 原版本(pos=endPos 整支跳过)不进入 g/svg/a → 组内 shape
 // 漏采 + naive find("</g") 无深度匹配 → pass2 文档序配对错位。现按容器下降并以
@@ -1920,14 +1920,8 @@ PixelData decodeSVG(const std::string& path, bool stripAnimated) {
 // 建矢量图层（锚点/样式），而不是编辑 nsvgRasterize 后的像素。坐标系与 decodeSVG
 // 一致（SVG px @96dpi，path->pts 解析时已套用 transform）。
 // ============================================================================
-namespace {
-constexpr double kSvgFlatTolPx = 0.25;    // 细分容差: 控制点到弦的垂距(px)
-constexpr int    kSvgFlatDepth = 12;      // 细分递归上限
-constexpr size_t kSvgMaxPts    = 8192;    // 单曲线锚点预算(防病态超长路径)
-constexpr double kSvgCornerCos = 0.866;   // 尖角判定阈值(两切线夹角>30°)
-
-
-// nanosvg color 打包: byte0=r,1=g,2=b,3=a(该 paint 自身 opacity); shape opacity 另乘
+// (#3406) nanosvg color 打包: byte0=r,1=g,2=b,3=a(该 paint 自身 opacity);
+// shape opacity 另乘。全局导出(JS动态层GPU化renderer.cpp同源复用)。
 void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]) {
     out[0] = (uint8_t)(c & 0xff);
     out[1] = (uint8_t)((c >> 8) & 0xff);
@@ -1935,6 +1929,34 @@ void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]) {
     float a = (float)((c >> 24) & 0xff) / 255.0f * shapeOpacity;
     out[3] = (uint8_t)(a * 255.0f + 0.5f);
 }
+
+// (#3406) NSVGpath 贝塞尔→固定密度折线(xy对): dyn层GPU化anchors同源口径。
+// 全局导出(原为内部#3042等弧长重采样辅助, JS动态层#3406复用)。
+void svgFlattenFixedSegs(NSVGpath* pa, int kPerSeg, std::vector<float>& flat) {
+    flat.clear();
+    int nseg = (pa->npts - 1) / 3;
+    if (nseg < 1 || kPerSeg < 1) return;
+    float px = pa->pts[0], py = pa->pts[1];
+    flat.push_back(px); flat.push_back(py);   // 子路径起点
+    for (int i = 0; i < nseg; i++) {
+        const float* q = pa->pts + 2 + i * 6;
+        float c1x = q[0], c1y = q[1], c2x = q[2], c2y = q[3], ex = q[4], ey = q[5];
+        for (int s = 1; s <= kPerSeg; s++) {
+            float u = (float)s / (float)kPerSeg, v = 1.f - u;
+            float b0 = v * v * v, b1 = 3.f * v * v * u,
+                  b2 = 3.f * v * u * u, b3 = u * u * u;
+            flat.push_back(b0 * px + b1 * c1x + b2 * c2x + b3 * ex);
+            flat.push_back(b0 * py + b1 * c1y + b2 * c2y + b3 * ey);
+        }
+        px = ex; py = ey;
+    }
+}
+
+namespace {
+constexpr double kSvgFlatTolPx = 0.25;    // 细分容差: 控制点到弦的垂距(px)
+constexpr int    kSvgFlatDepth = 12;      // 细分递归上限
+constexpr size_t kSvgMaxPts    = 8192;    // 单曲线锚点预算(防病态超长路径)
+constexpr double kSvgCornerCos = 0.866;   // 尖角判定阈值(两切线夹角>30°)
 
 // 三次贝塞尔 → 折线(out 末元素须为起点; 追加中间点与终点)。de Casteljau t=0.5 分裂，
 // 直到两控制点到弦垂距 ≤ 容差或达预算/深度上限。
@@ -2128,26 +2150,7 @@ static bool svgPathAnchorPts(NSVGpath* pa, std::vector<SvgVecPt>& pts) {
 // 逐坐标插值后再采样=精确还原SMIL语义。段终点(喙囊尖端/腿端点等特征点)落在采样
 // 网格边界→坐标全帧精确保持, 不再随各帧弧长分布重排漂移(旧弧长重采样根因)。
 static constexpr int kSvgGeoFlatPerSeg = 10;   // 每三次段采样数(密度与自适应展平相当)
-
-static void svgFlattenFixedSegs(NSVGpath* pa, int kPerSeg, std::vector<float>& flat) {
-    flat.clear();
-    int nseg = (pa->npts - 1) / 3;
-    if (nseg < 1 || kPerSeg < 1) return;
-    float px = pa->pts[0], py = pa->pts[1];
-    flat.push_back(px); flat.push_back(py);   // 子路径起点
-    for (int i = 0; i < nseg; i++) {
-        const float* q = pa->pts + 2 + i * 6;
-        float c1x = q[0], c1y = q[1], c2x = q[2], c2y = q[3], ex = q[4], ey = q[5];
-        for (int s = 1; s <= kPerSeg; s++) {
-            float u = (float)s / (float)kPerSeg, v = 1.f - u;
-            float b0 = v * v * v, b1 = 3.f * v * v * u,
-                  b2 = 3.f * v * u * u, b3 = u * u * u;
-            flat.push_back(b0 * px + b1 * c1x + b2 * c2x + b3 * ex);
-            flat.push_back(b0 * py + b1 * c1y + b2 * c2y + b3 * ey);
-        }
-        px = ex; py = ey;
-    }
-}
+// (#3406) svgFlattenFixedSegs已上移为全局导出(此namespace{内定义删除)
 
 // (#3158) 元素开标签属性替换/追加(引号感知; 找 key="v"→替换值, 无→标签尾插入)
 static std::string svgSetAttr(const std::string& elem, const char* key, const std::string& val) {

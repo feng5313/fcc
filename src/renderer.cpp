@@ -1104,8 +1104,9 @@ struct ViewerVecCacheEntry {
     // jsElemsJson=e快照原文(静态attrs/渐变defs引用); jsElemAttrs/jsElemTag/jsElemParent=
     // 解析后的静态元素表(id→attrs/tag/父id, 慎勿与插件侧混淆); dynElems=动态元素状态
     // (tag/parent/attrs 全字符串直存 — 宿主物化渲染输入, 无白名单); dynOrder=创建序(z序);
-    // jsGradDefs=渐变defs原文数组(J token "g", mini-SVG嵌入); jsDynRgba=动态overlay像素
-    // (画布域, straight alpha → premul后上屏); jsDynTex=overlay纹理; jsDynDirty=重光栅标记。
+    // jsGradDefs=渐变defs原文数组(J token "g", mini-SVG嵌入); jsDynTex=动态overlay
+    // RT(#3406 GPU矢量管线dyn槽产物, 槽表所有权—此处仅弱引用, 淘汰由槽LRU管理);
+    // jsDynDirty=重建dyn层标记。
     struct DynElem { std::string tag, parent;
                      std::map<std::string, std::string> attrs; };
     std::string jsElemsJson;
@@ -1121,7 +1122,6 @@ struct ViewerVecCacheEntry {
     // DOM整体替换语义(脚本写完整绝对变换) → 有效矩阵 M=P∘O_live∘O_static⁻¹∘P⁻¹
     // (仅替换自身静态, 祖先静态保留)。惰性计算一次。
     std::unordered_map<std::string, std::array<float, 6>> jsXfP, jsXfOinv;
-    std::vector<uint8_t> jsDynRgba;
     int jsDynW = 0, jsDynH = 0;
     render::TexHandle jsDynTex = render::INVALID_TEX;
     bool jsDynDirty = false;
@@ -1289,20 +1289,232 @@ static void svgJsParseColor(const std::string& s, uint8_t out[4]) {
     }
 }
 // 动态overlay重光栅(脏时由svgJsDrive调用; 每帧全量物化 — 动画场景属性帧帧变)
-static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
+// (#3406) mini-SVG(nsvgParse产物)→VectorCurveData+几何签名 — dyn层GPU化输入。
+// anchors=固定密度展平折线(svgFlattenFixedSegs, 与主SVG导入同口径); 样式=
+// NSVGpaint→VectorStyle(svgExtractVectors同源语义: 纯色=gc1gc2退化双端,
+// 渐变=inv变换端点/≤16直取>16等距取stop/焦点偏移旁路)。组划分=转换侧sibling
+// 决策: 相邻shape样式等价(原生域: paint类型+色/渐变id+stroke全参)且bbox不相
+// 交→并入同组(fill的winding语义跨不相交形状拼接等价; 相邻序=合成序保持)。
+// 几何签名=结构域(pts/closed/stroke几何参/可见性/组划分), 不含paint色值 —
+// JS改渐变stop等纯样式帧签名不变→槽内组零重建+组级cov缓存命中仅shade重跑。
+static void svgJsDynToCurveData(NSVGimage* img, int W, int H,
+                                editor::VectorCurveData& vd, uint64_t& sigOut) {
+    vd = editor::VectorCurveData{};
+    uint64_t h = 1469598103934665603ull;   // FNV-1a
+    auto hb = [&](const void* p, size_t n) {
+        const uint8_t* b = (const uint8_t*)p;
+        for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+    };
+    // 组链状态(伪sibling决策): 组样式签名(shape原生域)+累计bbox(画布px)
+    struct GrpKey {
+        int fType = 0; unsigned fCol = 0; const char* fGrad = nullptr;
+        int sType = 0; unsigned sCol = 0; const char* sGrad = nullptr;
+        float sW = 0; int cap = 0, join = 0; float miter = 0;
+        int dashN = 0; float dashOff = 0; float dash[8] = {};
+        int fillRule = 0, paintOrder = 0; bool valid = false;
+    } gk;
+    float gb[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+    auto keyEq = [&gk](const NSVGshape* sh) {
+        if (!gk.valid || gk.fType != sh->fill.type || gk.sType != sh->stroke.type)
+            return false;
+        if (gk.fType == NSVG_PAINT_COLOR && gk.fCol != sh->fill.color) return false;
+        if (gk.fType >= NSVG_PAINT_LINEAR_GRADIENT &&
+            strcmp(gk.fGrad, sh->fillGradient) != 0) return false;
+        if (gk.sType == NSVG_PAINT_COLOR && gk.sCol != sh->stroke.color) return false;
+        if (gk.sType >= NSVG_PAINT_LINEAR_GRADIENT &&
+            strcmp(gk.sGrad, sh->strokeGradient) != 0) return false;
+        if (gk.sW != sh->strokeWidth || gk.cap != sh->strokeLineCap ||
+            gk.join != sh->strokeLineJoin || gk.miter != sh->miterLimit) return false;
+        if (gk.dashN != sh->strokeDashCount || gk.dashOff != sh->strokeDashOffset)
+            return false;
+        if (gk.dashN > 0 &&
+            memcmp(gk.dash, sh->strokeDashArray, sizeof(float) * gk.dashN) != 0)
+            return false;
+        return gk.fillRule == sh->fillRule && gk.paintOrder == sh->paintOrder;
+    };
+    for (NSVGshape* sh = img->shapes; sh; sh = sh->next) {
+        const bool vis = (sh->flags & NSVG_FLAGS_VISIBLE) != 0;
+        // ── 几何签名(结构域, 不含paint色值) ──
+        hb(&vis, 1); hb(&sh->fillRule, 4); hb(&sh->paintOrder, 4);
+        hb(&sh->strokeWidth, 4); hb(&sh->strokeLineCap, 4); hb(&sh->strokeLineJoin, 4);
+        hb(&sh->miterLimit, 4); hb(&sh->strokeDashCount, 4); hb(&sh->strokeDashOffset, 4);
+        if (sh->strokeDashCount > 0)
+            hb(sh->strokeDashArray, sizeof(float) * std::min((int)sh->strokeDashCount, 8));
+        for (NSVGpath* p = sh->paths; p; p = p->next) {
+            hb(p->pts, sizeof(float) * (size_t)std::max(0, p->npts) * 2);
+            hb(&p->closed, sizeof(p->closed));
+        }
+        if (!vis) continue;
+        // ── 组链决策: 样式等价+bbox不相交→并入(伪sibling=1), 否则新组 ──
+        bool join = keyEq(sh) &&
+                    !(sh->bounds[2] < gb[0] || sh->bounds[0] > gb[2] ||
+                      sh->bounds[3] < gb[1] || sh->bounds[1] > gb[3]);
+        if (!join) {
+            gk = GrpKey{}; gk.valid = true;
+            gk.fType = sh->fill.type; gk.fCol = sh->fill.color;
+            gk.fGrad = sh->fillGradient;
+            gk.sType = sh->stroke.type; gk.sCol = sh->stroke.color;
+            gk.sGrad = sh->strokeGradient;
+            gk.sW = sh->strokeWidth; gk.cap = sh->strokeLineCap;
+            gk.join = sh->strokeLineJoin; gk.miter = sh->miterLimit;
+            gk.dashN = std::min((int)sh->strokeDashCount, 8);
+            gk.dashOff = sh->strokeDashOffset;
+            if (gk.dashN > 0) memcpy(gk.dash, sh->strokeDashArray, sizeof(float) * gk.dashN);
+            gk.fillRule = sh->fillRule; gk.paintOrder = sh->paintOrder;
+            gb[0] = sh->bounds[0]; gb[1] = sh->bounds[1];
+            gb[2] = sh->bounds[2]; gb[3] = sh->bounds[3];
+        } else {
+            gb[0] = std::min(gb[0], sh->bounds[0]); gb[1] = std::min(gb[1], sh->bounds[1]);
+            gb[2] = std::max(gb[2], sh->bounds[2]); gb[3] = std::max(gb[3], sh->bounds[3]);
+        }
+        // ── 样式(NSVGpaint→VectorStyle, 每子路径独立持有shape级副本) ──
+        editor::Layer::VectorStyle st = {};
+        st.svg = 1;
+        st.fillRule = sh->fillRule; st.cap = sh->strokeLineCap;
+        st.join = sh->strokeLineJoin; st.miter = sh->miterLimit;
+        st.paintOrder = sh->paintOrder;
+        // (#3406) opacity哨兵: buildSlot的入边资格查alpha端(gc[3]>0/st.opacity>0.01),
+        // JS动画渐隐帧(alpha=0)会使edges被丢弃; 纯样式帧(alpha不进几何签名)组不重建
+        // →元素永久丢失(天气/控件闪烁消失根因)。钳到≥1/255(视觉<0.4%不透明),
+        // 真alpha归零语义交给shade的stopCol/opacity真值。
+        const uint8_t kAlphaSentinel = 1;
+        if (sh->fill.type == NSVG_PAINT_COLOR) {
+            st.gradFill = 1;
+            svgUnpackColor(sh->fill.color, sh->opacity, st.gc1);
+            memcpy(st.gc2, st.gc1, 4);
+            st.gc1[3] = std::max(st.gc1[3], kAlphaSentinel);
+            st.gc2[3] = std::max(st.gc2[3], kAlphaSentinel);
+        } else if (sh->fill.type == NSVG_PAINT_LINEAR_GRADIENT ||
+                   sh->fill.type == NSVG_PAINT_RADIAL_GRADIENT) {
+            NSVGgradient* g = sh->fill.gradient;
+            if (g && g->nstops >= 1) {   // 空渐变=无填充语义
+                st.gradFill = 1;
+            // 2x3仿射逆/点变换(nanosvg内部函数static不可跨TU, 同数学自实现):
+            // p'=[a c e; b d f]·p; inv=[d,-b,-c,a,(cf-de),(be-af)]/det
+            const float* xf = g->xform;
+            float det = xf[0] * xf[3] - xf[2] * xf[1];
+            if (std::abs(det) < 1e-12f) det = 1e-12f;
+            const float idet = 1.f / det;
+            float inv[6] = {xf[3] * idet, -xf[1] * idet, -xf[2] * idet,
+                            xf[0] * idet, (xf[2] * xf[5] - xf[3] * xf[4]) * idet,
+                            (xf[1] * xf[4] - xf[0] * xf[5]) * idet};
+            auto xfPt = [&](float x, float y, float& ox, float& oy) {
+                ox = x * inv[0] + y * inv[2] + inv[4];
+                oy = x * inv[1] + y * inv[3] + inv[5];
+            };
+            float ex0, ey0, ex1, ey1;
+            if (sh->fill.type == NSVG_PAINT_RADIAL_GRADIENT) {
+                st.gradMode = 1;
+                xfPt(0.f, 0.f, ex0, ey0);   // 圆心
+                xfPt(1.f, 0.f, ex1, ey1);   // 半径端点
+                // 焦点旁路(同svgExtractVectors口径: 偏移≠0才启用, inv还原绝对px)
+                float fox = g->fx + g->xform[4], foy = g->fy + g->xform[5];
+                if (std::abs(fox) > 1e-4f || std::abs(foy) > 1e-4f) {
+                    float ffx, ffy;
+                    xfPt(fox, foy, ffx, ffy);
+                    st.fx = ffx / W; st.fy = ffy / H;
+                }
+            } else {
+                xfPt(0.f, 0.f, ex0, ey0);   // t=0 端
+                xfPt(0.f, 1.f, ex1, ey1);   // t=1 端
+            }
+            st.gx1 = ex0 / W; st.gy1 = ey0 / H;
+            st.gx2 = ex1 / W; st.gy2 = ey1 / H;
+            st.spread = g->spread;
+            svgUnpackColor(g->stops[0].color, sh->opacity, st.gc1);
+            svgUnpackColor(g->stops[g->nstops - 1].color, sh->opacity, st.gc2);
+            // (#3406) opacity哨兵(同纯色分支): 渐隐帧防edges丢弃
+            st.gc1[3] = std::max(st.gc1[3], kAlphaSentinel);
+            st.gc2[3] = std::max(st.gc2[3], kAlphaSentinel);
+            // stops: ≤16直取 / >16等距取stop(保首尾, 同导入口径)
+            int nst = g->nstops;
+            if (nst >= 2) {
+                if (nst <= 16) {
+                    st.nstops = nst;
+                    for (int i = 0; i < nst; i++) {
+                        st.stopPos[i] = g->stops[i].offset;
+                        svgUnpackColor(g->stops[i].color, sh->opacity, &st.stopCol[i * 4]);
+                    }
+                } else {
+                    st.nstops = 16;
+                    for (int i = 0; i < 16; i++) {
+                        int k = (i == 15) ? nst - 1
+                                          : (int)((long long)i * (nst - 1) / 15);
+                        st.stopPos[i] = g->stops[k].offset;
+                        svgUnpackColor(g->stops[k].color, sh->opacity, &st.stopCol[i * 4]);
+                    }
+                }
+            }
+            }
+        }
+        if (sh->stroke.type == NSVG_PAINT_COLOR) {
+            uint8_t sc[4] = {0, 0, 0, 255};
+            svgUnpackColor(sh->stroke.color, sh->opacity, sc);
+            memcpy(st.color, sc, 4);
+            st.size = std::max(sh->strokeWidth, 0.f);
+            st.opacity = std::max(sc[3] / 255.f, 0.02f);   // 哨兵: buildSlot入边查>0.01
+        } else if (sh->stroke.type == NSVG_PAINT_LINEAR_GRADIENT ||
+                   sh->stroke.type == NSVG_PAINT_RADIAL_GRADIENT) {
+            // 描边渐变→双端均值+max alpha近似(同导入口径)
+            NSVGgradient* g = sh->stroke.gradient;
+            if (g && g->nstops >= 1) {
+                uint8_t c0[4], c1[4];
+                svgUnpackColor(g->stops[0].color, sh->opacity, c0);
+                svgUnpackColor(g->stops[g->nstops - 1].color, sh->opacity, c1);
+                for (int i = 0; i < 3; i++) st.color[i] = (uint8_t)((c0[i] + c1[i]) / 2);
+                st.color[3] = std::max(c0[3], c1[3]);
+                st.size = std::max(sh->strokeWidth, 0.f);
+                st.opacity = std::max(st.color[3] / 255.f, 0.02f);
+            }
+        } else {
+            st.size = 0.f; st.opacity = 0.f;   // 无描边
+        }
+        st.dashCount = std::min((int)sh->strokeDashCount, 8);
+        st.dashOff = sh->strokeDashOffset;
+        if (st.dashCount > 0)
+            memcpy(st.dash, sh->strokeDashArray, sizeof(float) * st.dashCount);
+        // ── 子路径→曲线(sibling: shape组首0/其余1) ──
+        bool firstPath = true;
+        for (NSVGpath* p = sh->paths; p; p = p->next) {
+            std::vector<float> flat;
+            svgFlattenFixedSegs(p, 10, flat);   // 同kSvgGeoFlatPerSeg密度
+            std::vector<editor::Layer::CurvePt> cps;
+            cps.reserve(flat.size() / 2);
+            // anchors=归一化域[0,1](sampleCurvePx: px=norm*canvas*ss-origin*ss)
+            // — flatten输出为画布px, 必须除以画布宽高(否则坐标放大画布倍→
+            // 形状全部飞出RT=画面元素大量丢失根因)
+            const float invW = 1.f / std::max(1, W), invH = 1.f / std::max(1, H);
+            for (size_t i = 0; i + 1 < flat.size(); i += 2)
+                cps.push_back({flat[i] * invW, flat[i + 1] * invH, 1.f});
+            bool closed = p->closed != 0;
+            if (cps.size() < (closed ? 3u : 2u)) continue;
+            vd.anchors.push_back(std::move(cps));
+            vd.isRect.push_back(0);
+            vd.isOpen.push_back(closed ? 0 : 1);
+            vd.isInverted.push_back(0);
+            editor::Layer::VectorStyle sst = st;
+            sst.sibling = (firstPath && !join) ? 0 : 1;
+            vd.styles.push_back(std::move(sst));
+            firstPath = false;
+        }
+    }
+    sigOut = h ? h : 1;
+}
+
+// (#3406) JS动态层overlay帧: 拼mini-SVG→nsvgParse→GPU矢量管线dyn槽(渲染时
+// 调用, 区域/文档时间参数齐备)。dreg=显示区域(槽RT域口径), docTime=帧时间。
+static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
+                                  const editor::VectorDisplayRegion& dreg,
+                                  double docTime) {
     if (!render::g_backend) return;
     const int W = ve.jsDynW, H = ve.jsDynH;
     if (W <= 0 || H <= 0) return;
-    if (ve.dynElems.empty()) {   // 空树: 清纹理/缓冲
-        if (ve.jsDynTex != render::INVALID_TEX) {
-            render::g_backend->destroyTexture(ve.jsDynTex);
-            ve.jsDynTex = render::INVALID_TEX;
-        }
+    if (ve.dynElems.empty()) {   // 空树: 清纹理(槽RT为弱引用, 仅断开不动所有权)
+        ve.jsDynTex = render::INVALID_TEX;
         if (ve.jsDynTextTex != render::INVALID_TEX) {   // (#3380) 动态文字纹理同步清理
             render::g_backend->destroyTexture(ve.jsDynTextTex);
             ve.jsDynTextTex = render::INVALID_TEX;
         }
-        ve.jsDynRgba.clear();
         ve.jsDynTextRgba.clear();
         ve.jsDynTextBakeScale = 0.f;
         return;
@@ -1400,40 +1612,31 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
     for (const auto& gd : ve.jsGradDefs) xml += gd;
     xml += body;
     xml += "</svg>";
-    // nanosvg光栅(与导入同源实现 — image_decoder TU提供IMPLEMENTATION, 直链)
-    // (#3406) JS动态层光栅化: 全画布分辨率(0.5x降采样被风主视觉验收否决——
-    // jsDyn层含锐利动态内容, 放大即模糊)。
-    ve.jsDynRgba.assign((size_t)W * (size_t)H * 4, 0);
+    // (#3406) JS动态层GPU化: mini-SVG→nsvgParse(与导入同源实现)→dyn槽GPU矢量
+    // 管线。分辨率口径=RT原生reg域(coverage/shade全GPU), 画质不低于旧CPU路径
+    // (旧: 画布分辨率CPU光栅化+GPU拉伸上屏)。
     {
         std::vector<char> buf(xml.begin(), xml.end());
         buf.push_back('\0');
         NSVGimage* img = nsvgParse(buf.data(), "px", 96.f);
-        LOGD("[svgjsdyn] mini-SVG %zuB shapes=%s (dyn=%zu gradDefs=%zu)\n",
-             xml.size(), img ? "ok" : "PARSE-FAIL", ve.dynElems.size(),
-             ve.jsGradDefs.size());
+        if (!img)   // 仅失败时打(每帧LOGD=IO拖帧+日志爆炸, #3380遗留已删)
+            LOGW("[svgjsdyn] mini-SVG parse失败 %zuB (dyn=%zu)\n",
+                 xml.size(), ve.dynElems.size());
         if (img) {
-            int nsh = 0;
-            for (NSVGshape* sh = img->shapes; sh; sh = sh->next) nsh++;
-            LOGD("[svgjsdyn] raster shapes=%d\n", nsh);
-            NSVGrasterizer* rast = nsvgCreateRasterizer();
-            if (rast) {
-                nsvgRasterize(rast, img, 0, 0, 1.f, ve.jsDynRgba.data(), W, H, W * 4);
-                nsvgDeleteRasterizer(rast);
-            }
+            // (#3406) GPU化: NSVG→VectorCurveData→dyn槽(animVecBuildSlot分组+cov CS
+            // 光栅+shade PS, 与主矢量层同一管线), CPU只留拼装+parse+锚点展平 —
+            // 替代nsvgRasterize逐像素CPU光栅化(8.4ms/帧, 4K全屏35%最大瓶颈)。
+            editor::VectorCurveData dvl;
+            uint64_t dSig = 0;
+            svgJsDynToCurveData(img, W, H, dvl, dSig);
             nsvgDelete(img);
+            ve.jsDynTex = editor::svgJsDynDisplayFrame(
+                ve.key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(dreg),
+                dvl, dSig, W, H, dreg, docTime);
         }
     }
     // (#3380) 动态文字已从shapes overlay分离 → svgJsBakeDynTextAtScale按显示分辨率独立烘焙
-    // (nanosvg不渲染<text>, mini-SVG内text元素被解析器忽略, 无双影; jsDynRgba=纯shapes)。
-    svgPremulRgba(ve.jsDynRgba);   // straight→premul(同textRgba上屏采样域)
-    // (#3406) 纹理复用替代销毁重建: JS动态层每帧刷新(天空渐变JS驱动), 旧路径
-    // 每帧 destroy+create 纹理churn(实测61次/s)→驱动侧系统内存持续膨胀(实例
-    // 120GB OOM死亡)。尺寸匹配走UpdateSubresource原地更新(GIF帧更新同款,
-    // 句柄稳定), 尺寸变化由updateTextureData就地重建 — 零churn。
-    if (ve.jsDynTex != render::INVALID_TEX)
-        render::g_backend->updateTextureData(ve.jsDynTex, ve.jsDynRgba.data(), W, H);
-    else
-        ve.jsDynTex = render::g_backend->createTexture(ve.jsDynRgba.data(), W, H);
+    // (nanosvg不渲染<text>, mini-SVG内text元素被解析器忽略, 无双影; dyn层=纯shapes)。
 }
 
 // (#3380) 动态文字按显示分辨率烘焙(与shapes overlay分离, 镜像静态文字svgBakeTextAtScale口径):
@@ -1963,8 +2166,6 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             js::destroySvgContext(v.jsCtx);
         if (v.textTex != render::INVALID_TEX && render::g_backend)   // (#3380) 文字纹理随槽淘汰销毁
             render::g_backend->destroyTexture(v.textTex);
-        if (v.jsDynTex != render::INVALID_TEX && render::g_backend)  // (#3390) 动态overlay纹理随槽淘汰销毁
-            render::g_backend->destroyTexture(v.jsDynTex);
         if (v.jsDynTextTex != render::INVALID_TEX && render::g_backend)   // (#3380) 动态文字纹理随槽淘汰销毁
             render::g_backend->destroyTexture(v.jsDynTextTex);
         if (&v != &s_vsaSlots.back()) {
@@ -2366,12 +2567,9 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
              defAttr ? "(defs引用)" : (isGroup ? "(组级)" : ""));
     }
     if (touched) ve.jsGen = ++s_jsGenClock;
-    // (#3390动态渲染) 动态元素脏 → mini-SVG物化重光栅(overlay纹理)。变换轨的
-    // jsGen不触发(动态overlay独立于槽管线 — 每帧直读纹理)。
-    if (ve.jsDynDirty) {
-        svgJsRasterDynOverlay(ve);
-        ve.jsDynDirty = false;
-    }
+    // (#3390/#3406) 动态元素脏 → 置位jsDynDirty, 物化在渲染点(svgJsDynOverlayFrame:
+    // 拼mini-SVG→GPU矢量管线dyn槽 — 区域/文档时间参数在渲染点齐备)。变换轨的
+    // jsGen不触发(动态overlay独立于主槽管线)。
 }
 
 // ============================================================================
@@ -3138,6 +3336,14 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         }
         // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
         // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
+        if (ve->jsDynDirty) {   // (#3406) dirty→渲染点物化(拼mini-SVG→GPU dyn槽)
+            svgJsDynOverlayFrame(*ve, reg, svganim::docTime());
+            ve->jsDynDirty = false;
+        } else if (ve->jsDynTex != render::INVALID_TEX) {
+            // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
+            ve->jsDynTex = editor::svgJsDynSlotTex(
+                ve->key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(reg));
+        }
         if (ve->jsDynTex != render::INVALID_TEX) {
             float dur[4]; const float* dynUvRect = nullptr;
             if (meshCarrier) {
