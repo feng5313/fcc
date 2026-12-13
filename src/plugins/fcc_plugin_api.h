@@ -29,6 +29,13 @@
 //   walks the same checkbox chain setting UserChoice+Hash; the "auto"
 //   toggle and user-intent gating live in the core — generic for any
 //   plugin format, core keeps zero format knowledge).
+//   v55: FccHostApi tail-appended system tray + desktop shortcut (#3415:
+//   minimize the running fcc into a system tray icon with single-instance
+//   kill protection, custom/default tray icon, tray menu + click events,
+//   hover enter/leave events, and desktop .lnk shortcut generation to
+//   launch an extension/plugin) + login auto-start registration (#16627:
+//   HKCU/HKLM Run with UAC elevation relaunch) + cursor hide/show (#16628:
+//   forced restore on fcc exit).
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
@@ -235,7 +242,7 @@ extern "C" {
 // v37 the mid-struct python_* fields were removed — the layout is
 // incompatible with all of v4~v36, MIN=37 rejects older-layout plugins
 // (only same-layout versions can load).
-#define FCC_PLUGIN_API_VERSION 54
+#define FCC_PLUGIN_API_VERSION 55
 // The minimum plugin version the host accepts (v37: python_* field removal
 // = mid-struct layout change; older plugins reading fields at old offsets
 // are guaranteed misaligned — rejected on load with a log hint to update
@@ -1257,6 +1264,55 @@ typedef struct FccHostApi {
     // Settings General "Security" checkbox (security.allow_any_file_io)
     // allows every path. Any thread may call.
     bool (*io_allowed)(const char* path_utf8, bool write);
+
+    // ---- v55: System tray + desktop shortcut (#3415, append-only) ----
+    // Minimize the running fcc main window into a system tray icon. The
+    // tray-mode instance is protected from single-instance kill in any
+    // mode (window property fcc_tray_mode). icon_path_utf8: custom .ico
+    // file path (NULL/empty = embedded default fcc.ico); tooltip_utf8:
+    // hover text (NULL = localized app name). Any thread may call (host
+    // marshals to the main thread internally). Returns true on success.
+    bool (*tray_show)(const char* icon_path_utf8, const char* tooltip_utf8);
+    // Restore the main window and remove the tray icon (clears the
+    // single-instance protection). Any thread may call.
+    void (*tray_hide)();
+    // Runtime tray icon swap (NULL/empty = embedded default icon).
+    // Any thread may call. Returns true on success.
+    bool (*tray_set_icon)(const char* icon_path_utf8);
+    // Whether the process is currently minimized to the tray. Any thread.
+    bool (*tray_is_active)();
+    // Register a tray menu item (appended; menu rebuilt immediately).
+    // callback runs on the main thread when the item is clicked.
+    void (*tray_menu_add)(const char* label_utf8, void (*callback)(void*), void* userdata);
+    // Register a tray menu separator line.
+    void (*tray_menu_separator)();
+    // Remove all tray menu items.
+    void (*tray_menu_clear)();
+    // Register tray icon hover enter/leave event callbacks (main thread;
+    // NULL = unregister that callback). Requires NOTIFYICON_VERSION_4,
+    // which tray_show sets automatically. Any thread may call.
+    void (*tray_set_hover_events)(void (*on_enter)(void*), void (*on_leave)(void*),
+                                  void* userdata);
+    // Create a desktop shortcut (.lnk): target = current exe + args_utf8,
+    // icon = icon_path_utf8 (NULL/empty = exe's own icon), working dir =
+    // exe dir. Use to launch an extension/plugin from the desktop (lua:
+    // args "--lua <script>"; C plugin: its subcommand). Any thread may
+    // call. Returns true on success.
+    bool (*desktop_shortcut_create)(const char* name_utf8, const char* args_utf8,
+                                    const char* icon_path_utf8);
+    // Register/unregister login auto-start (#16627). enabled=false removes.
+    // args_utf8: extra exe args (NULL/empty = none; lua "--lua <script>",
+    // C plugin subcommand). all_users=true targets HKLM (all users; triggers
+    // a UAC elevation relaunch when the caller is not elevated), false
+    // targets HKCU (current user, no elevation needed). Any thread may call.
+    bool (*autostart_set)(bool enabled, const char* args_utf8, bool all_users);
+    // Whether auto-start is registered (all_users selects HKLM/HKCU scope).
+    bool (*autostart_is_registered)(bool all_users);
+    // Hide/show the system mouse cursor (#16628). Forced restore on fcc
+    // exit (cleanupPlatformWin32 guarantees ShowCursor(TRUE) when hidden).
+    void (*set_cursor_hidden)(bool hidden);
+    // Whether the cursor is currently hidden (module state tracking).
+    bool (*cursor_is_hidden)();
 
 } FccHostApi;
 

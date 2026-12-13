@@ -756,6 +756,84 @@ static void cb_window_set_opacity(float alpha) {
 static void cb_window_invalidate() { g_viewer.needsUpdate = true; }
 
 // ============================================================================
+// (#3415) v55: 系统托盘 + 桌面快捷方式 — 全部经 mainThreadSync 编组主线程
+// (托盘窗口主线程创建/主循环泵消息; 菜单回调本身在主线程执行)
+// ============================================================================
+#ifdef _WIN32
+#include "../tray_icon.h"
+#include "../autostart.h"   // (#16627) 登录自启动注册
+static bool cb_tray_show(const char* icon, const char* tooltip) {
+    std::string ic = icon ? icon : "";
+    std::string tp = tooltip ? tooltip : "";
+    return fcc::mainThreadSync<bool>([ic, tp] { return trayInstall(ic.c_str(), tp.c_str()); }, false);
+}
+static void cb_tray_hide() {
+    fcc::mainThreadSync<bool>([] { trayUninstall(); return true; }, true);
+}
+static bool cb_tray_set_icon(const char* icon) {
+    std::string ic = icon ? icon : "";
+    return fcc::mainThreadSync<bool>([ic] { return traySetIcon(ic.c_str()); }, false);
+}
+static bool cb_tray_is_active() {
+    return fcc::mainThreadSync<bool>([] { return trayIsActive(); }, false);
+}
+static void cb_tray_menu_add(const char* label, void (*fn)(void*), void* ud) {
+    std::string lb = label ? label : "";
+    fcc::mainThreadSync<bool>([lb, fn, ud] { trayMenuAdd(lb.c_str(), fn, ud); return true; }, true);
+}
+static void cb_tray_menu_separator() {
+    fcc::mainThreadSync<bool>([] { trayMenuSeparator(); return true; }, true);
+}
+static void cb_tray_menu_clear() {
+    fcc::mainThreadSync<bool>([] { trayMenuClear(); return true; }, true);
+}
+static void cb_tray_set_hover_events(void (*onEnter)(void*), void (*onLeave)(void*), void* ud) {
+    fcc::mainThreadSync<bool>([onEnter, onLeave, ud] {
+        traySetHoverEvents(onEnter, onLeave, ud); return true; }, true);
+}
+static bool cb_desktop_shortcut_create(const char* name, const char* args, const char* icon) {
+    std::string n = name ? name : "";
+    std::string a = args ? args : "";
+    std::string ic = icon ? icon : "";
+    return fcc::mainThreadSync<bool>([n, a, ic] {
+        return trayCreateDesktopShortcut(n.c_str(), a.c_str(), ic.c_str()); }, false);
+}
+// (#16627) 登录自启动: HKCU/HKLM Run注册(HKLM非管理员经UAC提权子进程)
+static bool cb_autostart_set(bool enabled, const char* args, bool allUsers) {
+#ifdef _WIN32
+    std::string a = args ? args : "";
+    return autostartSet(enabled, a.c_str(), allUsers);
+#else
+    (void)enabled; (void)args; (void)allUsers; return false;
+#endif
+}
+static bool cb_autostart_is_registered(bool allUsers) {
+#ifdef _WIN32
+    return autostartIsRegistered(allUsers);
+#else
+    (void)allUsers; return false;
+#endif
+}
+// (#16628) 光标隐藏/显示(退出fcc强制恢复由cleanupPlatformWin32兜底)
+static void cb_set_cursor_hidden(bool hidden) { fccSetCursorHidden(hidden); }
+static bool cb_cursor_is_hidden() { return fccCursorHidden(); }
+#else
+static bool cb_tray_show(const char*, const char*) { return false; }
+static void cb_tray_hide() {}
+static bool cb_tray_set_icon(const char*) { return false; }
+static bool cb_tray_is_active() { return false; }
+static void cb_tray_menu_add(const char*, void (*)(void*), void*) {}
+static void cb_tray_menu_separator() {}
+static void cb_tray_menu_clear() {}
+static void cb_tray_set_hover_events(void (*)(void*), void (*)(void*), void*) {}
+static bool cb_desktop_shortcut_create(const char*, const char*, const char*) { return false; }
+static bool cb_autostart_set(bool, const char*, bool) { return false; }
+static bool cb_autostart_is_registered(bool) { return false; }
+static void cb_set_cursor_hidden(bool) {}
+static bool cb_cursor_is_hidden() { return false; }
+#endif
+
+// ============================================================================
 // High-level UI drawing callbacks (v2) — wrap ImGui for plugin use
 // Must be called within broadcastUIDraw (inside ImGui frame)
 // ============================================================================
@@ -3420,6 +3498,21 @@ void PluginHost::buildHostApi() {
     m_hostApi->window_set_always_on_top = cb_window_set_always_on_top;
     m_hostApi->window_set_opacity = cb_window_set_opacity;
     m_hostApi->window_invalidate = cb_window_invalidate;
+
+    // v55: 系统托盘 + 桌面快捷方式 (#3415, append-only)
+    m_hostApi->tray_show = cb_tray_show;
+    m_hostApi->tray_hide = cb_tray_hide;
+    m_hostApi->tray_set_icon = cb_tray_set_icon;
+    m_hostApi->tray_is_active = cb_tray_is_active;
+    m_hostApi->tray_menu_add = cb_tray_menu_add;
+    m_hostApi->tray_menu_separator = cb_tray_menu_separator;
+    m_hostApi->tray_menu_clear = cb_tray_menu_clear;
+    m_hostApi->tray_set_hover_events = cb_tray_set_hover_events;
+    m_hostApi->desktop_shortcut_create = cb_desktop_shortcut_create;
+    m_hostApi->autostart_set = cb_autostart_set;
+    m_hostApi->autostart_is_registered = cb_autostart_is_registered;
+    m_hostApi->set_cursor_hidden = cb_set_cursor_hidden;
+    m_hostApi->cursor_is_hidden = cb_cursor_is_hidden;
 
     // v2 UI drawing callbacks
     m_hostApi->ui_begin = cb_ui_begin;

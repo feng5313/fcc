@@ -2727,6 +2727,159 @@ static int l_register_keybind(lua_State* L) {
     return 1;
 }
 
+// ============================================================================
+// (#3415) 系统托盘 — fcc.tray_* / fcc.desktop_shortcut 绑定
+// 菜单点击回调: 主线程入队 → worker线程 g_luaRenderMutex 下 pcall(keybind模式)
+// ============================================================================
+static std::unordered_map<int, int> g_trayHandlers;   // itemId → lua ref
+static std::mutex g_trayHandlerMutex;
+static std::deque<int> g_trayClickEvents;             // 被点击的 itemId
+static std::mutex g_trayClickMutex;
+static int g_trayNextItemId = 1;
+
+static void trayMenuCCallback(void* userdata) {
+    int itemId = (int)(intptr_t)userdata;
+    {std::lock_guard<std::mutex> lk(g_trayClickMutex);
+     g_trayClickEvents.push_back(itemId);}
+    g_taskQueueCV.notify_one();   // 唤醒worker分发lua handler
+}
+
+// (#16625) 悬浮进入/离开事件: 单槽注册(enterRef/leaveRef), worker线程分发
+struct TrayHoverSlot { int enterRef = LUA_NOREF; int leaveRef = LUA_NOREF; };
+static TrayHoverSlot g_trayHoverSlot;                 // 全局唯一槽(宿主API单对回调)
+static std::mutex g_trayHoverMutex;
+static std::deque<bool> g_trayHoverEvents;           // true=离开, false=进入
+
+static void trayHoverEnterCB(void* /*userdata*/) {
+    {std::lock_guard<std::mutex> lk(g_trayHoverMutex);
+     g_trayHoverEvents.push_back(false);}
+    g_taskQueueCV.notify_one();
+}
+static void trayHoverLeaveCB(void* /*userdata*/) {
+    {std::lock_guard<std::mutex> lk(g_trayHoverMutex);
+     g_trayHoverEvents.push_back(true);}
+    g_taskQueueCV.notify_one();
+}
+
+// tray_show(icon?, tooltip?) → bool — 缩小为托盘(单例保护, 默认图标fcc.ico)
+static int l_tray_show(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_show) { lua_pushboolean(L, 0); return 1; }
+    const char* icon = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    const char* tip = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
+    lua_pushboolean(L, g_host->tray_show(icon, tip) ? 1 : 0);
+    return 1;
+}
+// tray_hide() — 恢复主窗口+移除托盘图标
+static int l_tray_hide(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_hide) { lua_pushboolean(L, 0); return 1; }
+    g_host->tray_hide();
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// tray_set_icon(path?) → bool — 运行期换图标(空=默认fcc.ico)
+static int l_tray_set_icon(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_set_icon) { lua_pushboolean(L, 0); return 1; }
+    const char* icon = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    lua_pushboolean(L, g_host->tray_set_icon(icon) ? 1 : 0);
+    return 1;
+}
+// tray_is_active() → bool — 当前是否托盘态
+static int l_tray_is_active(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_is_active) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->tray_is_active() ? 1 : 0);
+    return 1;
+}
+// tray_menu_add(label, fn) → itemId — 注册菜单项(fn在worker线程调用)
+static int l_tray_menu_add(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_menu_add) { lua_pushboolean(L, 0); return 1; }
+    const char* label = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    int itemId = g_trayNextItemId++;
+    lua_pushvalue(L, 2);
+    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    {std::lock_guard<std::mutex> lk(g_trayHandlerMutex); g_trayHandlers[itemId] = ref;}
+    g_host->tray_menu_add(label, trayMenuCCallback, (void*)(intptr_t)itemId);
+    lua_pushinteger(L, itemId);
+    return 1;
+}
+// tray_menu_separator() — 注册分隔线
+static int l_tray_menu_separator(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_menu_separator) { lua_pushboolean(L, 0); return 1; }
+    g_host->tray_menu_separator();
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// tray_menu_clear() — 清空菜单项(释放全部lua handler引用)
+static int l_tray_menu_clear(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_menu_clear) { lua_pushboolean(L, 0); return 1; }
+    g_host->tray_menu_clear();
+    {std::lock_guard<std::mutex> lk(g_trayHandlerMutex);
+     for (auto& kv : g_trayHandlers) luaL_unref(L, LUA_REGISTRYINDEX, kv.second);
+     g_trayHandlers.clear();}
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// tray_set_hover_events(onEnter?, onLeave?) → bool — 悬浮进入/离开事件响应
+// (fn(isLeave:bool)在worker线程调用; 重复调用替换前次注册)
+static int l_tray_set_hover_events(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->tray_set_hover_events) { lua_pushboolean(L, 0); return 1; }
+    bool hasEnter = lua_isfunction(L, 1);
+    bool hasLeave = lua_isfunction(L, 2);
+    if (!hasEnter && !hasLeave) { lua_pushboolean(L, 0); return 1; }
+    int enterRef = LUA_NOREF, leaveRef = LUA_NOREF;
+    if (hasEnter) { lua_pushvalue(L, 1); enterRef = luaL_ref(L, LUA_REGISTRYINDEX); }
+    if (hasLeave) { lua_pushvalue(L, 2); leaveRef = luaL_ref(L, LUA_REGISTRYINDEX); }
+    {std::lock_guard<std::mutex> lk(g_trayHoverMutex);
+     if (g_trayHoverSlot.enterRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, g_trayHoverSlot.enterRef);
+     if (g_trayHoverSlot.leaveRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, g_trayHoverSlot.leaveRef);
+     g_trayHoverSlot = {enterRef, leaveRef};}
+    g_host->tray_set_hover_events(hasEnter ? trayHoverEnterCB : nullptr,
+                                  hasLeave ? trayHoverLeaveCB : nullptr, nullptr);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// desktop_shortcut(name, args?, icon?) → bool — 桌面生成.lnk启动扩展/插件
+static int l_desktop_shortcut(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->desktop_shortcut_create) { lua_pushboolean(L, 0); return 1; }
+    const char* name = luaL_checkstring(L, 1);
+    const char* args = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
+    const char* icon = lua_isstring(L, 3) ? lua_tostring(L, 3) : nullptr;
+    lua_pushboolean(L, g_host->desktop_shortcut_create(name, args, icon) ? 1 : 0);
+    return 1;
+}
+
+// autostart_set(enabled?, args?, allUsers?) → bool — 登录自启动注册(#16627)
+// enabled默认true; allUsers=true→HKLM(非管理员弹UAC提权), false→HKCU(免提权)
+static int l_autostart_set(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->autostart_set) { lua_pushboolean(L, 0); return 1; }
+    bool enabled = lua_isboolean(L, 1) ? lua_toboolean(L, 1) : true;
+    const char* args = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
+    bool allUsers = lua_toboolean(L, 3);
+    lua_pushboolean(L, g_host->autostart_set(enabled, args, allUsers) ? 1 : 0);
+    return 1;
+}
+// autostart_is_registered(allUsers?) → bool — 是否已注册自启动(#16627)
+static int l_autostart_is_registered(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->autostart_is_registered) { lua_pushboolean(L, 0); return 1; }
+    bool allUsers = lua_toboolean(L, 1);
+    lua_pushboolean(L, g_host->autostart_is_registered(allUsers) ? 1 : 0);
+    return 1;
+}
+// set_cursor_hidden(bool) — 隐藏/显示鼠标光标(#16628, 退出fcc强制恢复)
+static int l_set_cursor_hidden(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->set_cursor_hidden) { lua_pushboolean(L, 0); return 1; }
+    g_host->set_cursor_hidden(lua_toboolean(L, 1));
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// cursor_is_hidden() → bool — 当前光标是否隐藏(#16628)
+static int l_cursor_is_hidden(lua_State* L) {
+    if (!g_host || g_host->version < 55 || !g_host->cursor_is_hidden) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->cursor_is_hidden() ? 1 : 0);
+    return 1;
+}
+
 // ---- Menu item registration ----
 // Menu callbacks fire on the main thread (inside ImGui render context).
 // We push an action string to g_keybindEvents queue, which the worker thread
@@ -4566,6 +4719,14 @@ static const luaL_Reg fcc_funcs[] = {
     {"log",l_log},
     {"window_set_always_on_top",l_window_set_always_on_top},{"window_set_opacity",l_window_set_opacity},
     {"window_invalidate",l_window_invalidate},
+    // (#3415) 系统托盘 + 桌面快捷方式
+    {"tray_show",l_tray_show},{"tray_hide",l_tray_hide},{"tray_set_icon",l_tray_set_icon},
+    {"tray_is_active",l_tray_is_active},{"tray_menu_add",l_tray_menu_add},
+    {"tray_menu_separator",l_tray_menu_separator},{"tray_menu_clear",l_tray_menu_clear},
+    {"tray_set_hover_events",l_tray_set_hover_events},
+    {"desktop_shortcut",l_desktop_shortcut},
+    {"autostart_set",l_autostart_set},{"autostart_is_registered",l_autostart_is_registered},
+    {"set_cursor_hidden",l_set_cursor_hidden},{"cursor_is_hidden",l_cursor_is_hidden},
     {"set_fullscreen_ui",l_set_fullscreen_ui},
     {"get_render_fbo",l_get_render_fbo},{"get_fbo_size",l_get_fbo_size},
     {"file_save_dialog",l_file_save_dialog},{"file_open_dialog",l_file_open_dialog},
@@ -5376,6 +5537,61 @@ static void workerThreadFunc() {
             }
         }
 
+        // --- (#3415) Process tray menu click events (worker dispatch) ---
+        {
+            std::vector<int> clicks;
+            {std::lock_guard<std::mutex> lk(g_trayClickMutex);
+             while (!g_trayClickEvents.empty()) {
+                 clicks.push_back(g_trayClickEvents.front());
+                 g_trayClickEvents.pop_front();
+             }}
+            for (int itemId : clicks) {
+                if (!g_L) break;
+                int handlerRef = -1;
+                {std::lock_guard<std::mutex> lk(g_trayHandlerMutex);
+                 auto it = g_trayHandlers.find(itemId);
+                 if (it != g_trayHandlers.end()) handlerRef = it->second;}
+                if (handlerRef < 0) continue;
+                std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                int top = lua_gettop(g_L);
+                lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
+                lua_pushinteger(g_L, itemId);
+                int r = lua_pcall(g_L, 1, 0, 0);
+                if (r != LUA_OK) {
+                    const char* err = lua_tostring(g_L, -1);
+                    luaLog("[Lua] tray menu handler #%d error: %s", itemId, err ? err : "(unknown)");
+                }
+                lua_settop(g_L, top);
+            }
+        }
+
+        // --- (#16625) Process tray hover enter/leave events (worker dispatch) ---
+        {
+            std::vector<bool> hovers;
+            {std::lock_guard<std::mutex> lk(g_trayHoverMutex);
+             while (!g_trayHoverEvents.empty()) {
+                 hovers.push_back(g_trayHoverEvents.front());
+                 g_trayHoverEvents.pop_front();
+             }}
+            for (bool isLeave : hovers) {
+                if (!g_L) break;
+                int handlerRef = LUA_NOREF;
+                {std::lock_guard<std::mutex> lk(g_trayHoverMutex);
+                 handlerRef = isLeave ? g_trayHoverSlot.leaveRef : g_trayHoverSlot.enterRef;}
+                if (handlerRef == LUA_NOREF) continue;
+                std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                int top = lua_gettop(g_L);
+                lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
+                lua_pushboolean(g_L, isLeave ? 1 : 0);
+                int r = lua_pcall(g_L, 1, 0, 0);
+                if (r != LUA_OK) {
+                    const char* err = lua_tostring(g_L, -1);
+                    luaLog("[Lua] tray hover handler error: %s", err ? err : "(unknown)");
+                }
+                lua_settop(g_L, top);
+            }
+        }
+
         // --- v30: pump completed async HTTP results → resume coroutines ---
         // Runs on this worker thread under g_luaRenderMutex (Lua state is idle
         // while coroutines yield, so the render thread is never stalled by
@@ -5566,6 +5782,15 @@ static void pluginShutdown() {
         for (auto& s : g_evSubs) luaL_unref(g_L, LUA_REGISTRYINDEX, s.ref);
         g_evSubs.clear();
         evRecomputeAtomics(0.0);
+        // (#3415) 托盘菜单handler引用清场
+        {std::lock_guard<std::mutex> lk(g_trayHandlerMutex);
+         for (auto& kv : g_trayHandlers) luaL_unref(g_L, LUA_REGISTRYINDEX, kv.second);
+         g_trayHandlers.clear();}
+        // (#16625) 悬浮事件handler引用清场
+        {std::lock_guard<std::mutex> lk(g_trayHoverMutex);
+         if (g_trayHoverSlot.enterRef != LUA_NOREF) luaL_unref(g_L, LUA_REGISTRYINDEX, g_trayHoverSlot.enterRef);
+         if (g_trayHoverSlot.leaveRef != LUA_NOREF) luaL_unref(g_L, LUA_REGISTRYINDEX, g_trayHoverSlot.leaveRef);
+         g_trayHoverSlot = {LUA_NOREF, LUA_NOREF};}
         lua_close(g_L); g_L = nullptr;
     }
     g_luaReady = false;

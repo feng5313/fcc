@@ -222,7 +222,7 @@ static bool regSetStringIfChanged(HKEY hKey, const wchar_t* name, const wchar_t*
 // 应用出现在「设置→默认应用」的正规注册链；GIMP gimp-setup.iss / Krita
 // krita_shell_integration.nsh 均如此，从不伪造 hash）。幂等 IfChanged。
 static bool registerFccCapabilities(const std::wstring& exePath) {
-    const wchar_t* capKey = L"Software\\FlowSeeSee\\Capabilities";
+    const wchar_t* capKey = L"Software\\FanSeeSee\\Capabilities";
     HKEY hCap;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, capKey, 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hCap, nullptr) != ERROR_SUCCESS)
@@ -251,11 +251,11 @@ static bool registerFccCapabilities(const std::wstring& exePath) {
     }
     RegCloseKey(hCap);
 
-    // HKCU\Software\RegisteredApplications\FlowSeeSee → Software\FlowSeeSee\Capabilities
+    // HKCU\Software\RegisteredApplications\FanSeeSee → Software\FanSeeSee\Capabilities
     HKEY hRA;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hRA, nullptr) == ERROR_SUCCESS) {
-        dirty |= regSetStringIfChanged(hRA, L"FlowSeeSee", capKey);
+        dirty |= regSetStringIfChanged(hRA, L"FanSeeSee", capKey);
         RegCloseKey(hRA);
     }
     return dirty;
@@ -1560,7 +1560,7 @@ static constexpr DWORD kLegacyAssocCleanupVer = 2;
 
 static bool isLegacyAssocCleanupDone() {
     HKEY hKey;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
         return false;
     DWORD ver = 0, size = sizeof(ver), type = 0;
     LONG r = RegQueryValueExW(hKey, L"LegacyAssocCleanupVer", nullptr, &type,
@@ -1571,7 +1571,7 @@ static bool isLegacyAssocCleanupDone() {
 
 static void markLegacyAssocCleanupDone() {
     HKEY hKey;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, nullptr, 0,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee", 0, nullptr, 0,
                         KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
         return;
     DWORD ver = kLegacyAssocCleanupVer;
@@ -1642,7 +1642,7 @@ void unregisterOneExtension(const std::string& ext) {
 // ============================================================================
 // (#2940) 插件格式自动系统默认关联 + 用户意愿标记
 // ============================================================================
-// 用户意愿标记: HKCU\Software\FlowSeeSee\AssocUserDeclined\<ext>=DWORD 1
+// 用户意愿标记: HKCU\Software\FanSeeSee\AssocUserDeclined\<ext>=DWORD 1
 // (项目自有状态键族, 同 LegacyAssocCleanupVer 存放处)。值名=无点小写扩展名。
 // 静态格式不经此路径——启动「自动」补全语义不变; 标记仅约束插件自动关联路。
 static std::wstring declinedValueName(const std::string& ext) {
@@ -1654,7 +1654,7 @@ static std::wstring declinedValueName(const std::string& ext) {
 void markExtUserDeclined(const std::string& ext, bool declined) {
     std::wstring name = declinedValueName(ext);
     if (name.empty()) return;
-    const wchar_t* subkey = L"Software\\FlowSeeSee\\AssocUserDeclined";
+    const wchar_t* subkey = L"Software\\FanSeeSee\\AssocUserDeclined";
     if (declined) {
         HKEY hKey;
         if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, nullptr, 0,
@@ -1673,7 +1673,7 @@ bool isExtUserDeclined(const std::string& ext) {
     std::wstring name = declinedValueName(ext);
     if (name.empty()) return false;
     HKEY hKey;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee\\AssocUserDeclined",
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee\\AssocUserDeclined",
                       0, KEY_READ, &hKey) != ERROR_SUCCESS)
         return false;
     DWORD v = 0, size = sizeof(v), type = 0;

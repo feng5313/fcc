@@ -32,10 +32,10 @@
 | 用户设置 | `%LOCALAPPDATA%\fcc\fcc.json` | 界面/显示/交互偏好、更新开关、AI 助手配置（若您填写：API 地址、提示词历史；API 密钥经 Windows DPAPI 当前用户加密后保存，不以明文落盘） |
 | 图片伴随数据 | 图片所在目录 `.fcc_cache\`（`<文件名>.fcc.json`、`<文件名>.fcc.history.json`） | 每张图的效果参数与编辑撤销历史，随图片存放、可随时删除 |
 | 缓存 | `%LOCALAPPDATA%\fcc\.cache\`、程序目录 `.cache\` | 着色器/纹理/模型缓存等，可整目录删除 |
-| 计费账本（加密） | 注册表 `HKCU\Software\FlowSeeSee`、`%LOCALAPPDATA%\fcc\pay.dat` 及安装目录副本（三副本仲裁） | 为实施《用户协议》"后付费"原则：AES-GCM 加密保存硬件指纹摘要、账户名摘要、累计使用天数、已付/应付金额、订单记录（订单号、渠道、金额、时间、状态、第三方交易号）。**硬件指纹 = SHA-256(Windows MachineGuid ‖ C 盘卷序列号 ‖ 用户 SID) 前 16 字节，单向散列，原文不出本机** |
+| 计费账本（加密） | 注册表 `HKCU\Software\FanSeeSee`、`%LOCALAPPDATA%\fcc\pay.dat` 及安装目录副本（三副本仲裁） | 为实施《用户协议》"后付费"原则：AES-GCM 加密保存硬件指纹摘要、账户名摘要、累计使用天数、已付/应付金额、订单记录（订单号、渠道、金额、时间、状态、第三方交易号）。**硬件指纹 = SHA-256(Windows MachineGuid ‖ C 盘卷序列号 ‖ 用户 SID) 前 16 字节，单向散列，原文不出本机** |
 | 崩溃报告文本 | 程序目录 `crash\` 子目录（默认安装即 `%LOCALAPPDATA%\fcc\crash\`；安装器/分享程序运行期写入 `%TEMP%\fcc_installer\crash`） | 见 5.2，未提交前仅存本地 |
 | GitHub 令牌 | `%LOCALAPPDATA%\fcc\gh.token` | 仅当您主动配置时存在，Windows DPAPI（当前用户）加密 |
-| 插件试用/付费记录 | 注册表 `HKCU\Software\FlowSeeSee\ExtPay\` | 插件试用期状态（本地加盐校验），不含个人身份信息 |
+| 插件试用/付费记录 | 注册表 `HKCU\Software\FanSeeSee\ExtPay\` | 插件试用期状态（本地加盐校验），不含个人身份信息 |
 | 运行日志 | `%TEMP%\fcc_log.txt` | 本机排错日志（512MB 上限），不自动上传 |
 
 ## 5. 网络传输明细（全部出口）
@@ -111,7 +111,7 @@
 
 ## 8. 保留与删除
 
-- 本地数据保留至您删除为止：可直接删除第 4 节列出的文件/目录；注册表项可经 `regedit` 删除 `HKCU\Software\FlowSeeSee`。注意：删除计费账本会影响计费连续性（见《用户协议》2.7）。
+- 本地数据保留至您删除为止：可直接删除第 4 节列出的文件/目录；注册表项可经 `regedit` 删除 `HKCU\Software\FanSeeSee`。注意：删除计费账本会影响计费连续性（见《用户协议》2.7）。
 - 卸载软件可移除程序文件；`%LOCALAPPDATA%\fcc\` 与注册表数据请按需手动清理。
 - 官网订单数据：服务器仅保存单向散列设备标识与订单记录（无法关联或还原到具体设备、账户或个人），用于对账与防重复。
 
@@ -174,10 +174,10 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 | Settings | `%LOCALAPPDATA%\fcc\fcc.json` | UI/display preferences, update options; if configured: AI endpoint URL, prompt history; the API key is stored DPAPI-encrypted (current user), never in plaintext |
 | Per-image sidecars | `.fcc_cache\` next to your images | Effect parameters and undo history per image; delete anytime |
 | Caches | `%LOCALAPPDATA%\fcc\.cache\`, install-dir `.cache\` | Shader/texture/model caches |
-| Billing ledger (encrypted) | Registry `HKCU\Software\FlowSeeSee`, `%LOCALAPPDATA%\fcc\pay.dat`, install-dir copy | AES-GCM encrypted: hardware-fingerprint digest, account-name digest, days used, paid/owed amounts, order records. **Hardware fingerprint = first 16 bytes of SHA-256(Windows MachineGuid ‖ C: volume serial ‖ user SID) — one-way hash, raw values never leave the device** |
+| Billing ledger (encrypted) | Registry `HKCU\Software\FanSeeSee`, `%LOCALAPPDATA%\fcc\pay.dat`, install-dir copy | AES-GCM encrypted: hardware-fingerprint digest, account-name digest, days used, paid/owed amounts, order records. **Hardware fingerprint = first 16 bytes of SHA-256(Windows MachineGuid ‖ C: volume serial ‖ user SID) — one-way hash, raw values never leave the device** |
 | Crash report text | `crash\` subfolder of the program directory (default install: `%LOCALAPPDATA%\fcc\crash\`; installer/share-program runs write to `%TEMP%\fcc_installer\crash`) | Local until submitted (see 5.2) |
 | GitHub token | `%LOCALAPPDATA%\fcc\gh.token` | Only if you configure one; DPAPI-encrypted |
-| Plugin trial records | Registry `HKCU\Software\FlowSeeSee\ExtPay\` | Trial states with anti-tamper check |
+| Plugin trial records | Registry `HKCU\Software\FanSeeSee\ExtPay\` | Trial states with anti-tamper check |
 | Log | `%TEMP%\fcc_log.txt` | Local diagnostic log (512MB cap), never auto-uploaded |
 
 ## 5. Network transfers (complete list)
@@ -211,7 +211,7 @@ AES-256-GCM encrypted ledger/order records with tamper checks; SHA-256 one-way d
 
 ## 8. Retention and deletion
 
-Local data is kept until you delete it (paths in Section 4; the registry key `HKCU\Software\FlowSeeSee` can be removed via regedit — note this resets billing continuity per the User Agreement §2.7). Official-site order data consists solely of one-way device hashes and order records — nothing that can be linked back to a device, account, or person.
+Local data is kept until you delete it (paths in Section 4; the registry key `HKCU\Software\FanSeeSee` can be removed via regedit — note this resets billing continuity per the User Agreement §2.7). Official-site order data consists solely of one-way device hashes and order records — nothing that can be linked back to a device, account, or person.
 
 ## 9. Your rights and controls
 

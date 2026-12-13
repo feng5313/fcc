@@ -47,7 +47,7 @@ void unregisterScreenshotHotkey(int hotkeyId);
 void launchScreenshotTool();
 
 /// 在注册表中注册全局热键字符串（安装程序调用）
-/// 将热键信息写入 HKCU\Software\FlowSeeSee\ScreenshotHotkey
+/// 将热键信息写入 HKCU\Software\FanSeeSee\ScreenshotHotkey
 /// 返回 true=写入成功
 bool registerScreenshotHotkeyInRegistry();
 

@@ -91,7 +91,7 @@ const uint32_t kCheckIpTimeoutMs = 6000;   // 单个 IP 直连候选（快速试
 const uint32_t kDownloadTimeoutMs = 60000; // 大文件下载每步接收超时
 const DWORD kInstallerWaitMs = 10 * 60 * 1000;    // 安装器等待上限 10 分钟
 const uint64_t kStallCancelMs = 10 * 60 * 1000;   // 下载进度停滞自动取消（#13831）
-const wchar_t* kPayUpdRegKey = L"Software\\FlowSeeSee\\pay_upd";  // docs/pay.md §5.1
+const wchar_t* kPayUpdRegKey = L"Software\\FanSeeSee\\pay_upd";  // docs/pay.md §5.1
 
 // ============================================================================
 // 状态机（全部状态经互斥锁写入，UI/Env 读快照）
@@ -220,12 +220,12 @@ std::filesystem::path exeDirW() {
 std::filesystem::path defaultInstallDirW() {
     wchar_t p[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p)))
-        return std::filesystem::path(p) / L"fcc";
-    return std::filesystem::path(tempDirW()) / L"fcc";
+        return std::filesystem::path(p) / L"FanSeeSee";
+    return std::filesystem::path(tempDirW()) / L"FanSeeSee";
 }
 
 // 安装目标目录：exe 旁有 uninstall.exe（已安装布局）→ exe 目录；
-// 否则（开发树运行）→ 默认 %LOCALAPPDATA%\fcc（与 /S 安装器一致）。
+// 否则（开发树运行）→ 默认 %LOCALAPPDATA%\FanSeeSee（与 /S 安装器一致）。
 std::filesystem::path installDirW() {
 #ifdef UPDATER_TESTS
     if (!g_testInstallDir.empty()) return std::filesystem::path(g_testInstallDir);
@@ -242,7 +242,7 @@ std::filesystem::path backupRootW() {
 #ifdef UPDATER_TESTS
     if (!g_testBackupRoot.empty()) return std::filesystem::path(g_testBackupRoot);
 #endif
-    return defaultInstallDirW().parent_path() / L"fcc" / L"backup";
+    return defaultInstallDirW().parent_path() / L"FanSeeSee" / L"backup";
 }
 
 // ============================================================================

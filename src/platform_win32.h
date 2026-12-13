@@ -167,6 +167,12 @@ bool cutFileToClipboard(const std::string& utf8Path);
 /// 纯文本放入剪贴板（CF_UNICODETEXT，供"复制文件路径"等）
 bool copyTextToClipboard(const std::string& utf8Text);
 
+/// (#16628) 隐藏/显示系统鼠标光标(扩展/插件通道)。退出fcc时强制恢复
+/// (cleanupPlatformWin32 兜底: 隐藏态必 ShowCursor(TRUE))。
+void fccSetCursorHidden(bool hidden);
+/// 当前是否处于隐藏态(本模块自身状态跟踪)。
+bool fccCursorHidden();
+
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 

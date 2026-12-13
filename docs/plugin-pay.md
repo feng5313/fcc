@@ -119,10 +119,10 @@ host->fcc_rpc("extpay", "decl", "{\"id\":\"my-plugin\",\"paid\":true,\"price\":\
 ### 3.4 本机存储（fcc 注册表项目）
 
 ```
-HKCU\Software\FlowSeeSee\ExtPay\<id>
+HKCU\Software\FanSeeSee\ExtPay\<id>
   "v" = {"trial_start":<FILETIME>,"trial_days":30,"paid":0|1,"paid_at":<FILETIME>,"data":"..."}
   "s" = sha256(id|v|机器盐) 截断  — 手改即失效，按无记录处理（重新计 30 天试用）
-  （盐在 HKCU\Software\FlowSeeSee\ExtPay\.k）
+  （盐在 HKCU\Software\FanSeeSee\ExtPay\.k）
 ```
 
 ## 4. Lua 扩展字节码发布

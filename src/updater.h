@@ -23,7 +23,7 @@
 //   `/S` 静默安装（安装器 killOldInDir 处理 fcc.exe 进程占用锁定）→
 //   GetFileVersionInfo 校验安装目录 fcc.exe 版本 → 成功按原命令行重启
 //   新 fcc.exe；失败回滚配置备份 + 写注册表结果标记
-//   (HKCU\Software\FlowSeeSee\pay_upd\result)，下次启动 Toast 提示。
+//   (HKCU\Software\FanSeeSee\pay_upd\result)，下次启动 Toast 提示。
 //   启动时 init() 读计划文件 + PID 收养已在途的下载进程（重启场景恢复
 //   「下载中...」状态）。
 //

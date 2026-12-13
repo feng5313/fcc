@@ -26,6 +26,7 @@ namespace editor { bool isEditorActive(); }
 #include "video_control_panel.h"
 #include "warp_boot.h"   // (#2345) WARP先行期Rgn保持(大图挂pending防裁条闪烁)
 #include "fcp_password_ui.h"  // (#3036) pwdDialogActive: 锁定态密码框期窗口区域提交
+#include "tray_icon.h"   // (#3415) 托盘模式: 退出清理NIM_DELETE
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -284,6 +285,8 @@ void killExistingInstance(bool killResident) {
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
                         // 桌面背景模式：不被其他 fcc 进程替代/杀死（任何模式下保护）
                         if (GetPropW(hw, L"fcc_desktop_mode")) { isProtected = true; break; }
+                        // (#3415) 托盘模式：缩小为托盘图标的实例任何模式下保护
+                        if (GetPropW(hw, L"fcc_tray_mode")) { isProtected = true; break; }
                     }
                     if (isProtected) {
                         dbgPrint("[fcc] 跳过受保护实例 PID=%lu\n", pe.th32ProcessID);
@@ -2106,10 +2109,26 @@ int win32SetAppSessionVolume(float v01) {
 }
 
 // ============================================================================
+// (#16628) 系统光标隐藏/显示 — 自身状态跟踪防ShowCursor计数漂移;
+// 退出fcc强制恢复(cleanupPlatformWin32兜底)。
+// ============================================================================
+static std::atomic<bool> s_cursorHidden{false};
+
+void fccSetCursorHidden(bool hidden) {
+    bool expect = s_cursorHidden.exchange(hidden);
+    if (expect == hidden) return;   // 状态未变, 防重复ShowCursor计数漂移
+    ShowCursor(hidden ? FALSE : TRUE);
+}
+
+bool fccCursorHidden() { return s_cursorHidden.load(); }
+
+// ============================================================================
 // 清理（关闭时调用）
 // ============================================================================
 void cleanupPlatformWin32() {
     platformFsOverlayShutdown(); // FS全穿透overlay一并清理
+    trayShutdown();              // (#3415) 托盘图标移除(退出时NIM_DELETE)
+    if (s_cursorHidden.exchange(false)) ShowCursor(TRUE); // (#16628) 退出强制恢复光标
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
     if (g_hwnd) DestroyWindow(g_hwnd);

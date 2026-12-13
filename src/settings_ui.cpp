@@ -1978,7 +1978,7 @@ void settingsInit(const std::string &exeDir) {
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0) {
       std::error_code ec;
       std::filesystem::path inst =
-          std::filesystem::path(la) / L"fcc" / L"fcc.json";
+          std::filesystem::path(la) / L"FanSeeSee" / L"fcc.json";
       if (std::filesystem::exists(inst, ec)) {
         try {
           std::ifstream ifs(inst);

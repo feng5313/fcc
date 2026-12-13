@@ -109,7 +109,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 > 计费，≤2 年→暂停计费 N 天后恢复；超过一年需多次付费（每次固定一年金额）。
 > 事件驱动模型（#10811）：Working 页两按钮「取消支付/我已完成支付」，任一点击
 > 触发一次真实检测；未点击不自动轮询/无脑重试；单次通道故障即豁免（30 天延迟
-> 提醒）。注册表键 = HKCU\Software\FlowSeeSee（计费/文件关联均挂此键，值名 pay）。
+> 提醒）。注册表键 = HKCU\Software\FanSeeSee（计费/文件关联均挂此键，值名 pay）。
 > 通道实况（2026-10-20 更新）：PayPal = **托管按钮+PDT 验真唯一形态**（Orders API
 > client_id/secret 通道已按作者要求移除）：webscr 收款 + return=127.0.0.1 回跳捕获
 > tx + cmd=_notify-synch 官方验真四重校验 Completed/mc_gross=18.00/USD/invoice 后

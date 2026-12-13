@@ -21,7 +21,7 @@ rem   a Chinese system is already 936, so they render correctly as-is.
 rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent] [msix]|installer|msix]
 rem Default: Release (optimized production build)
 rem install: Release build + installer EXE only - NO install
-rem install silent: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
+rem install silent: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\FanSeeSee
 rem #2523 msix: build the installer EXE, then wrap it in an OFFICIAL MSIX
 rem package (Windows SDK makeappx + AppxManifest + Authenticode signature).
 rem The MSIX only DELIVERS the installer: the actual install UI and whole
@@ -517,7 +517,7 @@ if "%BUILD_INSTALLER%"=="1" (
         popd
         exit /b 1
     )
-    echo OK: installed to %LOCALAPPDATA%\fcc
+    echo OK: installed to %LOCALAPPDATA%\FanSeeSee
     rem #1939: install-phase cache prewarm - see :install_prewarm below.
     rem NOTE: keep this block ASCII-only without parens - multibyte UTF-8
     rem comments with parens break cmd block parsing under the ANSI code
@@ -553,7 +553,7 @@ rem the content-addressed shader cache across upgrades, so a second pass
 rem after a SUCCESSFUL installer gen is pure duplicate work. The installer
 rem writes %TEMP%\fcc_installer\last_gen_ok (1=complete); only interrupted
 rem installs (stamp 0/missing) take this fallback pass.
-if not exist "%LOCALAPPDATA%\fcc\fcc.exe" goto :install_prewarm_done
+if not exist "%LOCALAPPDATA%\FanSeeSee\fcc.exe" goto :install_prewarm_done
 set "GEN_OK="
 set "GEN_VER="
 if exist "%TEMP%\fcc_installer\last_gen_ok" (
@@ -586,13 +586,13 @@ rem installer finalization, covered by backoff retries (1s+3s+6s); if the
 rem user is running the installed fcc.exe the lock is held forever, so
 rem tolerate the final failure (runtime compiles on demand, #1708 design;
 rem NOTE, not a WARNING).
-"%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+"%LOCALAPPDATA%\FanSeeSee\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
 if errorlevel 1 (
     ping -n 2 127.0.0.1 >nul
-    "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+    "%LOCALAPPDATA%\FanSeeSee\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
     if errorlevel 1 (
         ping -n 4 127.0.0.1 >nul
-        "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+        "%LOCALAPPDATA%\FanSeeSee\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
         if errorlevel 1 (
             echo NOTE: install-phase gen skipped - cache locked, runtime compiles on demand
             goto :install_prewarm_done
@@ -771,7 +771,7 @@ if defined MSIX_INSTALLLOC if exist "%MSIX_INSTALLLOC%\fcc-setup.exe" (
     echo Silent-installing via "%MSIX_INSTALLLOC%\fcc-setup.exe" /S ...
     start "" /wait "%MSIX_INSTALLLOC%\fcc-setup.exe" /S
     if errorlevel 1 goto msix_silent_failed
-    echo OK: MSIX deployed and silently installed to LOCALAPPDATA\fcc
+    echo OK: MSIX deployed and silently installed to LOCALAPPDATA\FanSeeSee
     exit /b 0
 )
 if defined MSIX_PFN (

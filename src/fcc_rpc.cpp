@@ -50,6 +50,11 @@
                             // executeUIActionNow(所有模式所有UI功能调用)
 #include "capture_recorder.h" // capture域 — 截屏录屏控制与状态(#10880)
 #include "main_dispatch.h" // mainThreadSync(ui.trigger_sync主线程执行)
+#include "platform_win32.h" // (#16628) fccSetCursorHidden/fccCursorHidden(ui域光标)
+#include "autostart.h"      // (#16627) autostartSet/autostartIsRegistered(autostart域)
+#ifdef _WIN32
+#include "tray_icon.h"      // (#3415) tray域(trayInstall等; 须全局作用域,勿入匿名namespace)
+#endif
 #include "keybind_system.h" // keybinds().actions() 动作清单
 #include "image_ops.h"      // app.open_blank — showImage
 #include "image_list.h"     // app.open_blank — images.addFile/indexOfPath
@@ -906,7 +911,51 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     // 不碰OS键鼠 — 与trigger(键鼠绑定动作)互补: 面板内任意控件可编程操作。
     if (!strcmp(op, "query") || !strcmp(op, "input"))
         return uia::rpc(op, args, out);
+#ifdef _WIN32
+    // (#16628) 鼠标光标隐藏/显示(退出fcc强制恢复由cleanupPlatformWin32兜底)
+    if (!strcmp(op, "cursor_hide") || !strcmp(op, "cursor_show")) {
+        fccSetCursorHidden(!strcmp(op, "cursor_hide"));
+        out["ok"] = true;
+        out["hidden"] = fccCursorHidden();
+        return true;
+    }
+    if (!strcmp(op, "cursor_state")) {
+        out["hidden"] = fccCursorHidden();
+        return true;
+    }
+#endif
     out["error"] = std::string("ui: unknown op '") + op + "'";
+    return true;
+}
+
+// ============================================================================
+// (#16627) autostart 域 — 登录自启动注册(RPC通道)
+// set: {enabled?, args?, all_users?}; is_registered: {all_users?}
+// ============================================================================
+static bool rpcAutostart(const char* op, const nlohmann::json& args, nlohmann::json& out) {
+#ifdef _WIN32
+    if (!strcmp(op, "set")) {
+        bool enabled = args.value("enabled", true);
+        std::string a = args.value("args", "");
+        bool allUsers = args.value("all_users", false);
+        out["ok"] = autostartSet(enabled, a.c_str(), allUsers);
+        return true;
+    }
+    if (!strcmp(op, "is_registered")) {
+        out["registered"] = autostartIsRegistered(args.value("all_users", false));
+        return true;
+    }
+    if (!strcmp(op, "help")) {
+        out["domain"] = "autostart";
+        out["ops"] = {"set", "is_registered", "help"};
+        out["set_fields"] = {"enabled(default true)", "args(extra exe args: --lua <script> / plugin subcommand)",
+                             "all_users(true=HKLM需UAC提权, false=HKCU免提权)"};
+        return true;
+    }
+#else
+    (void)op; (void)args;
+#endif
+    out["error"] = std::string("autostart: unknown op '") + op + "'";
     return true;
 }
 
@@ -2356,6 +2405,167 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ============================================================================
+// (#3415) tray 域 — 系统托盘 + 桌面快捷方式(RPC通道)
+// 菜单点击回调: RPC菜单项携带 rpc:"domain/op", 点击时转发 fccRpcDispatch。
+// 全部操作经 mainThreadSync 编组主线程(托盘窗口主线程域)。
+// ============================================================================
+#ifdef _WIN32
+
+static std::vector<std::pair<std::string, std::string>> s_trayRpcItems; // id → (domain, op)
+static std::mutex s_trayRpcMutex;
+
+static void trayRpcDispatchTarget(int id) {
+    std::pair<std::string, std::string> target;
+    {std::lock_guard<std::mutex> lk(s_trayRpcMutex);
+     if (id >= 0 && id < (int)s_trayRpcItems.size()) target = s_trayRpcItems[id];}
+    if (target.first.empty()) return;
+    fccRpcDispatch(target.first.c_str(), target.second.c_str(), "{}");
+}
+
+static void trayRpcMenuTrampoline(void* userdata) {
+    trayRpcDispatchTarget((int)(intptr_t)userdata);
+}
+
+// (#16625) 悬浮事件RPC目标: 单槽(enterId/leaveId), 类型感知回调区分进入/离开
+struct TrayRpcHoverSlot { int enterId = -1; int leaveId = -1; };
+static std::vector<TrayRpcHoverSlot> s_trayHoverSlots;
+static std::mutex s_trayHoverMutex;
+
+static void trayRpcHoverEnterCB(void* userdata) {
+    int slot = (int)(intptr_t)userdata;
+    int id = -1;
+    {std::lock_guard<std::mutex> lk(s_trayHoverMutex);
+     if (slot >= 0 && slot < (int)s_trayHoverSlots.size()) id = s_trayHoverSlots[slot].enterId;}
+    if (id >= 0) trayRpcDispatchTarget(id);
+}
+static void trayRpcHoverLeaveCB(void* userdata) {
+    int slot = (int)(intptr_t)userdata;
+    int id = -1;
+    {std::lock_guard<std::mutex> lk(s_trayHoverMutex);
+     if (slot >= 0 && slot < (int)s_trayHoverSlots.size()) id = s_trayHoverSlots[slot].leaveId;}
+    if (id >= 0) trayRpcDispatchTarget(id);
+}
+
+static bool rpcTray(const char* op, const nlohmann::json& args, nlohmann::json& out) {
+    if (!strcmp(op, "show")) {
+        std::string icon = args.value("icon", "");
+        std::string tip = args.value("tooltip", "");
+        bool ok = fcc::mainThreadSync<bool>([icon, tip] {
+            return trayInstall(icon.c_str(), tip.c_str()); }, false);
+        out["ok"] = ok;
+        return true;
+    }
+    if (!strcmp(op, "hide")) {
+        fcc::mainThreadSync<bool>([] { trayUninstall(); return true; }, true);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "set_icon")) {
+        std::string icon = args.value("icon", "");
+        bool ok = fcc::mainThreadSync<bool>([icon] {
+            return traySetIcon(icon.c_str()); }, false);
+        out["ok"] = ok;
+        return true;
+    }
+    if (!strcmp(op, "is_active")) {
+        out["active"] = fcc::mainThreadSync<bool>([] { return trayIsActive(); }, false);
+        return true;
+    }
+    if (!strcmp(op, "menu_add")) {
+        std::string label = args.value("label", "");
+        std::string rpcTarget = args.value("rpc", "");   // "domain/op"
+        std::string domain, subOp;
+        size_t slash = rpcTarget.find('/');
+        if (slash != std::string::npos) {
+            domain = rpcTarget.substr(0, slash);
+            subOp = rpcTarget.substr(slash + 1);
+        }
+        if (domain.empty() || subOp.empty()) {
+            out["error"] = "tray/menu_add: 'rpc' required as \"domain/op\"";
+            return true;
+        }
+        int id;
+        {std::lock_guard<std::mutex> lk(s_trayRpcMutex);
+         id = (int)s_trayRpcItems.size();
+         s_trayRpcItems.push_back({domain, subOp});}
+        fcc::mainThreadSync<bool>([label, id] {
+            trayMenuAdd(label.c_str(), trayRpcMenuTrampoline, (void*)(intptr_t)id);
+            return true; }, true);
+        out["ok"] = true;
+        out["id"] = id;
+        return true;
+    }
+    if (!strcmp(op, "menu_separator")) {
+        fcc::mainThreadSync<bool>([] { trayMenuSeparator(); return true; }, true);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "menu_clear")) {
+        fcc::mainThreadSync<bool>([] { trayMenuClear(); return true; }, true);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "hover_set")) {
+        // (#16625) 悬浮进入/离开事件 → RPC目标("domain/op", 触发时转发fccRpcDispatch)
+        std::string enterRpc = args.value("enter", "");
+        std::string leaveRpc = args.value("leave", "");
+        auto allocTarget = [](const std::string& t) -> int {
+            size_t slash = t.find('/');
+            if (slash == std::string::npos || slash == 0 || slash + 1 >= t.size()) return -1;
+            std::lock_guard<std::mutex> lk(s_trayRpcMutex);
+            int id = (int)s_trayRpcItems.size();
+            s_trayRpcItems.push_back({t.substr(0, slash), t.substr(slash + 1)});
+            return id;
+        };
+        int enterId = allocTarget(enterRpc);
+        int leaveId = allocTarget(leaveRpc);
+        if (enterId < 0 && leaveId < 0) {
+            out["error"] = "tray/hover_set: 'enter'/'leave' required as \"domain/op\"";
+            return true;
+        }
+        int slot;
+        {std::lock_guard<std::mutex> lk(s_trayHoverMutex);
+         slot = (int)s_trayHoverSlots.size();
+         s_trayHoverSlots.push_back({enterId, leaveId});}
+        fcc::mainThreadSync<bool>([slot, enterId, leaveId] {
+            traySetHoverEvents(enterId >= 0 ? trayRpcHoverEnterCB : nullptr,
+                               leaveId >= 0 ? trayRpcHoverLeaveCB : nullptr,
+                               (void*)(intptr_t)slot);
+            return true; }, true);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "shortcut_create")) {
+        std::string name = args.value("name", "");
+        std::string a = args.value("args", "");
+        std::string icon = args.value("icon", "");
+        bool ok = fcc::mainThreadSync<bool>([name, a, icon] {
+            return trayCreateDesktopShortcut(name.c_str(), a.c_str(), icon.c_str()); }, false);
+        out["ok"] = ok;
+        return true;
+    }
+    if (!strcmp(op, "help")) {
+        out["domain"] = "tray";
+        out["ops"] = {"show", "hide", "set_icon", "is_active",
+                      "menu_add", "menu_separator", "menu_clear",
+                      "hover_set", "shortcut_create"};
+        out["show_fields"] = {"icon(optional .ico path, empty=default fcc.ico)", "tooltip"};
+        out["menu_add_fields"] = {"label", "rpc(\"domain/op\" dispatched on click)"};
+        out["hover_set_fields"] = {"enter(optional \"domain/op\")", "leave(optional \"domain/op\")"};
+        out["shortcut_create_fields"] = {"name", "args(exe args: --lua <script> / plugin subcommand)", "icon"};
+        return true;
+    }
+    out["error"] = std::string("tray: unknown op '") + op + "'";
+    return true;
+}
+#else
+static bool rpcTray(const char* op, const nlohmann::json&, nlohmann::json& out) {
+    out["error"] = std::string("tray domain is Windows-only (op='") + op + "')";
+    return true;
+}
+#endif
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -2383,6 +2593,8 @@ const char* fccRpcDispatch(const char* domain, const char* op,
             {"plugin", rpcPlugin}, {"ocean", rpcOcean}, {"ripples", rpcRipples},
             {"sky", rpcSky},   // #2730
             {"perf", rpcPerf},
+            {"tray", rpcTray},   // (#3415) 系统托盘+桌面快捷方式
+            {"autostart", rpcAutostart},   // (#16627) 登录自启动注册
         };
         if (!strcmp(domain, "particle")) {
             // (#2517) 快速渲染旁路态(WARP无档、非3D查看器会话): lua/插件经RPC

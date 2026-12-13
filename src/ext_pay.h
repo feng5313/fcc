@@ -20,7 +20,7 @@
 //   落盘位置: 扩展=extensions/<pkg>/fcc_market.json(随包安装);
 //             插件=安装时从 zip 提取写 plugins/<dll去扩展名>.market.json
 //
-// 记录存储: HKCU\Software\FlowSeeSee\ExtPay\<id>
+// 记录存储: HKCU\Software\FanSeeSee\ExtPay\<id>
 //   "v" = JSON {"trial_start":<ft>,"trial_days":N,"paid":0|1,"paid_at":<ft>,"data":"..."}
 //   "s" = 校验串 sha256(id|v|机器盐) — 手改 v/s/盐即失效, 按无记录处理
 //   (重新计 30 天试用; 插件侧仍以自己的验证为准, fcc 记录仅驱动 UI 状态)

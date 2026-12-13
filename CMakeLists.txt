@@ -1326,6 +1326,8 @@ message(STATUS "Particle system: enabled (pure GPU compute shader + procedural t
 
 if(WIN32)
     target_sources(fcc PRIVATE src/platform_win32.cpp)
+    target_sources(fcc PRIVATE src/tray_icon.cpp)   # (#3415) 系统托盘+桌面快捷方式
+    target_sources(fcc PRIVATE src/autostart.cpp)   # (#16627) 登录自启动注册(HKCU/HKLM+UAC提权)
 endif()
 
 if(WIN32)

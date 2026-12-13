@@ -8,10 +8,10 @@
 // kept in sync with installer's G_F[] extraction manifest). User-generated data
 // (fcc.json settings, .wallpaper backups, scripts.txt, any user files) is kept —
 // including market-downloaded extensions/plugins (#2624风主令) and the entire
-// HKCU\Software\FlowSeeSee key (config + pay domain + po_* order records);
+// HKCU\Software\FanSeeSee key (config + pay domain + po_* order records);
 // the install directory is removed only when it becomes empty.
 // #2624: additionally removes the MSIX wrapper package (fcc app entry) when the
-// installer stub recorded its family name (HKCU\Software\FlowSeeSee\msix_family).
+// installer stub recorded its family name (HKCU\Software\FanSeeSee\msix_family).
 // install dir = uninstall.exe 自身所在目录(支持自定义安装目录)。
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
@@ -127,8 +127,8 @@ static void DetectLang(){
     }
 }
 
-static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
-static const wchar_t* CFGK=L"Software\\FlowSeeSee";
+static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FanSeeSee";
+static const wchar_t* CFGK=L"Software\\FanSeeSee";
 
 // === Install manifest: exactly what the installer extracts (keep in sync with installer staging) ===
 // 内置清单仅为【旧版安装(无 manifest 文件)】的回退; 新版安装会
@@ -453,7 +453,7 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
 // === #2624: MSIX 包装包联动移除 ===
 // Windows 对 MSIX 卸载无公开钩子(系统应用界面卸载 MSIX 项只移除包本身),
 // 由本卸载器联动: installer_stub 在包身份环境把包装包 FamilyName(版本无关)
-// 记录到 HKCU\Software\FlowSeeSee\msix_family — Publisher 随签名证书动态,
+// 记录到 HKCU\Software\FanSeeSee\msix_family — Publisher 随签名证书动态,
 // 只能运行期实录; 卸载经典安装同时按 FamilyName 枚举并移除包装包, 使
 // 两个卸载入口(uninstall.exe 直启 / 系统设置卸载项)都达成全清。
 //
@@ -662,6 +662,9 @@ static bool DoUninstall(){
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
     KillFccInDir(dir); // unassociate may briefly spawn fcc.exe
+    // 1a. (#16629) 清除登录自启动项(HKCU必清+HKLM尽力; fcc.exe --autostart-off)
+    RunCmd(exe,L"--autostart-off");
+    KillFccInDir(dir); // autostart-off may briefly spawn fcc.exe
     // 1b. 反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
     //     Win11 24H2 注册在 HKLM(需提升) → 以 runas 启动自身副本执行
     //     --thumb-ext-unregister(UAC 显示"风吹吹卸载程序", 副本内已提升
@@ -718,7 +721,7 @@ static bool DoUninstall(){
         if(h!=INVALID_HANDLE_VALUE){do{DeleteFileW((sm+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));FindClose(h);}
     }
     RemoveDirectoryW(sm.c_str());
-    // 3. Delete registry entries — 仅卸载入口键。HKCU\Software\FlowSeeSee
+    // 3. Delete registry entries — 仅卸载入口键。HKCU\Software\FanSeeSee
     //    整键保留(#2624风主令): 热键/关联迁移态等注册表配置 + 付费域
     //    (值 "pay" R1 副本, 子键 pay/pay_upd, po_<订单号> 订单记录)全部
     //    留给重装继承, 订单信息永不随卸载丢失。内部联动标记 msix_family

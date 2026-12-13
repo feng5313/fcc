@@ -38,6 +38,7 @@
 #include "hot_reload.h"    // unloadExtensionPackage(删除后运行期清场; #2059)
 #include "ext_pay.h"       // 付费声明解析/登记(仓库根 fcc_market.json)
 #include "self_installer.h"  // extWarmSchedule(安装完成后台预生成 atlas/shader cache; #2758)
+#include "autostart.h"       // (#16629) 移除时清除引用该扩展/插件的登录自启动项
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -507,6 +508,8 @@ void removeWorker(RmKind kind, std::string name) {
                                     name, (exeDir() / "extensions" /
                                            fcc::utf8ToPath(name)).u8string() +
                                               "\\");
+                                // (#16629) 自启动项引用该扩展 → 清除
+                                autostartClearIfReferences(dir.wstring());
                                 setRm(RmSt::Done, kind, name,
                                       "已删除扩展 " + name +
                                           "（部分文件被占用，重启程序后完全移除）");
@@ -523,6 +526,8 @@ void removeWorker(RmKind kind, std::string name) {
                                     name, (exeDir() / "extensions" /
                                            fcc::utf8ToPath(name)).u8string() +
                                               "\\");
+                                // (#16629) 自启动项引用该扩展 → 清除
+                                autostartClearIfReferences(dir.wstring());
                                 setRm(RmSt::Done, kind, name,
                                       "已删除扩展 " + name +
                                           "（部分文件被占用，重启程序后完全移除）");
@@ -535,6 +540,8 @@ void removeWorker(RmKind kind, std::string name) {
                                 name, (exeDir() / "extensions" /
                                        fcc::utf8ToPath(name)).u8string() +
                                           "\\");
+                            // (#16629) 自启动项引用该扩展 → 清除
+                            autostartClearIfReferences(dir.wstring());
                             setRm(RmSt::Done, kind, name,
                                   "已删除扩展 " + name + "（已卸载）");
                         }
@@ -565,6 +572,9 @@ void removeWorker(RmKind kind, std::string name) {
                         removeManifestLines("plugins/" + name, false);
                         erasePluginMark(name);  // #2981: 清安装标记(残留
                                                 // 也无害: 检测侧跳过缺失dll)
+                        // (#16629) 自启动项引用该插件(dll全路径/文件名) → 清除
+                        autostartClearIfReferences(p.wstring());
+                        autostartClearIfReferences(fs::path(name).filename().wstring());
                         setRm(RmSt::Done, kind, name,
                               "已删除插件 " + name + "（重启程序后完全移除）");
                     }

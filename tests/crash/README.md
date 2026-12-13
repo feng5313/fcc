@@ -3,7 +3,7 @@
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay、tests/updater
 同款方式）。`-DCRASH_TESTS -DCRASH_CORE_ONLY` 编入 crash_report 纯逻辑核心 +
 注入钩子（http / 目录 / exe 基名 / pay 回调），**不联网、不触碰真实
-%LOCALAPPDATA% 与 `HKCU\Software\FlowSeeSee`**；工作目录全部位于
+%LOCALAPPDATA% 与 `HKCU\Software\FanSeeSee`**；工作目录全部位于
 `build_pay_tests\crash_work\`。
 
 ## 编译运行（MSVC 环境，仓库根目录执行）

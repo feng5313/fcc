@@ -35,7 +35,7 @@ namespace extpay {
 
 namespace {
 
-constexpr const wchar_t* kRootKey = L"Software\\FlowSeeSee\\ExtPay";
+constexpr const wchar_t* kRootKey = L"Software\\FanSeeSee\\ExtPay";
 constexpr uint64_t kDayFt = 10000000ULL * 86400;
 constexpr size_t kMaxDataBytes = 4096;
 

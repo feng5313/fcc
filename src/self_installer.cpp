@@ -994,7 +994,7 @@ std::string makeInstaller(const std::string& targetPath,
     //     "已安装布局 sweep / 开发树白名单"路径命中该 dll; 安装程序版
     //     (installerMode: 仅透传自身尾部, 不扫磁盘)重打包时若旧包未含 libmpv
     //     (分享程序等), 产出即整体缺失 → 接收方无视频/音乐解码能力。按
-    //     exe目录plugins → 已安装 %LOCALAPPDATA%\fcc\plugins →
+    //     exe目录plugins → 已安装 %LOCALAPPDATA%\FanSeeSee\plugins →
     //     %TEMP%\fcc_self\plugins 顺序探测本机合法副本补注(下载残留
     //     .new/.part 由 dllPresentIn 的大小判据天然排除)。
     {
@@ -1007,7 +1007,7 @@ std::string makeInstaller(const std::string& targetPath,
             wchar_t appdata[MAX_PATH];
             DWORD na = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
             if (na > 0 && na < MAX_PATH)
-                probes.push_back(fs::path(appdata) / L"fcc" / L"plugins");
+                probes.push_back(fs::path(appdata) / L"FanSeeSee" / L"plugins");
             wchar_t wtL[MAX_PATH];
             DWORD nt = GetTempPathW(MAX_PATH, wtL);
             if (nt > 0 && nt < MAX_PATH)
@@ -1532,7 +1532,7 @@ std::string hookCacheDir() {
     wchar_t appdata[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
     if (n && n < MAX_PATH) {
-        fs::path p = fs::path(appdata) / L"fcc" / L".cache";
+        fs::path p = fs::path(appdata) / L"FanSeeSee" / L".cache";
         if (cacheLooksWarm(p)) return fcc::pathToUtf8(p);
     }
     return "";

@@ -12,7 +12,7 @@
 //   8. 奖励冻结（D6）：冻结不增长，期满恢复追缴
 //
 // 编译运行：见 tests/pay/README.md（cl 命令行，产物 build_pay_tests/）。
-// 测试使用独立注册表键与 build_pay_tests/ 下文件，绝不触碰真实 Software\FlowSeeSee。
+// 测试使用独立注册表键与 build_pay_tests/ 下文件，绝不触碰真实 Software\FanSeeSee。
 // =====================================================================================
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00

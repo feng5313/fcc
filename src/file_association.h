@@ -54,7 +54,7 @@ int registerPluginFormatSystemDefault(const std::string& ext);
 
 // 用户意愿标记(#2940)：设置页插件组格式勾选/取消时调用——取消=记录
 // (此后插件重载自动关联永久让路，直至手动勾回)；勾回=清除。ext 带点/
-// 不带点均可。存 HKCU\Software\FlowSeeSee\AssocUserDeclined（项目自有
+// 不带点均可。存 HKCU\Software\FanSeeSee\AssocUserDeclined（项目自有
 // 状态键族，同 LegacyAssocCleanupVer），静态格式不经此路径（行为不变）。
 void markExtUserDeclined(const std::string& ext, bool declined);
 bool isExtUserDeclined(const std::string& ext);

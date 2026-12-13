@@ -221,14 +221,14 @@ static std::wstring currentPackageFamily() {
     return std::wstring(fam);
 }
 
-// #2624: 把 FamilyName 记录到 HKCU\Software\FlowSeeSee\msix_family —
+// #2624: 把 FamilyName 记录到 HKCU\Software\FanSeeSee\msix_family —
 // 卸载器(uninstall.exe)据它联动移除 MSIX 包装包(fcc 应用/fcc 安装程序
 // 系统入口)。Publisher 随签名证书动态变化, 不能硬编码, 由 stub 运行期
 // 实录。写失败静默(联动卸载退化为仅经典清理)。
 static void recordMsixFamily(const std::wstring& family) {
     if (family.empty()) return;
     HKEY k;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, nullptr, 0,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee", 0, nullptr, 0,
                         KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
         return;
     RegSetValueExW(k, L"msix_family", 0, REG_SZ, (const BYTE*)family.c_str(),
@@ -303,7 +303,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             wchar_t lap[MAX_PATH];
             DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lap, MAX_PATH);
             if (ln > 0 && ln < MAX_PATH) {
-                std::wstring installed = std::wstring(lap, ln) + L"\\fcc\\fcc.exe";
+                std::wstring installed = std::wstring(lap, ln) + L"\\FanSeeSee\\fcc.exe";
                 uint32_t mine[4] = {0, 0, 0, 0}, cur[4] = {0, 0, 0, 0};
                 wchar_t selfPath[MAX_PATH * 4];
                 DWORD sn = GetModuleFileNameW(nullptr, selfPath, MAX_PATH * 4);

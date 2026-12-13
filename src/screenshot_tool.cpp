@@ -2505,7 +2505,7 @@ bool registerScreenshotHotkeyFromConfig() {
 bool registerScreenshotHotkeyInRegistry() {
     HKEY hKey;
     DWORD disp;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, nullptr, 0,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee", 0, nullptr, 0,
                         KEY_WRITE, nullptr, &hKey, &disp) != ERROR_SUCCESS)
         return false;
     DWORD vk = (DWORD)g_config.screenshotHotkeyVk;

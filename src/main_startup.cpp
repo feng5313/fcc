@@ -109,6 +109,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "hot_reload_error.h"  // 热重载报错窗口休眠门控(isErrorWindowOpen)
 #include "fx_curve_mask.h"
 #include "platform_win32.h"
+#include "autostart.h"          // (#16627) 登录自启动(--autostart-elevate UAC提权子进程)
 #include "desktop_wallpaper.h"
 #include <windowsx.h>
 #include <tlhelp32.h>
@@ -1026,6 +1027,28 @@ static void startupAssocCli(int argc, char** argv) {
         }
         fccForceExitNow(0);
     }
+
+    // (#16627) UAC提升权限子进程: 写/删 HKLM 登录自启动值后立即退出。
+    // --autostart-elevate=<0|1> [附加参数...] (ShellExecute runas 拉起, 已提权)
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--autostart-elevate=", 20) != 0) continue;
+        bool enable = argv[i][20] == '1';
+        std::string rest;
+        for (int j = i + 1; j < argc; j++) { rest += argv[j]; rest += " "; }
+        if (!rest.empty() && rest.back() == ' ') rest.pop_back();
+        int r = autostartElevateWrite(enable, rest.c_str());
+        cliPrint("autostart-elevate: enabled=%d result=%d\n", enable ? 1 : 0, r);
+        fccForceExitNow(r == 0 ? 0 : 1);
+    }
+
+    // (#16629) 卸载清理: 删除 HKCU+HKLM(尽力) Run "fcc" 自启动值后退出。
+    // uninstall.exe DoUninstall 经 RunCmd(exe, "--autostart-off") 调用。
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--autostart-off") != 0) continue;
+        autostartClearAll();
+        cliPrint("autostart-off: cleared\n");
+        fccForceExitNow(0);
+    }
 #endif
 }
 
@@ -1506,7 +1529,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
                 } else {
                     wchar_t la[MAX_PATH] = {};
                     if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0)
-                        jsonPath = fs::path(la) / L"fcc" / L"fcc.json";
+                        jsonPath = fs::path(la) / L"FanSeeSee" / L"fcc.json";
                 }
             }
             try {

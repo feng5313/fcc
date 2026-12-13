@@ -849,7 +849,7 @@ static void writeGenStamp(bool ok) {
 // 关联扩展名列表复用 file_association.h 的 getImageExts() 等,
 // 不再自持重复数组。
 
-// 安装目录: 用户自定义(优先), 否则 %LOCALAPPDATA%\fcc。
+// 安装目录: 用户自定义(优先), 否则 %LOCALAPPDATA%\FanSeeSee。
 // 参数 customDir 为 UTF-8(空=默认); 安装线程传启动时选项副本,
 // UI 输入框后续修改不影响进行中的安装。
 static std::wstring installDirW(const std::string& customDir = {}) {
@@ -864,10 +864,10 @@ static std::wstring installDirW(const std::string& customDir = {}) {
     }
     wchar_t p[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p)))
-        return std::wstring(p) + L"\\fcc";
+        return std::wstring(p) + L"\\FanSeeSee";
     wchar_t wt[MAX_PATH];
     GetTempPathW(MAX_PATH, wt);
-    return std::wstring(wt) + L"fcc";
+    return std::wstring(wt) + L"FanSeeSee";
 }
 
 // 定向杀安装目录内的 fcc.exe(完整路径匹配)
@@ -2649,7 +2649,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         setProg(st, plan.e[PH_ASSOC], nullptr, -1, nullptr, nullptr);
     }
 
-    // 6. 快捷方式 + 卸载注册表(不写 Software\FlowSeeSee 热键注册表 —
+    // 6. 快捷方式 + 卸载注册表(不写 Software\FanSeeSee 热键注册表 —
     //    热键默认配置由 fcc 首启自身处理)
     {
         double tSc0 = nowSec();
@@ -2679,7 +2679,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             INVALID_FILE_ATTRIBUTES) {
             HKEY k;
             RegCreateKeyExW(HKEY_CURRENT_USER,
-                            L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc",
+                            L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FanSeeSee",
                             0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
             std::wstring unExe = dirW + L"\\uninstall.exe";
             std::wstring un = L"\"" + unExe + L"\" --uninstall";
@@ -2885,7 +2885,7 @@ static void startWizardInstall() {
 // 进程内首次调用惰性加载一次, 后续直接返回缓存。
 // 非中文语言同样显示完整原文(LICENSE 本身即中英双语全文, 无需翻译)。
 
-// 静默安装(/S 参数 — install.bat 静默装到 %LOCALAPPDATA%\fcc):
+// 静默安装(/S 参数 — install.bat 静默装到 %LOCALAPPDATA%\FanSeeSee):
 // 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
 // 返回 0=成功, 1=非安装版, 2=安装失败。console 输出结果(静默场景可见)。
 int silentInstall(bool fxUnlock) {

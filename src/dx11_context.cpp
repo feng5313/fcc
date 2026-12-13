@@ -1654,7 +1654,7 @@ static std::wstring dxMarkPath() {
     wchar_t la[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
     if (!n || n >= MAX_PATH) return std::wstring();
-    std::wstring dir = std::wstring(la, n) + L"\\fcc";
+    std::wstring dir = std::wstring(la, n) + L"\\FanSeeSee";
     CreateDirectoryW(dir.c_str(), nullptr);  // 幂等, 已存在无害
     return dir + L"\\dxmark.txt";
 }

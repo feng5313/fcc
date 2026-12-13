@@ -145,7 +145,7 @@ void resolveDirsReal() {
     // token 凭据仍按用户全局目录（与实例安装位置无关）
     wchar_t la[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0)
-        g_tokenPathW = std::wstring(la) + L"\\fcc\\gh.token";
+        g_tokenPathW = std::wstring(la) + L"\\FanSeeSee\\gh.token";
 }
 
 void makeDirsFor(const std::wstring& fileFullPath) {

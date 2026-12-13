@@ -62,7 +62,7 @@ python build_pay_tests\qr_xcheck.py
 
 - 产物全部落在 `build_pay_tests/`（已被 `.gitignore` 的 `build_*/` 覆盖）。
 - 测试使用独立注册表键 `HKCU\Software\fcc_pay_tests` 与 `build_pay_tests\r2_pay.dat` /
-  `r3_pay.dat`，**绝不触碰**真实 `HKCU\Software\FlowSeeSee` 与 `%LOCALAPPDATA%\fcc\pay.dat`。
+  `r3_pay.dat`，**绝不触碰**真实 `HKCU\Software\FanSeeSee` 与 `%LOCALAPPDATA%\fcc\pay.dat`。
 - 退出码 0=全过，1=有失败；末行打印 `pay tests: N passed, M failed`。
 
 ## P2 工具链（构建加密）
