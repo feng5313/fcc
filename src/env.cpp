@@ -8,7 +8,9 @@
 //   particle.* — 粒子系统状态(就绪/活粒子数/容量/发射器数/atlas槽数)
 //   dx11.*     — 渲染后端尺寸
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "env.h"
 
 #include <nlohmann/json.hpp>
@@ -529,9 +531,6 @@ void Env::initBuiltins() {
         // mouseToPresent=完整链(跟手性金标准), renderToPresent=渲染呈现段。
         // 拖动结束后保留末次值。
         {
-            extern double g_dragMouseT;
-            extern double g_dragRenderT;
-            extern double g_dragPresentT;
             registerFloat("drag.mouseToPresentMs",
                           [] {
                               extern double g_dragMouseT;

@@ -30,7 +30,9 @@
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "fcc_rpc.h"
 #include "env.h"
 #include "engine/engine_rpc.h"   // node 域(refine-plan P0): engineRpcDispatch

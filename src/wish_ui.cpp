@@ -344,7 +344,7 @@ void renderAboutWishSection() {
         std::function<void(const pay::site::WishNode*, int)> renderNode =
             [&](const pay::site::WishNode* n, int depth) {
                 ImGui::Indent(depth > 0 ? dpi(kIndent) : 0.0f);
-                ImGui::PushID((long long)n->id);
+                ImGui::PushID((int)n->id);
 
                 const float fs = ImGui::GetFontSize();
                 const ImVec2 org = ImGui::GetCursorScreenPos();

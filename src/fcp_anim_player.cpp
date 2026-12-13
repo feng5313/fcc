@@ -882,7 +882,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     deliver((int)mi,
                                             composeFrame(wf[mi].rgba.data(),
                                                          wf[mi].w, wf[mi].h,
-                                                         mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
+                                                         mi < (int)frameMetas.size() ? tlGm((int)mi).opacity : 1.f),
                                             wf[mi].durationSec,
                                             tlGm((int)mi));
                                 }
@@ -901,7 +901,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     deliver((int)mi,
                                             composeFrame(probe[mi].rgba.data(),
                                                          probe[mi].w, probe[mi].h,
-                                                         mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
+                                                         mi < (int)frameMetas.size() ? tlGm((int)mi).opacity : 1.f),
                                             probe[mi].durationSec,
                                             tlGm((int)mi));
                                 }
@@ -929,7 +929,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                 deliver((int)mi,
                                         composeFrame(cachedSeq[mi].rgba.data(),
                                                      cachedSeq[mi].w, cachedSeq[mi].h,
-                                                     mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
+                                                     mi < (int)frameMetas.size() ? tlGm((int)mi).opacity : 1.f),
                                         cachedSeq[mi].durationSec,
                                         tlGm((int)mi));
                             }
@@ -989,7 +989,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     if (mi >= N) break;
                                     deliver(mi,
                                             composeFrame(af.rgba.data(), af.w, af.h,
-                                                         mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
+                                                         mi < (int)frameMetas.size() ? tlGm((int)mi).opacity : 1.f),
                                             af.durationSec,
                                             tlGm(mi));
                                     durs.push_back(af.durationSec);
@@ -1020,7 +1020,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     deliver((int)bi,
                                             composeFrame(batchSeq[bi].rgba.data(),
                                                          batchSeq[bi].w, batchSeq[bi].h,
-                                                         bi < frameMetas.size() ? tlGm(bi).opacity : 1.f),
+                                                         bi < frameMetas.size() ? tlGm((int)bi).opacity : 1.f),
                                             batchSeq[bi].durationSec,
                                             tlGm((int)bi));
                                 }

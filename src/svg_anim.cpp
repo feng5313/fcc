@@ -1070,7 +1070,7 @@ float bezierEase(const float sp[4], float u) {
 
 // 值距离(paced 等速分段权重)
 static float valueDistance(const Value& a, const Value& b) {
-    auto distOf = [](const Value& x, const Value& y) -> double {
+    auto distOf = [](const Value& x, const Value& y) -> float {
         double acc = 0;
         if (x.kind == Value::Color && y.kind == Value::Color) {
             for (int i = 0; i < 4; i++) { double d = (int)x.col[i] - (int)y.col[i]; acc += d * d; }
@@ -1079,7 +1079,7 @@ static float valueDistance(const Value& a, const Value& b) {
         } else if (x.kind == Value::NumList && y.kind == Value::NumList) {
             size_t n = std::min(x.nums.size(), y.nums.size());
             for (size_t i = 0; i < n; i++) acc += (double)(x.nums[i] - y.nums[i]) * (x.nums[i] - y.nums[i]);
-        } else return -1.0;
+        } else return -1.0f;
         return (float)std::sqrt(acc);
     };
     float d = distOf(a, b);

@@ -215,7 +215,7 @@ void registerEnv() {
                       ev.code = v.value("code", VK_LBUTTON);
                       ev.x = v.value("x", 0.0f);
                       ev.y = v.value("y", 0.0f);
-                      ev.delta = v.value("delta", 0.0);
+                      ev.delta = v.value("delta", 0.0f);
                       ev.pressure = v.value("pressure", 1.0f);
                       ev.pointerId = v.value("id", 0u);
                       std::string dev = v.value("dev", std::string("mouse"));

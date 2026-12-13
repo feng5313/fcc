@@ -7,7 +7,9 @@
 //           (emitters.add/remove/list)/槽位管理(ensure_slots/slot_info)/
 //           kill_type — GPU 应用经 particleRunOnOwner 路由 owner 线程。
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "crt_safe.h"
 #include "particle_registry.h"
 #include "b64_util.h"            // #3301: b64::encode/decode 统一实现

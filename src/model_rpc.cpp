@@ -29,7 +29,9 @@
 //   buf_release{id}                   释放指针缓冲registry
 //   fbx_release{path}                 释放场景缓存(同fbx.mesh_release)
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "crt_safe.h"
 #include "b64_util.h"               // #3301: b64::encode 统一实现
 #include <algorithm>

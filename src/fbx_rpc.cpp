@@ -19,7 +19,9 @@
 //   mesh_verts{path,idx,max_tris} 单成员b64顶点流(8float/顶点)
 //   mesh_release{path}    释放独立场景缓存
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "crt_safe.h"
 #include "particle_registry.h"     // rpcFbx声明
 

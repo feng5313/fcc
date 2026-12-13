@@ -79,7 +79,7 @@ Texture generateWater(const WaterParams& p) {
             float waves = 0;
             for (int i = 0; i < p.waves; i++) {
                 float freq = p.wavelength * (1.0f + i * 0.5f);
-                float amp = p.amplitude * powf(0.7f, i);
+                float amp = p.amplitude * powf(0.7f, (float)i);
                 // 波纹方向旋转
                 float angle = (float)i * 0.7f;
                 float rx = fx * cosf(angle) + fy * sinf(angle);

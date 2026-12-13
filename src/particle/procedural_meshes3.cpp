@@ -31,7 +31,7 @@ struct V3 { float x, y, z; };
 
 // 细绳: 从(y0)下垂的正弦曲线窄条带 (u=2.5, 面+Z)
 static void balloonString(ParticleMesh& m, float x0, float y0, float len,
-                          float wave, ptex::PerlinNoise2D& pn, int seedOff) {
+                          float wave, ptex::PerlinNoise2D& pn, float seedOff) {
     const int N = 10;
     const float w = 0.011f;
     uint32_t base = (uint32_t)m.vertices.size();

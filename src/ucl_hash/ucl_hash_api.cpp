@@ -33,8 +33,8 @@ bool GetMachineIdTrimmed(std::string& out) {
     std::wstring v(buf);
     if (v.size() >= 2 && v.front() == L'{' && v.back() == L'}')
         v = v.substr(1, v.size() - 2);
-    out.assign(v.begin(), v.end());  // GUID ASCII (显式窄化)
-    for (auto& c : out) c = (char)c;
+    out.reserve(v.size());  // GUID ASCII 显式窄化(wstring→string逐字符cast, 避免assign迭代器C4244)
+    for (wchar_t wc : v) out.push_back((char)wc);
     return !out.empty();
 }
 

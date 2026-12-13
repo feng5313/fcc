@@ -175,7 +175,7 @@ Texture generateFrostedGlass(const FrostedGlassParams& p) {
             // 细微划痕
             float scratch = 0;
             for (int s = 0; s < 3; s++) {
-                float angle = perlin.noise(s * 10, 0) * 3.14159f;
+                float angle = perlin.noise((float)(s * 10), 0) * 3.14159f;
                 float proj = fx * cosf(angle) + fy * sinf(angle);
                 scratch += clamp01(1.0f - fabsf(sinf(proj * 50.0f + s)) * 0.1f) * 0.05f;
             }

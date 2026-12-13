@@ -211,6 +211,10 @@ if(MSVC)
     set_source_files_properties(src/image_decoder.cpp PROPERTIES COMPILE_FLAGS "/GS-")
     # stb_vorbis 同理 (#2077 audio域)
     set_source_files_properties(src/sfx_file.cpp PROPERTIES COMPILE_FLAGS "/GS-")
+    # /GS- 源文件与 PCH(/GS) 编译选项不一致 → C4652; 这两个 TU 跳过 PCH
+    # (均显式包含自身依赖, 不依赖强制包含)。
+    set_source_files_properties(src/image_decoder.cpp src/sfx_file.cpp
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 else()
     message(STATUS "Compiler: MinGW/GCC")
     # Add debug symbols for backward crash reporting
@@ -1457,6 +1461,9 @@ endif()
 # 不封印不校验。
 add_dependencies(fcc selfseal)
 target_compile_definitions(fcc PRIVATE $<$<CONFIG:Release>:FCC_SELF_SEAL=1>)
+# 经典CRT API(getenv/sscanf/fopen/strtok/swscanf)为项目有意使用(边界自管),
+# 与测试目标/aom/installer既有策略一致, 消除C4996弃用噪声。
+target_compile_definitions(fcc PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_custom_command(TARGET fcc POST_BUILD
     COMMAND "$<TARGET_FILE:selfseal>" seal "$<TARGET_FILE:fcc>" $<CONFIG>
     COMMENT "Self-sealing fcc.exe (MD5, $<CONFIG>)"
@@ -1501,6 +1508,7 @@ if(WIN32)
     if(MSVC)
         set_target_properties(FccThumb PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
         target_compile_options(FccThumb PRIVATE /utf-8 /W3 /O2)
+        target_compile_definitions(FccThumb PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
     target_link_libraries(FccThumb PRIVATE
         ole32 oleaut32 user32 gdi32 advapi32 shell32 shlwapi)
@@ -1528,7 +1536,7 @@ include(src/plugins/plugin_cmake.cmake)
 #     不为其降级主目标也不强行 /wd。
 # ============================================================================
 fcc_pin_warning_level(/W1
-    animated_gif libwebm psd_sdk clipper2 libraw ufbx fastgltf imgui
+    animated_gif libwebm psd_sdk clipper2 libraw ufbx fastgltf imgui quickjs
     sharpyuv webpdecode webpdspdecode webputilsdecode webpencode webpdsp
     webputils webp webpdecoder webpdemux libwebpmux cpufeatures-webp
     opus freetype

@@ -158,8 +158,8 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                         // 色温: 头白热 → 尾橙红 (烧蚀温度梯度)
                         float heat = clamp01(core / (core + halo * 0.6f + trail + 1e-4f));
                         R = 255;
-                        G = (int)(104.0f + 151.0f * heat);
-                        B = (int)(16.0f + 239.0f * heat * heat);
+                        G = 104.0f + 151.0f * heat;
+                        B = 16.0f + 239.0f * heat * heat;
                         alpha = aF;
                     }
                     break;
@@ -809,7 +809,7 @@ static Texture generateDandelionLegacyVariant(int variant, uint32_t seed) {
                 int numTips=3+(int)(perlin2.noise(i*2.1f,ft2*5)*2.0f);
                 for(int tip=0;tip<numTips;tip++){
                     float tipAng=curAng+perlin2.noise(i*1.3f+tip,ft2*5)*0.8f;
-                    float tipLen=segLen*(1.5f+perlin.noise(tip*2.1f,i)*0.6f);
+                    float tipLen=segLen*(1.5f+perlin.noise(tip*2.1f,(float)i)*0.6f);
                     float tx=nx+cosf(tipAng)*tipLen;
                     float ty=ny+sinf(tipAng)*tipLen;
                     // 画带宽度的小段

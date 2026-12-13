@@ -8,7 +8,9 @@
 //     结果 → 非本任务结果 stash 到 map 供其它等待者命中;
 //   - 全部 JSON 响应带 CORS 头(允许浏览器控制台直接 fetch 远程调试)。
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "crt_safe.h"
 #include "box_filter_util.h" // (#3307) box-filter 公共实现
 #include "debug_server.h"

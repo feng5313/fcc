@@ -414,7 +414,7 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float anchor[3]; pathAt(path, t, anchor);
             filamentEllipsoid(m, anchor, 0.02f, 0.40f, 0.0f,
                               0.46f, 0.66f, 0.46f,
-                              hwF, 0.55f + 0.55f * rnd(i),
+                              hwF, 0.55f + 0.55f * rnd((float)i),
                               pn, (float)i * 0.53f, t / 0.55f, 0.30f, i, NF);
         }
         rachisTube(m, path, 0.008f, 0.003f, 1.0f);               // 极细短弯轴(全藏)

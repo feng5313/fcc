@@ -9,7 +9,9 @@
 // 防御: 全部读返回值校验; 计数上限(总顶点4M/部件4K/名字256B)防异常分配;
 //       fp串内容与文件名双向校验。
 // ============================================================================
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "crt_safe.h"
 #include "m2p_cache.h"
 
