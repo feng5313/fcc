@@ -2017,6 +2017,16 @@ void setActive(uint64_t docKey, bool hasTracks) {
 }
 bool active() { return s_active; }
 uint64_t activeKey() { return s_activeKey; }
+void deactivate() {                // (#3405) 切换文档: 从内存销毁看图动画上下文
+    s_activeKey = 0;               // 键归零: 同文档重载也走换文档路径(时钟归零恢复播放)
+    s_active = false;              // 面板判定(hasFrameAnim||active)立即失效→动画面板关闭
+    s_docTime = 0.0;
+    s_paused = false;
+    s_speed = 1.0;
+    s_frameDur = 0.0;
+    s_frameTimes.clear();
+    s_smilDur = 0.0;
+}
 
 // (#3085 F11) 矢量帧动画时钟控制 — 看图控制面板适配器路由(统一链是唯一渲染源,
 // 控件契约与位图播放器一致: 暂停/倍速/seek/帧步进均作用于同一 docTime)。

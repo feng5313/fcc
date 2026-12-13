@@ -905,8 +905,10 @@ void showImage(int idx) {
     const bool newFcpAnimRaw = isFcp && FcpAnimPlayer::isAnimatedFile(newSource);
     const bool newIsVecFrameAnim = newFcpAnimRaw && FcpAnimPlayer::isVectorFrameAnimFile(newSource);
     bool newIsFcpAnim = newFcpAnimRaw && !newIsVecFrameAnim;
-    // 切图即清除矢量帧动画面板上下文(非矢量帧动画文档不得残留 VecFrame 控件态)
-    if (!newIsVecFrameAnim) svganim::registerFrameAnim(0.0, std::vector<double>());
+    // (#3405) 切换文档即从内存销毁矢量帧动画上下文(非矢量帧动画文档不得残留
+    // VecFrame 控件态): 面板判定(active||hasFrameAnim)立即失效→动画面板先关闭,
+    // s_vfa层集/轨道表+svganim时钟/帧表全销毁→旧帧画面不残留(同文档重载走全新状态)
+    if (!newIsVecFrameAnim) clearVectorFrameAnim();
     bool newIsWebpAnim = isWebp && WebpPlayer::isAnimatedFile(newSource);
     bool newIsCursorAnim = false;
     if (isCursor) {

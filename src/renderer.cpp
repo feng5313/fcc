@@ -2803,6 +2803,22 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
 // 规范哈希) ^ editor::regionMixKey — 旧viewerVecContentSig(字符串哈希)与
 // 编辑侧layerVectorSignature(字段哈希)两套键值域不同=跨模式永不命中, 已删。
 
+// (#3405) 看图侧矢量帧动画装载状态(原为drawViewerVectorOverlay函数内static,
+// 提升文件级: 切换文档时clearVectorFrameAnim()从内存销毁——防动画面板残留
+// +旧帧画面重叠)
+static struct { uint64_t key = 0; bool anim = false; editor::EditorContext ctx;
+                std::map<editor::Layer*, std::vector<svganim::Track>> tracks;
+                std::map<const editor::Layer*, int> rawOf; } s_vfa;
+
+void clearVectorFrameAnim() {      // (#3405) 切换文档: 从内存销毁矢量帧动画上下文
+    s_vfa.key = 0;                 // 键归零: 同文档重载必走键变重建(时钟归零+帧表重登)
+    s_vfa.anim = false;
+    s_vfa.tracks.clear();          // 旧文档层轨道表(Layer*键随ctx销毁而失效)
+    s_vfa.rawOf.clear();
+    s_vfa.ctx.clearLayersForDocument();  // (#2745惯例)RAII释放旧层集+SVG动画轨道
+    svganim::deactivate();         // 面板判定(hasFrameAnim||active)立即失效→面板关闭
+}
+
 // 图片绘制之后的矢量叠加(栈序=图层序; 显示口径与编辑模式同参同果)
 // gestureActive=任意视图动画(缩放/拖动平移/旋转/Alt平移): 动画期区域量化到
 // 固定网格→sig稳定零重渲(拖动平移旧版只看zoomAnimating → 视口四角逐帧亚
@@ -2857,9 +2873,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // svgFrameDiffTracks 内核) → ensureSvgAnimVectorDisplay(t=docTime)。
     // 时钟: setActive→主循环 advanceClock→docTime; 只渲染素材宿主层(编辑播放同构,
     // 非宿主帧画面由轨道求值表达), 独立通道不走下方静态层循环。
-    static struct { uint64_t key = 0; bool anim = false; editor::EditorContext ctx;
-                    std::map<editor::Layer*, std::vector<svganim::Track>> tracks;
-                    std::map<const editor::Layer*, int> rawOf; } s_vfa;
     const uint64_t vfaKey = ls.sig ^ (ls.gen * 104729ull);
     if (vfaKey != s_vfa.key) {
         s_vfa.key = vfaKey;

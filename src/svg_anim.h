@@ -269,6 +269,7 @@ void resetClock();                   // 换文档/重播归零
 void setActive(uint64_t docKey, bool hasTracks);  // overlay 解析后置位(键=内容签名)
 bool active();                       // 当前文档含可显示轨道(键一致才有效)
 uint64_t activeKey();
+void deactivate();                   // (#3405) 切换文档: 从内存销毁动画上下文(面板判定立即失效)
 // (#3085 F11) 矢量帧动画时钟控制(看图控制面板适配器路由): 暂停/倍速作用于
 // advanceClock, setDocTime=seek; registerFrameAnim 由统一链装载时登记一轮时长
 // (Σ帧时长)与各帧起始时刻, 供 duration/position/stepFrame 使用。换文档时

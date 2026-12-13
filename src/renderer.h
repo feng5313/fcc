@@ -98,6 +98,11 @@ void renderVideoFrame();
 /// 且切回视频时 s_videoTexSource 未变导致复用死纹理（无画面）。
 void releaseVideoDisplayTexture();
 
+/// (#3405) 切换文档时从内存销毁看图侧矢量帧动画上下文（s_vfa 层集/轨道
+/// 表 + svganim 时钟/帧表/active），由 showImage 调用：动画面板判定立即
+/// 失效（面板关闭），旧帧画面不残留；同文档重载必走键变重建恢复全新状态。
+void clearVectorFrameAnim();
+
 /// 获取最近一次成功解码的视频/GIF SW 帧（RGBA），用于截帧/桌面背景。
 /// 不依赖 renderToSW 的“未消费新帧”语义，暂停时也可取到最后一帧。
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH);
