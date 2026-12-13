@@ -5467,11 +5467,17 @@ static bool fccHasDynamicContent() {
     if (vacc::fcp().isLoaded() && vacc::fcp().isAnimated()) return true;
     if (vacc::webm().isLoaded() && vacc::webm().isAnimated()) return true;
     if (vacc::fbx().isLoaded() && vacc::fbx().isAnimated()) return true;
-    // 特效驱动的动态场景(静态图+水波/海洋/摆动/挂饰持续动画) — 视觉动态
-    if (!aq::effectsDisabled() &&
-        (dx11ripples::shouldRun() || dx11ocean::shouldRun() ||
-         dx11sway::shouldRun() || dx11orn::shouldRun()))
-        return true;
+    // 特效驱动的动态场景(静态图+粒子/水波/海洋/摆动/挂饰持续动画) — 视觉动态。
+    // 粒子发射器在场(数据在场即激活)与水面/海洋/摆动/挂饰shouldRun并列。
+    if (!aq::effectsDisabled()) {
+        if (particles::g_particleUI &&
+            (particles::g_particleUI->hasMainEmitters() ||
+             particles::g_particleUI->hasFsEmitters()))
+            return true;
+        if (dx11ripples::shouldRun() || dx11ocean::shouldRun() ||
+            dx11sway::shouldRun() || dx11orn::shouldRun())
+            return true;
+    }
     return false;
 }
 
