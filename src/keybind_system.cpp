@@ -824,11 +824,23 @@ void KeyBindSystem::saveToJson(const std::string &jsonPath) {
 // ============================================================================
 // Action lookup
 // ============================================================================
+// (#3399) 手势触发项action名 — 仅由鼠标手势订阅触发, 不经键盘分发。
+// 否则按键(如Enter)同时绑定手势项与其功能时, 按键会经手势项重复触发该功能
+// (双重触发→预览条闪烁)。
+static bool isGestureTriggerActionName(const std::string &name) {
+  return name == "mouse_left_click" || name == "mouse_left_doubleclick" ||
+         name == "mouse_left_longpress" || name == "mouse_right_doubleclick" ||
+         name == "mouse_right_longpress";
+}
+
 std::vector<std::string> KeyBindSystem::findActions(BindInputType type, int key,
                                                     int modifiers) const {
   std::vector<std::string> result;
   for (auto &b : m_bindings) {
     if (b.inputType == type && b.key == key && b.modifiers == modifiers) {
+      // (#3399) 手势触发项不经键盘分发(按键只触发其自身绑定的功能, 防重复触发)
+      if (type == BindInputType::Keyboard && isGestureTriggerActionName(b.action))
+        continue;
       // Avoid duplicate action names
       if (std::find(result.begin(), result.end(), b.action) == result.end()) {
         result.push_back(b.action);

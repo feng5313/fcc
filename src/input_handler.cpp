@@ -532,8 +532,43 @@ static bool generalBindSubscriber(const inputcore::Event &ev) {
   return !actions.empty();
 }
 
+// (#3399) 鼠标手势触发项 — 手势事件→action映射与订阅(事件系统注册机制#16518)
+static bool isGestureTriggerAction(const std::string &name) {
+  return name == "mouse_left_click" || name == "mouse_left_doubleclick" ||
+         name == "mouse_left_longpress" || name == "mouse_right_doubleclick" ||
+         name == "mouse_right_longpress";
+}
+
+// 手势语义事件→手势项action名(左键单击/双击/长按、右键双击/长按)
+static const char *gestureTriggerAction(const inputcore::Event &ev) {
+  const int btn = inputcore::buttonIndex(ev.code);
+  switch (ev.type) {
+    case inputcore::EvType::Click:
+      return btn == 0 ? "mouse_left_click" : nullptr;  // 右键单击不在5项内
+    case inputcore::EvType::DoubleClick:
+      if (btn == 0) return "mouse_left_doubleclick";
+      return btn == 1 ? "mouse_right_doubleclick" : nullptr;
+    case inputcore::EvType::LongPressBegin:
+      if (btn == 0) return "mouse_left_longpress";
+      return btn == 1 ? "mouse_right_longpress" : nullptr;
+    default:
+      return nullptr;
+  }
+}
+
+// 鼠标手势订阅: 手势发生→投递对应action(主线程pumpUIActions分发→触发所绑按键功能)
+static bool mouseGestureTriggerSubscriber(const inputcore::Event &ev) {
+  const char *action = gestureTriggerAction(ev);
+  if (!action)
+    return false;
+  queueUIAction(action);
+  return true;
+}
+
 static void inputRegisterGeneralBind() {
   inputcore::subscribe("keybind_general", generalBindSubscriber);
+  // (#3399) 鼠标手势触发项订阅(左键单击/双击/长按、右键双击/长按)
+  inputcore::subscribe("keybind_mouse_gesture", mouseGestureTriggerSubscriber);
 }
 
 // ============================================================================
@@ -2535,88 +2570,44 @@ static bool duaVolumeActions(const std::string &action, ViewerState &v) {
 // Esc 同时绑定 editor_exit/close_popup/exit, 三者必须按「界面优先 → 退出编辑器
 // → 退出程序」互斥, 只走一条路(绑定表顺序与用户改绑均不可靠)。
 // ============================================================================
-// (#3399) 鼠标功能触发项 — input_core 事件系统注入层合成鼠标事件
+// (#3399) 鼠标手势触发项 — 手势触发所绑键盘按键
 // ============================================================================
-// 「鼠标」类别5项(左键单击/左键双击/左键长按/右键双击/右键长按): 设置按键后,
-// 对应鼠标功能即由该按键触发。用 inputcore::inject() 注入层(统一事件系统注册
-// 机制)实现: 事件走与真实输入完全相同的状态机与分发链 — 电平查询(inBtn/
-// mouseDown)使主鼠标路径响应, 手势语义事件(Click/DoubleClick/LongPress)派发给
-// 订阅者(keybind手势/svgjs)。无OS级SendInput, 无系统级副作用。
-// 时序要点: noteMouseButton 的 pendUp 会被后续 down 覆盖 — 同帧注入两对
-// down/up 会丢第一UP沿, 故双击必须跨帧注入(同 ui_automation dblclick 帧间隔
-// 拉开范式)。绑定经 settingsSave→settingsSaveNow 持久化到 fcc.json keybindings。
-struct SynthStep {
-  double at;   // 相对序列起点时刻(秒)
-  int vk;      // VK_LBUTTON / VK_RBUTTON
-  bool down;
-};
-
-struct SynthSeq {
-  bool active = false;
-  std::vector<SynthStep> steps;
-  size_t next = 0;
-  double t0 = 0.0;
-};
-static SynthSeq s_synthSeq;
-
-static void synthInject(bool down, int vk) {
-  POINT p;
-  inputcore::cursor(&p);   // 统一光标真值(合成位置=当前光标处)
+// 手势项action(mouse_left_click等)是绑定容器: 用户为它绑定键盘按键(如Enter)。
+// 手势发生时(订阅者投递action→dispatchUIAction命中), 读取该项的键盘绑定,
+// 对每个绑定按键合成完整按键事件(修饰键按下→主键按下/抬起→修饰键抬起)
+// 注入输入系统, 走与物理按键完全一致的键盘分发链路(焦点门卫/AI窗口/
+// 重命名框/文本编辑焦点/WantTextInput等全部窗口状态检查自然生效)。
+// 防递归: findActions(键盘分发#3399)已过滤手势项, 合成按键不会回落到手势
+// 项自身。例: 「左键单击」绑定Enter → 左键单击时如同用户按下Enter键,
+// 由Enter键的完整分发链路触发其对应功能(如切换预览条)。
+static void injectKeyEvent(int vk, bool down) {
   inputcore::Event ev;
-  ev.type = down ? inputcore::EvType::PointerDown : inputcore::EvType::PointerUp;
-  ev.device = inputcore::Device::Mouse;
+  ev.type = down ? inputcore::EvType::KeyDown : inputcore::EvType::KeyUp;
+  ev.device = inputcore::Device::Keyboard;
   ev.code = vk;
-  ev.x = (float)p.x;
-  ev.y = (float)p.y;
-  inputcore::inject(ev);
+  inputcore::inject(ev);   // →noteKeyPress: 边沿下帧frameBegin生效
 }
 
-static void synthMouseFunction(const std::string &action) {
-  if (s_synthSeq.active)
-    return;   // 前次序列未完成, 忽略本次触发
-  // 右键动作显式判定(勿用compare前缀截断: "mouse_right"长11字符)
-  const bool right = (action == "mouse_right_doubleclick" ||
-                      action == "mouse_right_longpress");
-  const int vk = right ? VK_RBUTTON : VK_LBUTTON;
-
-  SynthSeq seq;
-  seq.t0 = platformGetTime();
-  if (action == "mouse_left_longpress" || action == "mouse_right_longpress") {
-    // 长按: 先按下, rmbHoldDuration+余量后抬起(须落在longPressMaxDuration内,
-    // 否则input_core不判定为长按)
-    double hold = (double)g_config.rmbHoldDuration + 0.2;
-    double maxHold = (double)g_config.longPressMaxDuration - 0.1;
-    if (hold > maxHold)
-      hold = maxHold;
-    seq.steps = {{0.0, vk, true}, {hold, vk, false}};
-  } else if (action == "mouse_left_doubleclick" ||
-             action == "mouse_right_doubleclick") {
-    // 双击: 两对按下抬起跨帧注入(两次点击间隔在系统双击时限内→input_core
-    // 判定双击; 同帧注入会丢第一UP沿)
-    seq.steps = {{0.0, vk, true}, {0.05, vk, false},
-                 {0.15, vk, true}, {0.20, vk, false}};
-  } else {
-    // 单击: 一对按下抬起(hold<点击判定窗→input_core判定单击)
-    seq.steps = {{0.0, vk, true}, {0.05, vk, false}};
+static void triggerGestureActionBoundKeys(const std::string &action) {
+  for (auto &b : keybinds().bindings()) {
+    if (b.action != action || b.inputType != BindInputType::Keyboard)
+      continue;
+    const int vk = inputGlfwToVk(b.key);
+    if (vk <= 0)
+      continue;   // 未映射键(无VK对应)无法注入
+    // 绑定修饰键先行按下(注入后currentMods()即含修饰键, 主键事件mods正确)
+    const int m = b.modifiers;
+    const bool ctrl = m & BIND_MOD_CTRL, shift = m & BIND_MOD_SHIFT,
+               alt = m & BIND_MOD_ALT;
+    if (ctrl) injectKeyEvent(VK_CONTROL, true);
+    if (shift) injectKeyEvent(VK_SHIFT, true);
+    if (alt) injectKeyEvent(VK_MENU, true);
+    injectKeyEvent(vk, true);
+    injectKeyEvent(vk, false);
+    if (alt) injectKeyEvent(VK_MENU, false);
+    if (shift) injectKeyEvent(VK_SHIFT, false);
+    if (ctrl) injectKeyEvent(VK_CONTROL, false);
   }
-  s_synthSeq = seq;
-  s_synthSeq.active = true;
-  s_synthSeq.next = 0;
-}
-
-// (#3399) 合成序列每帧tick — pumpUIActions调用(主线程, 不阻塞)
-static void synthSeqTick() {
-  if (!s_synthSeq.active)
-    return;
-  const double now = platformGetTime();
-  while (s_synthSeq.next < s_synthSeq.steps.size() &&
-         now >= s_synthSeq.t0 + s_synthSeq.steps[s_synthSeq.next].at) {
-    synthInject(s_synthSeq.steps[s_synthSeq.next].down,
-                s_synthSeq.steps[s_synthSeq.next].vk);
-    s_synthSeq.next++;
-  }
-  if (s_synthSeq.next >= s_synthSeq.steps.size())
-    s_synthSeq.active = false;
 }
 
 static void dispatchUIAction(const std::string &action, ViewerState &v,
@@ -2678,13 +2669,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         }
         return;   // 单动作粒度=函数返回
       }
-      // (#3399) 鼠标类别5项: 设置按键后对应鼠标功能即由该按键触发 —
-      // SendInput在当前光标位置合成(与真实鼠标同一管线)
-      if (action == "mouse_left_click" || action == "mouse_left_doubleclick" ||
-          action == "mouse_left_longpress" ||
-          action == "mouse_right_doubleclick" ||
-          action == "mouse_right_longpress") {
-        synthMouseFunction(action);
+      // (#3399) 鼠标手势触发项: 手势触发后, 合成所绑键盘按键事件注入
+      // (走完整键盘分发链路, 与物理按键一致, 窗口状态检查自然生效)
+      if (isGestureTriggerAction(action)) {
+        triggerGestureActionBoundKeys(action);
         return;   // 单动作粒度=函数返回
       }
       // Plugin-registered actions: dispatch to plugin callback
@@ -2802,7 +2790,6 @@ void queueUIAction(const std::string &action) {
 // 主线程每帧消费队列(processKeyboard顶部调用)。pump位于全部键盘门卫之前,
 // 任何UI状态下远程动作均可达 — 这正是"所有模式所有UI功能调用能力"的语义。
 void pumpUIActions() {
-  synthSeqTick();   // (#3399) 鼠标功能合成序列tick(每帧)
   std::deque<std::string> q;
   {
     std::lock_guard<std::mutex> lk(s_uiActionMtx);
