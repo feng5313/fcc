@@ -328,6 +328,14 @@ bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc);
 bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA,
                   bool applyEffects = false, bool includeVecPix = true);
 
+// (#3389) 矢量线框层CPU重光栅化钩子: 旧档保存像素烧录于#3383前渲染语义(开放
+// 曲线重叠RGB加法=混色), parse后按当前显示语义重建层像素(editor域注入
+// vector_cpu_raster实现, 采样/放置/调制与GPU显示链同一实现零漂移)。
+// 返回false=复杂样式层回退烘焙像素。fcp_format零上层依赖故用函数指针注入。
+using FcpVectorRebakeFn = bool (*)(const FcpLayerInfo&, int, int, std::vector<uint8_t>&);
+void fcpSetVectorRebakeHook(FcpVectorRebakeFn fn);   // 稳态: 进程启动静态注册一次
+FcpVectorRebakeFn fcpGetVectorRebakeHook();
+
 // ============================================================================
 // 图层调色参数数值 (调光调色/滤镜/美颜; fcc_adjust "k=v,k=v" 解析结果)
 // 纯数据载体 — 效果一律由GPU shader实现，本模块不做像素计算

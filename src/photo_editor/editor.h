@@ -1610,6 +1610,17 @@ struct EdgeDabBatch { std::vector<float> x, y; float radius = 0.f, opacity = 0.f
 bool vectorEdgeDabBatches(const std::vector<Layer::CurvePt>& anchors, bool open,
                           const Layer::VectorStyle& st, int canvasW, int canvasH,
                           std::vector<EdgeDabBatch>& out, float& chalkSeedOut);
+// (#3389) 矢量光栅化公共链(采样/放置/调制, editor_vector实现)声明见
+// editor_vector_chain.h(ImVec2接口须引imgui, 不进本头)。
+// (#3389) 矢量线框层CPU重光栅化: 纯dab链样式(非SVG/无辉光/毛绒/阴影)按当前
+// 显示语义重渲整层像素(premul→straight RGBA8画布域), 修复旧档保存像素烧录的
+// 跨曲线加法混色(#3383前语义); 含复杂样式返回false由调用方回退烘焙像素。
+bool rasterizeVectorLayerCPU(const fcp::FcpLayerInfo& l, int canvasW, int canvasH,
+                             std::vector<uint8_t>& outRGBA);
+// (#3389) fcc层曲线/样式串→VectorCurveData(锚点+样式; 有效性判据与编辑器统一):
+// 看图overlay(viewerVectorData)与CPU重光栅化共用的唯一解析实现
+bool buildVectorCurveAttrs(const std::string& curvesStr, const std::string& vstylesStr,
+                           VectorCurveData& vd);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,

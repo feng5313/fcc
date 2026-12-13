@@ -1064,6 +1064,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor.cpp
     src/photo_editor/editor_paint.cpp
     src/photo_editor/editor_vector.cpp
+    src/photo_editor/vector_cpu_raster.cpp   # (#3389) 矢量线框层CPU重光栅化(快显/旧档混色根修)
     src/photo_editor/editor_text.cpp   # (#2947) 文本图层实现(#2944注册入构建, 否则editor.obj链接缺符号)
     src/photo_editor/editor_history.cpp
     src/photo_editor/editor_save_dialog.cpp

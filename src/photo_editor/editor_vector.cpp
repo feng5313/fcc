@@ -18,6 +18,7 @@
 // ============================================================================
 #include "editor.h"
 #include "editor_ui.h"        // (#14072-1) strokeComputeDabsCore(与像素笔迹同一dab放置核心)
+#include "editor_vector_chain.h"  // (#3389) 采样/放置/调制公共链导出声明(与定义同TU)
 #include "../imgui.h"          // ImVec2(锚点采样接口参数类型)
 #include "../curve.h"          // sampleClosedCurve / sampleOpenCurve
 #include "../render_backend.h"
@@ -268,11 +269,11 @@ static void sampleCurvePx(const std::vector<Layer::CurvePt>& pts, bool isRect, b
 // 显性); 每弧S采样点(8段采样, rect非4角直角多边形=直线2点采样), 开放
 // 末点=尾锚点压力, 闭合环形(k+1)%n。喷枪保持最近锚点(浓度=格分段语义,
 // #14710等分打包守恒已仿真验证)。
-static void sampleCurveWithPress(const std::vector<Layer::CurvePt>& src, bool rect, bool open,
-                                 int canvasW, int canvasH, float ss,
-                                 float originX, float originY, bool fastNearestPress,
-                                 int shape,
-                                 std::vector<ImVec2>& px, std::vector<float>& pxP) {
+void sampleCurveWithPress(const std::vector<Layer::CurvePt>& src, bool rect, bool open,
+                          int canvasW, int canvasH, float ss,
+                          float originX, float originY, bool fastNearestPress,
+                          int shape,
+                          std::vector<ImVec2>& px, std::vector<float>& pxP) {
     pxP.clear();
     sampleCurvePx(src, rect, open, canvasW, canvasH, ss, originX, originY, px);
     // (#14519) 仅当锚点存在非满压(压感<1或喷枪停留浓度>1)时回查(纯鼠标
@@ -337,7 +338,7 @@ static void sampleCurveWithPress(const std::vector<Layer::CurvePt>& src, bool re
 }
 
 // 闭合多边形边集: (px,py,qx,qy)×n
-static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) {
+void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) {
     edges.clear();
     int n = (int)px.size();
     if (n < 3) return;
@@ -358,11 +359,11 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
 // 高分辨率dab放置
 // (#14519) pxP=控制点压力(与px折线一一对应): 段内dab压力=段首压力
 // (像素笔迹每段调用单压力的段阶梯语义); 输出dabP供paintEdgeDabs调制
-static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<float>& pxP,
-                            const Layer::VectorStyle& st,
-                            bool open, float ss,
-                            std::vector<float>& dabX, std::vector<float>& dabY,
-                            std::vector<float>& dabP, float& dabOpacity) {
+void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<float>& pxP,
+                     const Layer::VectorStyle& st,
+                     bool open, float ss,
+                     std::vector<float>& dabX, std::vector<float>& dabY,
+                     std::vector<float>& dabP, float& dabOpacity) {
     dabX.clear(); dabY.clear(); dabP.clear();
     dabOpacity = st.opacity;
     if (px.empty()) return;
@@ -490,10 +491,10 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
 // 其他形状=压感硬度线性插值: 半径×pow(p,0.75(1-h))+alpha×pow(p,h)):
 // renderVectorCurvesToRT边线(paintEdgeDabs)与像素收尾变换层烧录
 // (vectorEdgeDabBatches)共用同一条调制链 — 两模式透明度/粗细逐位一致。
-static void bucketEdgeDabs(const std::vector<float>& dabX, const std::vector<float>& dabY,
-                           const std::vector<float>& dabP, const Layer::VectorStyle& st,
-                           float baseRadius, float opa,
-                           std::vector<EdgeDabBatch>& out) {
+void bucketEdgeDabs(const std::vector<float>& dabX, const std::vector<float>& dabY,
+                    const std::vector<float>& dabP, const Layer::VectorStyle& st,
+                    float baseRadius, float opa,
+                    std::vector<EdgeDabBatch>& out) {
     out.clear();
     if (dabX.empty()) return;
     const int kBuckets = 32;
@@ -1852,8 +1853,9 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
 // · 退出编辑=看图首帧命中编辑最后渲染的RT(交接帧与看图帧一致)
 // 纹理所有权归缓存; Layer.vectorDispTexHandle=弱引用(显示/回读, 不销毁)。
 // LRU: 每帧显示中的层touch=不被淘汰; 被淘汰层下次请求按sig幂等重渲(无害)。
-struct SharedVecRTSlot { uint32_t tex = 0; int W = 0, H = 0;
-                         uint64_t sig = 0; uint64_t use = 0; };
+struct SharedVecRTSlot { uint32_t tex = 0; int W = 0; int H = 0;
+                         uint64_t sig = 0; uint64_t use = 0;
+                         bool aa = false; };   // (#3389AA) 本RT是否过AA链
 static std::vector<SharedVecRTSlot> s_sharedVecRT;
 static uint64_t s_sharedVecClock = 0, s_sharedVecFp = 0;
 static int s_sharedVecCW = 0, s_sharedVecCH = 0;
@@ -1938,6 +1940,25 @@ void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH) {
 
 // (#2878) 共享缓存版ensure: sig含内容+区域(调用方混入), 命中touch返回,
 // 未命中建RT→renderVectorCurvesToRT→登记→LRU淘汰超限
+// (#3389AA) supersample链中间RT复用(尺寸跟踪, 渲染RT/水平中间/直渲兜底,
+// 无churn): 与ensureCoverageRT同款复用模式 — 每次重建零分配
+static render::TexHandle s_vecSsRT = render::INVALID_TEX;
+static int s_vecSsW = 0, s_vecSsH = 0;
+static render::TexHandle s_vecSsMid = render::INVALID_TEX;
+static int s_vecSsMidW = 0, s_vecSsMidH = 0;
+static render::TexHandle s_vecSsDirect = render::INVALID_TEX;   // 直渲兜底(不入缓存)
+static int s_vecSsDirW = 0, s_vecSsDirH = 0;
+static render::TexHandle ensureVecSsRT(render::TexHandle* slot, int* sw, int* sh,
+                                       int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (*slot != render::INVALID_TEX && *sw == w && *sh == h) return *slot;
+    if (*slot != render::INVALID_TEX) B->destroyTexture(*slot);
+    *slot = B->createStagingTexture(w, h);
+    *sw = w; *sh = h;
+    return *slot;
+}
+
 uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
                                      const VectorCurveData& data,
                                      const VectorDisplayRegion& region) {
@@ -1948,15 +1969,66 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
     for (auto& e : s_sharedVecRT)
         if (e.sig == contentSig) {
             e.use = ++s_sharedVecClock;
-            return e.tex;   // 命中: 同内容同区域=同一RT(跨模式共享)
+            return e.tex;   // 命中: 同内容同区域=同一RT(跨模式共享; 仅AA版入缓存)
         }
     // 未命中: 先建新RT并成功光栅化才动缓存(分配/光栅化失败保旧态)
     render::TexHandle fresh = B->createStagingTexture(W, H);
     if (fresh == render::INVALID_TEX) return 0;
-    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
-                                region.rasterScale, region.x0, region.y0, W, H)) {
-        B->destroyTexture(fresh);
-        return 0;
+    // (#3389风主令·AA) 矢量显示RT超采样渲染→Lanczos3两轴下采样→1:1显示RT:
+    // dab链边线hardness1=smoothFade(m,r,r)阶跃(RT texel 1:1直出=锯齿根因),
+    // polygonCoverage解析AA已在; 超采样从像素密度根治(渲染数学零改动, 像素
+    // 笔迹链零影响); premul域端到端(resize premulIn=false直滤波, 输出premul
+    // 与上屏premulSample=2同口径)。缩比≤2=Lanczos单pass正确低通(fs展宽核)
+    // +抗振铃钳制(负瓣过冲无)。k=min(2, 渲染预算26M/W*H)(超预算自适应降档)。
+    // resize未就绪(启动后台编译窗口)返回0: 本层本帧缺席, 毫秒级就绪后正常
+    // (无缓存污染: sig键恒定, AA版成功即缓存)。
+    bool rasterOk = false;
+    bool aaCapable = true;   // 预算内AA可行(超大RT降档k=1=预算性不可用→直渲入缓存)
+    {
+        constexpr double kVecSsBudget = 26214400.0;   // 渲染RT像素预算(同region口径)
+        float k = (float)std::min(2.0, std::sqrt(kVecSsBudget /
+                                                 ((double)W * (double)H)));
+        if (k < 1.f) k = 1.f;
+        int W2 = (int)std::lround(W * (double)k), H2 = (int)std::lround(H * (double)k);
+        if (W2 < W) W2 = W;
+        if (H2 < H) H2 = H;
+        aaCapable = (k > 1.01f && W2 > W && H2 > H);
+        if (aaCapable) {
+            render::TexHandle ssRT = ensureVecSsRT(&s_vecSsRT, &s_vecSsW, &s_vecSsH, W2, H2);
+            if (ssRT != render::INVALID_TEX &&
+                renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)ssRT,
+                                       region.rasterScale * k, region.x0, region.y0,
+                                       W2, H2)) {
+                render::TexHandle midRT = ensureVecSsRT(&s_vecSsMid, &s_vecSsMidW,
+                                                        &s_vecSsMidH, W, H2);
+                if (midRT != render::INVALID_TEX &&
+                    B->applyResizePass(ssRT, midRT, W2, W, 0, false, false) &&
+                    B->applyResizePass(midRT, fresh, H2, H, 1, false, false))
+                    rasterOk = true;   // AA链成功
+            }
+        }
+    }
+    if (!rasterOk && aaCapable) {
+        // (#3389AA) resize未就绪兜底: **不入缓存**的temp RT — 下帧ensure必落
+        // 此处重试全链(shader后台编译窗口百ms级后AA成功入缓存; 若兜底入缓存
+        // =同sig命中永不重试恒无AA死锁)。temp复用零churn; 兜底期每帧1x重渲
+        // =视口级成本(启动窗口可承受)。
+        render::TexHandle tmp = ensureVecSsRT(&s_vecSsDirect, &s_vecSsDirW,
+                                              &s_vecSsDirH, W, H);
+        B->destroyTexture(fresh);   // fresh弃用(AA成功路径独占; 兜底走tmp)
+        if (tmp == render::INVALID_TEX) return 0;
+        if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)tmp,
+                                    region.rasterScale, region.x0, region.y0, W, H))
+            return 0;
+        return (uint32_t)tmp;   // 不入缓存: 下帧重试AA链直至成功
+    }
+    if (!rasterOk) {
+        // 预算性AA不可用(超大RT降档): 直渲入缓存(同旧口径, sig稳定命中零重渲)
+        if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
+                                    region.rasterScale, region.x0, region.y0, W, H)) {
+            B->destroyTexture(fresh);
+            return 0;
+        }
     }
     // (#15136) LRU上限 6→24: 当前页 11 矢量层>6 = 每帧 ensure 逐层驱逐重建
     // (LRU抖动=每帧全部矢量RT重光栅化, test3.pdf 实测 63ms/帧/13fps 根因);
@@ -1971,7 +2043,7 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
         s_sharedVecRT.erase(s_sharedVecRT.begin() + (long)victim);
     }
     s_sharedVecRT.push_back(SharedVecRTSlot{(uint32_t)fresh, W, H, contentSig,
-                                            ++s_sharedVecClock});
+                                            ++s_sharedVecClock, rasterOk});
     return (uint32_t)fresh;
 }
 
@@ -2103,6 +2175,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         for (int k = 0; k < st.nstops && k < 16; k++) io.stopPos[k] = st.stopPos[k];
         io.gpos[0] = st.gx1; io.gpos[1] = st.gy1; io.gpos[2] = st.gx2; io.gpos[3] = st.gy2;
         io.furFreq = st.furFreq;  // (#3358) 静态值载入, furFreqSet轨覆盖后回读
+        io.furScale = st.furScale; // (#3390) 静态值载入, furScaleSet轨覆盖后回读
         svganim::applyOverridesToStyle(ovr, bs, io);
         memcpy(st.gc1, io.gc1, 4); memcpy(st.gc2, io.gc2, 4);
         st.color[0] = io.lineRGB[0]; st.color[1] = io.lineRGB[1]; st.color[2] = io.lineRGB[2];
@@ -2112,6 +2185,7 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         for (int k = 0; k < st.nstops && k < 16; k++) st.stopPos[k] = io.stopPos[k];
         st.gx1 = io.gpos[0]; st.gy1 = io.gpos[1]; st.gx2 = io.gpos[2]; st.gy2 = io.gpos[3];
         st.furFreq = io.furFreq;  // (#3358) 时变毛绒噪声频率(baseFrequency动画轨)
+        st.furScale = io.furScale; // (#3390) 时变位移强度(scale动画轨)
         if (ovr.xformSet && i < vd.anchors.size()) {   // transform→锚点仿射(画布px域)+线宽随缩放
             const float* m = ovr.xform;
             // (#3359) 存动画仿射(画布px域)供furOverPass噪声锚定(毛绒相对形状刚性)
@@ -2163,6 +2237,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     bs.width = baseSt.size; bs.dashOff = baseSt.dashOff;
     bs.fillOp = base.fillOp; bs.strokeOp = base.strokeOp; bs.op = base.op;
     bs.furFreq = baseSt.furFreq;  // (#3358) 毛绒噪声频率基准(to/additive相对)
+    bs.furScale = baseSt.furScale; // (#3390) 位移强度基准(scale轨相对基准)
     svganim::applyTarget(tracks, t, bs, ovr);
     svganim::StyleIO io;
     memcpy(io.gc1, baseSt.gc1, 4); memcpy(io.gc2, baseSt.gc2, 4);
@@ -2175,6 +2250,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     io.gpos[0] = baseSt.gx1; io.gpos[1] = baseSt.gy1;
     io.gpos[2] = baseSt.gx2; io.gpos[3] = baseSt.gy2;
     io.furFreq = baseSt.furFreq;  // (#3358) 静态值载入, furFreqSet轨覆盖后回读
+    io.furScale = baseSt.furScale; // (#3390) 静态值载入, furScaleSet轨覆盖后回读
     svganim::applyOverridesToStyle(ovr, bs, io);
     memcpy(outSt.gc1, io.gc1, 4); memcpy(outSt.gc2, io.gc2, 4);
     outSt.color[0] = io.lineRGB[0]; outSt.color[1] = io.lineRGB[1];
@@ -2186,6 +2262,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     outSt.gx1 = io.gpos[0]; outSt.gy1 = io.gpos[1];
     outSt.gx2 = io.gpos[2]; outSt.gy2 = io.gpos[3];
     outSt.furFreq = io.furFreq;  // (#3358) 时变毛绒噪声频率(baseFrequency动画轨)
+    outSt.furScale = io.furScale; // (#3390) 时变位移强度(scale动画轨)
 }
 
 // 填充上色参数(与renderVectorCurvesToRT的shade lambda逐位同数学)

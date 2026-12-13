@@ -654,7 +654,14 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                              bool strictFcp, bool onlyFirstAnimFrame = false,
                              bool keepImageNative = false, int pageFilter = -1,
                              const std::string& keyPath = std::string(),   // (#3038)
-                             uint64_t gen = 0) {
+                             uint64_t gen = 0);
+// (#3389) 矢量线框层像素重建(实现见下方invalidateFcpLayerCache附近)
+static void rebakeVectorLayerPixels(FcpDocument& doc);
+static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
+                             bool strictFcp, bool onlyFirstAnimFrame,
+                             bool keepImageNative, int pageFilter,
+                             const std::string& keyPath,   // (#3038)
+                             uint64_t gen) {
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
@@ -1219,6 +1226,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         outDoc.metadataItems = std::move(fileLevel);   // metadataItems留文件级+未匹配帧级
     }
 
+    // (#3389) 矢量线框层按当前显示语义重建像素(旧档烧录混色根修; 锚点/样式
+    // 不动仅像素, 编辑器/快显/动画/缩略图全链统一)
+    rebakeVectorLayerPixels(outDoc);
 
     outDoc.loaded = !outDoc.layers.empty();
     if (!outDoc.loaded) {
@@ -1523,6 +1533,44 @@ void invalidateFcpLayerCache(const std::string& path) {
     if (it == s_fcpCache.end()) return;
     s_fcpCacheBytes -= it->second.bytes;
     s_fcpCache.erase(it);
+}
+
+// ---- (#3389) 矢量线框层CPU重光栅化钩子(editor域注入, 见fcp_format.h) ----
+static fcp::FcpVectorRebakeFn s_vecRebakeHook = nullptr;
+void fcpSetVectorRebakeHook(FcpVectorRebakeFn fn) { s_vecRebakeHook = fn; }
+FcpVectorRebakeFn fcpGetVectorRebakeHook() { return s_vecRebakeHook; }
+
+// (#3389) 解析成功后按当前显示语义重建矢量线框层像素(锚点/样式不动, 仅像素):
+// 编辑器/快显/动画/缩略图全链统一(打开旧档再保存即治愈; 快显底图正确渲染)。
+// 线框层渲染域=画布(矢量恒画布归一坐标), 重建像素置画布尺寸+清摆放偏移。
+static void rebakeVectorLayerPixels(FcpDocument& doc) {
+    fcp::FcpVectorRebakeFn fn = fcpGetVectorRebakeHook();
+    if (!fn) return;
+    for (auto& l : doc.layers) {
+        if (l.fccType != "curve" || !l.vectorMode || l.curves.empty()) continue;
+        std::vector<uint8_t> re;
+        if (fn(l, doc.canvasW, doc.canvasH, re)) {
+            l.rgba = std::move(re);
+            l.w = doc.canvasW;
+            l.h = doc.canvasH;
+            l.offX = 0; l.offY = 0;
+            l.fccOffX = 0.f; l.fccOffY = 0.f;   // 渲染域=画布(GPU overlay同口径)
+            // (#3389验证设施) FCC_DUMP_VEC_REBAKE=<路径前缀>: dump重建像素raw
+            // (w,h,RGBA sequential) 供外部像素级验证, 稳态零开销(env未设=跳过)
+            char dp[MAX_PATH] = {};
+            if (GetEnvironmentVariableA("FCC_DUMP_VEC_REBAKE", dp, sizeof dp) && dp[0]) {
+                char fp2[MAX_PATH];
+                snprintf(fp2, sizeof fp2, "%s_%u.raw", dp, l.layerId);
+                if (FILE* f = fopen(fp2, "wb")) {
+                    int wh[2] = { l.w, l.h };
+                    fwrite(wh, sizeof(int), 2, f);
+                    fwrite(l.rgba.data(), 1, l.rgba.size(), f);
+                    fclose(f);
+                    dbgPrint("[fcp#3389] 重建像素dump: %s (%dx%d)\n", fp2, l.w, l.h);
+                }
+            }
+        }
+    }
 }
 
 uint64_t fcpCacheGeneration() {
