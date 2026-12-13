@@ -1941,7 +1941,7 @@ static void evRecomputeAtomics(double nowSec) {
     g_frameSlowMinUs.store(frameSlowMinUs, std::memory_order_relaxed);
     // #2104修复: 鼠标键/滚轮消费位图必须随订阅重算落盘 — 此前只算不存,
     // g_mouseCapButtons恒0 → busInputCallback的case3/4永远返回false,
-    // capture订阅"分发正常但消费失效" → 宿主双击检测(切全屏)照常触发
+    // capture订阅"分发正常但消费失效" → 宿主不再按捕获位处理该输入
     g_mouseCapButtons.store(mouseCap, std::memory_order_relaxed);
     g_wheelCap.store(wheelCap ? 1u : 0u, std::memory_order_relaxed);
     {   // #10830: rect快照换入(写者=worker且唯一, 读者=主线程只读)
@@ -2020,7 +2020,7 @@ static bool busInputCallback(int event_type, int key, int x, int y,
         return testKeyBit(g_keyCaptureBits, key);
     case 101:
         // #10830: 鼠标键位置捕获查询(无副作用): key=button, (x,y)=屏幕坐标
-        // → 该位置的按下是否会被capture消费。宿主拖拽启动/冻结/双击豁免用。
+        // → 该位置的按下是否会被capture消费。宿主拖拽启动/冻结豁免用。
         return evMouseCapConsumedAt(key, x, y, false);
     case 7:   // 主exe粒子状态事件(broadcastInputEvent高类型号)
         busType = EV_PARTICLE; break;

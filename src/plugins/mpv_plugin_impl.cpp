@@ -2532,9 +2532,6 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_has_load_in_flight
 };
 
-// 音乐模式双击不触发全屏（仅F键/菜单可切换）
-// 插件不处理双击，避免状态冲突
-
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
 
@@ -2588,8 +2585,6 @@ static bool std_plugin_init(const FccHostApi* host) {
             "music_prev_cover", 0 /*FCC_INPUT_KEYBOARD*/,
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
     }
-
-    // 音乐模式双击不触发全屏（仅F键/菜单可切换），插件不注册双击检测
 
     return true;
 }

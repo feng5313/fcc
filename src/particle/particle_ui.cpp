@@ -2805,7 +2805,7 @@ void ParticleUI::updateAndRender(float dt) {
   // 旧逻辑缩放>5%就 rebuildAll(+killAll) — 不必要且会闪断
   // 拖动若不更新发射器世界坐标, 新粒子在图外生成 → 第2+配置先表现为停发
   // ⚠触发源必须用源图原始尺寸(currentNaturalW/H): baseW/baseH在显示模式
-  // 切换(双击/F键三态: 全屏/原始尺寸/恢复, toggleFullscreen直接改写base)与
+  // 切换(F键三态: 全屏/原始尺寸/恢复, toggleFullscreen直接改写base)与
   // 窗口resize(重新fit)时被改写 — 用它触发rebuildAll→pendingKillAll全池
   // 清屏, 无发射器重生的钉住粒子(lua扩展注册的静态粒子, 如棋盘格)被永久
   // 抹除(有发射器的鱼自动重生掩盖了该误杀)。显示尺寸变化由每帧

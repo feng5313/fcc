@@ -151,6 +151,10 @@ void genProgress(double frac, const char* stage, int n, int m) {
 int setup(int argc, char** argv) {
     double t0 = platformGetTime();
     heartbeatStart();   // (#2235) 全程心跳: 长编译期喂养安装器停滞保险丝
+    // (#3393) gen预编模式标志: lua扩展(fish等)懒加载门读 FCC_GEN_MODE —
+    // gen期全量登记保安装版"数据已就位, 任意场景秒开"; 运行期未使用场景
+    // 不烧启动帧率。进程env随进程退出消亡, 运行期进程不受影响。
+    SetEnvironmentVariableA("FCC_GEN_MODE", "1");
     genProgress(0.005, "setup_config");   // (#2219) 安装器 UI 进度
 
     // (#2220) 配置只读 — gen 在内存中禁用 mpv 插件(见下方 setup_plugins),

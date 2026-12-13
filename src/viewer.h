@@ -268,12 +268,11 @@ struct ViewerState {
     bool pendingVideoIsGif = false;
     int videoVolume = 50;
     int mutedVolumeBackup = -1;  // 静音前的音量，取消静音时恢复
-    bool videoFullscreen = false;       // 双击切换全屏视频（displayMode==1时为true）
-    int displayMode = 0;               // 双击三态：0=当前尺寸, 1=全屏, 2=原始尺寸
-    bool musicFullscreen = false;      // 音乐模式全屏标志（F键/菜单切换，双击不触发）
+    bool videoFullscreen = false;       // 全屏视频（displayMode==1时为true）
+    int displayMode = 0;               // 显示模式三态：0=当前尺寸, 1=全屏, 2=原始尺寸
+    bool musicFullscreen = false;      // 音乐模式全屏标志（F键/菜单切换）
     // 按视频文件记住播放位置，切换时可续播
     std::unordered_map<std::string, double> videoPositions;
-    double lastClickTime = 0;           // 双击检测用
     float savedScale = 1.0f;            // 全屏恢复时保存的状态
     float savedOffsetX = 0;
     float savedOffsetY = 0;

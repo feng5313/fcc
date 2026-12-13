@@ -2534,6 +2534,91 @@ static bool duaVolumeActions(const std::string &action, ViewerState &v) {
 // editorExitThisKey(#2906/#14777): 同批已请求退出编辑器 → exit不再退出程序。
 // Esc 同时绑定 editor_exit/close_popup/exit, 三者必须按「界面优先 → 退出编辑器
 // → 退出程序」互斥, 只走一条路(绑定表顺序与用户改绑均不可靠)。
+// ============================================================================
+// (#3399) 鼠标功能触发项 — input_core 事件系统注入层合成鼠标事件
+// ============================================================================
+// 「鼠标」类别5项(左键单击/左键双击/左键长按/右键双击/右键长按): 设置按键后,
+// 对应鼠标功能即由该按键触发。用 inputcore::inject() 注入层(统一事件系统注册
+// 机制)实现: 事件走与真实输入完全相同的状态机与分发链 — 电平查询(inBtn/
+// mouseDown)使主鼠标路径响应, 手势语义事件(Click/DoubleClick/LongPress)派发给
+// 订阅者(keybind手势/svgjs)。无OS级SendInput, 无系统级副作用。
+// 时序要点: noteMouseButton 的 pendUp 会被后续 down 覆盖 — 同帧注入两对
+// down/up 会丢第一UP沿, 故双击必须跨帧注入(同 ui_automation dblclick 帧间隔
+// 拉开范式)。绑定经 settingsSave→settingsSaveNow 持久化到 fcc.json keybindings。
+struct SynthStep {
+  double at;   // 相对序列起点时刻(秒)
+  int vk;      // VK_LBUTTON / VK_RBUTTON
+  bool down;
+};
+
+struct SynthSeq {
+  bool active = false;
+  std::vector<SynthStep> steps;
+  size_t next = 0;
+  double t0 = 0.0;
+};
+static SynthSeq s_synthSeq;
+
+static void synthInject(bool down, int vk) {
+  POINT p;
+  inputcore::cursor(&p);   // 统一光标真值(合成位置=当前光标处)
+  inputcore::Event ev;
+  ev.type = down ? inputcore::EvType::PointerDown : inputcore::EvType::PointerUp;
+  ev.device = inputcore::Device::Mouse;
+  ev.code = vk;
+  ev.x = (float)p.x;
+  ev.y = (float)p.y;
+  inputcore::inject(ev);
+}
+
+static void synthMouseFunction(const std::string &action) {
+  if (s_synthSeq.active)
+    return;   // 前次序列未完成, 忽略本次触发
+  // 右键动作显式判定(勿用compare前缀截断: "mouse_right"长11字符)
+  const bool right = (action == "mouse_right_doubleclick" ||
+                      action == "mouse_right_longpress");
+  const int vk = right ? VK_RBUTTON : VK_LBUTTON;
+
+  SynthSeq seq;
+  seq.t0 = platformGetTime();
+  if (action == "mouse_left_longpress" || action == "mouse_right_longpress") {
+    // 长按: 先按下, rmbHoldDuration+余量后抬起(须落在longPressMaxDuration内,
+    // 否则input_core不判定为长按)
+    double hold = (double)g_config.rmbHoldDuration + 0.2;
+    double maxHold = (double)g_config.longPressMaxDuration - 0.1;
+    if (hold > maxHold)
+      hold = maxHold;
+    seq.steps = {{0.0, vk, true}, {hold, vk, false}};
+  } else if (action == "mouse_left_doubleclick" ||
+             action == "mouse_right_doubleclick") {
+    // 双击: 两对按下抬起跨帧注入(两次点击间隔在系统双击时限内→input_core
+    // 判定双击; 同帧注入会丢第一UP沿)
+    seq.steps = {{0.0, vk, true}, {0.05, vk, false},
+                 {0.15, vk, true}, {0.20, vk, false}};
+  } else {
+    // 单击: 一对按下抬起(hold<点击判定窗→input_core判定单击)
+    seq.steps = {{0.0, vk, true}, {0.05, vk, false}};
+  }
+  s_synthSeq = seq;
+  s_synthSeq.active = true;
+  s_synthSeq.next = 0;
+}
+
+// (#3399) 合成序列每帧tick — pumpUIActions调用(主线程, 不阻塞)
+static void synthSeqTick() {
+  if (!s_synthSeq.active)
+    return;
+  const double now = platformGetTime();
+  while (s_synthSeq.next < s_synthSeq.steps.size() &&
+         now >= s_synthSeq.t0 + s_synthSeq.steps[s_synthSeq.next].at) {
+    synthInject(s_synthSeq.steps[s_synthSeq.next].down,
+                s_synthSeq.steps[s_synthSeq.next].vk);
+    s_synthSeq.next++;
+  }
+  if (s_synthSeq.next >= s_synthSeq.steps.size())
+    s_synthSeq.active = false;
+}
+
 static void dispatchUIAction(const std::string &action, ViewerState &v,
                              int glfwKey,
                              bool &popupClosedThisKey,
@@ -2591,6 +2676,15 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
             v.shouldExit = true;
         }
+        return;   // 单动作粒度=函数返回
+      }
+      // (#3399) 鼠标类别5项: 设置按键后对应鼠标功能即由该按键触发 —
+      // SendInput在当前光标位置合成(与真实鼠标同一管线)
+      if (action == "mouse_left_click" || action == "mouse_left_doubleclick" ||
+          action == "mouse_left_longpress" ||
+          action == "mouse_right_doubleclick" ||
+          action == "mouse_right_longpress") {
+        synthMouseFunction(action);
         return;   // 单动作粒度=函数返回
       }
       // Plugin-registered actions: dispatch to plugin callback
@@ -2708,6 +2802,7 @@ void queueUIAction(const std::string &action) {
 // 主线程每帧消费队列(processKeyboard顶部调用)。pump位于全部键盘门卫之前,
 // 任何UI状态下远程动作均可达 — 这正是"所有模式所有UI功能调用能力"的语义。
 void pumpUIActions() {
+  synthSeqTick();   // (#3399) 鼠标功能合成序列tick(每帧)
   std::deque<std::string> q;
   {
     std::lock_guard<std::mutex> lk(s_uiActionMtx);
@@ -3550,10 +3645,6 @@ struct CursorTrackState {
   double mouseMoveDist = 0;
 };
 
-// LMB按下沿被插件独占capture订阅消费(文件级: 双击检测与广播块跨块共享;
-// #2077: 扩展注册独占响应截获双击, 棋盘连点不切换全屏)
-static bool s_lmbDownConsumedFS = false;
-
 static void processMouse(double curTime, bool wasSettingsOpen,
                          const CursorTrackState &track);
 // (#2946) 拖拽沿统一实现 + RPC合成拖拽(定义在文件末 processWin32Input 之前,
@@ -4037,7 +4128,7 @@ static void pmFastExitHover(ViewerState &v, const POINT &cursorPos, bool onImg,
 static bool pmOffWindowGuard(ViewerState &v, bool mouseOnOurWindow) {
   if (!mouseOnOurWindow && !v.isDragging) {
     // 同步鼠标按键状态，防止其他窗口遮挡期间积累幽灵状态
-    // (不更新会导致回到fcc区域时误触发释放事件→单击/双击/全屏切换)
+    // (不更新会导致回到fcc区域时误触发释放事件→渐变应用/曲线收尾等交互)
     if (!(inBtn(VK_LBUTTON)))
       v.lmbWasDown = false;
     v.mouseOnImage = false;
@@ -5102,7 +5193,7 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
         // capture认领其矩形内的RMB — 归缩略图右键菜单): 本轮右键单击
         // 动作(主图片菜单)全部跳过。否则双路(ImGui层缩略图
         // popup+主菜单)同帧竞争弹窗栈, 谁后开谁在顶 → "随机"弹出其一。
-        // 只读查询(同#10830双击豁免的 queryMouseCapturedAt, 无副作用)。
+        // 只读查询(同#10830按下沿豁免的 queryMouseCapturedAt, 无副作用)。
         bool rmbCapturedByPlugin =
             plugins().queryMouseCapturedAt(2, (int)cursorPos.x, (int)cursorPos.y);
 
@@ -5710,10 +5801,9 @@ static void pmHoverScan(ViewerState &v, const POINT &cursorPos,
 }
 
 // LMB 释放: 渐变应用 / 编辑器曲线绘制finalize(含非Curve残留清除) /
-// 锚点拖拽收尾(统一历史+持久化) / 天际线释放 / 图片拖拽释放单击判定
-// (双击全屏: 插件capture消费与信息栏条带豁免)
-static void pmLmbRelease(ViewerState &v, const POINT &cursorPos, bool lmbDown,
-                         double curTime, bool onInfoBarStrip) {
+// 锚点拖拽收尾(统一历史+持久化) / 天际线释放 / 图片拖拽释放收尾
+static void pmLmbRelease(ViewerState &v, const POINT &cursorPos,
+                         bool lmbDown) {
   if (!lmbDown && v.lmbWasDown) {
     // (#2820/#14009-3) Shift+左键矢量渐变填充拖拽: 释放应用渐变(两点=控制点)
     if (editor::editorVectorGradientDragActive()) {
@@ -5756,30 +5846,13 @@ static void pmLmbRelease(ViewerState &v, const POINT &cursorPos, bool lmbDown,
       g_overlay.skyLineDragging = false;
       v.needsUpdate = true;
     }
-    if (v.isDragging) {
+    if (v.isDragging)
       v.isDragging = false;
-      if (!v.hasDragged &&
-          (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
-        if ((curTime - v.lastClickTime) < 0.35) {
-          // 双击：切换全屏
-          // 按下沿被插件独占capture消费 → 本次双击归插件(#2077), 跳过;
-          // #10830: 按下点/释放点在插件capture矩形内(棋盘, 位置相关消费)
-          // → 同样归插件跳过(含棋盘外起手扫入棋盘内释放的场景)
-          if (!v.isMusic && !s_lmbDownConsumedFS && !s_lmbPressCaptured &&
-              !onInfoBarStrip &&
-              !plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
-                                              (int)cursorPos.y)) {
-            cycleDisplayMode();   // (#2690) 双击三态循环公共实现(image_ops.cpp)
-          }
-        }
-        v.lastClickTime = curTime;
-      }
-    }
   }
 }
 
 // 广播鼠标事件到插件（event_type: 2=move, 3=mouse_down, 4=mouse_up）
-// 全键(L/M/R)+移动(变化帧); LMB按下沿返回值=独占capture消费(双击全屏豁免)
+// 全键(L/M/R)+移动(变化帧)
 static void pmPluginEventBroadcast(ViewerState &v, bool rmbDown, bool lmbDown) {
   {
     static bool s_lastLmb = false;
@@ -5790,8 +5863,8 @@ static void pmPluginEventBroadcast(ViewerState &v, bool rmbDown, bool lmbDown) {
     bool mmbDown = inBtn(VK_MBUTTON);
     if (lmbDown != s_lastLmb) {
       if (lmbDown) {
-        s_lmbDownConsumedFS = plugins().broadcastInputEvent(
-            3, 0 /*LMB*/, (int)v.lastMouseX, (int)v.lastMouseY, mods);
+        plugins().broadcastInputEvent(3, 0 /*LMB*/, (int)v.lastMouseX,
+                                      (int)v.lastMouseY, mods);
       } else {
         plugins().broadcastInputEvent(4, 0 /*LMB*/,
                                       (int)v.lastMouseX, (int)v.lastMouseY, mods);
@@ -5881,18 +5954,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   pmEdgePickTick(cursorPos, lmbDown);
   // #10830: LMB按下沿的插件capture消费判定(位置相关 — 带rect的capture
   // 只在矩形内消费, 如block-ai棋盘矩形) → 按下点被消费=本轮按下归插件:
-  // 不启动图片拖拽/锚点/天际线等左键交互(棋盘内禁用拖图), 释放沿据此
-  // 豁免双击全屏。
+  // 不启动图片拖拽/锚点/天际线等左键交互(棋盘内禁用拖图)。
   if (lmbDown && !v.lmbWasDown) {
     s_lmbPressCaptured = plugins().queryMouseCapturedAt(
         0, (int)cursorPos.x, (int)cursorPos.y);
   } else if (!lmbDown) {
     s_lmbPressCaptured = false;
   }
-  // (#2493) 信息栏条带=UI区: bar可见时其矩形内的左键不启动图片拖拽/双击全屏。
+  // (#2493) 信息栏条带=UI区: bar可见时其矩形内的左键不启动图片拖拽。
   // 无GPU VM(逐像素alpha窗口)上, 全屏适配套图时信息栏区与图片区重叠,
   // 点击信息栏非交互区曾落入图片按下沿→启动拖拽→交互呈现队列重启
-  // →信息栏(UI层)闪烁; 且从bar起手拖图/双击全屏本就是误交互。
+  // →信息栏(UI层)闪烁; 且从bar起手拖图本就是误交互。
   bool onInfoBarStrip = v.infoBarVisible && !editor::isEditorActive() &&
                         cursorPos.y >= 0 && cursorPos.y <= (long)g_infoBarH &&
                         cursorPos.x >= 0 && cursorPos.x <= (long)v.screenW;
@@ -5917,7 +5989,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     v.needsUpdate = true;
   }
   pmHoverScan(v, cursorPos, lmbDown, curTime);
-  pmLmbRelease(v, cursorPos, lmbDown, curTime, onInfoBarStrip);
+  pmLmbRelease(v, cursorPos, lmbDown);
   pmPluginEventBroadcast(v, rmbDown, lmbDown);
   v.lmbWasDown = lmbDown;
 }
@@ -6088,7 +6160,7 @@ void processWin32Input(double curTime, Win32InputBreakdown *out) {
   double t3 = platformGetTime();
 
   // displayMode 0（当前尺寸）时：持续追踪用户的缩放和偏移，
-  // 这样双击循环回到"当前尺寸"时恢复的是最新位置
+  // 这样三态循环回到"当前尺寸"时恢复的是最新位置
   {
     auto &v = g_viewer;
     if (v.displayMode == 0) {

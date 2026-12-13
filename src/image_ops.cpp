@@ -1910,7 +1910,7 @@ void showOriginalSize() {
 }
 
 // 全屏显示模式三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-// — F键(toggle_fullscreen)、右键菜单"切换全屏"、双击(非音乐)共用入口
+// — F键(toggle_fullscreen)、右键菜单"切换全屏"共用入口
 void cycleDisplayMode() {
     auto& v = g_viewer;
     // ── 音乐模式：封面 baseW 受每帧宽度自愈管理（musicCoverTargetWidth），

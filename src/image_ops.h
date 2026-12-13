@@ -71,7 +71,7 @@ void getZoomAnchor(double& outX, double& outY);
 void showOriginalSize();
 
 /// 全屏显示模式三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-/// F键(toggle_fullscreen)与右键菜单"切换全屏"、双击(非音乐)共用入口。
+/// F键(toggle_fullscreen)与右键菜单"切换全屏"共用入口。
 /// 音乐模式：baseW/baseH 直接落位到每帧宽度自愈的目标(musicCoverTargetWidth)，
 /// 全屏/原始尺寸居中(offset归零)，恢复模式回到保存的缩放与位置。
 void cycleDisplayMode();
