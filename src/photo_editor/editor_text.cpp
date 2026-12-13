@@ -1256,9 +1256,9 @@ bool fontPathUsable(const std::string&, int, const std::string&, int, bool) { re
 #endif
 
 void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
-                   const std::vector<int>* bgApplied) {
+                   const std::vector<int>* bgApplied, bool clear) {
     if (!rgba || W <= 0 || H <= 0) return;
-    memset(rgba, 0, (size_t)W * H * 4);
+    if (clear) memset(rgba, 0, (size_t)W * H * 4);
     for (auto& it : items) {
         // (#2952 R4 单一显示谓词状态机) 烘焙集 = 新建项(srcRuns 空) ∪ 已编辑
         // 提取项(签名偏离基线) ∪ "背景已删该对象但项回到未编辑态"过渡项

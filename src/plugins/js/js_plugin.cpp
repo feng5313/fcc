@@ -24,6 +24,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cctype>
+#include <cmath>
 #include <condition_variable>
 #include <cstdarg>   // va_list (jsLog)
 #include <cstdlib>   // _strdup / free (apiPollChange/apiFreeStr)
@@ -34,9 +36,11 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>  // (#3363) GetModuleHandleExA (SEH现场模块定位)
@@ -119,6 +123,13 @@ struct JsContext {
     std::map<std::pair<std::string, std::string>, std::vector<JSValue>> listeners;
     std::map<std::string, std::vector<JSValue>> docListeners;
     JSValue docObj = JS_UNDEFINED;
+    // (#3390动态渲染) 标签表: id→tag(静态来自elementsJson, 动态来自createElementNS
+    // — querySelectorAll tag选择器/宿主动态物化渲染用) + 文档序id列表(选择器结果
+    // 按DOM序返回) + 动态元素id集合(setup基线清队豁免 — 创建通知属结构性状态)。
+    std::unordered_map<std::string, std::string> tagOf;
+    std::vector<std::string> elemOrder;
+    std::unordered_set<std::string> dynIds;
+    std::string rootId;                     // documentElement 对应id(根<svg>)
 };
 
 JSRuntime* g_rt = nullptr;
@@ -248,6 +259,255 @@ JSValue jsSetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueCo
     }
     return JS_UNDEFINED;
 }
+
+// (#3390动态渲染) removeAttribute — 从快照抹除并通知宿主(空value=移除语义,
+// 宿主侧动态元素属性直删/合成轨按移除处理)。
+JSValue jsRemoveAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "removeAttribute: name required");
+    std::string id = thisId(ctx, thisVal);
+    std::string name = toStdString(ctx, argv[0]);
+    JsContext* st = stateForCtx(ctx);
+    if (st) {
+        auto itE = st->elements.find(id);
+        if (itE != st->elements.end()) itE->second.erase(name);
+        std::lock_guard<std::mutex> lk(st->cq->mtx);
+        st->cq->items.push_back({id, name, std::string()});
+    }
+    return JS_UNDEFINED;
+}
+
+// (#3390动态渲染) 前置声明(工厂在下方, 此处被 createElementNS/选择器引用)
+JSValue jsNewElementObj(JSContext* ctx, const std::string& id);
+
+// 持久身份取/建元素对象(getElementById/选择器/documentElement共用)
+JSValue jsGetOrCreateElemObj(JSContext* ctx, JsContext* st, const std::string& id) {
+    auto it = st->elementObjs.find(id);
+    if (it != st->elementObjs.end()) return JS_DupValue(ctx, it->second);
+    JSValue obj = jsNewElementObj(ctx, id);
+    st->elementObjs[id] = JS_DupValue(ctx, obj);   // 槽持引用(destroy释放)
+    return obj;
+}
+
+// (#3390动态渲染) document.createElementNS(ns, tag) — 动态元素:
+// 自动分配唯一id(js0,js1,...), 登记空属性快照+tagOf+dynIds+文档序, 持久对象身份,
+// 推送 {id,"@tag",tag} 通知宿主物化(宿主按@parent挂载后才参与渲染/命中)。
+JSValue jsCreateElementNS(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_ThrowTypeError(ctx, "createElementNS: no context");
+    std::string tag = argc > 1 ? toStdString(ctx, argv[1]) : std::string();
+    if (tag.empty()) return JS_ThrowTypeError(ctx, "createElementNS: tag required");
+    std::string id;
+    for (int n = 0;; n++) {
+        id = "js" + std::to_string(n);
+        if (st->elements.find(id) == st->elements.end() &&
+            st->elementObjs.find(id) == st->elementObjs.end()) break;
+    }
+    st->elements[id] = {};          // 空属性集(后续 setAttribute 填充)
+    st->tagOf[id] = tag;
+    st->dynIds.insert(id);
+    st->parentOf.erase(id);         // 尚未挂载(无父)
+    st->elemOrder.push_back(id);
+    JSValue obj = jsNewElementObj(ctx, id);
+    st->elementObjs[id] = JS_DupValue(ctx, obj);   // 持久身份
+    { std::lock_guard<std::mutex> lk(st->cq->mtx);
+      st->cq->items.push_back({id, "@tag", tag}); }
+    return obj;
+}
+
+// (#3390动态渲染) element.appendChild(child) — 挂载到父(this.id):
+// 记录 parentOf 链(JS冒泡沿链上行) + 推送 {child,"@parent",parent} 通知宿主
+// (宿主按父组位置物化渲染; 空parent=脱挂不可见)。
+JSValue jsAppendChild(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_ThrowTypeError(ctx, "appendChild: no context");
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return JS_ThrowTypeError(ctx, "appendChild: element required");
+    JSValue idv = JS_GetPropertyStr(ctx, argv[0], "id");
+    std::string child = toStdString(ctx, idv);
+    JS_FreeValue(ctx, idv);
+    if (child.empty()) return JS_ThrowTypeError(ctx, "appendChild: element has no id");
+    std::string parent = thisId(ctx, thisVal);
+    if (child == parent) return JS_ThrowTypeError(ctx, "appendChild: cycle");
+    st->parentOf[child] = parent;
+    { std::lock_guard<std::mutex> lk(st->cq->mtx);
+      st->cq->items.push_back({child, "@parent", parent}); }
+    return JS_DupValue(ctx, argv[0]);
+}
+
+// (#3390动态渲染) element.removeChild(child) — 脱挂(parent=""): 宿主隐藏该子树。
+JSValue jsRemoveChild(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_ThrowTypeError(ctx, "removeChild: no context");
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return JS_ThrowTypeError(ctx, "removeChild: element required");
+    JSValue idv = JS_GetPropertyStr(ctx, argv[0], "id");
+    std::string child = toStdString(ctx, idv);
+    JS_FreeValue(ctx, idv);
+    if (!child.empty()) {
+        st->parentOf.erase(child);
+        std::lock_guard<std::mutex> lk(st->cq->mtx);
+        st->cq->items.push_back({child, "@parent", std::string()});
+    }
+    return JS_DupValue(ctx, argv[0]);
+}
+
+// (#3390) setPointerCapture/releasePointerCapture — 宿主指针路由由主侧
+// 隐式捕获承担(按下目标持有move/up), 此处按DOM语义接受调用不报错。
+JSValue jsSetPointerCapture(JSContext*, JSValueConst, int, JSValueConst*) {
+    return JS_UNDEFINED;
+}
+JSValue jsReleasePointerCapture(JSContext*, JSValueConst, int, JSValueConst*) {
+    return JS_UNDEFINED;
+}
+
+// (#3390) 简单选择器匹配: 逗号分隔的 .class / #id / tag (大小写不敏感tag)。
+// 遍历按文档序(elemOrder), class 按空白token全等。返回匹配id列表。
+static void jsSelectorMatch(JsContext* st, const std::string& sel, std::vector<std::string>& out) {
+    size_t pos = 0;
+    while (pos <= sel.size()) {
+        size_t comma = sel.find(',', pos);
+        std::string one = sel.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        // trim
+        size_t b = one.find_first_not_of(" \t\r\n");
+        size_t e = one.find_last_not_of(" \t\r\n");
+        one = (b == std::string::npos) ? std::string() : one.substr(b, e - b + 1);
+        if (!one.empty()) {
+            char k = one[0];
+            std::string kw = one.substr(1);
+            if (k == '#') {
+                if (st->elements.find(kw) != st->elements.end()) out.push_back(kw);
+            } else if (k == '.') {
+                for (const auto& id : st->elemOrder) {
+                    auto itE = st->elements.find(id);
+                    if (itE == st->elements.end()) continue;
+                    auto itA = itE->second.find("class");
+                    if (itA == itE->second.end()) continue;
+                    std::istringstream cls(itA->second);
+                    std::string tok;
+                    while (cls >> tok) if (tok == kw) { out.push_back(id); break; }
+                }
+            } else {
+                std::string low = one;
+                for (auto& c : low) c = (char)tolower((unsigned char)c);
+                for (const auto& id : st->elemOrder) {
+                    auto itT = st->tagOf.find(id);
+                    if (itT == st->tagOf.end()) continue;
+                    std::string t = itT->second;
+                    for (auto& c : t) c = (char)tolower((unsigned char)c);
+                    if (t == low) out.push_back(id);
+                }
+            }
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+}
+
+// (#3390) document.querySelectorAll(sel) — 元素快照+动态元素按文档序匹配,
+// 返回持久身份对象数组(浏览器语义: NodeList)。
+JSValue jsQuerySelectorAll(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_ThrowTypeError(ctx, "querySelectorAll: no context");
+    std::string sel = argc > 0 ? toStdString(ctx, argv[0]) : std::string();
+    std::vector<std::string> ids;
+    jsSelectorMatch(st, sel, ids);
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t n = 0;
+    for (const auto& id : ids)
+        JS_SetPropertyUint32(ctx, arr, n++, jsGetOrCreateElemObj(ctx, st, id));
+    return arr;
+}
+
+// (#3390) document.querySelector(sel) — 首个匹配(文档序), 无匹配返回null。
+JSValue jsQuerySelector(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    JsContext* st = stateForCtx(ctx);
+    if (!st) return JS_ThrowTypeError(ctx, "querySelector: no context");
+    std::string sel = argc > 0 ? toStdString(ctx, argv[0]) : std::string();
+    std::vector<std::string> ids;
+    jsSelectorMatch(st, sel, ids);
+    if (ids.empty()) return JS_NULL;
+    return jsGetOrCreateElemObj(ctx, st, ids.front());
+}
+
+// (#3390) SVGPoint.matrixTransform(m) — this{x,y} × m{a,b,c,d,e,f}
+// (SVG语义: x'=a*x+c*y+e, y'=b*x+d*y+f), 返回新point{x,y}。
+// 属性读取: 取值→转换→释放(GetPropertyStr返回新引用, 直塞JS_ToFloat64会泄漏)。
+static double jsPropNum(JSContext* ctx, JSValueConst obj, const char* name, double def) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    double r = def;
+    if (!JS_IsUndefined(v) && !JS_IsException(v)) JS_ToFloat64(ctx, &r, v);
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+static JSValue jsMatrixTransform(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return JS_ThrowTypeError(ctx, "matrixTransform: matrix required");
+    double x = jsPropNum(ctx, thisVal, "x", 0.0);
+    double y = jsPropNum(ctx, thisVal, "y", 0.0);
+    double a = jsPropNum(ctx, argv[0], "a", 1.0);
+    double b = jsPropNum(ctx, argv[0], "b", 0.0);
+    double c = jsPropNum(ctx, argv[0], "c", 0.0);
+    double d = jsPropNum(ctx, argv[0], "d", 1.0);
+    double e = jsPropNum(ctx, argv[0], "e", 0.0);
+    double f = jsPropNum(ctx, argv[0], "f", 0.0);
+    JSValue p = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, p, "x", JS_NewFloat64(ctx, x * a + y * c + e));
+    JS_SetPropertyStr(ctx, p, "y", JS_NewFloat64(ctx, x * b + y * d + f));
+    return p;
+}
+
+// (#3390) SVGMatrix 工厂: {a,b,c,d,e,f, inverse()} — inverse 求逆(det退化返回自身)。
+static JSValue jsMatrixInverse(JSContext* ctx, JSValueConst thisVal, int, JSValueConst*);
+
+static JSValue jsNewMatrixObj(JSContext* ctx, double a, double b, double c,
+                              double d, double e, double f) {
+    JSValue m = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, m, "a", JS_NewFloat64(ctx, a));
+    JS_SetPropertyStr(ctx, m, "b", JS_NewFloat64(ctx, b));
+    JS_SetPropertyStr(ctx, m, "c", JS_NewFloat64(ctx, c));
+    JS_SetPropertyStr(ctx, m, "d", JS_NewFloat64(ctx, d));
+    JS_SetPropertyStr(ctx, m, "e", JS_NewFloat64(ctx, e));
+    JS_SetPropertyStr(ctx, m, "f", JS_NewFloat64(ctx, f));
+    JS_SetPropertyStr(ctx, m, "inverse", JS_NewCFunction(ctx, jsMatrixInverse, "inverse", 0));
+    return m;
+}
+
+static JSValue jsMatrixInverse(JSContext* ctx, JSValueConst thisVal, int, JSValueConst*) {
+    double a = jsPropNum(ctx, thisVal, "a", 1.0);
+    double b = jsPropNum(ctx, thisVal, "b", 0.0);
+    double c = jsPropNum(ctx, thisVal, "c", 0.0);
+    double d = jsPropNum(ctx, thisVal, "d", 1.0);
+    double e = jsPropNum(ctx, thisVal, "e", 0.0);
+    double f = jsPropNum(ctx, thisVal, "f", 0.0);
+    double det = a * d - b * c;
+    if (std::fabs(det) < 1e-12) return jsNewMatrixObj(ctx, a, b, c, d, e, f);
+    return jsNewMatrixObj(ctx, d / det, -b / det, -c / det, a / det,
+                          (c * f - d * e) / det, (b * e - a * f) / det);
+}
+
+// (#3390) svg.createSVGPoint() — {x=0,y=0, matrixTransform} (SVGPoint语义)。
+static JSValue jsCreateSVGPoint(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    JSValue p = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, p, "x", JS_NewFloat64(ctx, 0.0));
+    JS_SetPropertyStr(ctx, p, "y", JS_NewFloat64(ctx, 0.0));
+    JS_SetPropertyStr(ctx, p, "matrixTransform",
+                      JS_NewCFunction(ctx, jsMatrixTransform, "matrixTransform", 1));
+    return p;
+}
+
+// (#3390) svg.getScreenCTM() — 宿主事件坐标已为SVG用户单位(画布px, viewBox 1:1
+// 导入), 用户→屏幕矩阵即恒等; inverse() 同为恒等 — toSVG(evt) 直通语义正确。
+static JSValue jsGetScreenCTM(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    return jsNewMatrixObj(ctx, 1, 0, 0, 1, 0, 0);
+}
+
+// (#3390) performance.now() — 文档时间ms(与rAF时间戳同时钟, 单调)。
+static JSValue jsPerformanceNow(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    JsContext* st = stateForCtx(ctx);
+    return JS_NewFloat64(ctx, st ? st->lastT * 1000.0 : 0.0);
+}
+
 
 // (#3363交互) 监听器注册/注销: 元素级(按 this.id)与 document 级(document 对象
 // 无 id → 各自入口)。注销按函数对象身份(指针)匹配。JS值 Dup 入表(destroy 释放)。
@@ -386,6 +646,19 @@ JSValue jsNewElementObj(JSContext* ctx, const std::string& id) {
                       JS_NewCFunction(ctx, jsAddEventListener, "addEventListener", 2));
     JS_SetPropertyStr(ctx, obj, "removeEventListener",
                       JS_NewCFunction(ctx, jsRemoveEventListener, "removeEventListener", 2));
+    // (#3390动态渲染) 动态元素DOM面: appendChild/removeChild(挂载链+@parent通知)、
+    // removeAttribute(空value移除语义)、setPointerCapture/releasePointerCapture
+    // (DOM兼容面, 实际捕获由宿主指针路由隐式承担)。
+    JS_SetPropertyStr(ctx, obj, "appendChild",
+                      JS_NewCFunction(ctx, jsAppendChild, "appendChild", 1));
+    JS_SetPropertyStr(ctx, obj, "removeChild",
+                      JS_NewCFunction(ctx, jsRemoveChild, "removeChild", 1));
+    JS_SetPropertyStr(ctx, obj, "removeAttribute",
+                      JS_NewCFunction(ctx, jsRemoveAttribute, "removeAttribute", 1));
+    JS_SetPropertyStr(ctx, obj, "setPointerCapture",
+                      JS_NewCFunction(ctx, jsSetPointerCapture, "setPointerCapture", 1));
+    JS_SetPropertyStr(ctx, obj, "releasePointerCapture",
+                      JS_NewCFunction(ctx, jsReleasePointerCapture, "releasePointerCapture", 1));
     // (#3380) textContent 访问器(el.textContent=值 → 变更队列; 动态SVG文字重烘焙)
     {
         JSAtom tcAtom = JS_NewAtom(ctx, "textContent");
@@ -464,11 +737,23 @@ void buildShim(JSContext* ctx) {
                       JS_NewCFunction(ctx, jsDocAddEventListener, "addEventListener", 2));
     JS_SetPropertyStr(ctx, doc, "removeEventListener",
                       JS_NewCFunction(ctx, jsDocRemoveEventListener, "removeEventListener", 2));
+    // (#3390动态渲染) 动态元素创建 + 选择器(元素快照∪动态元素按文档序匹配)
+    JS_SetPropertyStr(ctx, doc, "createElementNS",
+                      JS_NewCFunction(ctx, jsCreateElementNS, "createElementNS", 2));
+    JS_SetPropertyStr(ctx, doc, "querySelectorAll",
+                      JS_NewCFunction(ctx, jsQuerySelectorAll, "querySelectorAll", 1));
+    JS_SetPropertyStr(ctx, doc, "querySelector",
+                      JS_NewCFunction(ctx, jsQuerySelector, "querySelector", 1));
     JS_SetPropertyStr(ctx, global, "document", doc);
     JS_SetPropertyStr(ctx, global, "requestAnimationFrame",
                       JS_NewCFunction(ctx, jsRequestAnimationFrame, "requestAnimationFrame", 1));
     JS_SetPropertyStr(ctx, global, "setTimeout",
                       JS_NewCFunction(ctx, jsSetTimeout, "setTimeout", 2));
+    // (#3390) performance.now() — 文档时钟ms(与rAF时间戳同源, 主循环dt计算用)
+    JSValue perf = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, perf, "now",
+                      JS_NewCFunction(ctx, jsPerformanceNow, "now", 0));
+    JS_SetPropertyStr(ctx, global, "performance", perf);
     JSValue console = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, console, "log",
                       JS_NewCFunction(ctx, jsConsoleLog, "log", 1));
@@ -533,14 +818,40 @@ void handleSetup(const Task& t) {
     armInterrupt(10);
     // (#3363冒泡) e快照父链: [{id,tag,p,attrs}] → id→父id(组父)。
     // handleEvent 派发到命中元素后沿链向上(DOM冒泡语义)。
+    // (#3390) 同循环填 tagOf(id→tag, 选择器/宿主物化用) + elemOrder(文档序,
+    // querySelectorAll 返回序) + 根元素id(tag==svg, documentElement 对应)。
     {
         nlohmann::json jp = nlohmann::json::parse(t.payload, nullptr, false);
         if (!jp.is_discarded() && jp.is_array())
             for (const auto& el : jp)
                 if (el.is_object() && el.contains("id")) {
+                    std::string id = el["id"].get<std::string>();
                     std::string pid = el.value("p", std::string());
-                    if (!pid.empty()) st->parentOf[el["id"].get<std::string>()] = pid;
+                    if (!pid.empty()) st->parentOf[id] = pid;
+                    std::string tag = el.value("tag", std::string());
+                    if (!tag.empty()) st->tagOf[id] = tag;
+                    st->elemOrder.push_back(id);
+                    if (tag == "svg" && st->rootId.empty()) st->rootId = id;
                 }
+    }
+    // (#3390) documentElement — 根<svg>: 快照无根id时登记合成id "@root"
+    // (空属性快照, getAttribute 返回 null 与浏览器一致); 挂到 document 并带
+    // createSVGPoint/getScreenCTM(SVGSVGElement 语义面, toSVG 坐标转换用)。
+    if (st->rootId.empty()) {
+        st->rootId = "@root";
+        st->elements["@root"] = {};
+        st->tagOf["@root"] = "svg";
+        st->elemOrder.insert(st->elemOrder.begin(), "@root");
+    }
+    // documentElement 挂载(持久身份) + SVGSVGElement 坐标面。
+    // JS_SetPropertyStr 吞掉 rootObj 引用(elementObjs 槽另持引用), 不可再Free。
+    {
+        JSValue rootObj = jsGetOrCreateElemObj(st->ctx, st, st->rootId);
+        JS_SetPropertyStr(st->ctx, rootObj, "createSVGPoint",
+                          JS_NewCFunction(st->ctx, jsCreateSVGPoint, "createSVGPoint", 0));
+        JS_SetPropertyStr(st->ctx, rootObj, "getScreenCTM",
+                          JS_NewCFunction(st->ctx, jsGetScreenCTM, "getScreenCTM", 0));
+        JS_SetPropertyStr(st->ctx, st->docObj, "documentElement", rootObj);   // docObj持引用
     }
     // DOM 快照: 宿主数组字面量 → bootstrap 填充(初始属性不入变更队列)
     std::string boot =
@@ -561,7 +872,15 @@ void handleSetup(const Task& t) {
         JS_FreeValue(st->ctx, r);
     }
     disarmInterrupt();
-    { std::lock_guard<std::mutex> lk(st->cq->mtx); st->cq->items.clear(); }
+    {   // (#3390) 基线清队: 脚本初始化期对静态元素的 setAttribute 视为基线(回放
+        // 无意义); 但动态元素的创建(@tag)/挂载(@parent)/属性是结构性状态, 必须保留
+        // — 否则脚本初始化期 createElementNS 的物化通知被抹掉, 宿主永不渲染。
+        std::lock_guard<std::mutex> lk(st->cq->mtx);
+        std::vector<Change> keep;
+        for (const auto& c : st->cq->items)
+            if (st->dynIds.count(c.id)) keep.push_back(c);
+        st->cq->items = std::move(keep);
+    }
     jsLog("[js] 上下文就绪: %s (elements=%zu scripts=%zuB)\n",
           t.contextId.c_str(), st->elements.size(), t.payload2.size());
 }
@@ -633,6 +952,11 @@ void handleEvent(const Task& t) {
     JS_SetPropertyStr(ctx, ev, "y", JS_NewFloat64(ctx, t.evY));
     JS_SetPropertyStr(ctx, ev, "button", JS_NewInt32(ctx, t.button));
     JS_SetPropertyStr(ctx, ev, "detail", JS_NewInt32(ctx, t.detail));
+    // (#3390) PointerEvent 语义面(pointerdown/move/up 派发时读取):
+    // pointerId/pointerType/isPrimary — 脚本滑杆拖动(setPointerCapture(e.pointerId))依赖。
+    JS_SetPropertyStr(ctx, ev, "pointerId", JS_NewInt32(ctx, 1));
+    JS_SetPropertyStr(ctx, ev, "pointerType", JS_NewString(ctx, "mouse"));
+    JS_SetPropertyStr(ctx, ev, "isPrimary", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, ev, "stopPropagation",
                       JS_NewCFunction(ctx, jsStopPropagation, "stopPropagation", 0));
     JS_SetPropertyStr(ctx, ev, "preventDefault",

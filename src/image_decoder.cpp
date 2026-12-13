@@ -3128,6 +3128,22 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
         const size_t sp = body.find_first_of(" \t\r\n");
         const std::string tag = body.substr(0, sp == std::string::npos ? body.size() : sp);
         if (tag.empty()) continue;
+        // (#3390动态渲染) 渐变defs原文捕获: 动态元素(JS createElementNS)fill引用
+        // url(#id)时, 宿主mini-SVG需完整defs原文 — <stop>无id不入e快照(3166),
+        // 故此处原文截取(自闭合=开标签自身; 配对=至</tag>闭合)存out.gradDefs,
+        // 经J token "g"字段随脚本/快照一并进curves。
+        if (tag == "linearGradient" || tag == "radialGradient") {
+            size_t endGt = gt;
+            if (!selfClose) {
+                const std::string closeTag = "</" + tag;
+                const size_t close = text.find(closeTag, gt + 1);
+                if (close != std::string::npos) {
+                    const size_t cg = text.find('>', close);
+                    if (cg != std::string::npos) endGt = cg;
+                }
+            }
+            out.gradDefs.push_back(text.substr(lt, endGt + 1 - lt));
+        }
         if (tag == "script") {
             std::string type, href;
             eachAttr(body, [&](const std::string& n, const std::string& v) {
@@ -3148,9 +3164,19 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
                 const size_t e = content.find_last_not_of(" \t\r\n");
                 content = (b == std::string::npos) ? std::string() : content.substr(b, e - b + 1);
             }
-            if (content.size() > 12 && content.compare(0, 9, "<![CDATA[") == 0) {
+            if (content.size() > 9 && content.find("<![CDATA[") != std::string::npos) {
+                // (#3390根修) CDATA剥壳容忍前导注释标记: sr.svg类文件用
+                // `<script>//<![CDATA[` 风格(浏览器同口径 — `//`为JS行注释),
+                // 旧代码compare(0,9)要求CDATA紧贴开头→检测失败→不剥壳→
+                // 尾部裸"]]> "进脚本=SyntaxError ']' → 整个脚本废弃(动画死/
+                // 动态控件无)。改为定位首个"<![CDATA["与末个"]]>"之间取内容;
+                // 残留孤行"//"为JS注释无害。无"]]>"配对则仅剥前缀(容忍开放)。
+                const size_t cb = content.find("<![CDATA[");
                 const size_t endC = content.rfind("]]>");
-                if (endC != std::string::npos) content = content.substr(9, endC - 9);
+                if (endC != std::string::npos && endC > cb)
+                    content = content.substr(cb + 9, endC - cb - 9);
+                else
+                    content = content.substr(cb + 9);
             } else {
                 content = svgDecodeEntities(content);
             }
@@ -3397,6 +3423,9 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
             js["s"] = doc.scripts;
             js["e"] = nlohmann::json::parse(doc.elementsJson.empty() ? "[]" : doc.elementsJson,
                                              nullptr, false);
+            // (#3390动态渲染) 渐变defs原文随J token进curves — 宿主物化动态元素
+            // (mini-SVG)时嵌入defs, 动态fill=url(#id)引用可解析。
+            if (!doc.gradDefs.empty()) js["g"] = doc.gradDefs;
             std::string jsTok = js.dump(-1, ' ', true);
             if (!jsTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(jsTok, 'J');
         }

@@ -152,6 +152,7 @@ struct SvgVectorDoc {
     // 'J' token 传输, QuickJS 插件(可选, 异步加载)执行; 插件缺失时旁路不执行。
     std::vector<std::string> scripts;                   // 内嵌脚本源码
     std::string elementsJson;                           // JS数组字面量 [{id,tag,attrs:{名:值}}](带 id 元素快照)
+    std::vector<std::string> gradDefs;                  // (#3390) 渐变defs原文(linearGradient/radialGradient含<stop>, 动态元素mini-SVG嵌入)
 };
 
 /// 解析 SVG 为矢量文档(曲线/text/image/clip)；失败（解析失败/无可见内容）返回 false。

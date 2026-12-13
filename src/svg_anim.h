@@ -171,6 +171,9 @@ struct Overrides {
     // 的 animate 轨求值结果 → 毛绒位移噪声频率(与静态提取同口径:
     // 单值×2 / 两分量 a+b, 见 svgScanFilterFur #3208)
     bool furFreqSet = false; float furFreq = 0.f;
+    // (#3390) feDisplacementMap 位移强度轨(JS setAttribute('scale',v)): 毛绒
+    // 抖动幅度 — furScaleSet=false=无轨(维持静态口径)。
+    bool furScaleSet = false; float furScale = 0.f;
     // (#3363) display 显隐轨(JS setAttribute('display',v)): discrete 显/隐开关。
     // 值域=数值串("none"→"0"/其余→"1", svgJsDrive 预转换; SMIL set/animate
     // display 数值同分支)。displaySet=false=无轨(维持基础可见态, 零回归)。
@@ -188,6 +191,7 @@ struct Base {
     float dashOff = 0.f;                 // 当前 dashoffset
     float xform[6] = {1, 0, 0, 1, 0, 0}; // 当前(基础)仿射
     float furFreq = 0.f;                 // (#3358) 当前毛绒噪声频率(静态提取口径)
+    float furScale = 0.f;                // (#3390) feDisplacementMap位移强度(静态提取口径)
 };
 // 按轨道文档序求值合成(只消费 displayable 属性, transform 逐轨乘入 xform;
 // to-only=base→值按进度插值; additive/accumulate transform 矩阵合成)
@@ -211,6 +215,8 @@ struct StyleIO {
     float gpos[4] = {0.f, 0.f, 1.f, 1.f}; // (#3065) 渐变端点 gx1,gy1,gx2,gy2(归一)
     float furFreq = 0.f;                 // (#3358) 毛绒噪声频率(调用方载入静态值,
                                         // furFreqSet 轨覆盖后回读; 单值×2/两分量a+b)
+    float furScale = 0.f;               // (#3390) feDisplacementMap位移强度(调用方载入
+                                        // 静态值, furScaleSet 轨覆盖后回读)
 };
 // srcXml 原生 opacity 系基础值(fill-opacity/stroke-opacity/opacity, 未设=1)
 void baseFromXml(const std::string& srcXml, Base& b);
@@ -238,6 +244,20 @@ std::string extractAnimToken(const std::string& curvesStr);
 // (#3363) 从 fcc_curves 串中提取 'J' token 载荷(内嵌JS: JSON {"e":元素快照,
 // "s":[脚本]}; parseFccCurvesAttr 对 J 透明, 与 T 同口径)。空=无JS。
 std::string extractJsToken(const std::string& curvesStr);
+
+// ── (#3390) JS几何工具: path d 串展平 + SVG transform 解析(仿nanosvg口径) ──
+// d串→扁平(x,y)折线(M/L/H/V/C/S/Q/T/A/Z全语法, 贝塞尔定步细分16段), 用户单位
+// 直出; false=解析失败。供 d-geo 合成轨(腿形变)/动态元素光栅化用。
+bool svgFlattenPathD(const std::string& d, std::vector<float>& outPts);
+// 仿射单位/复合/解析: 约定同nanosvg(t={a,b,c,d,e,f}, x'=a*x+c*y+e);
+// svgXfMul(m,s): m=m∘s — "先m后s"(列向量复合), 与nsvg__xformMultiply逐位同式;
+// svgParseXform: matrix/translate/scale/rotate([,cx,cy])/skewX/skewY多算子串。
+void svgXfIdentity(float* t);
+void svgXfMul(float* t, const float* s);
+// (#3390) 2x3仿射求逆(det退化返回false, out=恒等): O_live∘O_static⁻¹锚点
+// 空间校正(静态transform已烘焙入锚点, JS变换按DOM语义整体替换静态值)。
+bool svgXfInvert(float* out, const float* m);
+bool svgParseXform(float* out, const std::string& str);
 
 // 轨道表规范哈希(编辑检测: 与导入快照比对)
 uint64_t tracksSignature(const std::vector<Track>& tracks);

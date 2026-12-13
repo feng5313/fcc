@@ -1604,6 +1604,14 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
             ovr.furFreq = tr.toAnim ? base.furFreq + (f - base.furFreq) * u
                                     : (vsum ? base.furFreq + f : f);
             ovr.furFreqSet = true;
+        } else if (a == "furScale" && v.kind == Value::Num) {
+            // (#3390) feDisplacementMap 位移强度轨(JS setAttribute('scale') —
+            // 毛绒抖动幅度): 宿主=引用该 filter 的曲线(JS合成轨/defs内嵌animate)。
+            // effAttr已改名"furScale"(SVG驱动端): 不进isXform几何分支, 数值轨
+            // (无单值×2口径 — scale 为标量)。
+            ovr.furScale = tr.toAnim ? base.furScale + (v.num - base.furScale) * u
+                                     : (vsum ? base.furScale + v.num : v.num);
+            ovr.furScaleSet = true;
         } else if (a == "display" && v.kind == Value::Num) {
             // (#3363) display 显隐轨: JS setAttribute('display') 合成轨(svgJsDrive
             // 预转换 "none"→"0"/其余→"1") + SMIL set/animate display 数值同分支。
@@ -1690,6 +1698,10 @@ bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) 
     }
     if (ovr.furFreqSet) {  // (#3358) feTurbulence baseFrequency 轨 → 毛绒噪声频率
         st.furFreq = ovr.furFreq;
+        chg = true;
+    }
+    if (ovr.furScaleSet) { // (#3390) feDisplacementMap scale 轨 → 位移强度
+        st.furScale = ovr.furScale;
         chg = true;
     }
     if (!ovr.fillSet && (foMult != 1.f || opMult != 1.f)) {
@@ -2022,4 +2034,305 @@ double frameAnimDuration() { return s_frameDur; }
 const std::vector<double>& frameAnimTimes() { return s_frameTimes; }
 void setSmilDuration(double d) { s_smilDur = d > 1e-6 ? d : 0.0; }
 double smilDuration() { return s_smilDur; }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (#3390) JS几何工具 — path d 串展平 + SVG transform 解析
+// 消费方: 渲染侧 d-geo 合成轨(腿形变)/动态元素mini-SVG祖先变换复合。
+// 矩阵约定与nanosvg逐位一致: t={a,b,c,d,e,f}, x'=a*x+c*y+e, y'=b*x+d*y+f。
+// ─────────────────────────────────────────────────────────────────────────────
+void svgXfIdentity(float* t) {
+    t[0] = 1; t[1] = 0; t[2] = 0; t[3] = 1; t[4] = 0; t[5] = 0;
+}
+void svgXfMul(float* t, const float* s) {   // t = s∘t ("先t后s", nsvg__xformMultiply同式)
+    float t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3], t4 = t[4], t5 = t[5];
+    t[0] = s[0] * t0 + s[2] * t1;
+    t[1] = s[1] * t0 + s[3] * t1;
+    t[2] = s[0] * t2 + s[2] * t3;
+    t[3] = s[1] * t2 + s[3] * t3;
+    t[4] = s[0] * t4 + s[2] * t5 + s[4];
+    t[5] = s[1] * t4 + s[3] * t5 + s[5];
+}
+// (#3390) 2x3仿射求逆: [a c e; b d f]列向量约定。det≈0(退化, 纯缩0/奇异)
+// 返回false(out=恒等) — 调用方跳过替换按原值直出。
+bool svgXfInvert(float* out, const float* m) {
+    float det = m[0] * m[3] - m[1] * m[2];
+    svgXfIdentity(out);
+    if (std::fabs(det) < 1e-12f) return false;
+    float id = 1.f / det;
+    out[0] =  m[3] * id;
+    out[1] = -m[1] * id;
+    out[2] = -m[2] * id;
+    out[3] =  m[0] * id;
+    out[4] = (m[2] * m[5] - m[3] * m[4]) * id;
+    out[5] = (m[1] * m[4] - m[0] * m[5]) * id;
+    return true;
+}
+// SVG transform 列表解析: 多算子左→右(SVG语义: 先列出的先作用于局部坐标),
+bool svgParseXform(float* out, const std::string& str) {
+    svgXfIdentity(out);
+    bool any = false;
+    size_t i = 0;
+    const auto skipWs = [&]() { while (i < str.size() && (str[i]==' '||str[i]=='\t'||str[i]=='\r'||str[i]=='\n'||str[i]==',')) i++; };
+    const auto readNums = [&](float* a, int n, int& got) {
+        got = 0;
+        for (int k = 0; k < n; k++) {
+            skipWs();
+            if (i >= str.size()) break;
+            size_t b = i;
+            if (str[i] == '-' || str[i] == '+') i++;
+            bool dot = false;
+            while (i < str.size() && ((str[i]>='0'&&str[i]<='9') || (str[i]=='.' && !(dot && true)) || str[i]=='e' || str[i]=='E' ||
+                                      ((str[i]=='-'||str[i]=='+') && (str[i-1]=='e'||str[i-1]=='E')))) {
+                if (str[i]=='.') { if (dot) break; dot = true; }
+                i++;
+            }
+            if (i == b) break;
+            a[got++] = (float)atof(str.substr(b, i - b).c_str());
+            skipWs();
+            if (i < str.size() && str[i] == ',') i++;
+        }
+    };
+    while (i < str.size()) {
+        skipWs();
+        if (i >= str.size()) break;
+        if (!isalpha((unsigned char)str[i])) break;
+        size_t nb = i;
+        while (i < str.size() && isalpha((unsigned char)str[i])) i++;
+        std::string op = str.substr(nb, i - nb);
+        skipWs();
+        if (i < str.size() && str[i] == '(') i++;
+        float a[6] = {0, 0, 0, 0, 0, 0};
+        int got = 0;
+        readNums(a, 6, got);
+        skipWs();
+        if (i < str.size() && str[i] == ')') i++;
+        float m[6];
+        svgXfIdentity(m);
+        if (op == "matrix" && got >= 6) {
+            memcpy(m, a, sizeof(m));
+        } else if (op == "translate" && got >= 1) {
+            m[4] = a[0]; m[5] = (got >= 2) ? a[1] : 0.f;
+        } else if (op == "scale" && got >= 1) {
+            m[0] = a[0]; m[3] = (got >= 2) ? a[1] : a[0];
+        } else if (op == "rotate" && got >= 1) {
+            const float pi = 3.14159265358979323846f;
+            float rad = a[0] * pi / 180.f, cs = cosf(rad), sn = sinf(rad);
+            m[0] = cs; m[1] = sn; m[2] = -sn; m[3] = cs;
+            if (got >= 3) {   // rotate(a,cx,cy) = T+∘R∘T- 列向量(T-先作用, 与
+                // nsvg__parseRotate/parseXformFn(e=cx-cs·cx+sn·cy)同数学)。
+                // 旧版 m=tPlus∘tMinus∘R(R先作用) = 序反, 绕原点旋转根因之一。
+                m[4] = a[1] - cs * a[1] + sn * a[2];
+                m[5] = a[2] - sn * a[1] - cs * a[2];
+            }
+        } else if (op == "skewX" && got >= 1) {
+            m[2] = tanf(a[0] * 3.14159265358979323846f / 180.f);
+        } else if (op == "skewY" && got >= 1) {
+            m[1] = tanf(a[0] * 3.14159265358979323846f / 180.f);
+        } else {
+            continue;   // 未知算子跳过
+        }
+        // (#3390根修) SVG列表复合序: "A B" = 矩阵A·B(B先作用) — nanosvg
+        // nsvg__parseTransform 的 Premultiply(新算子左乘flat)同结果。
+        // 旧版 out=m∘out(先out后m) = 序反: "translate(662,558) rotate(a)"被
+        // 解析成"先translate再绕原点rotate" → 预转换 M=(R·T)·T⁻¹=纯R(e=f=0)
+        // → 锚点绕原点飞出画布(wheelR/crank/tailG 全SKIP不可见, xfdbg铁证)。
+        {   // out = out∘m (m先作用, svgXfMul(t,s)=s∘t 交换参数实现右乘)
+            float acc[6];
+            memcpy(acc, out, 24);
+            memcpy(out, m, 24);
+            svgXfMul(out, acc);   // out = acc∘out(=m) = 旧out∘m
+        }
+        any = true;
+    }
+    return any;
+}
+
+// path d 串展平 → 扁平(x,y)折线。全语法 M/m L/l H/h V/v C/c S/s Q/q T/t A/a Z/z;
+// 贝塞尔定步细分(C:16, Q:8), 圆弧endpoint参数化→三段cubic(标准SVG近似)。
+// 输出为用户单位直出(变换由调用方复合)。false=空/非法。
+bool svgFlattenPathD(const std::string& d, std::vector<float>& outPts) {
+    outPts.clear();
+    auto isCmd = [](char c) {
+        return (c>='A'&&c<='Z')||(c>='a'&&c<='z');
+    };
+    size_t i = 0;
+    char cmd = 0;                 // 当前指令(保持重复语义: 后续隐式同指令)
+    double cx = 0, cy = 0;        // 当前点
+    double sx = 0, sy = 0;        // 子路径起点(Z回填)
+    double lc[2] = {0, 0};        // 上一控制点(C/S与Q/T反射)
+    bool haveLc = false;
+    auto num = [&](double& v) -> bool {
+        while (i < d.size() && (d[i]==' '||d[i]=='\t'||d[i]=='\r'||d[i]=='\n'||d[i]==',')) i++;
+        if (i >= d.size()) return false;
+        size_t b = i;
+        if (d[i]=='-'||d[i]=='+') i++;
+        bool dot = false;
+        while (i < d.size()) {
+            char c = d[i];
+            if (c>='0'&&c<='9') { i++; }
+            else if (c=='.' && !dot) { dot = true; i++; }
+            else if ((c=='e'||c=='E') && i+1 < d.size()) { i++; }
+            else break;
+        }
+        if (i == b) return false;
+        v = atof(d.substr(b, i - b).c_str());
+        return true;
+    };
+    auto pt = [&](double& x, double& y) {
+        return num(x) && num(y);
+    };
+    auto emit = [&](double x, double y) {
+        outPts.push_back((float)x); outPts.push_back((float)y);
+    };
+    auto cubic = [&](double x0, double y0, double x1, double y1,
+                     double x2, double y2, double x3, double y3) {
+        const int N = 16;
+        for (int k = 1; k <= N; k++) {
+            double u = (double)k / N, v = 1 - u;
+            emit(v*v*v*x0 + 3*v*v*u*x1 + 3*v*u*u*x2 + u*u*u*x3,
+                 v*v*v*y0 + 3*v*v*u*y1 + 3*v*u*u*y2 + u*u*u*y3);
+        }
+    };
+    auto quad = [&](double x0, double y0, double x1, double y1, double x2, double y2) {
+        const int N = 8;
+        for (int k = 1; k <= N; k++) {
+            double u = (double)k / N, v = 1 - u;
+            emit(v*v*x0 + 2*v*u*x1 + u*u*x2, v*v*y0 + 2*v*u*y1 + u*u*y2);
+        }
+    };
+    auto arcTo = [&](double x0, double y0, double rx0, double ry0, double phiDeg,
+                     double laf, double sf, double x3, double y3) {
+        // endpoint→center参数化(W3C SVG附录F.6.5)→cubic细分(每段≤90°)
+        if (rx0 <= 0 || ry0 <= 0 || (fabs(x3-x0) < 1e-9 && fabs(y3-y0) < 1e-9)) {
+            emit(x3, y3); cx = x3; cy = y3; return;
+        }
+        double rx = fabs(rx0), ry = fabs(ry0);
+        double phi = phiDeg * 3.14159265358979323846 / 180.0;
+        double cp = cos(phi), sp = sin(phi);
+        double dx2 = (x0 - x3) / 2, dy2 = (y0 - y3) / 2;
+        double x1p =  cp * dx2 + sp * dy2;
+        double y1p = -sp * dx2 + cp * dy2;
+        double lr = x1p*x1p/(rx*rx) + y1p*y1p/(ry*ry);
+        if (lr > 1) { double srt = sqrt(lr); rx *= srt; ry *= srt; }
+        double sign = (laf != sf) ? 1.0 : -1.0;
+        double den = rx*rx*ry*ry - rx*rx*y1p*y1p - ry*ry*x1p*x1p;
+        double co = (den < 1e-12) ? 0.0 : sign * sqrt(den / (rx*rx*y1p*y1p + ry*ry*x1p*x1p));
+        double cxp = co * rx * y1p / ry;
+        double cyp = co * (-ry) * x1p / rx;
+        double cx0 = cp*cxp - sp*cyp + (x0+x3)/2;
+        double cy0 = sp*cxp + cp*cyp + (y0+y3)/2;
+        auto ang = [&](double ux, double uy, double vx, double vy) {
+            double dotc = ux*vx + uy*vy;
+            double l = sqrt((ux*ux+uy*uy)*(vx*vx+vy*vy));
+            double a = (l < 1e-12) ? 0 : acos(std::max(-1.0, std::min(1.0, dotc/l)));
+            if (ux*vy - uy*vx < 0) a = -a;
+            return a;
+        };
+        double th1 = ang(1, 0, (x1p-cxp)/rx, (y1p-cyp)/ry);
+        double dth = ang((x1p-cxp)/rx, (y1p-cyp)/ry, (-x1p-cxp)/rx, (-y1p-cyp)/ry);
+        if (!sf && dth > 0) dth -= 2*3.14159265358979323846;
+        if (sf && dth < 0) dth += 2*3.14159265358979323846;
+        int segs = (int)ceil(fabs(dth) / (3.14159265358979323846/2));
+        if (segs < 1) segs = 1;
+        for (int k = 1; k <= segs; k++) {
+            double t1 = th1 + dth * k / segs, t0 = th1 + dth * (k - 1) / segs;
+            double e1x = cp*rx*cos(t1) - sp*ry*sin(t1) + cx0;
+            double e1y = sp*rx*cos(t1) + cp*ry*sin(t1) + cy0;
+            double d1x = (-rx*sin(t0)*cp - ry*cos(t0)*sp);
+            double d1y = (-rx*sin(t0)*sp + ry*cos(t0)*cp);
+            double d2x = ( rx*sin(t1)*cp + ry*cos(t1)*sp);
+            double d2y = ( rx*sin(t1)*sp - ry*cos(t1)*cp);
+            double kk = 4.0/3.0 * tan((t1 - t0) / 4.0);
+            cubic(x0, y0, x0 + kk*d1x, y0 + kk*d1y, e1x - kk*d2x, e1y - kk*d2y, e1x, e1y);
+            cx = x0 = e1x; cy = y0 = e1y;
+        }
+    };
+    while (i < d.size()) {
+        while (i < d.size() && (d[i]==' '||d[i]=='\t'||d[i]=='\r'||d[i]=='\n'||d[i]==',')) i++;
+        if (i >= d.size()) break;
+        if (isCmd(d[i])) { cmd = d[i++]; haveLc = false; }
+        else if (!cmd) { break; }   // 首个token必须是指令
+        bool rel = (cmd >= 'a' && cmd <= 'z');
+        char up = (char)(cmd & ~0x20);
+        double a = 0, b2 = 0, c2 = 0, dd = 0, e = 0, f = 0, g = 0;
+        switch (up) {
+        case 'M':
+            if (!pt(a, b2)) goto done;
+            cx = rel ? cx + a : a; cy = rel ? cy + b2 : b2;
+            emit(cx, cy); sx = cx; sy = cy;
+            haveLc = false;
+            cmd = rel ? 'l' : 'L';    // M后隐式L
+            break;
+        case 'L':
+            if (!pt(a, b2)) goto done;
+            cx = rel ? cx + a : a; cy = rel ? cy + b2 : b2;
+            emit(cx, cy); haveLc = false;
+            break;
+        case 'H':
+            if (!num(a)) goto done;
+            cx = rel ? cx + a : a;
+            emit(cx, cy); haveLc = false;
+            break;
+        case 'V':
+            if (!num(a)) goto done;
+            cy = rel ? cy + a : a;
+            emit(cx, cy); haveLc = false;
+            break;
+        case 'C':
+            if (!num(a)) goto done; if (!num(b2)) goto done; if (!num(c2)) goto done;
+            if (!num(dd)) goto done; if (!num(e)) goto done; if (!num(f)) goto done;
+            {   double x1 = rel ? cx + a : a, y1 = rel ? cy + b2 : b2;
+                double x2 = rel ? cx + c2 : c2, y2 = rel ? cy + dd : dd;
+                double x3 = rel ? cx + e : e, y3 = rel ? cy + f : f;
+                cubic(cx, cy, x1, y1, x2, y2, x3, y3);
+                lc[0] = x2; lc[1] = y2; haveLc = true;
+                cx = x3; cy = y3; }
+            break;
+        case 'S':
+            if (!num(c2)) goto done; if (!num(dd)) goto done;
+            if (!num(e)) goto done; if (!num(f)) goto done;
+            {   double x1 = haveLc ? 2*cx - lc[0] : cx, y1 = haveLc ? 2*cy - lc[1] : cy;
+                double x2 = rel ? cx + c2 : c2, y2 = rel ? cy + dd : dd;
+                double x3 = rel ? cx + e : e, y3 = rel ? cy + f : f;
+                cubic(cx, cy, x1, y1, x2, y2, x3, y3);
+                lc[0] = x2; lc[1] = y2; haveLc = true;
+                cx = x3; cy = y3; }
+            break;
+        case 'Q':
+            if (!num(a)) goto done; if (!num(b2)) goto done;
+            if (!num(c2)) goto done; if (!num(dd)) goto done;
+            {   double x1 = rel ? cx + a : a, y1 = rel ? cy + b2 : b2;
+                double x2 = rel ? cx + c2 : c2, y2 = rel ? cy + dd : dd;
+                quad(cx, cy, x1, y1, x2, y2);
+                lc[0] = x1; lc[1] = y1; haveLc = true;
+                cx = x2; cy = y2; }
+            break;
+        case 'T':
+            if (!pt(c2, dd)) goto done;
+            {   double x1 = haveLc ? 2*cx - lc[0] : cx, y1 = haveLc ? 2*cy - lc[1] : cy;
+                double x2 = rel ? cx + c2 : c2, y2 = rel ? cy + dd : dd;
+                quad(cx, cy, x1, y1, x2, y2);
+                lc[0] = x1; lc[1] = y1; haveLc = true;
+                cx = x2; cy = y2; }
+            break;
+        case 'A':
+            if (!num(a)) goto done; if (!num(b2)) goto done; if (!num(c2)) goto done;
+            if (!num(dd)) goto done; if (!num(e)) goto done;
+            if (!num(f)) goto done; if (!num(g)) goto done;
+            arcTo(cx, cy, a, b2, c2, dd, e, rel ? cx + f : f, rel ? cy + g : g);
+            // arcTo内已推进cx/cy
+            haveLc = false;
+            break;
+        case 'Z':
+            if (!outPts.empty()) emit(sx, sy);
+            cx = sx; cy = sy;
+            haveLc = false;
+            break;
+        default:
+            goto done;
+        }
+    }
+done:
+    return outPts.size() >= 2;
+}
 } // namespace svganim

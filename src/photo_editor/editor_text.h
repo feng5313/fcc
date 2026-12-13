@@ -115,8 +115,9 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it);
 // (签名偏离基线) ∪ "背景已删但项回到未编辑态"的过渡项(bgApplied 含其 objIndex,
 // undo 期防文字消失)。未编辑提取项不烘焙: 原文由背景层 PDFium 同源渲染
 // (与看图逐像素一致, 不许重排)。写回不受影响(boxes 全量序列化)。
+// clear=false: 保留 rgba 已有像素(text 叠加其上 — SVG 动态 shapes+text 共缓冲)。
 void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
-                   const std::vector<int>* bgApplied = nullptr);
+                   const std::vector<int>* bgApplied = nullptr, bool clear = true);
 
 // (#2983) FT 权威字面解析结果: (字体文件路径, TTC 字面序号; 纯 ttf 恒 0)
 struct FontFaceRef { std::string path; int index = 0; };

@@ -37,6 +37,9 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "fcp_format.h"   // (#2746) .fcc图层参数数值+解码侧图层缓存(看图侧GPU逐层起效)
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
 #include "js_facade.h"    // (#3363) QuickJS插件门面(SVG内嵌js脚本驱动)
+#include "../3rd/nanosvg.h"      // (#3390动态渲染) mini-SVG物化光栅(实现于image_decoder TU)
+#include "../3rd/nanosvgrast.h"  // (#3390) 直链nsvgCreateRasterizer/nsvgRasterize
+#include <functional>     // (#3390) std::function递归物化
 #include <list>           // (#3363) ViewerVecCacheEntry.jsSynth: 节点地址稳定(perCurve指针不悬垂)
 #include <deque>          // (#3385) s_vsaSlots容器: push_back分段存储不迁移元素(槽内指针恒一致)
 #include <unordered_set>  // (#3363) svgJsDrive旁路日志节流(id,attr去重)
@@ -108,6 +111,7 @@ engine::Node* ensureWatchdogBadgeNode();  // watchdog_ui.cpp (#2719 引擎化)
 // GLFW类型(g_window)仅GL构建需要(glfw_impl后端); DX构建无GLFW(F#2173)
 
 #include <algorithm>
+#include <array>    // (#3390) ViewerVecCacheEntry.jsXfP/jsXfOinv矩阵缓存
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -1073,6 +1077,9 @@ struct ViewerVecCacheEntry {
     // "url(#id)"提取) — JS驱动渐变stop色与毛绒噪声频率的目标解析。
     std::unordered_map<std::string, std::pair<std::string, float>> stopToGrad;
     std::unordered_map<std::string, std::string> turbToFilter;
+    // (#3390) feDisplacementMap id→filter id — JS setAttribute('scale')目标解析
+    // (毛绒抖动幅度轨, 仿turbToFilter)。
+    std::unordered_map<std::string, std::string> dispToFilter;
     std::unordered_map<std::string, std::vector<int>> defToCurves;
     std::list<svganim::Track> jsSynth;
     uint64_t jsGen = 0;
@@ -1093,6 +1100,31 @@ struct ViewerVecCacheEntry {
     render::TexHandle textTex = render::INVALID_TEX;
     bool textDirty = false;
     float textBakeScale = 0.f;   // (#16366) 当前文字烘焙尺度(0=未按显示分辨率烘焙; overlay按此重光栅化)
+    // (#3390动态渲染) JS createElementNS 动态元素 — 仿 textRgba overlay 模式:
+    // jsElemsJson=e快照原文(静态attrs/渐变defs引用); jsElemAttrs/jsElemTag/jsElemParent=
+    // 解析后的静态元素表(id→attrs/tag/父id, 慎勿与插件侧混淆); dynElems=动态元素状态
+    // (tag/parent/attrs 全字符串直存 — 宿主物化渲染输入, 无白名单); dynOrder=创建序(z序);
+    // jsGradDefs=渐变defs原文数组(J token "g", mini-SVG嵌入); jsDynRgba=动态overlay像素
+    // (画布域, straight alpha → premul后上屏); jsDynTex=overlay纹理; jsDynDirty=重光栅标记。
+    struct DynElem { std::string tag, parent;
+                     std::map<std::string, std::string> attrs; };
+    std::string jsElemsJson;
+    std::unordered_map<std::string, std::map<std::string, std::string>> jsElemAttrs;
+    std::unordered_map<std::string, std::string> jsElemTag;
+    std::unordered_map<std::string, std::string> jsElemParent;
+    std::vector<std::string> jsGradDefs;
+    std::map<std::string, DynElem> dynElems;
+    std::vector<std::string> dynOrder;
+    std::map<std::string, std::pair<double, double>> jsCirclePos;   // (#3390) 圆当前位(cx,cy) — translate-delta合成用
+    // (#3390) 静态元素transform锚点空间缓存: P=祖先静态链复合, Oinv=自身静态
+    // transform逆。曲线锚点已烘焙 P∘O_static; JS setAttribute('transform')为
+    // DOM整体替换语义(脚本写完整绝对变换) → 有效矩阵 M=P∘O_live∘O_static⁻¹∘P⁻¹
+    // (仅替换自身静态, 祖先静态保留)。惰性计算一次。
+    std::unordered_map<std::string, std::array<float, 6>> jsXfP, jsXfOinv;
+    std::vector<uint8_t> jsDynRgba;
+    int jsDynW = 0, jsDynH = 0;
+    render::TexHandle jsDynTex = render::INVALID_TEX;
+    bool jsDynDirty = false;
 };
 // (#3385) 容器必须是deque(分段存储): push_back永不迁移既有ve元素 —
 // ve->perCurve 指针与 ve->tracks 缓冲恒一致。禁止改回 std::vector:
@@ -1185,6 +1217,239 @@ static void svgBakeTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, int ch
     ve.textCanvasW = cw; ve.textCanvasH = ch; ve.textBakeScale = ts;
 }
 
+// ============================================================================
+// (#3390动态渲染) JS createElementNS 动态元素 overlay — 仿 textRgba 模式:
+// 每帧(脏时)把动态元素树物化为 mini-SVG(渐变defs原文嵌入) → nanosvg光栅
+// (与导入同源渲染器, 渐变/transform/不透明度语义一致) + 动态text元素走
+// bakeTextItems(同X token口径: y=基线-0.8em, 锚点对齐) → premul → 纹理。
+// 上屏由看图层循环在矢量层之上、静态文字之下叠加(同drawVectorLayerQuad)。
+// ============================================================================
+static void svgJsXmlEsc(std::string& o, const std::string& s) {
+    for (char c : s) {
+        switch (c) {
+        case '&': o += "&amp;"; break;
+        case '<': o += "&lt;"; break;
+        case '>': o += "&gt;"; break;
+        case '"': o += "&quot;"; break;
+        default: o += c;
+        }
+    }
+}
+// fill 色值解析(#rgb/#rrggbb/常见命名色) → RGBA(255)。未识别=白(同SVG默认可见)。
+static void svgJsParseColor(const std::string& s, uint8_t out[4]) {
+    out[0] = out[1] = out[2] = 255; out[3] = 255;
+    auto hexv = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    if (!s.empty() && s[0] == '#' && s.size() == 7) {
+        int r = hexv(s[1]), g = hexv(s[3]), b = hexv(s[5]);
+        if (r >= 0 && g >= 0 && b >= 0 &&
+            hexv(s[2]) >= 0 && hexv(s[4]) >= 0 && hexv(s[6]) >= 0) {
+            out[0] = (uint8_t)(r * 16 + hexv(s[2]));
+            out[1] = (uint8_t)(g * 16 + hexv(s[4]));
+            out[2] = (uint8_t)(b * 16 + hexv(s[6]));
+        }
+    } else if (!s.empty() && s[0] == '#' && s.size() == 4) {
+        int r = hexv(s[1]), g = hexv(s[2]), b = hexv(s[3]);
+        if (r >= 0 && g >= 0 && b >= 0) {
+            out[0] = (uint8_t)(r * 17); out[1] = (uint8_t)(g * 17); out[2] = (uint8_t)(b * 17);
+        }
+    } else if (s == "white") {
+        out[0] = out[1] = out[2] = 255;
+    } else if (s == "black") {
+        out[0] = out[1] = out[2] = 0;
+    } else if (s == "red") {
+        out[0] = 255; out[1] = out[2] = 0;
+    }
+}
+// 动态overlay重光栅(脏时由svgJsDrive调用; 每帧全量物化 — 动画场景属性帧帧变)
+static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
+    if (!render::g_backend) return;
+    const int W = ve.jsDynW, H = ve.jsDynH;
+    if (W <= 0 || H <= 0) return;
+    if (ve.dynElems.empty()) {   // 空树: 清纹理/缓冲
+        if (ve.jsDynTex != render::INVALID_TEX) {
+            render::g_backend->destroyTexture(ve.jsDynTex);
+            ve.jsDynTex = render::INVALID_TEX;
+        }
+        ve.jsDynRgba.clear();
+        return;
+    }
+    // 子列表(创建序) — 仅动态父; 根=父为静态/脱挂(带静态祖先transform包装)。
+    // display=none 子树剪枝(不物化, 不占命中)。
+    auto hidden = [](const ViewerVecCacheEntry::DynElem* e) {
+        auto it = e->attrs.find("display");
+        return it != e->attrs.end() &&
+               (it->second == "none" || it->second == "hidden");
+    };
+    std::unordered_map<std::string, int> ordOf;
+    for (int k = 0; k < (int)ve.dynOrder.size(); k++) ordOf[ve.dynOrder[k]] = k;
+    std::map<std::string, std::vector<std::pair<int, std::string>>> kidsOf;
+    std::vector<std::pair<int, std::string>> roots;
+    for (const auto& id : ve.dynOrder) {
+        auto de = ve.dynElems.find(id);
+        if (de == ve.dynElems.end() || hidden(&de->second)) continue;
+        const ViewerVecCacheEntry::DynElem* e = &de->second;
+        if (!e->parent.empty() && ve.dynElems.count(e->parent) &&
+            !hidden(&ve.dynElems[e->parent]))
+            kidsOf[e->parent].push_back({ordOf[id], id});
+        else
+            roots.push_back({ordOf[id], id});
+    }
+    for (auto& kv : kidsOf)
+        std::sort(kv.second.begin(), kv.second.end(),
+                  [](auto& a, auto& b) { return a.first < b.first; });
+    std::sort(roots.begin(), roots.end(),
+              [](auto& a, auto& b) { return a.first < b.first; });
+    // 静态祖先transform复合(父链→根) — 与导入光栅坐标一致(先父后祖…根最后)
+    auto rootXfOf = [&](const std::string& parentId) -> std::string {
+        if (parentId.empty() || parentId == "@root") return {};
+        float xf[6];
+        svganim::svgXfIdentity(xf);
+        bool any = false;
+        std::string cur = parentId;
+        int guard = 0;
+        while (!cur.empty() && cur != "@root" && guard++ < 64) {
+            auto aIt = ve.jsElemAttrs.find(cur);
+            if (aIt != ve.jsElemAttrs.end()) {
+                auto tIt = aIt->second.find("transform");
+                if (tIt != aIt->second.end()) {
+                    float M[6];
+                    if (svganim::svgParseXform(M, tIt->second)) {
+                        svganim::svgXfMul(xf, M);
+                        any = true;
+                    }
+                }
+            }
+            auto pIt = ve.jsElemParent.find(cur);
+            cur = (pIt == ve.jsElemParent.end()) ? std::string() : pIt->second;
+        }
+        if (!any) return {};
+        char buf[160];
+        snprintf(buf, sizeof buf, "matrix(%.4f,%.4f,%.4f,%.4f,%.4f,%.4f)",
+                 xf[0], xf[1], xf[2], xf[3], xf[4], xf[5]);
+        return buf;
+    };
+    std::string body;
+    std::function<void(const std::string&, const std::string&)> emit =
+        [&](const std::string& id, const std::string& xfWrap) {
+            auto de = ve.dynElems.find(id);
+            if (de == ve.dynElems.end()) return;
+            const ViewerVecCacheEntry::DynElem* e = &de->second;
+            if (!xfWrap.empty())
+                body += "<g transform=\"" + xfWrap + "\">";
+            body += "<" + e->tag;
+            for (const auto& kv : e->attrs) {
+                if (kv.first == "textContent") continue;   // 文本=inner text
+                if (kv.first == "display") continue;       // 剪枝已定可见性
+                if (kv.first == "pointer-events") continue; // 命中层语义, 非光栅
+                body += " " + kv.first + "=\"";
+                svgJsXmlEsc(body, kv.second);
+                body += "\"";
+            }
+            body += ">";
+            auto kid = kidsOf.find(id);
+            if (kid != kidsOf.end())
+                for (auto& kp : kid->second) emit(kp.second, {});
+            auto tit = e->attrs.find("textContent");
+            if (tit != e->attrs.end() && !tit->second.empty()) {
+                if (kid == kidsOf.end())
+                    svgJsXmlEsc(body, tit->second);   // 叶text: inner text
+            }
+            body += "</" + e->tag + ">";
+            if (!xfWrap.empty()) body += "</g>";
+        };
+    for (auto& rp : roots) emit(rp.second, rootXfOf(rp.second));
+    // mini-SVG: defs渐变原文(仅收集到的, nanosvg原生解析gradient) + 动态树
+    std::string xml =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
+        "\" height=\"" + std::to_string(H) + "\" viewBox=\"0 0 " +
+        std::to_string(W) + " " + std::to_string(H) + "\">";
+    for (const auto& gd : ve.jsGradDefs) xml += gd;
+    xml += body;
+    xml += "</svg>";
+    // nanosvg光栅(与导入同源实现 — image_decoder TU提供IMPLEMENTATION, 直链)
+    ve.jsDynRgba.assign((size_t)W * (size_t)H * 4, 0);
+    {
+        std::vector<char> buf(xml.begin(), xml.end());
+        buf.push_back('\0');
+        NSVGimage* img = nsvgParse(buf.data(), "px", 96.f);
+        LOGD("[svgjsdyn] mini-SVG %zuB shapes=%s (dyn=%zu gradDefs=%zu)\n",
+             xml.size(), img ? "ok" : "PARSE-FAIL", ve.dynElems.size(),
+             ve.jsGradDefs.size());
+        if (img) {
+            int nsh = 0;
+            for (NSVGshape* sh = img->shapes; sh; sh = sh->next) nsh++;
+            LOGD("[svgjsdyn] raster shapes=%d\n", nsh);
+            NSVGrasterizer* rast = nsvgCreateRasterizer();
+            if (rast) {
+                nsvgRasterize(rast, img, 0, 0, 1.f, ve.jsDynRgba.data(), W, H, W * 4);
+                nsvgDeleteRasterizer(rast);
+            }
+            nsvgDelete(img);
+        }
+    }
+    // 动态text元素 → bakeTextItems(同X token口径: y=基线-0.8em, w=0锚点语义)
+    static fccedit::FontFaceRef s_dynFace;        // UI字体解析缓存(目录扫描贵)
+    static std::string s_dynFaceFor;
+    if (s_dynFaceFor != g_config.uiFontName) {
+        s_dynFaceFor = g_config.uiFontName;
+        s_dynFace = s_dynFaceFor.empty()
+                        ? fccedit::FontFaceRef{}
+                        : fccedit::ftResolveFontFace(s_dynFaceFor, 400, false);
+    }
+    std::vector<fccedit::TextItem> titems;
+    for (const auto& id : ve.dynOrder) {
+        auto de = ve.dynElems.find(id);
+        if (de == ve.dynElems.end() || de->second.tag != "text") continue;
+        const auto& at = de->second.attrs;
+        if (hidden(&de->second)) continue;
+        auto tit = at.find("textContent");
+        if (tit == at.end() || tit->second.empty()) continue;
+        float fs = (float)atof(at.count("font-size") ? at.at("font-size").c_str() : "16");
+        if (fs <= 0.f) fs = 16.f;
+        fccedit::TextItem ti;
+        ti.x = (float)atof(at.count("x") ? at.at("x").c_str() : "0") / (float)W;
+        ti.y = ((float)atof(at.count("y") ? at.at("y").c_str() : "0") - 0.8f * fs) / (float)H;
+        ti.w = 0.f; ti.h = 0.f;   // 锚点语义(#16366: fitTextItemBox污染防护口径)
+        ti.text = tit->second;
+        ti.fontSizePx = fs;
+        ti.weight = (int)atof(at.count("font-weight") ? at.at("font-weight").c_str() : "400");
+        ti.bold = (ti.weight >= 600) ? 1 : 0;
+        {   auto it = at.find("font-style");
+            ti.italic = (it != at.end() && it->second.find("italic") != std::string::npos) ? 1 : 0; }
+        {   auto it = at.find("text-anchor");
+            ti.textAlign = (it != at.end() && it->second == "middle") ? 1
+                           : (it != at.end() && it->second == "end") ? 2 : 0; }
+        ti.wrapMode = 1;
+        {   uint8_t col[4];
+            svgJsParseColor(at.count("fill") ? at.at("fill") : "#000", col);
+            float op = 1.f;
+            auto oit = at.find("opacity");
+            if (oit != at.end()) op = (float)atof(oit->second.c_str());
+            if (op < 0.f) op = 0.f;
+            if (op > 1.f) op = 1.f;
+            for (int k = 0; k < 3; k++) ti.color[k] = col[k];
+            ti.color[3] = (uint8_t)(255.f * op + 0.5f); }
+        if (!s_dynFace.path.empty()) {
+            ti.fontPath = s_dynFace.path; ti.fontFace = s_dynFace.index;
+        } else if (!s_dynFaceFor.empty()) {
+            ti.fontFamily = s_dynFaceFor;
+        }
+        titems.push_back(std::move(ti));
+    }
+    if (!titems.empty())
+        // clear=false: 保留 nanosvg 光栅的 shapes 像素, text 叠加其上(同缓冲)
+        fccedit::bakeTextItems(titems, ve.jsDynRgba.data(), W, H, nullptr, false);
+    svgPremulRgba(ve.jsDynRgba);   // straight→premul(同textRgba上屏采样域)
+    if (ve.jsDynTex != render::INVALID_TEX)   // 重建(同svgBakeTextAtScale口径)
+        render::g_backend->destroyTexture(ve.jsDynTex);
+    ve.jsDynTex = render::g_backend->createTexture(ve.jsDynRgba.data(), W, H);
+}
+
 // curves 内容 → 解析缓存(命中=零解析; miss=全量解析一次: vd+轨道+映射+签名)
 static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
     uint64_t key = svgHashStr(l.curves);
@@ -1210,6 +1475,31 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             !jp["s"].empty()) {
             ns.hasJs = true;
             ns.jsCtx = "svg:" + std::to_string(key);
+            ns.jsDynW = l.w; ns.jsDynH = l.h;   // (#3390) 动态overlay画布域=层画布
+            // (#3390动态渲染) 保留元素快照/渐变defs: 静态元素attrs表(动态元素
+            // 命中bbox祖先transform复合/静态基线属性) + defs渐变原文(mini-SVG嵌入,
+            // 动态元素fill=url(#id)引用 — <stop>无id不在e快照, 原文捕获补齐)。
+            ns.jsElemsJson = (jp.contains("e") && jp["e"].is_array())
+                                  ? jp["e"].dump(-1, ' ', true) : "[]";
+            if (jp.contains("g") && jp["g"].is_array())
+                for (auto& gd : jp["g"])
+                    if (gd.is_string()) ns.jsGradDefs.push_back(gd.get<std::string>());
+            {
+                nlohmann::json je = nlohmann::json::parse(ns.jsElemsJson, nullptr, false);
+                if (!je.is_discarded() && je.is_array())
+                    for (const auto& e : je)
+                        if (e.is_object() && e.contains("id")) {
+                            std::string eid = e["id"].get<std::string>();
+                            if (eid.empty()) continue;
+                            std::string p = e.value("p", std::string());
+                            if (!p.empty()) ns.jsElemParent[eid] = p;
+                            ns.jsElemTag[eid] = e.value("tag", std::string());
+                            if (e.contains("attrs") && e["attrs"].is_object())
+                                for (auto it = e["attrs"].begin(); it != e["attrs"].end(); ++it)
+                                    if (it.value().is_string())
+                                        ns.jsElemAttrs[eid][it.key()] = it.value().get<std::string>();
+                        }
+            }
             if (js::available()) {
                 std::string scripts;
                 for (auto& s : jp["s"])
@@ -1481,6 +1771,9 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                                        : (float)atof(bf.c_str());
                         if (fr > 1e-4f) turbBaseToFilter[fr * 2.f] = pid;
                     }
+                } else if (tag == "feDisplacementMap") {
+                    // (#3390) feDisplacementMap id→filter id — JS scale轨目标解析
+                    ns.dispToFilter[eid] = pid;
                 }
                 }
                 // 曲线srcXml fill/filter="url(#id)" → 渐变/filter id→引用曲线集
@@ -1605,6 +1898,8 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             js::destroySvgContext(v.jsCtx);
         if (v.textTex != render::INVALID_TEX && render::g_backend)   // (#3380) 文字纹理随槽淘汰销毁
             render::g_backend->destroyTexture(v.textTex);
+        if (v.jsDynTex != render::INVALID_TEX && render::g_backend)  // (#3390) 动态overlay纹理随槽淘汰销毁
+            render::g_backend->destroyTexture(v.jsDynTex);
         if (&v != &s_vsaSlots.back()) {
             ViewerVecCacheEntry dead = std::move(v);         // victim旧态暂存(pop后析构)
             v = std::move(s_vsaSlots.back());                // back槽整体转移(指针不变)
@@ -1632,7 +1927,126 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
     js::tickSvgContext(ve.jsCtx, svganim::docTime());
     std::vector<js::Change> changes = js::drainChanges(ve.jsCtx);
     bool touched = false;   // (#3363) 合成轨被触碰 → jsGen 递增(槽 live-sync 依据)
+    // (#3390) transform锚点空间校正(静态元素): 锚点已烘焙P∘O_static(自身静态
+    // transform+祖先链), JS transform=DOM整体替换(脚本写完整绝对变换, 如
+    // "translate(560,560) rotate(a)") → M=P∘O_live∘O_static⁻¹∘P⁻¹, 否则
+    // O_static二次定位(实测车轮飞到(1120,1120)、尾巴散架)。P/O自快照惰性
+    // 算一次; 平移共轭不变(cx/cy预转换的delta轨不受影响)。动态元素不在此列
+    // (mini-SVG内nanosvg原生复合)。
+    if (!changes.empty() && !ve.jsElemAttrs.empty()) {
+        for (auto& ch : changes) {
+            if (ch.attr != "transform") continue;
+            if (ve.dynElems.count(ch.id)) continue;
+            float live[6];
+            if (!svganim::svgParseXform(live, ch.value)) continue;
+            auto pit = ve.jsXfP.find(ch.id);
+            if (pit == ve.jsXfP.end()) {
+                float P[6], Os[6], Oinv[6];
+                svganim::svgXfIdentity(P);
+                svganim::svgXfIdentity(Os);
+                {   auto aIt = ve.jsElemAttrs.find(ch.id);
+                    if (aIt != ve.jsElemAttrs.end()) {
+                        auto tIt = aIt->second.find("transform");
+                        if (tIt != aIt->second.end())
+                            (void)svganim::svgParseXform(Os, tIt->second);
+                    } }
+                if (!svganim::svgXfInvert(Oinv, Os)) { /* 退化: Oinv已置I */ }
+                std::string cur;
+                {   auto pp = ve.jsElemParent.find(ch.id);
+                    cur = (pp == ve.jsElemParent.end()) ? std::string() : pp->second; }
+                int guard = 0;
+                while (!cur.empty() && cur != "@root" && guard++ < 64) {
+                    auto aIt = ve.jsElemAttrs.find(cur);
+                    if (aIt != ve.jsElemAttrs.end()) {
+                        auto tIt = aIt->second.find("transform");
+                        if (tIt != aIt->second.end()) {
+                            float M[6];
+                            if (svganim::svgParseXform(M, tIt->second))
+                                svganim::svgXfMul(P, M);   // P = T_anc∘P (祖先在外)
+                        }
+                    }
+                    auto pp = ve.jsElemParent.find(cur);
+                    cur = (pp == ve.jsElemParent.end()) ? std::string() : pp->second;
+                }
+                ve.jsXfP[ch.id] = {P[0], P[1], P[2], P[3], P[4], P[5]};
+                ve.jsXfOinv[ch.id] = {Oinv[0], Oinv[1], Oinv[2], Oinv[3], Oinv[4], Oinv[5]};
+                pit = ve.jsXfP.find(ch.id);
+            }
+            float P[6], Oinv[6], Pinv[6];
+            std::copy(pit->second.begin(), pit->second.end(), P);
+            std::copy(ve.jsXfOinv[ch.id].begin(), ve.jsXfOinv[ch.id].end(), Oinv);
+            (void)svganim::svgXfInvert(Pinv, P);   // 退化时Pinv=I
+            // m = P⁻¹ → Oinv∘P⁻¹ → live∘Oinv∘P⁻¹ → P∘live∘Oinv∘P⁻¹
+            float m[6];
+            std::copy(Pinv, Pinv + 6, m);
+            svganim::svgXfMul(m, Oinv);
+            svganim::svgXfMul(m, live);
+            svganim::svgXfMul(m, P);
+            char buf[128];
+            snprintf(buf, sizeof buf, "matrix(%.4f,%.4f,%.4f,%.4f,%.4f,%.4f)",
+                     m[0], m[1], m[2], m[3], m[4], m[5]);
+            ch.value = buf;
+        }
+    }
+    // (#3390) cx/cy → translate-delta 预转换: 圆位移动画(太阳)不触碰几何
+    // (SMIL r呼吸geo轨不冲突), 走既有 transform 合成轨(hit复用原位更新)。
+    // 基线取快照attrs(ve.jsElemAttrs), 每帧增量维护当前位(同批 cx+cy 两条
+    // 各自合成 translate — 后到者覆盖前者为完整双分量值)。
+    if (!changes.empty() && !ve.jsElemAttrs.empty()) {
+        for (auto& ch : changes) {
+            if (ch.attr != "cx" && ch.attr != "cy") continue;
+            if (ve.dynElems.count(ch.id)) continue;          // 动态元素走直存分支
+            auto baseIt = ve.jsElemAttrs.find(ch.id);
+            if (baseIt == ve.jsElemAttrs.end()) continue;
+            double bx = 0, by = 0;                           // SVG默认 cx/cy=0
+            auto bxc = baseIt->second.find("cx");
+            auto byc = baseIt->second.find("cy");
+            if (bxc != baseIt->second.end()) bx = atof(bxc->second.c_str());
+            if (byc != baseIt->second.end()) by = atof(byc->second.c_str());
+            auto& cur = [&]() -> std::pair<double, double>& {
+                auto cit = ve.jsCirclePos.find(ch.id);
+                if (cit == ve.jsCirclePos.end())
+                    cit = ve.jsCirclePos.emplace(ch.id, std::make_pair(bx, by)).first;
+                return cit->second;
+            }();
+            double nv = atof(ch.value.c_str());
+            if (ch.attr == "cx") cur.first = nv; else cur.second = nv;
+            double dx = cur.first - bx, dy = cur.second - by;
+            char buf[96];
+            snprintf(buf, sizeof buf, "translate(%.2f,%.2f)", dx, dy);
+            ch.attr = "transform";
+            ch.value = buf;
+        }
+    }
     for (const auto& ch : changes) {
+        // (#3390动态渲染) 动态元素(createElementNS)分支: @tag/@parent=创建/挂载通知
+        // (插件侧结构性变更, 白名单/合成轨体系不适用); 其余属性全字符串直存
+        // (mini-SVG物化渲染输入 — 域内自由, 无白名单), 每变更置脏触发重光栅。
+        if (ch.attr == "@tag" || ch.attr == "@parent") {
+            auto de = ve.dynElems.find(ch.id);
+            if (ch.attr == "@tag") {
+                if (de == ve.dynElems.end()) {
+                    ViewerVecCacheEntry::DynElem ne;
+                    ne.tag = ch.value;
+                    ve.dynElems[ch.id] = ne;
+                    ve.dynOrder.push_back(ch.id);
+                } else
+                    de->second.tag = ch.value;
+            } else if (de != ve.dynElems.end()) {
+                de->second.parent = ch.value;   // 空=脱挂(不可见)
+            }
+            ve.jsDynDirty = true;
+            continue;
+        }
+        auto deIt = ve.dynElems.find(ch.id);
+        if (deIt != ve.dynElems.end()) {
+            if (ch.value.empty())
+                deIt->second.attrs.erase(ch.attr);   // removeAttribute(空value)语义
+            else
+                deIt->second.attrs[ch.attr] = ch.value;
+            ve.jsDynDirty = true;
+            continue;
+        }
         // (#3380) textContent变更 → 更新文字项 + bakeTextItems重烘焙(现有文字机制, 动态文字)。
         // 独立分支增量插入(#3363组级/白名单逻辑之前, 不重构其代码); textContent不走曲线轨道。
         if (ch.attr == "textContent") {
@@ -1654,7 +2068,8 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
             "fill", "stroke", "opacity", "fill-opacity", "stroke-opacity",
             "stroke-width", "stroke-dashoffset", "transform",
             "stop-color", "base", "baseFrequency",
-            "display", "x1", "y1", "x2", "y2"   // (#3363) display显隐 + line几何
+            "display", "x1", "y1", "x2", "y2",   // (#3363) display显隐 + line几何
+            "cx", "cy", "d", "scale"             // (#3390) 圆位移(转translate轨)/路径d(geo轨)/位移滤镜scale
         };
         if (std::none_of(std::begin(kJsAttrs), std::end(kJsAttrs),
                          [&](const char* a) { return ch.attr == a; })) {
@@ -1749,12 +2164,83 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                     continue;
                 }
             }
+        } else if (ch.attr == "d") {
+            // (#3390) path d 几何形变(腿踏频): d串→flat锚点(画布px)→单帧geoKeys轨
+            // (仿line-geo — evalTrackGeo既有锚点替换通道, 点数可变安全)。祖先
+            // 静态transform复合(jsElemParent/jsElemAttrs链)与导入光栅坐标一致。
+            auto dit0 = ve.idToCurve.find(ch.id);
+            if (dit0 == ve.idToCurve.end() || dit0->second.empty()) continue;
+            int dci = dit0->second.front();
+            if (dci < 0 || dci >= (int)ve.vd.styles.size()) continue;
+            float xf[6];
+            svganim::svgXfIdentity(xf);
+            {
+                std::string cur = ch.id;
+                int guard = 0;
+                while (!cur.empty() && guard++ < 64) {
+                    auto aIt = ve.jsElemAttrs.find(cur);
+                    if (aIt != ve.jsElemAttrs.end()) {
+                        auto tIt = aIt->second.find("transform");
+                        if (tIt != aIt->second.end()) {
+                            float M[6];
+                            if (svganim::svgParseXform(M, tIt->second))
+                                svganim::svgXfMul(xf, M);   // m=m∘M: 自身先, 祖先后
+                        }
+                    }
+                    auto pIt = ve.jsElemParent.find(cur);
+                    cur = (pIt == ve.jsElemParent.end()) ? std::string() : pIt->second;
+                }
+            }
+            std::vector<float> pts;
+            if (!svganim::svgFlattenPathD(jsVal, pts) || pts.size() < 4) continue;
+            for (size_t q = 0; q + 1 < pts.size(); q += 2) {
+                float x = pts[q], y = pts[q + 1];
+                pts[q]     = xf[0] * x + xf[2] * y + xf[4];
+                pts[q + 1] = xf[1] * x + xf[3] * y + xf[5];
+            }
+            svganim::Track* hitD = nullptr;
+            for (auto& tr : ve.jsSynth)
+                if (tr.targetId == ch.id && tr.attribute == "fcc-d-geo") { hitD = &tr; break; }
+            if (!hitD) {
+                ve.jsSynth.emplace_back();
+                hitD = &ve.jsSynth.back();
+                hitD->targetId = ch.id;
+                hitD->attribute = "fcc-d-geo";
+                hitD->dur = 1e9f;
+                hitD->begin = 0.f;
+                hitD->repeatCount = 1;
+                hitD->keys.resize(1);
+                hitD->keys[0].t = 0.f;
+                hitD->keys[0].calcMode = 1;   // discrete
+                hitD->targetCurves.push_back(dci);
+                hitD->geoSubOf.push_back(0);
+            }
+            hitD->keys[0].value = jsVal;
+            hitD->geoKeys.assign(1, std::vector<std::vector<float>>(1, std::move(pts)));
+            touched = true;
+            continue;
         } else if (ch.attr == "base" || ch.attr == "baseFrequency") {
             effAttr = "baseFrequency";
             auto tit = ve.turbToFilter.find(ch.id);
             if (tit != ve.turbToFilter.end()) {
                 auto dit = ve.defToCurves.find(tit->second);
                 if (dit != ve.defToCurves.end() && !dit->second.empty()) {
+                    defTg = &dit->second;
+                    defAttr = true;
+                }
+            }
+        } else if (ch.attr == "scale") {
+            // (#3390) feDisplacementMap scale 轨: effAttr改名"furScale"(仿
+            // base→baseFrequency模式 — 消除与几何scale歧义: applyTarget的
+            // isXform列表含"scale", 不改名则 filter scale 数值被解析成
+            // scale(7)几何矩阵 → 组bbox×7飞出RT(gbudbg SKIP铁证))。
+            // "furScale"不属transform类 → 数值分支写 ovr.furScale;
+            // 目标=引用该 filter 的曲线(dispToFilter链)。
+            auto dit2 = ve.dispToFilter.find(ch.id);
+            if (dit2 != ve.dispToFilter.end()) {
+                auto dit = ve.defToCurves.find(dit2->second);
+                if (dit != ve.defToCurves.end() && !dit->second.empty()) {
+                    effAttr = "furScale";
                     defTg = &dit->second;
                     defAttr = true;
                 }
@@ -1807,6 +2293,12 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
              defAttr ? "(defs引用)" : (isGroup ? "(组级)" : ""));
     }
     if (touched) ve.jsGen = ++s_jsGenClock;
+    // (#3390动态渲染) 动态元素脏 → mini-SVG物化重光栅(overlay纹理)。变换轨的
+    // jsGen不触发(动态overlay独立于槽管线 — 每帧直读纹理)。
+    if (ve.jsDynDirty) {
+        svgJsRasterDynOverlay(ve);
+        ve.jsDynDirty = false;
+    }
 }
 
 // ============================================================================
@@ -1871,6 +2363,121 @@ static bool svgJsHitRect(const ViewerVecCacheEntry* ve, const ViewerVecCacheEntr
     return qx >= x0 && qx <= x1 && qy >= y0 && qy <= y1;
 }
 
+// (#3390动态渲染) 动态元素活值bbox: 从 ve.dynElems 实时状态计算(用户单位leaf
+// bbox → 自身transform+动态父链+静态祖先链复合 → 画布px → 归一化)。命中即
+// 所见即所得 — 移动中的滑杆knob/按钮bbox事件时刻为准(快照表仅登记存在+深度)。
+// 返回 false=该元素不可命中(display=none剪枝已在收集侧; g/path无leaf bbox)。
+static bool svgJsDynBBox(const ViewerVecCacheEntry& ve, const std::string& id,
+                         float outN[4]) {
+    auto de = ve.dynElems.find(id);
+    if (de == ve.dynElems.end()) return false;
+    const auto& e = de->second;
+    const auto A = [&](const char* k, float def) -> float {
+        auto it = e.attrs.find(k);
+        return it != e.attrs.end() ? (float)atof(it->second.c_str()) : def;
+    };
+    float x0, y0, x1, y1;
+    if (e.tag == "circle") {
+        float cx = A("cx", 0), cy = A("cy", 0), r = A("r", 0);
+        x0 = cx - r; y0 = cy - r; x1 = cx + r; y1 = cy + r;
+    } else if (e.tag == "rect") {
+        x0 = A("x", 0); y0 = A("y", 0);
+        x1 = x0 + A("width", 0); y1 = y0 + A("height", 0);
+    } else if (e.tag == "line") {
+        x0 = std::min(A("x1", 0), A("x2", 0)); y0 = std::min(A("y1", 0), A("y2", 0));
+        x1 = std::max(A("x1", 0), A("x2", 0)); y1 = std::max(A("y1", 0), A("y2", 0));
+    } else if (e.tag == "text") {
+        float fs = A("font-size", 16);
+        if (fs <= 0.f) fs = 16.f;
+        float tx = A("x", 0), ty = A("y", 0);
+        auto tit = e.attrs.find("textContent");
+        float tw = (tit != e.attrs.end()) ? 0.62f * fs * (float)tit->second.size() : 0.f;
+        auto an = e.attrs.find("text-anchor");
+        if (an != e.attrs.end() && an->second == "middle") tx -= tw * 0.5f;
+        else if (an != e.attrs.end() && an->second == "end") tx -= tw;
+        x0 = tx; y0 = ty - 0.8f * fs; x1 = tx + tw; y1 = ty + 0.25f * fs;
+    } else {
+        return false;   // g/path等: 无leaf bbox(命中经子叶)
+    }
+    // transform复合: 自身transform + 动态/静态父链(先自身后祖先 — DOM语义)
+    float xf[6];
+    svganim::svgXfIdentity(xf);
+    auto applyOf = [&](const std::map<std::string, std::string>& attrs) {
+        auto tIt = attrs.find("transform");
+        if (tIt != attrs.end()) {
+            float M[6];
+            if (svganim::svgParseXform(M, tIt->second)) svganim::svgXfMul(xf, M);
+        }
+    };
+    applyOf(e.attrs);
+    std::string cur = e.parent;
+    int guard = 0;
+    while (!cur.empty() && cur != "@root" && guard++ < 64) {
+        auto aIt = ve.jsElemAttrs.find(cur);
+        if (aIt != ve.jsElemAttrs.end()) applyOf(aIt->second);
+        auto pIt = ve.jsElemParent.find(cur);
+        cur = (pIt == ve.jsElemParent.end()) ? std::string() : pIt->second;
+    }
+    const float cxs[4] = {x0, x1, x1, x0}, cys[4] = {y0, y0, y1, y1};
+    float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
+    for (int k = 0; k < 4; k++) {
+        float px = xf[0] * cxs[k] + xf[2] * cys[k] + xf[4];
+        float py = xf[1] * cxs[k] + xf[3] * cys[k] + xf[5];
+        bx0 = std::min(bx0, px); by0 = std::min(by0, py);
+        bx1 = std::max(bx1, px); by1 = std::max(by1, py);
+    }
+    if (ve.jsDynW <= 0 || ve.jsDynH <= 0) return false;
+    outN[0] = bx0 / (float)ve.jsDynW; outN[1] = by0 / (float)ve.jsDynH;
+    outN[2] = bx1 / (float)ve.jsDynW; outN[3] = by1 / (float)ve.jsDynH;
+    return true;
+}
+
+// 动态元素命中登记(每帧, 层循环调用): 存在+深度入表(值为快照占位 — 事件时
+// svgJsDynBBox活值判定); depth=父链深+1(越深越内层, 与静态hits同消费口径)。
+static void svgJsCollectDynHits(const ViewerVecCacheEntry& ve,
+                                std::vector<ViewerVecCacheEntry::JsHit>& out) {
+    for (const auto& id : ve.dynOrder) {
+        auto de = ve.dynElems.find(id);
+        if (de == ve.dynElems.end()) continue;
+        const auto& e = de->second;
+        {   auto it = e.attrs.find("display");
+            if (it != e.attrs.end() && (it->second == "none" || it->second == "hidden"))
+                continue; }
+        {   auto it = e.attrs.find("pointer-events");
+            if (it != e.attrs.end() && it->second == "none") continue; }
+        ViewerVecCacheEntry::JsHit h;
+        h.id = id;
+        float bb[4];
+        if (!svgJsDynBBox(ve, id, bb)) continue;
+        h.x0 = bb[0]; h.y0 = bb[1]; h.x1 = bb[2]; h.y1 = bb[3];
+        int depth = 1;
+        std::string cur = e.parent;
+        int guard = 0;
+        while (!cur.empty() && cur != "@root" && guard++ < 64) {
+            depth++;
+            auto pIt = ve.jsElemParent.find(cur);
+            if (pIt == ve.jsElemParent.end()) break;
+            cur = pIt->second;
+        }
+        h.depth = depth;
+        out.push_back(std::move(h));
+    }
+}
+
+// 动态元素活值命中判定(事件时刻): 表项深度 + 活值bbox
+// (#3390根修) svgJsDynBBox 返回**归一化域**(outN=px/jsDynW), 静态表消费端
+// svgJsHitRect 有 ×canvasW 换算 — 动态端漏乘: qx(画布px, 如 411) vs
+// bb(0.29..0.34) 恒 false → 按钮全命中失败(pedbg hit=panel 铁证)。
+static bool svgJsDynHitRectLive(const ViewerVecCacheEntry& ve,
+                                 const ViewerVecCacheEntry::JsHit& h,
+                                 float qx, float qy) {
+    float bb[4];
+    if (!svgJsDynBBox(ve, h.id, bb)) return false;
+    const float cw = (float)ve.jsDynW, ch = (float)ve.jsDynH;
+    return qx >= bb[0] * cw && qx <= bb[2] * cw &&
+           qy >= bb[1] * ch && qy <= bb[3] * ch;
+}
+
 // 指针事件处理(订阅回调, 主线程): 反变换→逐层命中(层序倒序=顶层优先, 层内
 // 绘制序末位=元素 topmost)→按类型派发。坐标语义=SVG画布px(clientX/clientY)。
 // click=down/up 同元素配对; dblclick=inputcore 双击语义事件(detail=2);
@@ -1884,12 +2491,17 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
         return;
     if (editor::isEditorActive()) return;           // 编辑模式输入归编辑器
     if (ImGui::GetIO().WantCaptureMouse) return;    // UI面板栈在顶: 不穿透
-    // 拖动手势期(平移/缩放视图)不派发元素事件(浏览器同口径: 拖动≠点击)
-    if (inputcore::drag(VK_LBUTTON).down || inputcore::drag(VK_RBUTTON).down ||
-        inputcore::drag(VK_MBUTTON).down)
-        return;
     static std::map<std::string, std::string> s_jsHover;    // ctx → hover元素id
-    static std::pair<std::string, std::string> s_jsDown;   // ctx → 按下元素id(click配对)
+    static std::pair<std::string, std::string> s_jsDown;   // ctx → 按下元素id(click配对/隐式捕获)
+    // (#3390) 隐式指针捕获: 按下落在元素上时, 拖动属于元素手势(滑杆拖拽) —
+    // move/up 持续派发给按下目标(浏览器 pointer capture 语义)。捕获期豁免
+    // 拖动手势护栏(否则按下移动即被吞, 滑杆永不响应)。
+    const bool captured = !s_jsDown.first.empty() && !s_jsDown.second.empty();
+    // 拖动手势期(平移/缩放视图)不派发元素事件(浏览器同口径: 拖动≠点击)
+    if (!captured &&
+        (inputcore::drag(VK_LBUTTON).down || inputcore::drag(VK_RBUTTON).down ||
+         inputcore::drag(VK_MBUTTON).down))
+        return;
     const float PI = 3.14159265358979f;
     const SvgJsHitLayer* hl = nullptr;
     const ViewerVecCacheEntry::JsHit* hit = nullptr;
@@ -1912,13 +2524,17 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
         const ViewerVecCacheEntry* ve = svgJsFindVe(it->key);
         const ViewerVecCacheEntry::JsHit* cand = nullptr;
         int candDepth = -1;
-        // (#3363+/−) 同区多命中取最深嵌套(DOM最内层); 同深取后遍历(绘制序topmost)
-        for (const auto& h : it->hits)
-            if (svgJsHitRect(ve, h, it->canvasW, it->canvasH, qx, qy) &&
-                h.depth >= candDepth) {
+        // (#3363+/−) 同区多命中取最深嵌套(DOM最内层); 同深取后遍历(绘制序topmost)。
+        // (#3390) 动态元素id走活值bbox(移动中的滑杆所见即所得)。
+        for (const auto& h : it->hits) {
+            bool inHit = (ve && ve->dynElems.count(h.id))
+                             ? svgJsDynHitRectLive(*ve, h, qx, qy)
+                             : svgJsHitRect(ve, h, it->canvasW, it->canvasH, qx, qy);
+            if (inHit && h.depth >= candDepth) {
                 cand = &h;
                 candDepth = h.depth;
             }
+        }
         if (cand) { hl = &*it; hit = cand; break; }
     }
     int button = 0;
@@ -1933,6 +2549,12 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
         return;
     }
     if (ev.type == inputcore::EvType::PointerMove) {
+        if (captured) {
+            // (#3390) 隐式捕获: move持续路由到按下目标(指针移出元素也派发)
+            dispatch(s_jsDown.first, s_jsDown.second, "pointermove", button, 1);
+            dispatch(s_jsDown.first, s_jsDown.second, "mousemove", button, 1);
+            return;
+        }
         std::string curCtx = hl ? hl->ctx : std::string();
         std::string curId = hit ? hit->id : std::string();
         for (auto it2 = s_jsHover.begin(); it2 != s_jsHover.end();) {
@@ -1950,6 +2572,7 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
                 dispatch(curCtx, curId, "mouseenter", 0, 1);
             }
             s_jsHover[curCtx] = curId;
+            dispatch(curCtx, curId, "pointermove", button, 1);   // (#3390) pointer系列
             dispatch(curCtx, curId, "mousemove", button, 1);
         }
         return;
@@ -1957,13 +2580,22 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
     if (ev.type == inputcore::EvType::PointerDown) {
         s_jsDown = hit ? std::make_pair(hl->ctx, hit->id)
                        : std::make_pair(std::string(), std::string());
-        if (hit) dispatch(hl->ctx, hit->id, "mousedown", button, 1);
+        if (hit) {
+            dispatch(hl->ctx, hit->id, "pointerdown", button, 1);   // (#3390) pointer系列
+            dispatch(hl->ctx, hit->id, "mousedown", button, 1);
+        }
         return;
     }
-    // PointerUp: mouseup + 同元素按下配对 → click
-    if (hit) dispatch(hl->ctx, hit->id, "mouseup", button, 1);
-    if (hit && s_jsDown.first == hl->ctx && s_jsDown.second == hit->id)
-        dispatch(hl->ctx, hit->id, "click", button, 1);
+    // PointerUp: pointerup/mouseup + 同元素按下配对 → click。
+    // (#3390) 捕获期路由到按下目标(指针移出元素释放仍有up/click — 滑杆结束拖拽)。
+    const std::string upCtx = captured ? s_jsDown.first : (hit ? hl->ctx : std::string());
+    const std::string upId = captured ? s_jsDown.second : (hit ? hit->id : std::string());
+    if (!upId.empty()) {
+        dispatch(upCtx, upId, "pointerup", button, 1);
+        dispatch(upCtx, upId, "mouseup", button, 1);
+        if (s_jsDown.first == upCtx && s_jsDown.second == upId)
+            dispatch(upCtx, upId, "click", button, 1);
+    }
     s_jsDown = std::make_pair(std::string(), std::string());
 }
 
@@ -2297,8 +2929,9 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         }
         // (#3363交互) 命中快照收集: 模型中心/层变换与渲染同一MVP口径(对齐层=
         // 可见区域中心; 非对齐=层矩形中心+层旋转缩放), bbox表值拷贝(事件时
-        // 经 ve键 查活槽叠加实时transform)
-        if (ve->hasJs && !ve->jsHits.empty()) {
+        // 经 ve键 查活槽叠加实时transform)。(#3390) 动态元素登记(活值bbox事件
+        // 时判定, 表项供深度/topmost序)。
+        if (ve->hasJs && (!ve->jsHits.empty() || !ve->dynElems.empty())) {
             SvgJsHitLayer h;
             h.ctx = ve->jsCtx;
             h.key = ve->key;
@@ -2315,6 +2948,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 h.layerSY = l.scaleY;
             }
             h.hits = ve->jsHits;
+            svgJsCollectDynHits(*ve, h.hits);   // (#3390) 动态元素命中登记
             s_jsHitCur.push_back(std::move(h));
         }
         // (#3092) 上屏RT来源分流:
@@ -2393,6 +3027,24 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
                 0.f, 1.f, 1.f,
                 mesh, warpMvp, textUvRect, l.opacity);
+        }
+        // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
+        // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
+        if (ve->jsDynTex != render::INVALID_TEX) {
+            float dur[4]; const float* dynUvRect = nullptr;
+            if (meshCarrier) {
+                const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
+                const float iy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
+                dur[0] = ix; dur[1] = iy;
+                dur[2] = -warpPadX * ix; dur[3] = -warpPadY * iy;
+                dynUvRect = dur;
+            }
+            editor::drawVectorLayerQuad(
+                ve->jsDynTex, ls.canvasW, ls.canvasH, reg, false,
+                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+                (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
+                0.f, 1.f, 1.f,
+                mesh, warpMvp, dynUvRect, l.opacity);
         }
     }
     // (#3363交互) 命中快照提交: 视图参数每帧刷新(平移/缩放/旋转实时跟随);
