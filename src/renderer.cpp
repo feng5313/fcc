@@ -1125,6 +1125,14 @@ struct ViewerVecCacheEntry {
     int jsDynW = 0, jsDynH = 0;
     render::TexHandle jsDynTex = render::INVALID_TEX;
     bool jsDynDirty = false;
+    // (#3380) 动态文字分离overlay: dynElems text元素按显示分辨率独立烘焙(jsDynTex shapes
+    // 保持1x每帧 — 动画场景每帧置脏, 整overlay高分辨率每帧重光栅=性能反模式)。
+    // jsDynTextDirty=文字内容/结构变更标记(overlay静定帧重烘焙); jsDynTextBakeScale=当前烘焙尺度。
+    std::vector<uint8_t> jsDynTextRgba;
+    int jsDynTextCanvasW = 0, jsDynTextCanvasH = 0;
+    render::TexHandle jsDynTextTex = render::INVALID_TEX;
+    bool jsDynTextDirty = false;
+    float jsDynTextBakeScale = 0.f;
 };
 // (#3385) 容器必须是deque(分段存储): push_back永不迁移既有ve元素 —
 // ve->perCurve 指针与 ve->tracks 缓冲恒一致。禁止改回 std::vector:
@@ -1275,7 +1283,13 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
             render::g_backend->destroyTexture(ve.jsDynTex);
             ve.jsDynTex = render::INVALID_TEX;
         }
+        if (ve.jsDynTextTex != render::INVALID_TEX) {   // (#3380) 动态文字纹理同步清理
+            render::g_backend->destroyTexture(ve.jsDynTextTex);
+            ve.jsDynTextTex = render::INVALID_TEX;
+        }
         ve.jsDynRgba.clear();
+        ve.jsDynTextRgba.clear();
+        ve.jsDynTextBakeScale = 0.f;
         return;
     }
     // 子列表(创建序) — 仅动态父; 根=父为静态/脱挂(带静态祖先transform包装)。
@@ -1392,7 +1406,20 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
             nsvgDelete(img);
         }
     }
-    // 动态text元素 → bakeTextItems(同X token口径: y=基线-0.8em, w=0锚点语义)
+    // (#3380) 动态文字已从shapes overlay分离 → svgJsBakeDynTextAtScale按显示分辨率独立烘焙
+    // (nanosvg不渲染<text>, mini-SVG内text元素被解析器忽略, 无双影; jsDynRgba=纯shapes)。
+    svgPremulRgba(ve.jsDynRgba);   // straight→premul(同textRgba上屏采样域)
+    if (ve.jsDynTex != render::INVALID_TEX)   // 重建(同svgBakeTextAtScale口径)
+        render::g_backend->destroyTexture(ve.jsDynTex);
+    ve.jsDynTex = render::g_backend->createTexture(ve.jsDynRgba.data(), W, H);
+}
+
+// (#3380) 动态文字按显示分辨率烘焙(与shapes overlay分离, 镜像静态文字svgBakeTextAtScale口径):
+// TextItem副本fontSizePx缩放ts; x/y归一化分母不变(jsDynW/jsDynH), 画布cw×ch=jsDynW*ts×jsDynH*ts
+// → bx=ti.x*cw=x*ts, by=ti.y*ch=(y-0.8fs)*ts(锚点语义保持)。烘焙→premul→重建纹理。
+// ve.dynElems保持未缩放源(内容变更重烘焙输入)。titems空=无动态文字→清纹理。
+static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, int ch) {
+    if (cw <= 0 || ch <= 0 || !render::g_backend) return;
     static fccedit::FontFaceRef s_dynFace;        // UI字体解析缓存(目录扫描贵)
     static std::string s_dynFaceFor;
     if (s_dynFaceFor != g_config.uiFontName) {
@@ -1401,6 +1428,11 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
                         ? fccedit::FontFaceRef{}
                         : fccedit::ftResolveFontFace(s_dynFaceFor, 400, false);
     }
+    auto hidden = [](const ViewerVecCacheEntry::DynElem* e) {
+        auto it = e->attrs.find("display");
+        return it != e->attrs.end() &&
+               (it->second == "none" || it->second == "hidden");
+    };
     std::vector<fccedit::TextItem> titems;
     for (const auto& id : ve.dynOrder) {
         auto de = ve.dynElems.find(id);
@@ -1412,11 +1444,11 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
         float fs = (float)atof(at.count("font-size") ? at.at("font-size").c_str() : "16");
         if (fs <= 0.f) fs = 16.f;
         fccedit::TextItem ti;
-        ti.x = (float)atof(at.count("x") ? at.at("x").c_str() : "0") / (float)W;
-        ti.y = ((float)atof(at.count("y") ? at.at("y").c_str() : "0") - 0.8f * fs) / (float)H;
+        ti.x = (float)atof(at.count("x") ? at.at("x").c_str() : "0") / (float)ve.jsDynW;
+        ti.y = ((float)atof(at.count("y") ? at.at("y").c_str() : "0") - 0.8f * fs) / (float)ve.jsDynH;
         ti.w = 0.f; ti.h = 0.f;   // 锚点语义(#16366: fitTextItemBox污染防护口径)
         ti.text = tit->second;
-        ti.fontSizePx = fs;
+        ti.fontSizePx = fs * ts;   // (#3380) 按显示分辨率缩放
         ti.weight = (int)atof(at.count("font-weight") ? at.at("font-weight").c_str() : "400");
         ti.bold = (ti.weight >= 600) ? 1 : 0;
         {   auto it = at.find("font-style");
@@ -1441,13 +1473,22 @@ static void svgJsRasterDynOverlay(ViewerVecCacheEntry& ve) {
         }
         titems.push_back(std::move(ti));
     }
-    if (!titems.empty())
-        // clear=false: 保留 nanosvg 光栅的 shapes 像素, text 叠加其上(同缓冲)
-        fccedit::bakeTextItems(titems, ve.jsDynRgba.data(), W, H, nullptr, false);
-    svgPremulRgba(ve.jsDynRgba);   // straight→premul(同textRgba上屏采样域)
-    if (ve.jsDynTex != render::INVALID_TEX)   // 重建(同svgBakeTextAtScale口径)
-        render::g_backend->destroyTexture(ve.jsDynTex);
-    ve.jsDynTex = render::g_backend->createTexture(ve.jsDynRgba.data(), W, H);
+    if (titems.empty()) {   // 无动态文字: 清纹理/缓冲
+        if (ve.jsDynTextTex != render::INVALID_TEX) {
+            render::g_backend->destroyTexture(ve.jsDynTextTex);
+            ve.jsDynTextTex = render::INVALID_TEX;
+        }
+        ve.jsDynTextRgba.clear();
+        ve.jsDynTextBakeScale = 0.f;
+        return;
+    }
+    ve.jsDynTextRgba.assign((size_t)cw * (size_t)ch * 4, 0);
+    fccedit::bakeTextItems(titems, ve.jsDynTextRgba.data(), cw, ch, nullptr);
+    svgPremulRgba(ve.jsDynTextRgba);   // straight→premul(premulSample=2采样域)
+    if (ve.jsDynTextTex != render::INVALID_TEX)   // 重建纹理
+        render::g_backend->destroyTexture(ve.jsDynTextTex);
+    ve.jsDynTextTex = render::g_backend->createTexture(ve.jsDynTextRgba.data(), cw, ch);
+    ve.jsDynTextCanvasW = cw; ve.jsDynTextCanvasH = ch; ve.jsDynTextBakeScale = ts;
 }
 
 // curves 内容 → 解析缓存(命中=零解析; miss=全量解析一次: vd+轨道+映射+签名)
@@ -1900,6 +1941,8 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             render::g_backend->destroyTexture(v.textTex);
         if (v.jsDynTex != render::INVALID_TEX && render::g_backend)  // (#3390) 动态overlay纹理随槽淘汰销毁
             render::g_backend->destroyTexture(v.jsDynTex);
+        if (v.jsDynTextTex != render::INVALID_TEX && render::g_backend)   // (#3380) 动态文字纹理随槽淘汰销毁
+            render::g_backend->destroyTexture(v.jsDynTextTex);
         if (&v != &s_vsaSlots.back()) {
             ViewerVecCacheEntry dead = std::move(v);         // victim旧态暂存(pop后析构)
             v = std::move(s_vsaSlots.back());                // back槽整体转移(指针不变)
@@ -2036,6 +2079,7 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                 de->second.parent = ch.value;   // 空=脱挂(不可见)
             }
             ve.jsDynDirty = true;
+            ve.jsDynTextDirty = true;   // (#3380) 结构变更(创建/挂载/脱挂)罕见 → 文字纹理重烘焙
             continue;
         }
         auto deIt = ve.dynElems.find(ch.id);
@@ -2045,6 +2089,11 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
             else
                 deIt->second.attrs[ch.attr] = ch.value;
             ve.jsDynDirty = true;
+            // (#3380) text元素的任何属性变更(x/y/transform/fill/font-size/textContent/display等)
+            // → 文字纹理重烘焙(静定帧消费)。位置/颜色变更同样须触发, 否则移动或变色文字
+            // 冻结在旧位置旧颜色(分离前每帧烘入shapes缓冲无此问题)。非text元素属性变更不触发。
+            if (deIt->second.tag == "text")
+                ve.jsDynTextDirty = true;
             continue;
         }
         // (#3380) textContent变更 → 更新文字项 + bakeTextItems重烘焙(现有文字机制, 动态文字)。
@@ -3060,6 +3109,28 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
                 0.f, 1.f, 1.f,
                 mesh, warpMvp, dynUvRect, l.opacity);
+            // (#3380) 动态文字overlay: 按显示分辨率重烘焙(zoomSettled+5%阈值 或 内容/结构脏,
+            // 镜像静态文字口径; ts=showScale, >1经clampFullCanvasScale护栏≤8x/16.7M像素/每边16384;
+            // 动画期不重烘焙避免卡顿 — shapes保持1x每帧, 文字仅静定/脏时重烘焙)。
+            if (zoomSettled) {
+                float dts = showScale;
+                if (dts > 1.f) dts = editor::clampFullCanvasScale(dts, ls.canvasW, ls.canvasH);
+                const float dcur = ve->jsDynTextBakeScale;
+                if (dcur <= 0.f || std::abs(dts - dcur) > 0.05f * dcur || ve->jsDynTextDirty) {
+                    svgJsBakeDynTextAtScale(*ve, dts,
+                        (int)std::lround((double)ve->jsDynW * dts),
+                        (int)std::lround((double)ve->jsDynH * dts));
+                    ve->jsDynTextDirty = false;
+                }
+            }
+            if (ve->jsDynTextTex != render::INVALID_TEX) {   // 全画布纹理同shapes口径(dynUvRect复用)
+                editor::drawVectorLayerQuad(
+                    ve->jsDynTextTex, ls.canvasW, ls.canvasH, reg, false,
+                    fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+                    (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
+                    0.f, 1.f, 1.f,
+                    mesh, warpMvp, dynUvRect, l.opacity);
+            }
         }
     }
     // (#3363交互) 命中快照提交: 视图参数每帧刷新(平移/缩放/旋转实时跟随);
