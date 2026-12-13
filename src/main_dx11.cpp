@@ -5638,15 +5638,16 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
         if (dx11PresentStalled() &&
             (targetFrameTime <= 0.0 || targetFrameTime < 1.0 / 30.0))
             targetFrameTime = 1.0 / 30.0;
-        // (#3410) 非顶层动态内容锁定30fps节律: 窗口不在顶层(被覆盖/失焦)时,
-        // 非静态内容(视频/动图/动画播放器/特效动态场景)锁定30fps — ①地板保证
-        // 流畅≥30fps(节流/遮挡低帧率既卡顿又误导自适应画质降档); ②封顶把后台
-        // GPU需求从满帧压到30fps, 缓解双开GPU争用(顶层独占优先)。静态无特效
-        // 图片不强制(可休眠省电)。顶层独占(前台或壁纸模式)不适用, 按用户节律。
+        // (#3410) 非顶层动态内容锁定30fps节律 + 粒子负载削减: 窗口不在顶层(被覆盖/
+        // 失焦)时, 非静态内容(视频/动图/动画播放器/特效动态场景)①锁定30fps — 地板
+        // 保证流畅≥30fps, 封顶把后台GPU需求从满帧压到30fps缓解双开争用; ②粒子配额
+        // 额外×0.25(aq::setBackgroundLoadReduced)压低每帧粒子GPU成本。静态无特效图片
+        // 不强制(可休眠省电)。顶层独占(前台或壁纸)清除削减门自动恢复全量。
         // 置于stall地板之后, 同口径。
-        if (!platformWindowIsForeground() && !desktopWallpaperIsActive() &&
-            fccHasDynamicContent())
-            targetFrameTime = 1.0 / 30.0;
+        const bool bgDynamic = !platformWindowIsForeground() &&
+                               !desktopWallpaperIsActive() && fccHasDynamicContent();
+        aq::setBackgroundLoadReduced(bgDynamic);
+        if (bgDynamic) targetFrameTime = 1.0 / 30.0;
         // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
         // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
         // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
