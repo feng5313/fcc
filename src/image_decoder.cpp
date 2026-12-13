@@ -4745,7 +4745,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
 // fcpGen: (#3045④) >0时fcp解析逐层检查代数, 落代即中止(调用方丢弃结果)
 // ============================================================================
 PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects,
-                                uint64_t fcpGen) {
+                                uint64_t fcpGen, bool includeVecPix) {
     PixelData result;
 
     // 内嵌图片由 loadTextureSync 直接从内存处理，不走文件解码
@@ -4910,7 +4910,9 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                 std::vector<uint8_t> composited;
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
-                if (fcp::compositeFcp(doc, composited, fcpEffects, fcpEffects)) {
+                // includeVecPix: 看图链(quick/hi-res)矢量不烘焙(#3404, GPU叠加层
+                // 唯一渲染AA); 无GPU宿主(缩略图/封面)保持true
+                if (fcp::compositeFcp(doc, composited, fcpEffects, includeVecPix)) {
                     // 图层原始像素+未应用调色参数数值登记(#2746):
                     // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
                     if (!encFiltered) fcp::cacheFcpLayers(path, doc);
@@ -5394,9 +5396,8 @@ PixelData decodeFile(const std::string& path) {
 // decodeFileQuick — 渐进式加载首屏：快速生成屏幕尺寸缩略图
 // ============================================================================
 PixelData decodeFileQuick(const std::string& path, int maxDim, bool standaloneFx) {
-    (void)standaloneFx;   // (#3383) 快显底图恒含矢量烘焙像素: fp==0期(层缓存未就绪,
-                          // renderer跳过矢量overlay)唯一笔迹来源; hi-res完成时同批产出
-                          // 无烘焙底图+fp(同函数产出自洽切换, 零双画窗口)。
+    (void)standaloneFx;   // (#3404) 保留兼容参数(已无效): 快显矢量不烘焙,
+                          // GPU叠加层AA唯一渲染; 详见.fcc分支注释。
     PixelData empty;
 
     // 内嵌图片由 loadTextureSync 直接从内存处理
@@ -5427,14 +5428,14 @@ PixelData decodeFileQuick(const std::string& path, int maxDim, bool standaloneFx
     }
 #endif
 
-    // (#3045①大图秒开) .fcc: 容器缩略图条目文件级定点直读(尾窗EOCD+中央目录+
-    // STORED偏移直读, 零全档读入/零图层解码=毫秒级)。origW/H=画布尺寸 →
-    // 主循环据 downsampled 排队后台全量解码无缝替换(enqueueHiResUpgrade,
-    // 现有渐进框架)。失败(无缩略图/加密锁定/请求页≠stack序首个页组)回退
-    // 下方全量路径。⑥与.fcc_cache/{name}.jpg盘缓存(shellext/thumb_gen专用,
-    // 看图显示不读)零交集无冲突。
+    // (#3404) .fcc 快显: 恒走全量合成(见下), 不再秒开容器缩略图 — 256px
+    // 缩略图含保存期烘焙矢量, 上屏即低清(#3383)且与GPU矢量叠加双画(α翻倍)。
+    // 合成同批登记层缓存(层像素+矢量曲线), renderer的GPU矢量叠加层立即
+    // AA渲染(#3389超采样+Lanczos3), 从首帧起笔迹无锯齿、无缺笔迹窗口。
+    // ⑥与.fcc_cache/{name}.jpg盘缓存(shellext/thumb_gen专用, 看图显示不读)
+    // 零交集无冲突。
     // 页键#pN先拆分: "x.fcc#p0"整体extension=".fcc#p0"不判为fcc, 须按真实路径判;
-    // 首页(=stack序首个页组)命中缩略图, 其余页回退pageFilter全量解码。
+    // 非首页经pageFilter全量解码(decodeFileDownsampled内部处理)。
     std::string physPathFcc;
     int pageFcc = -1;
     splitSourcePageKey(path, physPathFcc, pageFcc);
@@ -5446,41 +5447,13 @@ PixelData decodeFileQuick(const std::string& path, int maxDim, bool standaloneFx
         // 缩略图条目同样加密锁定, 免无谓尝试与"fcp文件损坏"误导日志;
         // 密码弹框由 showImage gate / main_dx11 启动前移 gate 驱动, 解锁后照常解码。
         if (fcp::crypto::needsPassword(physPathFcc)) return empty;
-        // (#3383风主令) 容器缩略图恒256px(保存侧fcp_format.cpp: 短边封顶256),
-        // 零解码快路径仅当需求分辨率≤缩略图实有才可用 — 256px放大上屏=WARP
-        // 快显/主链quick"4K屏显示小图却极低分辨率"根因(矢量笔迹糊淡)。
-        // 需求=min(画布,maxDim): 画布≤maxDim(图不大于屏)=须画布全分辨率,
-        // 仅画布>>maxDim才允许降到maxDim对齐屏幕。
-        std::vector<uint8_t> rgba;
-        int w = 0, h = 0, cw = 0, chh = 0;
-        auto t0 = std::chrono::steady_clock::now();
-        if (fcp::loadFcpThumbnailQuick(physPathFcc, rgba, w, h, cw, chh, pageFcc, physPathFcc)) {
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - t0).count();
-            int capNeed = maxDim > 0 ? std::min(std::max(cw, chh), maxDim)
-                                     : std::max(cw, chh);
-            if (std::max(w, h) >= capNeed) {
-                LOGI("[解码] (#3045) fcp缩略图秒开: %s (%dx%d←画布%dx%d) 耗时%lldms\n",
-                         path.c_str(), w, h, cw, chh, (long long)ms);
-                PixelData r;
-                r.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
-                r.w = w; r.h = h;
-                r.origW = cw; r.origH = chh;
-                r.downsampled = true;  // 容器缩略图恒为降采样预览, 全量替换待后台
-                return r;
-            }
-            // (#3383) 缩略图分辨率不足需求 → 丢弃, 走全量合成(下方
-            // decodeFileDownsampled: parse+compositeFcp后applyMaxDim只降不升)。
-            // 合成恒含矢量烘焙像素(standaloneFx恒真语义见函数头) — fp==0期
-            // (层缓存未就绪, renderer跳过overlay)笔迹唯一来源; hi-res完成时
-            // 同批产出无烘焙底图+fp(renderer.cpp fp==0跳overlay判定自洽)。
-            // 合成耗时=画布尺寸线性, 小画布毫秒级。
-            LOGI("[解码] (#3383) fcp缩略图%dx%d不足需求长边%d → 全量合成: "
-                     "%s (缩略图耗时%lldms)\n",
-                     w, h, capNeed, path.c_str(),
-                     (long long)ms);
-            return decodeFileDownsampled(path, maxDim, true, 0);
-        }
+        // (#3404) 看图快显链矢量笔迹恒由renderer GPU叠加层AA渲染(#3085口径):
+        // 容器缩略图(恒256px, 含保存期烘焙矢量像素)不再直接上屏 — 256px上屏
+        // 即低清(#3383), 且烘焙矢量与GPU矢量叠加双画(α翻倍)。恒走全量合成:
+        // fcpEffects=true(quick期CPU效果链起效, 调色快显不回退),
+        // includeVecPix=false(矢量不烘焙; 层缓存同批登记, GPU叠加层立即
+        // AA渲染, 无缺笔迹窗口; 合成耗时=画布线性, 小画布毫秒级)。
+        return decodeFileDownsampled(path, maxDim, true, 0, false);
     }
 
     // 其它格式 (PNG/WebP/TIFF/BMP/SVG/ICO/PCX/GIF): stb_image 完整解码 → box-filter

@@ -566,12 +566,23 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
     auto* B = render::g_backend;
     if (dabX.empty() || !B) return false;
     const float baseRadius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss
+    // (#3404) AA渐变带下限: smoothFade渐变带=radius*(1-hardness), 高硬度
+    // (hardness≈1)笔迹1px硬边=100%显示锯齿根因。显示RT渲染链保证渐变带
+    // ≥min(2px, 半径/2)画布域(屏幕域2px×show; 数学与渲染密度ss无关, ss
+    // 放大半径同时等比放大渐变带)。仅软化显示: 保存像素/实时笔刷/CPU烘焙
+    // (rasterizeVectorLayerCPU)语义不动。
+    float hEff = st.hardness;
+    const float radiusCanvas = std::max(st.size, 0.f) * 0.5f;
+    if (radiusCanvas > 1e-3f) {
+        const float fadeMin = std::min(2.f, radiusCanvas * 0.5f);
+        hEff = std::min(hEff, 1.f - fadeMin / radiusCanvas);
+    }
     static std::vector<EdgeDabBatch> batches;
     bucketEdgeDabs(dabX, dabY, dabP, st, baseRadius, opa, batches);
     for (const auto& bat : batches) {
         if (bat.x.empty()) continue;
         if (!B->beginPaintTarget(dstRT)) return false;
-        B->paintDabs(bat.x.data(), bat.y.data(), (int)bat.x.size(), bat.radius, st.hardness,
+        B->paintDabs(bat.x.data(), bat.y.data(), (int)bat.x.size(), bat.radius, hEff,
                      bat.opacity, r, g, b,
                      0, W, H, selTex, st.shape, cmask, true,
                      st.shape == 3 ? strokeSeed : -1.f);
@@ -1677,6 +1688,9 @@ float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
 // 每边≤16384、总像素≤16.7M(#2846原口径)
 float clampFullCanvasScale(float want, int canvasW, int canvasH) {
     const double cw = (double)std::max(1, canvasW), ch = (double)std::max(1, canvasH);
+    // (#3404) 静态清屏AA: 全画布RT密度下限2×(边缘过渡带≥2px+线性下采样);
+    // 大画布由预算护栏降档(物理极限, 非门控)
+    if (want < 2.f) want = 2.f;
     if (want > 1.001f) {
         const double budget = 16777216.0;
         if (cw * want * ch * want > budget) want = (float)std::sqrt(budget / (cw * ch));
@@ -1766,6 +1780,10 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
     const float rw = out.x1 - out.x0, rh = out.y1 - out.y0;
     if (rw <= 0.f || rh <= 0.f) return false;
     float sc = target >= 1e-4f ? target : 1.f;
+    // (#3404) 静态清屏AA: RT密度下限2×(RT域边缘过渡带≥2px + 上屏线性下采样
+    // =真AA); 手势期保持覆盖优先(量化区零重渲, 轻度糊可接受)。大画布由下方
+    // 预算护栏自动降档(物理极限, 非缩放/分辨率门控)。
+    if (!gestureActive) sc = std::max(sc, 2.f);
     const double budget = 26214400.0;           // RT像素上限(≈100MB)
     if (rw * sc > 16384.f) sc = std::min(sc, 16384.f / rw);
     if (rh * sc > 16384.f) sc = std::min(sc, 16384.f / rh);
@@ -1995,21 +2013,21 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
         aaCapable = (k > 1.01f && W2 > W && H2 > H);
         if (aaCapable) {
             render::TexHandle ssRT = ensureVecSsRT(&s_vecSsRT, &s_vecSsW, &s_vecSsH, W2, H2);
-            if (ssRT != render::INVALID_TEX &&
+            bool renderOk = ssRT != render::INVALID_TEX &&
                 renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)ssRT,
-                                       region.rasterScale * k, region.x0, region.y0,
-                                       W2, H2)) {
+                                        region.rasterScale * k, region.x0, region.y0,
+                                       W2, H2);
+            if (renderOk) {
                 render::TexHandle midRT = ensureVecSsRT(&s_vecSsMid, &s_vecSsMidW,
                                                         &s_vecSsMidH, W, H2);
-                if (midRT != render::INVALID_TEX &&
-                    B->applyResizePass(ssRT, midRT, W2, W, 0, false, false) &&
-                    B->applyResizePass(midRT, fresh, H2, H, 1, false, false))
-                    rasterOk = true;   // AA链成功
+                bool r1 = midRT != render::INVALID_TEX &&
+                    B->applyResizePass(ssRT, midRT, W2, W, 0, false, false);
+                bool r2 = r1 && B->applyResizePass(midRT, fresh, H2, H, 1, false, false);
+                rasterOk = r2;   // AA链成功
             }
         }
     }
     if (!rasterOk && aaCapable) {
-        // (#3389AA) resize未就绪兜底: **不入缓存**的temp RT — 下帧ensure必落
         // 此处重试全链(shader后台编译窗口百ms级后AA成功入缓存; 若兜底入缓存
         // =同sig命中永不重试恒无AA死锁)。temp复用零churn; 兜底期每帧1x重渲
         // =视口级成本(启动窗口可承受)。
@@ -2032,12 +2050,17 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
     }
     // (#15136) LRU上限 6→24: 当前页 11 矢量层>6 = 每帧 ensure 逐层驱逐重建
     // (LRU抖动=每帧全部矢量RT重光栅化, test3.pdf 实测 63ms/帧/13fps 根因);
-    // 视口级 RT≈1.5-6MB, 24 张≈百MB 级可接受, 静止期 ensure 由渲染层门控跳过
-    constexpr size_t kMax = 24;   // LRU上限(编辑显示中多页同显+看图当前+WARP)
-    if (s_sharedVecRT.size() >= kMax) {
+    // 静止期 ensure 由渲染层门控跳过。(#3404) RT密度下限2×后单张字节×4:
+    // 加总字节上限512MB兜底(大画布多页最坏场景驱逐最旧, 物理预算非门控)。
+    constexpr size_t kMax = 24;   // LRU槽数上限(编辑显示中多页同显+看图当前+WARP)
+    constexpr size_t kMaxBytes = 512ull * 1024 * 1024;   // RT总字节上限
+    size_t totalBytes = (size_t)W * H * 4;
+    for (const auto& s : s_sharedVecRT) totalBytes += (size_t)s.W * s.H * 4;
+    while (s_sharedVecRT.size() >= kMax || (totalBytes > kMaxBytes && !s_sharedVecRT.empty())) {
         size_t victim = 0;
         for (size_t i = 1; i < s_sharedVecRT.size(); i++)
             if (s_sharedVecRT[i].use < s_sharedVecRT[victim].use) victim = i;
+        totalBytes -= (size_t)s_sharedVecRT[victim].W * s_sharedVecRT[victim].H * 4;
         if (s_sharedVecRT[victim].tex)
             B->destroyTexture((render::TexHandle)s_sharedVecRT[victim].tex);
         s_sharedVecRT.erase(s_sharedVecRT.begin() + (long)victim);

@@ -185,8 +185,11 @@ PixelData decodeFile(const std::string& path);
 /// fcpEffects: .fcc/.ora 图层调光调色/滤镜/美颜(fcc_adjust)是否在CPU合成时起效 —
 /// 看图侧走 GPU 逐层起效(#2746)故传 false；缩略图/封面等无GPU产出最终画面传 true(#2790)
 /// fcpGen: (#3045④) >0时fcp解析逐层检查代数, 落代即中止(调用方丢弃结果)
+/// includeVecPix: (#3404) 矢量线框层像素是否参与CPU合成 — 看图快显链传 false
+/// (底图不含烘焙矢量, 矢量笔迹恒由renderer GPU叠加层AA渲染); 缩略图/封面等
+/// 无GPU叠加场景(默认)保持 true(#3085)
 PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects = false,
-                                uint64_t fcpGen = 0);
+                                uint64_t fcpGen = 0, bool includeVecPix = true);
 
 /// 从内存字节解码图像（线程安全，无 GL 调用）
 /// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器) → RAW(LibRaw)
@@ -202,9 +205,9 @@ bool probeImageHeaderSize(const std::string& path, int& outW, int& outH);
 /// Windows 下 JPEG/PNG/WebP/TIFF/BMP 走 WIC IWICBitmapScaler；
 /// 其它格式 (SVG/ICO/PCX/GIF) 回退到 decodeFileDownsampled (box-filter maxDim)
 /// origW/origH 始终是真实原始尺寸，w/h 是缩略尺寸，downsampled 标识是否需要后续升级
-/// (#3383) standaloneFx保留兼容参数(已无效): .fcc快显底图恒含矢量烘焙像素 —
-/// fp==0期(层缓存未就绪, renderer跳过矢量overlay)笔迹唯一显示来源; hi-res
-/// 完成时同批产出无烘焙底图+fp, 自洽切换零双画窗口
+/// (#3404) standaloneFx保留兼容参数(已无效): .fcc快显恒走全量合成且矢量
+/// 不烘焙 — 矢量笔迹由renderer GPU叠加层AA渲染(#3389), 与调色参数fp
+/// 解耦; 层缓存与底图同批登记, 首帧即AA无缺笔迹窗口
 PixelData decodeFileQuick(const std::string& path, int maxDim,
                           bool standaloneFx = true);
 

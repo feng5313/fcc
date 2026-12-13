@@ -2865,9 +2865,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         B->setDeformBuffer(nullptr, 0);
     }
     B->setBlendMode(0);
-    // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
-    float halfStep = std::round(showScale * 2.f) * 0.5f;
-    B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
+    // 缩放到位/半整数倍=点对点最近邻(文字烘焙RT与编辑模式同一过滤判据);
+    // (#3404) 曲线RT密度恒≥2×: 曲线quad恒线性(下采样=AA, 1:1=原值无损),
+    // 在drawVectorLayerQuad调用处局部切换, 文字quad与本行默认维持原判据
+    const float halfStep = std::round(showScale * 2.f) * 0.5f;
+    const bool nearestByScale = showScale >= 1.0f ||
+                                std::abs(showScale - halfStep) < 0.01f;
+    B->setNearestFilter(nearestByScale);
     // (#3085 F11 统一链) .fcc 矢量帧动画 = **复用编辑播放装载求值链同一份代码**:
     // editorBuildFrameAnimCtx(轻量 ctx, 无像素) → editorFrameAnimTracks(轨道,
     // svgFrameDiffTracks 内核) → ensureSvgAnimVectorDisplay(t=docTime)。
@@ -2958,12 +2962,15 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 ur[3] = -(warpPadY * ky * iy + reg.y0 * reg.rasterScale / (float)reg.H);
                 uvRect = ur;
             }
+        // (#3404) 曲线RT密度≥2×: 恒线性(下采样=AA, 1:1=原值无损)
+        B->setNearestFilter(false);
         editor::drawVectorLayerQuad(
             (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
             fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
             (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
             l.rotation, l.scaleX, l.scaleY,   // (#3318) 图层变换(旋转/缩放)应用
             mesh, warpMvp, uvRect, l.opacity);
+        B->setNearestFilter(nearestByScale);
         }
     };
     const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
@@ -3079,12 +3086,15 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#2878十轮·风主令) 唯一上屏函数drawVectorLayerQuad: MVP数学+premul
         // 采样收敛(编辑/看图/WARP同一实现, 同一张RT); (#3318) fcp层变换字段
         // (fcc_scale_x/y/rotation)传入 — 图层变换在看图模式应用(与编辑同数学)
+        // (#3404) 曲线RT密度≥2×: 恒线性(下采样=AA, 1:1=原值无损)
+        B->setNearestFilter(false);
         editor::drawVectorLayerQuad(
             (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
             fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
             (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
             l.rotation, l.scaleX, l.scaleY,
             mesh, warpMvp, uvRect, l.opacity);
+        B->setNearestFilter(nearestByScale);
         // (#3380) SVG文字叠加: 烘焙文字纹理经同一drawVectorLayerQuad上屏, 盖在矢量曲线之上
         // (sr2.svg文字须在背景rect之上; 合成底图会被curve覆盖)。全画布纹理→uvRect=nullptr全幅映射。
         if (ve->textTex != render::INVALID_TEX) {
@@ -3642,9 +3652,11 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     // 区域量化稳定+静定后一次精确重建)
     auto drawVecOverlay = [&](render::Mat4* warpMvp = nullptr,
                               float padX = 0.f, float padY = 0.f) {
-        // (#2846口径一致) 仅未应用参数(.fcc图层含调色数值→走GPU合成链)的文档
-        // 逐层实时叠加矢量; fp=0时底图纹理已含烘焙内容, 重复叠加会双倍alpha
-        if (!flsShared || flsShared->fp == 0) return;
+        // (#3404) 矢量笔迹恒走GPU AA链(#3389超采样+Lanczos3下采样): 底图
+        // (quick/hi-res合成)恒不含烘焙矢量(#3085口径), 与调色参数fp无关;
+        // flsShared空=层缓存未就绪(解码中)或FCP动画播放(帧画面自带矢量),
+        // 两种情况均无叠加数据, 跳过。
+        if (!flsShared) return;
         const float cs = (float)std::max(1, flsShared->canvasW);
         const float showScale = v.baseW > 0 ? v.scale * v.baseW / cs : v.scale;
         const float targetRatio = v.baseW > 0 ? v.targetScale * v.baseW / cs : v.scale;

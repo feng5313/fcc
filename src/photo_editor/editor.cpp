@@ -11092,17 +11092,19 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
     // 编辑器旧"≥100%或半整数倍=最近邻"使同一纹理在编辑态锐一档 → 进编辑整幅
     // 字形/边缘逐像素跳变(冷路径viewdiff实测0.045)。仅当texel与屏幕像素严格
     // 点对点(缩放=1且quad左上角落在整数像素界)时两种过滤同果, 才用最近邻。
+    // (#2957) 画布旋转/翻转下quad采样非轴对齐, 两种过滤不再同果 → 恒线性
+    // (#3404) 提升作用域: 矢量quad线性切换后需恢复位图点对点判据
+    bool pointToPoint = false;
     {
         float dispW2 = ctx.canvasW * edScale * 0.5f;
         float dispH2 = ctx.canvasH * edScale * 0.5f;
         float left = fboW * 0.5f + ctx.viewOffsetX - dispW2;
         float top = fboH * 0.5f + ctx.viewOffsetY - dispH2;
-        // (#2957) 画布旋转/翻转下quad采样非轴对齐, 两种过滤不再同果 → 恒线性
-        bool pointToPoint = std::abs(edScale - 1.0f) < 1e-4f &&
-                            std::abs(left - std::round(left)) < 1e-3f &&
-                            std::abs(top - std::round(top)) < 1e-3f &&
-                            !ctx.edViewRotated90() &&
-                            !ctx.canvasFlipH && !ctx.canvasFlipV;
+        pointToPoint = std::abs(edScale - 1.0f) < 1e-4f &&
+                       std::abs(left - std::round(left)) < 1e-3f &&
+                       std::abs(top - std::round(top)) < 1e-3f &&
+                       !ctx.edViewRotated90() &&
+                       !ctx.canvasFlipH && !ctx.canvasFlipV;
         render::g_backend->setNearestFilter(pointToPoint);
     }
 
@@ -11415,6 +11417,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             // 上屏函数drawVectorLayerQuad(看图/WARP/退出交接同一实现: quad
             // MVP数学+premul域插值采样); 显示比=vecEdScale浮点(与看图
             // showScale同式同值); 整层口径含层自身旋转/缩放
+            // (#3404) 曲线RT密度≥2×: 恒线性(下采样=AA, 1:1=原值无损);
+            // 笔迹进行中1×直通纹理同受益(线性1:1=原值)
+            render::g_backend->setNearestFilter(false);
             editor::drawVectorLayerQuad(
                 (render::TexHandle)vecTex, ctx.canvasW, ctx.canvasH,
                 vecReg, vecRegionQuad, fboW, fboH, vecEdScale,
@@ -11423,6 +11428,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
                 l->rotation, l->scaleX, l->scaleY,
                 mesh, nullptr, nullptr, l->opacity,
                 edFlipH, edFlipV);   // (#2957) 画布旋转+翻转
+            render::g_backend->setNearestFilter(pointToPoint);   // 恢复位图层判据
             continue;   // 矢量层无Ctrl变形浮动副本
         }
 
