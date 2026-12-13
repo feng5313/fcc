@@ -328,7 +328,10 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                      SoftBodyDebugState sb = getSoftBodyDebugState();
                      const char* sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
                      extern double renderVideoShownFps();  // (#2654) 画面真实上屏率(1s窗)
-                     dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
+                      // (#3406) dbgPrint→LOGI: 帧率3s均值日志走stdout在daemon/后台
+                      // 模式下丢失, 日志文件不可见(4K性能分析盲区)。LOGI进文件
+                      // 且非debug模式零开销, 3s一行无日志量风险。
+                      LOGI("[帧率] mode=%s fps=%.0f avgMs=%.3f "
                               "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
                               "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
                               "presFps=%.0f shown=%.1f "

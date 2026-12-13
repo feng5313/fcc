@@ -1133,6 +1133,12 @@ struct ViewerVecCacheEntry {
     render::TexHandle jsDynTextTex = render::INVALID_TEX;
     bool jsDynTextDirty = false;
     float jsDynTextBakeScale = 0.f;
+    // (#3406) dyn文字烘焙目标=bbox子区域(非全画布): JS标签每帧位置动画时
+    // 全画布33MB重光栅+上传=4K全屏31ms驱动stall(DEFAULT纹理UpdateSubresource
+    // 等GPU释放)。bbox烘焙缩量+DYNAMIC Map路径(视频流同款)→每帧重烘~1ms级。
+    // bbox宽高128px量化: 纯平移时尺寸稳定(纹理尺寸匹配免重建churn)。
+    float jsDynTextBBoxX = 0.f, jsDynTextBBoxY = 0.f;
+    float jsDynTextBBoxW = 0.f, jsDynTextBBoxH = 0.f;
 };
 // (#3385) 容器必须是deque(分段存储): push_back永不迁移既有ve元素 —
 // ve->perCurve 指针与 ve->tracks 缓冲恒一致。禁止改回 std::vector:
@@ -1707,15 +1713,68 @@ static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, i
         ve.jsDynTextBakeScale = 0.f;
         return;
     }
-    ve.jsDynTextRgba.assign((size_t)cw * (size_t)ch * 4, 0);
-    fccedit::bakeTextItems(titems, ve.jsDynTextRgba.data(), cw, ch, nullptr);
+    // (#3406) 烘焙目标=文字联合bbox(非全画布): JS标签每帧位置动画→全画布33MB
+    // 重光栅+DEFAULT纹理UpdateSubresource(纹理被GPU引用时驱动同步等待)
+    // =4K全屏31ms睡眠stall(主线程CPU仅2ms实锤驱动等待)。bbox烘焙量缩数十倍
+    // +DYNAMIC纹理Map(DISCARD)上传(视频流同款快路径)→每帧重烘~1ms级。
+    // bbox宽高128px量化: 纯位置平移时RT尺寸稳定(尺寸匹配免重建防churn)。
+    // (#3406) 恒走bbox子区域烘焙: warp/mesh载体由文字quad复合uvRect完成映射
+    // (旧fullCanvas保守分支=4K全屏25.8ms烘焙stall残留, sr.svg看图即mesh载体)
+    float bx0 = 1.f, by0 = 1.f, bx1 = 0.f, by1 = 0.f;
+    int bw = 0, bh = 0;
+    {
+        float fsMax = 1.f;
+        for (const auto& ti : titems)
+            fsMax = std::max(fsMax, ti.fontSizePx / ts);   // 反推SVG域字号
+        bx0 = 1.f; by0 = 1.f; bx1 = 0.f; by1 = 0.f;
+        for (const auto& ti : titems) {
+            const float fsN = ti.fontSizePx / ts;
+            // 粗估文字宽(len×fs×0.62 保守) + text-anchor: 0左1中2右
+            const float wN = (float)ti.text.size() * fsN * 0.62f / (float)ve.jsDynW;
+            const float hN = fsN * 1.25f / (float)ve.jsDynH;
+            float lx = ti.x, ux = ti.x;
+            if (ti.textAlign == 0) ux += wN;
+            else if (ti.textAlign == 1) { lx -= 0.5f * wN; ux += 0.5f * wN; }
+            else lx -= wN;
+            const float ly = ti.y - 0.25f * hN, uy = ti.y + hN;
+            bx0 = std::min(bx0, lx); by0 = std::min(by0, ly);
+            bx1 = std::max(bx1, ux); by1 = std::max(by1, uy);
+        }
+        // 外扩半字号余量(字形伸部/宽估误差) + clamp画布域
+        const float pxN = 0.5f * fsMax / (float)ve.jsDynW;
+        const float pyN = 0.5f * fsMax / (float)ve.jsDynH;
+        bx0 = std::max(0.f, bx0 - pxN); by0 = std::max(0.f, by0 - pyN);
+        bx1 = std::min(1.f, bx1 + pxN); by1 = std::min(1.f, by1 + pyN);
+        if (bx1 <= bx0) { bx0 = 0.f; bx1 = 1.f; }
+        if (by1 <= by0) { by0 = 0.f; by1 = 1.f; }
+        // RT=精确bbox×ts(等向密度: 1RT像素=1/ts SVG单位, 字号fs×ts纵横恒
+        // 正确); 不量化 — 位置平移不改bbox宽高(纹理免重建), 宽高只随内容
+        // 变化才重建; 量化会破坏x/y等向密度=字形纵横失真(#16611错位根因2)。
+        bw = std::min(std::max(2, (int)std::lround((bx1 - bx0) * (float)cw)), cw);
+        bh = std::min(std::max(2, (int)std::lround((by1 - by0) * (float)ch)), ch);
+        // ti重归一化到bbox域[0,1]: bakeTextItems内部 ti.x×W=RT像素
+        // (错位根因1: 旧只减原点→ti.x∈[0,bboxWN]×RT宽=整体右/下偏移)
+        const float bwn = std::max(bx1 - bx0, 1e-6f);
+        const float bhn = std::max(by1 - by0, 1e-6f);
+        for (auto& ti : titems) { ti.x = (ti.x - bx0) / bwn; ti.y = (ti.y - by0) / bhn; }
+    }
+    ve.jsDynTextRgba.assign((size_t)bw * (size_t)bh * 4, 0);
+    fccedit::bakeTextItems(titems, ve.jsDynTextRgba.data(), bw, bh, nullptr);
     svgPremulRgba(ve.jsDynTextRgba);   // straight→premul(premulSample=2采样域)
-    // (#3406) 同jsDynTex: 复用替代销毁重建(rebake时尺寸常变→就地重建分支)
+    // (#3406) 纹理DYNAMIC化+自管重建: 尺寸变化时destroy+createStreamingTexture
+    // (DYNAMIC, Map直写), 走updateTextureData尺寸匹配的Map(DISCARD)快路径;
+    // 旧DEFAULT+UpdateSubresource在被GPU引用时驱动同步等待=31ms根因。
+    if (ve.jsDynTextTex == render::INVALID_TEX ||
+        ve.jsDynTextCanvasW != bw || ve.jsDynTextCanvasH != bh) {
+        if (ve.jsDynTextTex != render::INVALID_TEX)
+            render::g_backend->destroyTexture(ve.jsDynTextTex);
+        ve.jsDynTextTex = render::g_backend->createStreamingTexture(bw, bh);
+    }
     if (ve.jsDynTextTex != render::INVALID_TEX)
-        render::g_backend->updateTextureData(ve.jsDynTextTex, ve.jsDynTextRgba.data(), cw, ch);
-    else
-        ve.jsDynTextTex = render::g_backend->createTexture(ve.jsDynTextRgba.data(), cw, ch);
-    ve.jsDynTextCanvasW = cw; ve.jsDynTextCanvasH = ch; ve.jsDynTextBakeScale = ts;
+        render::g_backend->updateTextureData(ve.jsDynTextTex, ve.jsDynTextRgba.data(), bw, bh);
+    ve.jsDynTextCanvasW = bw; ve.jsDynTextCanvasH = bh; ve.jsDynTextBakeScale = ts;
+    ve.jsDynTextBBoxX = bx0; ve.jsDynTextBBoxY = by0;
+    ve.jsDynTextBBoxW = bx1 - bx0; ve.jsDynTextBBoxH = by1 - by0;
 }
 
 // curves 内容 → 解析缓存(命中=零解析; miss=全量解析一次: vd+轨道+映射+签名)
@@ -2993,16 +3052,6 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         vd.styles.push_back(st);
         lastKept = ci;   // (#3182⑤) 链跟踪
     }
-    {   // (#3208取证) token解码端shadow链一次性dump
-        size_t nGrp = 0, nSig = 0, nTok = 0;
-        for (const auto& s : vd.styles) {
-            if (s.shadowGroup > 0) nGrp++;
-            if (s.shadowSigma > 0.01f) nSig++;
-            if (s.svg) nTok++;
-        }
-        LOGD("[shadowdbg] 解码端 styles=%zu shadowGroup>0=%zu sigma>0=%zu svg=%zu\n",
-             vd.styles.size(), nGrp, nSig, nTok);
-    }
     return !vd.anchors.empty();
 }
 
@@ -3370,13 +3419,34 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                     (int)std::lround((double)ve->jsDynH * dts));
                 ve->jsDynTextDirty = false;
             }
-            if (ve->jsDynTextTex != render::INVALID_TEX) {   // 全画布纹理同shapes口径(dynUvRect复用)
+            if (ve->jsDynTextTex != render::INVALID_TEX) {
+                // (#3406) 文字quad=bbox子区域: layer几何=烘焙RT域映射画布
+                // (非warp口径); warp/mesh载体下quad走warpMvp(顶点UV=全画布
+                // 归一化+pad补偿), RT为bbox子区域 → uvRect复合bbox映射:
+                // u_warp=u*ix+offx → u_bbox=(u_warp-bx0N)/bwN 链式展开。
+                const float twN = (float)ve->jsDynTextCanvasW /
+                    std::max(1.f, (float)ve->jsDynW * ve->jsDynTextBakeScale);
+                const float thN = (float)ve->jsDynTextCanvasH /
+                    std::max(1.f, (float)ve->jsDynH * ve->jsDynTextBakeScale);
+                float tdur[4];
+                const float* textUvRect = dynUvRect;
+                if (meshCarrier && dynUvRect) {
+                    const float isx = 1.f / std::max(twN, 1e-4f);
+                    const float isy = 1.f / std::max(thN, 1e-4f);
+                    tdur[0] = dynUvRect[0] * isx;
+                    tdur[1] = dynUvRect[1] * isy;
+                    tdur[2] = (dynUvRect[2] - ve->jsDynTextBBoxX) * isx;
+                    tdur[3] = (dynUvRect[3] - ve->jsDynTextBBoxY) * isy;
+                    textUvRect = tdur;
+                }
                 editor::drawVectorLayerQuad(
                     ve->jsDynTextTex, ls.canvasW, ls.canvasH, reg, false,
                     fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
-                    (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
+                    twN * (float)ls.canvasW, thN * (float)ls.canvasH,
+                    ve->jsDynTextBBoxX * (float)ls.canvasW,
+                    ve->jsDynTextBBoxY * (float)ls.canvasH,
                     0.f, 1.f, 1.f,
-                    mesh, warpMvp, dynUvRect, l.opacity);
+                    mesh, warpMvp, textUvRect, l.opacity);
             }
         }
     }

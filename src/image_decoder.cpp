@@ -3269,15 +3269,6 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
         LOGW("[解码] SVG 无可见内容: %s\n", path.c_str());
         return false;
     }
-    {   // (#3208取证) shadow链路载入一次性dump: 解析端shadowGroup/sigma非零计数
-        size_t nGrp = 0, nSig = 0;
-        for (const auto& c : out.curves) {
-            if (c.shadowGroup > 0) nGrp++;
-            if (c.shadowSigma > 0.01f) nSig++;
-        }
-        LOGD("[shadowdbg] 解析端 curves=%zu shadowGroup>0=%zu sigma>0=%zu\n",
-             out.curves.size(), nGrp, nSig);
-    }
     LOGI("[解码] SVG 矢量: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
              out.width, out.height, out.curves.size(), out.textItems.size(),
              out.imageItems.size(), out.clipRefs.size(), path.c_str());

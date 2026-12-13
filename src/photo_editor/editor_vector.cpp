@@ -2582,15 +2582,6 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
         }
         ci = j;
     }
-    {   // (#3208取证) 动画槽shadow链一次性dump
-        size_t nGrp = 0, nSig = 0;
-        for (const auto& gg : slot.groups) {
-            if (gg.fillSt.shadowGroup > 0 || gg.strokeSt.shadowGroup > 0) nGrp++;
-            if (gg.fillSt.shadowSigma > 0.01f || gg.strokeSt.shadowSigma > 0.01f) nSig++;
-        }
-        LOGD("[shadowdbg] 动画槽 groups=%zu shadowGroup>0=%zu sigma>0=%zu\n",
-             slot.groups.size(), nGrp, nSig);
-    }
     // (#3181) geo轨(d morphing)与dash带+动画轨组都不再整帧退化CPU物化 — 二者走
     // 每帧边重建GPU路径(animVecRebuildDynEdges: morphed锚点/dash带几何动画
     // dashOff/width/transform烘焙→CR采样→边→polygonCoveragePass区域映射xform+
@@ -2974,20 +2965,6 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
             if (g2.fillSt.shadowSigma > 0.01f) s0p = &g2.fillSt;
             else if (g2.strokeSt.shadowSigma > 0.01f) s0p = &g2.strokeSt;
         }
-        if (s_svgGeoDbg) {
-            static bool s_once = false;   // (#3208) 仅首帧: geodbg全开时5MB日志轮转会冲掉取证行
-            if (!s_once) {
-                s_once = true;
-                LOGD("[shadowdbg] 区间[%zu,%zu) 组n=%zu s0p=%s", a, b, b - a,
-                     s0p ? "有" : "无");
-                if (s0p)
-                    LOGD(" sigma=%.2f dx=%.1f dy=%.1f col=(%u,%u,%u,%u)",
-                         s0p->shadowSigma, s0p->shadowDx, s0p->shadowDy,
-                         s0p->shadowCol[0], s0p->shadowCol[1], s0p->shadowCol[2],
-                         s0p->shadowCol[3]);
-                LOGD("\n");
-            }
-        }
         if (!s0p) return true;
         const Layer::VectorStyle& s0 = *s0p;
         std::vector<float> allE;
@@ -3083,31 +3060,8 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         B->compositeTexPass(dstRT, sRT, render::INVALID_TEX,
                             (int)std::lround(s0.shadowDx * slot.ss),
                             (int)std::lround(s0.shadowDy * slot.ss), 0xF, obbox, true);
-        if (s_svgGeoDbg) {
-            static bool s_once2 = false;   // (#3208) 仅首帧
-            if (!s_once2) {
-                s_once2 = true;
-                LOGD("[shadowdbg] 完成 allE=%.0f边 sbox=[%d,%d,%d,%d] obbox=[%d,%d,%d,%d] "
-                     "ss=%.2f off=(%.0f,%.0f)\n",
-                     (double)(allE.size() / 4), sbox[0], sbox[1], sbox[2], sbox[3],
-                     obbox[0], obbox[1], obbox[2], obbox[3], slot.ss,
-                     s0.shadowDx * slot.ss, s0.shadowDy * slot.ss);
-            }
-        }
         return true;
     };
-        {
-            static bool s_onceC = false;   // (#3208取证) 调用点判定原始值(仅一次)
-            if (!s_onceC && s_svgGeoDbg) {
-                s_onceC = true;
-                for (size_t gi = 0; gi < slot.groups.size() && gi < 6; gi++) {
-                    const auto& gg = slot.groups[gi];
-                    LOGD("[shadowdbg] 调用点 组%zu fill.grp=%d sig=%.2f | strk.grp=%d sig=%.2f\n",
-                         gi, gg.fillSt.shadowGroup, gg.fillSt.shadowSigma,
-                         gg.strokeSt.shadowGroup, gg.strokeSt.shadowSigma);
-                }
-            }
-        }
         for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
         const auto& g = slot.groups[grpIdx];
         auto& gm = slot.groups[grpIdx];   // (#3406) 可变引用: 组coverage缓存字段写入(g保持const防御)
@@ -3711,6 +3665,11 @@ uint32_t svgJsDynDisplayFrame(uint64_t dynKey, const VectorCurveData& vd,
             return render::INVALID_TEX;
         }
         hit->dynStructSig = structSig;
+        // (#3406) 重建帧组covCacheOk=false: 持续动画组(签名每帧变,如雨滴)走
+        // 共享cov RT路径 — 防每帧createStagingTextureR32F缓存分配风暴(实测4K
+        // 全屏35次/帧分配→驱动同步等待~35ms, mesh段38ms瓶颈根因); 签名稳定
+        // 帧(样式通道)组保留→covCacheOk=true仅首帧分配, 静态场景仍享缓存。
+        for (auto& g : hit->groups) g.covCacheOk = false;
     } else {
         for (auto& g : hit->groups) {
             size_t ci = g.curveBegin;
