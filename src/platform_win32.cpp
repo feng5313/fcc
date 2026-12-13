@@ -64,6 +64,11 @@ extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
 // 全局变量
 // ============================================================================
 HWND g_hwnd = nullptr;
+
+bool platformWindowIsForeground() {
+    return g_hwnd && GetForegroundWindow() == g_hwnd;
+}
+
 static float g_dpiScale = 1.0f;
 // 快速渲染模式 UPLW 呈现资源 (presentFastUplw 内部管理)
 HDC g_uplwDC = nullptr;

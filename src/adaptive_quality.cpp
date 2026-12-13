@@ -33,6 +33,7 @@ static double platformTimeNow();
 #ifdef _WIN32
 #include "photo_editor/editor.h" // isEditorActive
 #include "desktop_wallpaper.h"   // desktopWallpaperIsActive (#2562 壁纸硬上限100)
+#include "platform_win32.h"      // platformWindowIsForeground (#3410 顶层独占门控)
 #include <windows.h>
 static double platformTimeNow() {
     static LARGE_INTEGER freq = {}, start = {};
@@ -519,6 +520,17 @@ void setMode(int m) {
 
 void tick(double /*frameSec*/, double curTime) {
     if (!s_inited) return;
+#ifdef _WIN32
+    // (#3410) 自动调节仅顶层独占时开启: 非顶层(被其他窗口/应用覆盖)时帧率被
+    // 节流/遮挡失真, 据此升降档必误判(双开fcc后台实例被降档→振荡混乱)。
+    // 壁纸模式窗口非前台属正常独占态, 不冻结。冻结期重置窗口统计, 防陈旧
+    // 数据污染回顶层后的首个决策窗口。
+    if (!platformWindowIsForeground() && !desktopWallpaperIsActive()) {
+        s_winFrames = 0;
+        s_winElapsed = 0.0;
+        return;
+    }
+#endif
     // 无GPU环境(非用户显式授权档): 物理已全禁用, 无可降级
     // (#2361) 向导强制开启的固定档(低/中/高)恢复tick(粒子延迟重应用等);
     // Auto/无档维持基准旁路

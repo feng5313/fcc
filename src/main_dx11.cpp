@@ -5456,6 +5456,20 @@ static double framePresentStep(bool doRender, bool frameContentDrawn,
 // maxFps/vsync预睡/媒体内容fps封顶/手势期解除上限/切图期钳制/非渲染迭代
 // 精确睡到渲染放行时刻/节流上限镜像自适应画质/hpWaitUntil媒体帧节律+空转Sleep。
 // s_vsyncFrameTime/s_lastQueryT statics内化; s_mediaFrameRenderT为文件级(present段写)。
+
+// (#3410) 动态内容判定 — 视频/动图/各动画播放器在播(非静态图片)。特效驱动的
+// 静态图运动不在此列(由遮挡stall地板兜底), 避免非顶层无谓烧GPU。
+static bool fccHasDynamicContent() {
+    if (vacc::isVideo() || vacc::isAnimatedGif()) return true;
+    if (vacc::gif().isLoaded() && vacc::gif().isAnimated()) return true;
+    if (vacc::webp().isLoaded() && vacc::webp().isAnimated()) return true;
+    if (vacc::cursorAnim().isLoaded() && vacc::cursorAnim().isAnimated()) return true;
+    if (vacc::fcp().isLoaded() && vacc::fcp().isAnimated()) return true;
+    if (vacc::webm().isLoaded() && vacc::webm().isAnimated()) return true;
+    if (vacc::fbx().isLoaded() && vacc::fbx().isAnimated()) return true;
+    return false;
+}
+
 static void frameRateLimitStep(double frameStart, bool doRender) {
     // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
     // 桌面背景进程硬上限 120fps
@@ -5618,6 +5632,13 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
         // 置于全部节律设置之后, 不被 vsync/内容帧覆盖。
         if (dx11PresentStalled() &&
             (targetFrameTime <= 0.0 || targetFrameTime < 1.0 / 30.0))
+            targetFrameTime = 1.0 / 30.0;
+        // (#3410) 非顶层动态内容 ≥30fps 地板: 窗口不在顶层(被覆盖/失焦)时,
+        // 非静态内容(视频/动图/动画播放器)仍须保证流畅≥30fps — 节流/遮挡导致的
+        // 低帧率既卡顿又误导自适应画质降档。静态图片不强制(省电)。顶层独占
+        // (前台或壁纸模式)不适用, 按用户节律全速。置于stall地板之后, 同口径。
+        if (!platformWindowIsForeground() && !desktopWallpaperIsActive() &&
+            fccHasDynamicContent() && targetFrameTime > 1.0 / 30.0)
             targetFrameTime = 1.0 / 30.0;
         // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
         // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到

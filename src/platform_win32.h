@@ -147,6 +147,11 @@ void hideGlfwWindow(GLFWwindow* win);
 /// 全局分层窗口句柄
 extern HWND g_hwnd;
 
+/// 窗口当前是否为前台顶层(GetForegroundWindow()==g_hwnd)。
+/// NOREDIRECTIONBITMAP 壁纸窗口可能永不前台 — 壁纸模式调用方需叠加
+/// desktopWallpaperIsActive() 判定独占态。
+bool platformWindowIsForeground();
+
 /// 将 g_config.alwaysOnTop 立即应用到窗口 z-order（TOPMOST/NOTOPMOST）。
 /// 桌面壁纸模式激活期间跳过（窗口已 reparent 到 WorkerW，由壁纸模块自行管理层级）。
 /// 勾选设置"始终置顶"、插件 window_set_always_on_top、启动初始化均走此统一入口。
