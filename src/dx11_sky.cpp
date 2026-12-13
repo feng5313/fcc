@@ -4056,7 +4056,21 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
         // 追赶期使用且总量有界)。
         const float marchMs = std::clamp(kMarchBaseMs * (float)std::max(1.0, cloudElapsed * 60.0),
                                          kMarchBaseMs, s_domeFull ? 16.0f : 8.0f);
-        const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
+        int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
+        // (#3393) 帧节拍钳制: 高帧率档(loopFps>120)下 march 单次 pass 的 GPU
+        // 预算 ≤0.8×帧节拍折算块数 — 旧绝对预算(稳态8/首烘16ms)与追赶 cap×2
+        // 条款在 200fps 档每 pass 烧 4 块(7.2ms GPU≈1.6×帧时间), 启动期 GPU
+        // 挤占放大帧率瞬跌(实测 80~200 反复抖动的主因)。低帧率(<120)/空闲
+        // 节流(loopFps 为空转率不受渲染门控钳制语义影响)场景维持原预算,
+        // 时间折算追赶语义不变。
+        {
+            double lf = dx11GetLoopFps();
+            if (lf > 120.0 && blkMs > 0.0f) {
+                int byFrame = (int)floor(0.8 * 1000.0 / lf / (double)blkMs);
+                if (byFrame < 1) byFrame = 1;
+                if (byFrame < marchBudget) marchBudget = byFrame;
+            }
+        }
         const bool lightPend = s_lightMask != 0;
         const bool dirtPend = s_domeDirtyMask != 0 &&
                               (s_lastStampN > 0 || now >= s_trailMarchNextT);
@@ -4134,6 +4148,19 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
             // 写 show 纹理 + 合成端 blend override」承担 (见下方), 周期
             // 率恒定 = 演化速率恒定, 交互期帧率≈基线 (cap=3 常态)。
             cycTgt = cycleBase;
+            // (#3393) 启动宽限: 进程启动后 3s 内周期目标 ×3 — 周期率需求
+            // (64块/cycTgt, 快风场景 0.33s 周期→194块/s)高于预算供给(基价
+            // 1块/pass×60Hz=60块/s)时, 稳态靠 cap×2 追赶条款每 pass 烧 4块
+            // (432ms/s GPU≈启动期特效的 40%+) = 启动帧率下探的持续放大器。
+            // 宽限期把周期拉到供需平衡(64块/cycTgt×3≈21块/s≈供给), march
+            // 稳定在预算基价, 启动期 GPU 与稳态同水平; 步进 0.24px/周期×3
+            // 仍不可见(云演化慢3×仅3秒, 首烘 1.9s 后才起步, 视觉无损)。
+            // 宽限结束 cycTgt 恢复: want 时间驱动, 落后量≈0 平稳接管。
+            {
+                static double s_bootT = -1.0;
+                if (s_bootT < 0.0) s_bootT = now;
+                if (now - s_bootT < 3.0) cycTgt = cycTgt * 3.0;
+            }
             // #2589 时间驱动块进度 (替代 #2281P4 预算累加制): 应写块 =
             // ⌈elapsed/target×64⌉ — 周期精确=target 且帧率无关/无预算
             // 量化累积抖动 → 轮换节奏严格恒定 → crossfade blend 与轮换
