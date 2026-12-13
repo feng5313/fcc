@@ -174,11 +174,18 @@ static bool writeJpgCache(const std::string& jpgPath, const uint8_t* rgba,
     std::vector<uint8_t> jpg;
     auto capture = [](void* ctx, void* data, int size) {
         auto* p = (std::vector<uint8_t>*)ctx;
-        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
+        p->insert(p->end(), (uint8_t*)data, (uint8_t*)size);
     };
     stbi_write_jpg_to_func(capture, &jpg, w, h, 4, rgba, 90);
     if (jpg.empty()) return false;
     return writeFileBytesW(fcc::utf8ToPath(jpgPath), jpg.data(), jpg.size());
+}
+
+// (#3412) 解码失败占位缓存: 纯色灰 jpg — explorer 重取命中稳定显示, 防反复派生 gen
+static void writePlaceholderJpg(const std::string& jpgPath, int maxDim) {
+    int d = maxDim > 0 ? maxDim : 256;
+    std::vector<uint8_t> rgba((size_t)d * d * 4, 0x80);  // 灰色(128,128,128,255)
+    writeJpgCache(jpgPath, rgba.data(), d, d);
 }
 
 // 等插件宿主扫描完成: 插件(含其注册的解码器)在扫描线程装载,
@@ -389,6 +396,11 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
         PixelData pd = decodeFileDownsampled(pathUtf8, maxDim, true);
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
             dbgPrint("[gen-thumb] image decode fail: %s\n", pathUtf8.c_str());
+            // (#3412) 解码失败写占位缓存+touch: explorer 重取命中占位(稳定显示),
+            // 不再反复派生 gen(防占位固化循环浪费)
+            writePlaceholderJpg(jpgPath, maxDim);
+            touchSourceFile(pathUtf8);
+            stampCacheNotOlderThan(pathUtf8, jpgPath);
             return true;
         }
         w = pd.w;

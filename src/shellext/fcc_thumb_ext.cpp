@@ -1058,9 +1058,19 @@ public:
     STDMETHODIMP GetLocation(LPWSTR pszPathBuffer, DWORD cchMax,
                              DWORD* pdwPriority, const SIZE* prgSize,
                              DWORD dwRecClrDepth, DWORD* pdwFlags) override {
-        (void)pszPathBuffer;
-        (void)cchMax;
         (void)dwRecClrDepth;
+        // (#3412) IExtractImage 契约: pszPathBuffer 是 shell 的图像去重标识(MSDN:
+        // "identifies the image so you can avoid loading the same one more than once")。
+        // 不填 → 所有走 IExtractImage 的图像共享空标识 → explorer 串图候选。
+        // 填 m_path(完整路径) → 每文件唯一键, 同名不同后缀互不串。
+        if (pszPathBuffer && cchMax > 0) {
+            if (!m_path.empty()) {
+                wcsncpy(pszPathBuffer, m_path.c_str(), cchMax - 1);
+                pszPathBuffer[cchMax - 1] = 0;
+            } else {
+                pszPathBuffer[0] = 0;
+            }
+        }
         if (pdwPriority) *pdwPriority = 0;
         if (prgSize) m_extractSize = *prgSize;
         if (pdwFlags) *pdwFlags |= (IEIFLAG_CACHE | IEIFLAG_REFRESH);
