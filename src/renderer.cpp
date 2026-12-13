@@ -1225,6 +1225,21 @@ static void svgBakeTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, int ch
     ve.textCanvasW = cw; ve.textCanvasH = ch; ve.textBakeScale = ts;
 }
 
+// (#3380预防·方案1) 中心化重烘焙触发 — 显示分辨率重烘焙策略统一于此, 一处可审计:
+// zoomSettled门(动画期不重烘焙避免卡顿) + 5%阈值(尺度变化>5%重烘焙, 风主#16386)
+// + clampFullCanvasScale内存护栏(ts>1: ≤8x/16.7M像素/每边16384)。dirty强制按当前显示
+// 尺度重烘焙(内容/结构变更, 缩放阈值未达)。返回目标烘焙尺度ts(>0=需重烘焙); 返0=不重烘焙。
+// 契约: 任何新文字/内容渲染路径必须调本函数取得重烘焙决策 — 防漏接缩放重烘焙
+// (#3380根因: #3390动态渲染复用烘焙→纹理模式却漏接此策略, 文字恒1x缩放永不重烘焙)。
+static float viewerTextRebakeScale(float showScale, float curBakeScale, bool zoomSettled,
+                                   bool dirty, int canvasW, int canvasH) {
+    if (!zoomSettled) return 0.f;
+    float ts = showScale;
+    if (ts > 1.f) ts = editor::clampFullCanvasScale(ts, canvasW, canvasH);
+    const bool scaleChanged = (curBakeScale <= 0.f || std::abs(ts - curBakeScale) > 0.05f * curBakeScale);
+    return (scaleChanged || dirty) ? ts : 0.f;
+}
+
 // ============================================================================
 // (#3390动态渲染) JS createElementNS 动态元素 overlay — 仿 textRgba 模式:
 // 每帧(脏时)把动态元素树物化为 mini-SVG(渐变defs原文嵌入) → nanosvg光栅
@@ -3060,15 +3075,12 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#3380) SVG文字叠加: 烘焙文字纹理经同一drawVectorLayerQuad上屏, 盖在矢量曲线之上
         // (sr2.svg文字须在背景rect之上; 合成底图会被curve覆盖)。全画布纹理→uvRect=nullptr全幅映射。
         if (ve->textTex != render::INVALID_TEX) {
-            // (#16366风主#16386/#16397) 文字按显示分辨率重光栅化: 仅缩放静定(zoomSettled, showScale
-            // 稳定≥100ms)后计算尺寸, 动画期不重烘焙避免卡顿。ts=showScale(静定时稳定=显示比):
-            // <1低于原生也重烘焙(风主#16386); >1经clampFullCanvasScale内存护栏封顶(≤8x/16.7M像素/
-            // 每边16384); 5%阈值(尺度变化>5%重烘焙, 风主#16386)。
-            if (zoomSettled && !ve->textItems.empty()) {
-                float ts = showScale;
-                if (ts > 1.f) ts = editor::clampFullCanvasScale(ts, ls.canvasW, ls.canvasH);
-                const float cur = ve->textBakeScale;
-                if (cur <= 0.f || std::abs(ts - cur) > 0.05f * cur)
+            // (#3380预防·方案1) 中心化重烘焙触发: 策略统一于viewerTextRebakeScale(zoomSettled门+5%阈值
+            // +clamp护栏)。静态文字无dirty — textContent变更由svgJsDrive按当前尺度即时重烘焙。
+            if (!ve->textItems.empty()) {
+                const float ts = viewerTextRebakeScale(showScale, ve->textBakeScale, zoomSettled, false,
+                                                       ls.canvasW, ls.canvasH);
+                if (ts > 0.f)
                     svgBakeTextAtScale(*ve, ts,
                                        (int)std::lround(ls.canvasW * (double)ts),
                                        (int)std::lround(ls.canvasH * (double)ts));
@@ -3109,19 +3121,16 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
                 0.f, 1.f, 1.f,
                 mesh, warpMvp, dynUvRect, l.opacity);
-            // (#3380) 动态文字overlay: 按显示分辨率重烘焙(zoomSettled+5%阈值 或 内容/结构脏,
-            // 镜像静态文字口径; ts=showScale, >1经clampFullCanvasScale护栏≤8x/16.7M像素/每边16384;
-            // 动画期不重烘焙避免卡顿 — shapes保持1x每帧, 文字仅静定/脏时重烘焙)。
-            if (zoomSettled) {
-                float dts = showScale;
-                if (dts > 1.f) dts = editor::clampFullCanvasScale(dts, ls.canvasW, ls.canvasH);
-                const float dcur = ve->jsDynTextBakeScale;
-                if (dcur <= 0.f || std::abs(dts - dcur) > 0.05f * dcur || ve->jsDynTextDirty) {
-                    svgJsBakeDynTextAtScale(*ve, dts,
-                        (int)std::lround((double)ve->jsDynW * dts),
-                        (int)std::lround((double)ve->jsDynH * dts));
-                    ve->jsDynTextDirty = false;
-                }
+            // (#3380预防·方案1) 中心化重烘焙触发: 策略统一于viewerTextRebakeScale; dirty=jsDynTextDirty
+            // (内容/结构变更强制按当前显示尺度重烘焙)。clamp维度用jsDynW/H(与烘焙缓冲域一致,
+            // 修正旧口径clamp用ls.canvasW而缓冲用jsDynW/H的非对齐层错位)。shapes保持1x每帧。
+            const float dts = viewerTextRebakeScale(showScale, ve->jsDynTextBakeScale, zoomSettled,
+                                                    ve->jsDynTextDirty, ve->jsDynW, ve->jsDynH);
+            if (dts > 0.f) {
+                svgJsBakeDynTextAtScale(*ve, dts,
+                    (int)std::lround((double)ve->jsDynW * dts),
+                    (int)std::lround((double)ve->jsDynH * dts));
+                ve->jsDynTextDirty = false;
             }
             if (ve->jsDynTextTex != render::INVALID_TEX) {   // 全画布纹理同shapes口径(dynUvRect复用)
                 editor::drawVectorLayerQuad(
