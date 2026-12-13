@@ -2699,6 +2699,13 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   // (#3335) 退出守卫: 退出必须兑现 — 任一清理步骤挂死(写盘/驱动/锁)超
   // 预算时由看门狗硬终止; 各步骤前 extend 按合法耗时续期。
   watchdog::armExitGuard(exitCode, 12000);
+  // (#3335风主令#16519) 退出第一步: 立即隐藏窗口(图片/面板/全部显示内容
+  // 随之消失, 用户即刻看到"已退出"), 释放输入焦点与键鼠绑定, 后续清理
+  // 在后台进行不再造成视觉卡死。
+  if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+  ReleaseCapture();   // 释放鼠标捕获(拖拽中退出时必达)
+  { extern void unregisterScreenshotHotkey(int hotkeyId);
+    unregisterScreenshotHotkey(0xFCC1); }   // 解除截屏全局热键绑定
   // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
   upd::requestCancel();
   // #9707: 冻结看门狗主线程卡死检测 — 排空钩子(--lua结果)/配置落盘可慢,
@@ -2747,6 +2754,11 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   // 写入 GLCache 磁盘桶; TerminateProcess 全部丢弃(实测 gen 会话
   // 0 字节落盘, 正常退出会话 79.5MB)。
   watchdog::armExitGuard(exitCode, 15000);   // (#3335) 退出守卫(ExitProcess路径)
+  // (#3335风主令#16519) 退出第一步: 立即隐藏窗口+释放输入焦点与键鼠绑定
+  if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+  ReleaseCapture();
+  { extern void unregisterScreenshotHotkey(int hotkeyId);
+    unregisterScreenshotHotkey(0xFCC1); }
   upd::requestCancel();
   watchdog::suspendMainThreadCheck();
   if (g_fccPreExitHook) {
@@ -3927,7 +3939,7 @@ static void renderCtxImageDisplayMenu() {
         }
       }
       if (ImGui::MenuItem(_("切换全屏"), keybinds().shortcutForAction("toggle_fullscreen").c_str())) {
-        // (#2690) 三态循环：当前尺寸→全屏→原始尺寸→当前尺寸（与F键/双击共用
+        // (#2690) 三态循环：当前尺寸→全屏→原始尺寸→当前尺寸（与F键共用
         // cycleDisplayMode；音乐模式按封面自愈目标宽度落位，面板随全屏自动隐藏）
         cycleDisplayMode();
         ImGui::CloseCurrentPopup();
