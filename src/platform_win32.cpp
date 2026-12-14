@@ -24,6 +24,7 @@ namespace editor { bool isEditorActive(); }
 #include "desktop_wallpaper.h"
 #include "music_control_panel.h"
 #include "video_control_panel.h"
+#include "media_api.h"   // (#3423) media::widEmbed — wid视频显示判定(穿透开关)
 #include "warp_boot.h"   // (#2345) WARP先行期Rgn保持(大图挂pending防裁条闪烁)
 #include "fcp_password_ui.h"  // (#3036) pwdDialogActive: 锁定态密码框期窗口区域提交
 #include "tray_icon.h"   // (#3415) 托盘模式: 退出清理NIM_DELETE
@@ -1100,6 +1101,24 @@ void updateWindowHitRegion() {
         }
     }
 
+    // (#3423) 媒体显示矩形并入命中区域 — 视频模式下视频画面是3D场景渲染
+    // (非ImGui UI元素), hitRgn不含它: UI隐藏期hitRgn≈空→(#3061)光标恒在
+    // 交互区外→穿透恒开→鼠标穿vid窗/穿到桌面=无法交互+控制面板悬停唤起
+    // 失效(风主双击4k.mp4实测: 键盘F有效退全屏/鼠标转圈死/面板不显示,
+    // 同一根因)。displayQuadAABB=viewer screen坐标系(客户像素域, 与
+    // ImGui窗口/渲染管线/cursor_cross同源, 无需换算)。视频/动图/音乐
+    // 封面同为媒体主交互区, 与图片矩形同等地位。
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) {
+        float vx, vy, vw, vh;
+        g_viewer.displayQuadAABB(vx, vy, vw, vh);
+        if (vw > 1 && vh > 1) {
+            HRGN vrg = CreateRectRgn((int)vx, (int)vy,
+                                     (int)(vx + vw), (int)(vy + vh));
+            CombineRgn(hitRgn, hitRgn, vrg, RGN_OR);
+            DeleteObject(vrg);
+        }
+    }
+
     // 1. 确定是否为全屏粒子模式 / 桌面背景模式（需整屏黑底可见）
     // 全屏粒子判定=发射器在场(数据在场即激活, #10227)+非图片区scope
     bool particleFullScreen = particles::g_particleUI &&
@@ -1228,7 +1247,13 @@ void updateWindowHitRegion() {
     // 首次有效画面上屏之前(加载中/无画面期)恒开穿透: 点击/滚轮直达
     // 下层窗口, 无画面窗口绝不锁死用户(黑屏期"无法操作电脑"根修);
     // 显示过内容后恢复正常命中(下方光标区域/阴影带逻辑接管)。
-    if (!dx11EverContentShown()) {
+    // (#3423) wid视频已装载=内容已在vid窗真实显示(mpv直渲独立窗),
+    // 主窗gate的renderImage3D不含vid窗画面→everContentShown永不置位
+    // →恒穿透→鼠标穿vid窗/穿到桌面=无法交互+面板悬停唤起失效
+    // (风主双击4k.mp4实测: 键盘F有效/鼠标转圈死/面板不显示, 判定链
+    // 诊断日志实锤 everShown=0 inRgn=1)。vid窗显示即视为"显示过内容"。
+    const bool widVideoShown = g_viewer.isVideo && media::widEmbed();
+    if (!dx11EverContentShown() && !widVideoShown) {
         wantOn = true;
     } else {
         POINT cp, lc;
@@ -1258,6 +1283,24 @@ void updateWindowHitRegion() {
             SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
     }
     s_passthroughOn = wantOn;
+    // (#3423) 穿透判定链诊断(2s一条) — 定位视频模式穿透恒开断点
+    {
+        static DWORD s_penDiagTick = 0;
+        DWORD now = GetTickCount();
+        if (now - s_penDiagTick > 2000) {
+            s_penDiagTick = now;
+            bool inRgn = false;
+            POINT dcp; inputcore::cursor(&dcp);
+            if (inputcore::cursorValid()) {
+                ScreenToClient(g_hwnd, &dcp);
+                inRgn = s_interactiveRgn && PtInRegion(s_interactiveRgn, dcp.x, dcp.y);
+            }
+            LOGI("[#3423穿透诊断] wantOn=%d everShown=%d curValid=%d inRgn=%d isVideo=%d\n",
+                 (int)wantOn, (int)dx11EverContentShown(),
+                 (int)inputcore::cursorValid(), (int)inRgn,
+                 (int)g_viewer.isVideo);
+        }
+    }
 }
 
 // ============================================================================
