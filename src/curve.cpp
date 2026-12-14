@@ -3939,22 +3939,29 @@ void OverlayState::load(const std::string &imagePath) {
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
                                &redoHist, &loadedPhysics, &loadedParticle,
                                &loadedFlipH)) {
+        // 元数据根JSON解析一次 (particles数组/ripple/weather节共用)
+        json metaRoot;
+        try { metaRoot = json::parse(meta); } catch(...) { LOGW("[元数据] 文件meta根JSON解析失败\n"); }
+        const bool metaRootOk = metaRoot.is_object();
         // 额外: 解析元数据中的 "particles" 数组 (多slot完整粒子列表)
-        {
-          json metaRoot;
-          try { metaRoot = json::parse(meta); } catch(...) { LOGW("[元数据] 文件meta particles数组解析失败\n"); }
-          if (metaRoot.is_object() && metaRoot.contains("particles") && metaRoot["particles"].is_array()) {
-            for (const auto &pj : metaRoot["particles"]) {
-              if (!pj.is_object()) continue;
-              loadedParticlesList.push_back(parseParticleSettingsFromJson(pj));
-            }
+        if (metaRootOk && metaRoot.contains("particles") && metaRoot["particles"].is_array()) {
+          for (const auto &pj : metaRoot["particles"]) {
+            if (!pj.is_object()) continue;
+            loadedParticlesList.push_back(parseParticleSettingsFromJson(pj));
           }
         }
+        // (#3419) 普通文件元数据路径恢复 ripple/weather 独立节 — 此前仅内嵌封面
+        // 路径(#2687)恢复, 普通图"保存到文件元数据"后删.fcc_cache → 海洋/水波参数丢失回退默认
+        const bool hasWeatherSec = metaRootOk && metaRoot.contains("weather") &&
+                                   metaRoot["weather"].is_object();
+        const bool hasRippleSec = metaRootOk && metaRoot.contains("ripple") &&
+                                  metaRoot["ripple"].is_object();
         // 元数据为空（如 {}）说明数据已迁移到.fcc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
                        !redoHist.empty() || loadedPhysics.active ||
                        loadedPhysics.airwaveActive || loadedPhysics.settingsActive;
         if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
+        if (hasWeatherSec || hasRippleSec) hasData = true;
         if (hasData) {
           if (hasRotation && rotations) {
             (*rotations)[imagePath] = rotation;
@@ -4007,6 +4014,21 @@ void OverlayState::load(const std::string &imagePath) {
             // 元数据只有 rotation → curves/physics/undo/redo 都在拆分文件
             // loadFromJson 加载全部; undo/redo 懒加载自 history 文件
             loadFromJson(imagePath);
+          }
+
+          // (#3419) 从元数据恢复 ripple/weather 独立节 (键正斜杠规范化, 同
+          // loadFromJson fullImgPath / weatherLoadFromOverlay 查询键)。置于
+          // loadFromJson 之后: 元数据 ts 更新, 应覆盖较旧的拆分文件值
+          if (hasRippleSec) {
+            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+            imageRipple[imagePath] = parseParticleSettingsFromJson(metaRoot["ripple"]);
+          }
+          if (hasWeatherSec) {
+            std::string wKey = imagePath;
+            for (auto &c : wKey)
+              if (c == '\\')
+                c = '/';
+            imageWeather[wKey] = metaRoot["weather"].dump();
           }
 
           // 迁移: 如果元数据中有 undo/redo, 转移到独立 history 文件
