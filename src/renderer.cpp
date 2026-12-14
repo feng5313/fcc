@@ -1133,6 +1133,7 @@ struct ViewerVecCacheEntry {
     render::TexHandle jsDynBackTex = render::INVALID_TEX;
     render::TexHandle jsDynFrontTex = render::INVALID_TEX;
     bool jsDynDirty = false;
+    uint64_t dynRegionKey = 0;   // (#3430) dyn纹理构建时区域键: reg变→强制重建保纹理与绘制区域同步(防缩放期陈旧纹理错位闪烁)
     // (#3380) 动态文字分离overlay: dynElems text元素按显示分辨率独立烘焙(jsDynTex shapes
     // 保持1x每帧 — 动画场景每帧置脏, 整overlay高分辨率每帧重光栅=性能反模式)。
     // jsDynTextDirty=文字内容/结构变更标记(overlay静定帧重烘焙); jsDynTextBakeScale=当前烘焙尺度。
@@ -3432,9 +3433,14 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#3426) 分层: 文字叠加移至texB之后(dyn块后), 此处仅dyn overlay。
         // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
         // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
-        if (ve->jsDynDirty) {   // (#3406) dirty→渲染点物化(拼mini-SVG→GPU dyn槽)
+        // (#3430根修) dyn纹理绑定构建时reg区域; reg变(缩放/平移)而JS无变更帧
+        // (dirty=false)→旧区域纹理按新reg映射绘制=错位跳动闪烁。区域键变→强制重建
+        // 保纹理与绘制区域同步(手势期reg量化稳定→零额外重建)。
+        const uint64_t dynRKey = editor::regionMixKey(reg);
+        if (ve->jsDynDirty || dynRKey != ve->dynRegionKey) {
             svgJsDynOverlayFrame(*ve, reg, svganim::docTime());
             ve->jsDynDirty = false;
+            ve->dynRegionKey = dynRKey;
         } else {
             // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
             // (#3426) 稳定键(去regionMixKey)与svgJsDynOverlayFrame建槽键一致(back/front各^1/^2)。
@@ -3446,21 +3452,16 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                     ve->key ^ 0x9E3779B97F4A7C15ull ^ 0x2ull);
         }
         // (#3426) dynBack(星空/路边树/路面虚线)置texA与texB之间=松鼠下方。
+        // (#3430根修) dyn overlay=region尺寸RT(覆盖reg子区域), 与静态层同区域映射
+        // (quadRegion+uvRect); 旧整画布quad+pad-only UV=子区域内容拉伸铺满整画布
+        // =高缩放(300%+)路边树/UI控件shapes错位根因。
         if (ve->jsDynBackTex != render::INVALID_TEX) {
-            float dur[4]; const float* dynUvRect = nullptr;
-            if (meshCarrier) {
-                const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
-                const float iy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
-                dur[0] = ix; dur[1] = iy;
-                dur[2] = -warpPadX * ix; dur[3] = -warpPadY * iy;
-                dynUvRect = dur;
-            }
             editor::drawVectorLayerQuad(
-                ve->jsDynBackTex, ls.canvasW, ls.canvasH, reg, false,
+                ve->jsDynBackTex, ls.canvasW, ls.canvasH, reg, quadRegion,
                 fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
                 (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
                 0.f, 1.f, 1.f,
-                mesh, warpMvp, dynUvRect, l.opacity);
+                mesh, warpMvp, uvRect, l.opacity);
         }
         // (#3426) 分层: dyn文字(UI控件标签)烘焙+绘制移至text块之后(panel背景texB之上,
         // 防panel背景遮挡dyn标签)。dyn shapes(星空/虚线/树/天气)保持texA/texB间。
@@ -3507,21 +3508,14 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#3426) dyn文字(UI控件标签)烘焙+绘制: 移至text之后=panel背景texB之上(UI明亮不被遮挡)。
         {
             // (#3426) dynFront(天气+UI控件shapes:滑杆knob/按钮rect等)置text之后=panel背景之上。
+            // (#3430根修) 同dynBack: region尺寸RT→静态层同款区域映射(quadRegion+uvRect)。
             if (ve->jsDynFrontTex != render::INVALID_TEX) {
-                float fdur[4]; const float* fdynUv = nullptr;
-                if (meshCarrier) {
-                    const float fix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
-                    const float fiy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
-                    fdur[0] = fix; fdur[1] = fiy;
-                    fdur[2] = -warpPadX * fix; fdur[3] = -warpPadY * fiy;
-                    fdynUv = fdur;
-                }
                 editor::drawVectorLayerQuad(
-                    ve->jsDynFrontTex, ls.canvasW, ls.canvasH, reg, false,
+                    ve->jsDynFrontTex, ls.canvasW, ls.canvasH, reg, quadRegion,
                     fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
                     (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
                     0.f, 1.f, 1.f,
-                    mesh, warpMvp, fdynUv, l.opacity);
+                    mesh, warpMvp, uvRect, l.opacity);
             }
             const float dts = viewerTextRebakeScale(showScale, ve->jsDynTextBakeScale, zoomSettled,
                                                     ve->jsDynTextDirty, ve->jsDynW, ve->jsDynH);
