@@ -1590,18 +1590,15 @@ static void jsonToConfig(const json &j) {
     // 截屏录屏(#2304/#10879: 仅PNG, image_format废弃不读; 简单键在表区)
     g_config.videoRecScale =
         getRanged("capture", "video_scale", g_config.videoRecScale, 0.1, 2.0);
-    // (#2665) 硬件直通: json有此键尊重用户选择; 无键按硬件裁定 — 低性能
-    // 硬件(集显级)默认开(wid直通, #3423 xin实测: 帧上传GL路径在UHD620上
-    // iGPU四路过载+SW发布率5-6fps+present级阻塞拖死主线程消息循环=键鼠
-    // 卡死真凶; wid直通3s出画面+交互正常), 高性能NVIDIA默认关(帧上传+
-    // interop更快)。FCC_WID_EMBED=1环境变量逃生门保留。
-    {
-      if (j.contains("media") && j["media"].contains("hw_direct"))
-        g_config.hwDirect = j["media"]["hw_direct"].get<bool>();
-      else
-        g_config.hwDirect = dx11LowEndGpu();
-      media::setDirectDefault(g_config.hwDirect);
-    }
+   // (#2665风主令) 硬件直通: json无此键时按硬件判据定默认(低性能硬件=集显级/无卡
+   // 默认直通), 有键则尊重用户选择; 判定结果下发插件(video_player initBegin决策源)
+   {
+     if (j.contains("media") && j["media"].contains("hw_direct"))
+       g_config.hwDirect = j["media"]["hw_direct"].get<bool>();
+     else
+       g_config.hwDirect = dx11LowEndGpu();
+     media::setDirectDefault(g_config.hwDirect);
+   }
     // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
     {
         // 优先读取新字段 fps_mode — 从参数 j 读(env_set 传入的是单键 patch,

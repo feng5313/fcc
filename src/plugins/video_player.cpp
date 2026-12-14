@@ -347,10 +347,7 @@ void VideoPlayer::rebuildPlayerForDirect(bool on) {
 
 
 #ifdef _WIN32
-// initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式。
-// (#3423) xin实测: 帧上传GL路径在UHD620上iGPU四路过载(场景渲染+GL 42-87ms/
-// 帧+DComp合成+回读), SW发布率仅5-6fps且present级阻塞拖死主线程消息循环
-// =键鼠卡死真凶; wid直通(14:00会话实测)3s出画面+交互正常——集显默认wid。
+// initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式
 static bool vpDirectWanted() {
     const int d = s_directDefault.load(std::memory_order_acquire);
     if (d >= 0) return d == 1;
@@ -550,6 +547,19 @@ void VideoPlayer::s_updateCallback(void* ctx) {
 // so offloading it eliminates the main-thread stall that caused stutter.
 static HWND vpWidVideoHwnd();   // (#2665) wid视频窗单例(定义于initBegin区)
 static HWND vpEnsureWidWindow();  // (#2665) 窗创建/重建helper(即时开启直通用)
+// (#3423) vid窗自同步命令槽(实现见WidVideoWin域) — 前置供线程管理域调用;
+// 根因: 对vid窗跨线程SetWindowPos/SetWindowLongPtrW=SendMessage语义, vid线程
+// 被驱动/RPC异常打死时调用线程永久阻塞=fcc整窗冻结无法交互(xin集显4k实锤)。
+// 改异步投递: 命令槽+PostMessage, 窗口操作归属vid窗创建线程(win32归属规则)。
+constexpr UINT WM_WIDSYNC = WM_APP + 0x73;
+struct WidSyncCmd {
+    uint32_t op = 0;          // 0=矩形层序同步 1=挪屏外 2=置EXSTYLE 3=FRAMECHANGED
+    int32_t x = 0, y = 0, w = 1, h = 1;
+    uint32_t swpFlags = 0;    // op=0 附加flags
+    LONG_PTR exStyle = 0;     // op=2 新EXSTYLE
+    HWND insertAfter = nullptr; // op=0 层序参考(主窗)
+};
+static void vpWidPostCmd(const WidSyncCmd& c);  // 异步投递(任意线程, 零阻塞)
 void VideoPlayer::startRenderThread() {
     // 防御：running=false 但仍 joinable 时先回收，避免 operator= 触发 std::terminate
     if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
@@ -586,9 +596,11 @@ void VideoPlayer::pauseRenderThread() {
     // 绝不可ShowWindow(HIDE): vid是主窗owner, owner隐藏会连带隐藏主窗(假死)
     if (m_widEmbed) {
         HWND wh = vpWidVideoHwnd();
-        if (wh && IsWindow(wh) && IsWindowVisible(wh))
-            SetWindowPos(wh, nullptr, -32767, -32767, 1, 1,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+        if (wh && IsWindow(wh) && IsWindowVisible(wh)) {
+            WidSyncCmd c;   // #3423: 投递vid线程执行(零跨线SendMessage)
+            c.op = 1;
+            vpWidPostCmd(c);
+        }
     }
     invalidatePublishedSW();
 }
@@ -1092,6 +1104,74 @@ static thread_local uint64_t s_rtFrameFlags = 0, s_rtUpdateCalls = 0;
 static thread_local uint64_t s_rtGateSkipLoaded = 0, s_rtGateSkipReconfig = 0;
 static thread_local uint64_t s_rtGateSkipPath = 0, s_rtGateSkipBasename = 0;
 
+// (#3423) vid窗自同步命令槽 — 主线程/泵线程写(mutex互斥), vid窗线程读执行。
+// WidSyncCmd/WM_WIDSYNC/vpWidPostCmd声明见线程管理域前置区。vid线程死时仅丢
+// 画面, fcc UI照常可交互(降级而非冻结)。
+static struct WidVideoWin {
+    HWND hwnd = nullptr;
+    HANDLE ready = nullptr;
+    std::thread th;
+    std::mutex cmdMx;          // 命令槽写端互斥(读端单线程)
+    WidSyncCmd cmd;            // 最新命令(消息堆积时逐条消费最新值, 幂等收敛)
+    ~WidVideoWin() {
+        if (hwnd && IsWindow(hwnd)) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        if (th.joinable()) th.join();
+        if (ready) CloseHandle(ready);
+    }
+} s_widWin;
+
+// 投递vid窗操作(任意线程, 异步零阻塞): 写槽+PostMessage唤醒vid线程执行
+static void vpWidPostCmd(const WidSyncCmd& c) {
+    HWND h;
+    {
+        std::lock_guard<std::mutex> lk(s_widWin.cmdMx);
+        s_widWin.cmd = c;
+        h = s_widWin.hwnd;
+    }
+    if (h && IsWindow(h)) PostMessageW(h, WM_WIDSYNC, 0, 0);
+}
+
+// vid窗线程内执行命令 — 窗口操作=本线程归属, 零跨线程SendMessage
+static void vpWidExecCmd(HWND h) {
+    WidSyncCmd c;
+    {
+        std::lock_guard<std::mutex> lk(s_widWin.cmdMx);
+        c = s_widWin.cmd;
+    }
+    const DWORD t0 = GetTickCount();
+    switch (c.op) {
+    case 0:
+        SetWindowPos(h, c.insertAfter, c.x, c.y, c.w, c.h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | c.swpFlags);
+        break;
+    case 1:
+        SetWindowPos(h, nullptr, -32767, -32767, 1, 1,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        break;
+    case 2:
+        SetWindowLongPtrW(h, GWL_EXSTYLE, c.exStyle);
+        SetWindowPos(h, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED);
+        break;
+    default:
+        SetWindowPos(h, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED);
+        break;
+    }
+    const DWORD ms = GetTickCount() - t0;
+    if (ms > 3)   // 慢执行采样(同旧主线程侧>3ms必打, 移至执行侧=真实耗时)
+        videoGpuLog("[视频] #3423 vid线程swp慢: op=%u %lums rect=(%d,%d %dx%d)\n",
+                    c.op, ms, c.x, c.y, c.w, c.h);
+}
+
+static LRESULT CALLBACK vpWidWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_WIDSYNC) { vpWidExecCmd(h); return 0; }
+    return DefWindowProcW(h, m, w, l);
+}
+
+
 // ── wid事件泵域(refine3项19 Z2纯搬运拆分): #2665 wid嵌入模式无rc无渲染,
 // 渲染线程退化为事件泵(装载看门狗+processMpvEvents消费); 全路径return true ──
 bool VideoPlayer::renderThreadWidPump() {
@@ -1113,9 +1193,9 @@ bool VideoPlayer::renderThreadWidPump() {
             // 最小版, DWM必重合成该层) + 失效矩形缓存(下拍就位再动一次)
             HWND vh = vpWidVideoHwnd();
             if (vh && IsWindow(vh)) {
-                SetWindowPos(vh, nullptr, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                WidSyncCmd c;   // #3423: 泵线程对vid窗也是跨线程, 同样投递
+                c.op = 3;
+                vpWidPostCmd(c);
                 m_widRectLast[0] = -32767;
                 videoGpuLog("[视频] #2665 wid装载完成: 踢DWM重合成"
                             "(SWP_FRAMECHANGED+rect失效)\n");
@@ -3097,21 +3177,6 @@ void VideoPlayer::enableWidEmbed(void* hwnd) {
     }
 }
 
-// (#2665) wid视频窗全局单例(独立消息泵线程宿主) — initBegin创建,
-// widSyncWindow/widApplyPending经vpWidVideoHwnd()访问。
-// 窗口必须宿在带消息泵的线程: mpv vo_w32与窗口SendMessage交互, 无泵线程
-// 宿主窗口→"unable to create window"→vo init失败视频轨eof(widprobe同机
-// main线程泵消息实测满帧29.97; fcc initBegin调用线程无泵实测必死)。
-static struct WidVideoWin {
-    HWND hwnd = nullptr;
-    HANDLE ready = nullptr;
-    std::thread th;
-    ~WidVideoWin() {
-        if (hwnd && IsWindow(hwnd)) PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        if (th.joinable()) th.join();
-        if (ready) CloseHandle(ready);
-    }
-} s_widWin;
 
 static HWND vpWidVideoHwnd() { return s_widWin.hwnd; }
 
@@ -3130,8 +3195,11 @@ static HWND vpEnsureWidWindow() {
         s_widWin.ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ResetEvent(s_widWin.ready);
     s_widWin.th = std::thread([](HANDLE ready) {
+        // 窗口必须宿在带消息泵的线程: mpv vo_w32与窗口SendMessage交互, 无泵线程
+        // 宿主窗口→"unable to create window"→vo init失败视频轨eof(widprobe同机
+        // main线程泵消息实测满帧29.97; fcc initBegin调用线程无泵实测必死)。
         WNDCLASSW wc = {};
-        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpfnWndProc = vpWidWndProc;   // #3423: WM_WIDSYNC自同步命令消费
         wc.lpszClassName = L"fcc_wid_video";
         RegisterClassW(&wc);
         // 初始1x1左上隐藏窗 — 首次同步前不挡主窗UI/透出(大黑窗裸奔旧弊)
@@ -3187,17 +3255,21 @@ void VideoPlayer::widSyncWindow() {
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (!(ex & WS_EX_TRANSPARENT)) {
         // 命中穿透: 鼠标全归主窗(缩放/拖动/右键/滚轮即时), vid仅视觉层
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
-        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        // #3423: 置EXSTYLE+FRAMECHANGED是SendMessage语义, 投递vid线程执行
+        // (幂等: 应用前每帧重复投递, 下帧读到TRANSPARENT即收敛)
+        WidSyncCmd c;
+        c.op = 2;
+        c.exStyle = ex | WS_EX_TRANSPARENT;
+        vpWidPostCmd(c);
     }
     float rx = 0, ry = 0, rw = 0, rh = 0;
     fccPluginGetVideoRect(&rx, &ry, &rw, &rh);
     // 主窗最小化/隐藏/无有效矩形(音频): vid挪屏外(同级窗无owner连带, 主窗不受影响)
     if (IsIconic(main) || !IsWindowVisible(main) || rw < 2 || rh < 2) {
         if (m_widRectLast[0] != -32767) {
-            SetWindowPos(hwnd, nullptr, -32767, -32767, 1, 1,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            WidSyncCmd c;   // #3423: 挪屏外投递vid线程(异步, 零跨线SendMessage)
+            c.op = 1;
+            vpWidPostCmd(c);
             m_widRectLast[0] = -32767;
         }
         return;
@@ -3232,15 +3304,19 @@ void VideoPlayer::widSyncWindow() {
         m_widTransPending = false;
     }
     const DWORD swpT0 = GetTickCount();
-    SetWindowPos(hwnd, main, sx, sy, sw2, sh2,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW |
-                 (firstShow ? SWP_FRAMECHANGED : 0));
-    const DWORD swpMs = GetTickCount() - swpT0;
-    // 诊断日志节流: 拖动期每次都打=洪水拖慢循环; 每64次采样1条+慢调用(>3ms)必打
+    // #3423: 主同步改vid线程执行(异步投递) — 原主线程SetWindowPos(vid)是
+    // SendMessage语义, vid线程被驱动/RPC异常打死时主线程永久阻塞=整窗冻结
+    // 无法交互(xin集显播放4k实锤)。投递后主线程零等待, 消息堆积幂等收敛。
+    WidSyncCmd c;
+    c.op = 0;
+    c.x = sx; c.y = sy; c.w = sw2; c.h = sh2;
+    c.swpFlags = (firstShow ? SWP_FRAMECHANGED : 0);
+    c.insertAfter = main;
+    vpWidPostCmd(c);
     static uint32_t s_swpLogN = 0;
-    if (swpMs > 3 || (s_swpLogN++ & 63) == 0)
-        videoGpuLog("[视频] #2665 wid窗同步(主线程): t=%u swp=%lums screen=(%d,%d %dx%d) below=%d\n",
-                    swpT0, swpMs, sx, sy, sw2, sh2, (int)below);
+    if ((s_swpLogN++ & 63) == 0)
+        videoGpuLog("[视频] #3423 wid窗同步(投递vid线程): t=%u screen=(%d,%d %dx%d) below=%d\n",
+                    swpT0, sx, sy, sw2, sh2, (int)below);
 #endif
 }
 
@@ -5739,9 +5815,11 @@ void VideoPlayer::stop() {
     // vid是主窗owner, owner隐藏会连带隐藏主窗(风主"切换卡死"实锤)
     if (m_widEmbed) {
         HWND wh = vpWidVideoHwnd();
-        if (wh && IsWindow(wh) && IsWindowVisible(wh))
-            SetWindowPos(wh, nullptr, -32767, -32767, 1, 1,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+        if (wh && IsWindow(wh) && IsWindowVisible(wh)) {
+            WidSyncCmd c;   // #3423: 投递vid线程执行(零跨线SendMessage)
+            c.op = 1;
+            vpWidPostCmd(c);
+        }
     }
 #ifdef _WIN32
     // 冻结防护: 同 loadFile —— 线程已停不得残留完整 interop（NV 设备

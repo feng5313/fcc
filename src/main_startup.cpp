@@ -479,11 +479,8 @@ static void genCompileNotify(int n, const char* label, const char* entry, const 
         return;
     }
     const bool ph = s_genHlslPhase != 0;
-    // (#3435) 粒子段 0.42..0.45(实测仅~3s, span 缩窄) — 0.45..0.53 让位
-    // jit_flush 段(JIT 挂起收取, 段转移行由 dx11FlushParallelJit 自打)。
-    // 区间与 gen_seg_drive.h genCompileSegRange 同步维护。
     const double base = ph ? 0.42 : 0.06;
-    const double span = ph ? 0.03 : 0.36;
+    const double span = ph ? 0.10 : 0.36;
     const int total = ph ? s_genHlslTotalPart : s_genHlslTotalHlsl;
     int seg = n - s_genHlslBase;
     if (seg < 0) seg = 0;
@@ -1314,9 +1311,13 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             (code & 0xFFFFFF00u) == 0xE24C4A00u ||// LuaJIT LJ_EXCODE(lua
                                                   // error()/运行时错误的SEH投递,
                                                   // lua_pcall一阶即捕获, 非崩溃)
-            (code & 0xFFFF0000u) == 0x80010000u)  // RPC/COM 0x8001xxxx族
+            (code & 0xFFFF0000u) == 0x80010000u ||  // RPC/COM 0x8001xxxx族
                                                    // (0x80010108 RPC_S_CALLPENDING
                                                    // 等套间跨线程, 非崩溃投递)
+            code < 0x10000u)                        // 低位Win32错误码族(RPC_S_*如
+                                                   // 0x6BA经KERNELBASE!RaiseException
+                                                   // 传播, RpcTryExcept/RPC运行时
+                                                   // 内部捕获的正常控制流, 非崩溃)
             return EXCEPTION_CONTINUE_SEARCH;
 
         // 限流: 500ms 窗口内重复异常(任意码)只计数, 不碰磁盘
