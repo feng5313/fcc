@@ -145,15 +145,8 @@ inline size_t videoDemuxBudgetBytes(bool playback) {
     size_t per = budget / (size_t)slots;
     if (per < (1ull << 20))
         per = 1ull << 20; // mpv 至少给 1MiB，避免 0
-    if (playback) {
-        // 播放槽绝对封顶: avail/2÷槽数在大内存集显机可达数GB/槽, 高码率4K
-        // 会把整机可用内存(集显无独显, D3D11纹理/解码面也从系统内存分)吃穿
-        // → D3D分配失败/驱动TDR=播放卡死。256MiB覆盖800Mbps×5s读前+GOP回退,
-        // 普通视频(≤50Mbps)31MiB即满, 余量8倍。
-        constexpr size_t kDemuxCap = 256ull << 20;
-        if (per > kDemuxCap) per = kDemuxCap;
+    if (playback)
         return per;
-    }
     size_t stand = per / 4;
     if (stand < (1ull << 20))
         stand = 1ull << 20;

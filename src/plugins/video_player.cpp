@@ -347,7 +347,10 @@ void VideoPlayer::rebuildPlayerForDirect(bool on) {
 
 
 #ifdef _WIN32
-// initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式
+// initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式。
+// (#3423) xin实测: 帧上传GL路径在UHD620上iGPU四路过载(场景渲染+GL 42-87ms/
+// 帧+DComp合成+回读), SW发布率仅5-6fps且present级阻塞拖死主线程消息循环
+// =键鼠卡死真凶; wid直通(14:00会话实测)3s出画面+交互正常——集显默认wid。
 static bool vpDirectWanted() {
     const int d = s_directDefault.load(std::memory_order_acquire);
     if (d >= 0) return d == 1;
