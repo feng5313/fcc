@@ -1083,9 +1083,6 @@ struct ViewerVecCacheEntry {
     std::unordered_map<std::string, std::vector<int>> defToCurves;
     std::list<svganim::Track> jsSynth;
     uint64_t jsGen = 0;
-    // (#3406) 挂载g文档序: id→前驱静态末曲线+1(容器g无自身曲线,其文档位置由
-    // 前一个带曲线元素锚定) — jsDyn分层domSplit/mountDomOf消费。
-    std::unordered_map<std::string, int> jsElemDom;
     // (#3363交互) 元素命中表(绘制序, topmost=末位): id+归一化bbox(画布域,
     // 基础锚点静态包络, 含解码烘焙的静态transform)。事件时叠加 jsSynth 实时
     // transform(与渲染同矩阵语义) = 命中所见即所得。
@@ -1127,10 +1124,6 @@ struct ViewerVecCacheEntry {
     std::unordered_map<std::string, std::array<float, 6>> jsXfP, jsXfOinv;
     int jsDynW = 0, jsDynH = 0;
     render::TexHandle jsDynTex = render::INVALID_TEX;
-    // (#3406) 层级分层: dynBack槽(挂载点静态序<domSplit的JS动态元素——星空/
-    // 路边树等本应在松鼠之下), 画在静态层分段(tex/texB)之间。与jsDynTex同管线
-    // 独立槽(键+0xA5A5盐)。
-    render::TexHandle jsDynBackTex = render::INVALID_TEX;
     bool jsDynDirty = false;
     // (#3380) 动态文字分离overlay: dynElems text元素按显示分辨率独立烘焙(jsDynTex shapes
     // 保持1x每帧 — 动画场景每帧置脏, 整overlay高分辨率每帧重光栅=性能反模式)。
@@ -1508,9 +1501,9 @@ static void svgJsDynToCurveData(NSVGimage* img, int W, int H,
             editor::Layer::VectorStyle sst = st;
             sst.sibling = (firstPath && !join) ? 0 : 1;
             vd.styles.push_back(std::move(sst));
-             firstPath = false;
-         }
-     }
+            firstPath = false;
+        }
+    }
     sigOut = h ? h : 1;
 }
 
@@ -1587,109 +1580,67 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
                  xf[0], xf[1], xf[2], xf[3], xf[4], xf[5]);
         return buf;
     };
-    // (#3406) 层级拆分: roots按挂载点静态曲线序分back/front组 — 挂载序
-    // <domSplit(=rider前)的动态元素(星空stars挂序2/路边树scenery挂序10)本应
-    // 画在静态层rider/squirrel(序11-16)之下; 其余(weather挂25/控件)为顶层。
-    // mountDom=parent的静态曲线序(idToCurve; 静态槽curveDom空=恒等≈DOM序)。
-    // (#3406修正) 挂载序=挂载g的jsElemDom(前驱静态末曲线+1) — 挂载g是容器
-    // (无自身曲线, idToCurve查无=旧9999全front=分层失效根因); 兼容shape级
-    // parent(idToCurve, JS把动态元素挂到带id shape时)。
-    auto mountDomOf = [&](const std::string& rootId) -> int {
-        auto de = ve.dynElems.find(rootId);
-        if (de == ve.dynElems.end()) return 9999;
-        const std::string& pid = de->second.parent;
-        if (pid.empty() || pid == "@root") return 9999;
-        auto dit = ve.jsElemDom.find(pid);
-        if (dit != ve.jsElemDom.end()) return dit->second;
-        auto cit = ve.idToCurve.find(pid);
-        if (cit != ve.idToCurve.end() && !cit->second.empty())
-            return cit->second.front();
-        return 9999;
-    };
-    std::string bodyBack, bodyFront;
-    std::string* body = &bodyFront;
+    std::string body;
     std::function<void(const std::string&, const std::string&)> emit =
         [&](const std::string& id, const std::string& xfWrap) {
             auto de = ve.dynElems.find(id);
             if (de == ve.dynElems.end()) return;
             const ViewerVecCacheEntry::DynElem* e = &de->second;
             if (!xfWrap.empty())
-                *body += "<g transform=\"" + xfWrap + "\">";
-            *body += "<" + e->tag;
+                body += "<g transform=\"" + xfWrap + "\">";
+            body += "<" + e->tag;
             for (const auto& kv : e->attrs) {
                 if (kv.first == "textContent") continue;   // 文本=inner text
                 if (kv.first == "display") continue;       // 剪枝已定可见性
                 if (kv.first == "pointer-events") continue; // 命中层语义, 非光栅
-                *body += " " + kv.first + "=\"";
-                svgJsXmlEsc(*body, kv.second);
-                *body += "\"";
+                body += " " + kv.first + "=\"";
+                svgJsXmlEsc(body, kv.second);
+                body += "\"";
             }
-            *body += ">";
+            body += ">";
             auto kid = kidsOf.find(id);
             if (kid != kidsOf.end())
                 for (auto& kp : kid->second) emit(kp.second, {});
             auto tit = e->attrs.find("textContent");
             if (tit != e->attrs.end() && !tit->second.empty()) {
                 if (kid == kidsOf.end())
-                    svgJsXmlEsc(*body, tit->second);   // 叶text: inner text
+                    svgJsXmlEsc(body, tit->second);   // 叶text: inner text
             }
-            *body += "</" + e->tag + ">";
-            if (!xfWrap.empty()) *body += "</g>";
+            body += "</" + e->tag + ">";
+            if (!xfWrap.empty()) body += "</g>";
         };
-    // (#3406修正) 分流阈值=渲染点同款动态median(挂载文档序中位数) — 两处
-    // 独立计算同源数据(ve.dynElems/jsElemDom恒定), 结果一致。
-    int domSplitOf = 0;
-    {
-        std::vector<int> mounts;
-        std::set<int> uniq;   // (#3406) 挂载点去重: 天气粒子数百条同挂载会把
-        for (const auto& kv : ve.dynElems) {   // 中位拉到weather(87)=天气误入back
-            const std::string& pid = kv.second.parent;
-            if (pid.empty() || pid == "@root") continue;
-            auto dit = ve.jsElemDom.find(pid);
-            if (dit != ve.jsElemDom.end() && dit->second < 9000 &&
-                uniq.insert(dit->second).second)
-                mounts.push_back(dit->second);
-        }
-        if (mounts.size() >= 2) {
-            std::sort(mounts.begin(), mounts.end());
-            domSplitOf = mounts[(mounts.size() - 1) / 2];   // 中位偏前: back={stars,roadDash,scenery}
-        }
-    }
-    for (auto& rp : roots) {
-        body = (mountDomOf(rp.second) <= domSplitOf) ? &bodyBack : &bodyFront;
-        emit(rp.second, rootXfOf(rp.second));
-    }
+    for (auto& rp : roots) emit(rp.second, rootXfOf(rp.second));
     // mini-SVG: defs渐变原文(仅收集到的, nanosvg原生解析gradient) + 动态树
-    auto renderDynPart = [&](const std::string& b, uint64_t keySalt) -> uint32_t {
-        if (b.empty()) return render::INVALID_TEX;
-        std::string xml =
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
-            "\" height=\"" + std::to_string(H) + "\" viewBox=\"0 0 " +
-            std::to_string(W) + " " + std::to_string(H) + "\">";
-        for (const auto& gd : ve.jsGradDefs) xml += gd;
-        xml += b;
-        xml += "</svg>";
-        // (#3406) JS动态层GPU化: mini-SVG→nsvgParse→dyn槽GPU矢量管线。
+    std::string xml =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
+        "\" height=\"" + std::to_string(H) + "\" viewBox=\"0 0 " +
+        std::to_string(W) + " " + std::to_string(H) + "\">";
+    for (const auto& gd : ve.jsGradDefs) xml += gd;
+    xml += body;
+    xml += "</svg>";
+    // (#3406) JS动态层GPU化: mini-SVG→nsvgParse(与导入同源实现)→dyn槽GPU矢量
+    // 管线。分辨率口径=RT原生reg域(coverage/shade全GPU), 画质不低于旧CPU路径
+    // (旧: 画布分辨率CPU光栅化+GPU拉伸上屏)。
+    {
         std::vector<char> buf(xml.begin(), xml.end());
         buf.push_back('\0');
         NSVGimage* img = nsvgParse(buf.data(), "px", 96.f);
-        if (!img)
+        if (!img)   // 仅失败时打(每帧LOGD=IO拖帧+日志爆炸, #3380遗留已删)
             LOGW("[svgjsdyn] mini-SVG parse失败 %zuB (dyn=%zu)\n",
                  xml.size(), ve.dynElems.size());
-        uint32_t tex = render::INVALID_TEX;
         if (img) {
+            // (#3406) GPU化: NSVG→VectorCurveData→dyn槽(animVecBuildSlot分组+cov CS
+            // 光栅+shade PS, 与主矢量层同一管线), CPU只留拼装+parse+锚点展平 —
+            // 替代nsvgRasterize逐像素CPU光栅化(8.4ms/帧, 4K全屏35%最大瓶颈)。
             editor::VectorCurveData dvl;
             uint64_t dSig = 0;
             svgJsDynToCurveData(img, W, H, dvl, dSig);
             nsvgDelete(img);
-            tex = editor::svgJsDynDisplayFrame(
-                ve.key ^ 0x9E3779B97F4A7C15ull ^ keySalt,
+            ve.jsDynTex = editor::svgJsDynDisplayFrame(
+                ve.key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(dreg),
                 dvl, dSig, W, H, dreg, docTime);
         }
-        return tex;
-    };
-    ve.jsDynTex = renderDynPart(bodyFront, 0);                  // 顶层组(weather/控件)
-    ve.jsDynBackTex = renderDynPart(bodyBack, 0xA5A5A5A5A5A5A5A5ull); // 底层组(星/树)
+    }
     // (#3380) 动态文字已从shapes overlay分离 → svgJsBakeDynTextAtScale按显示分辨率独立烘焙
     // (nanosvg不渲染<text>, mini-SVG内text元素被解析器忽略, 无双影; dyn层=纯shapes)。
 }
@@ -1778,20 +1729,20 @@ static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, i
         bx0 = 1.f; by0 = 1.f; bx1 = 0.f; by1 = 0.f;
         for (const auto& ti : titems) {
             const float fsN = ti.fontSizePx / ts;
-            // 粗估文字宽(len×fs×1.0保守: 全角/宽字形足容) + text-anchor: 0左1中2右
-            const float wN = (float)ti.text.size() * fsN * 1.0f / (float)ve.jsDynW;
-            const float hN = fsN * 1.5f / (float)ve.jsDynH;
+            // 粗估文字宽(len×fs×0.62 保守) + text-anchor: 0左1中2右
+            const float wN = (float)ti.text.size() * fsN * 0.62f / (float)ve.jsDynW;
+            const float hN = fsN * 1.25f / (float)ve.jsDynH;
             float lx = ti.x, ux = ti.x;
             if (ti.textAlign == 0) ux += wN;
             else if (ti.textAlign == 1) { lx -= 0.5f * wN; ux += 0.5f * wN; }
             else lx -= wN;
-            const float ly = ti.y - 0.5f * hN, uy = ti.y + hN;
+            const float ly = ti.y - 0.25f * hN, uy = ti.y + hN;
             bx0 = std::min(bx0, lx); by0 = std::min(by0, ly);
             bx1 = std::max(bx1, ux); by1 = std::max(by1, uy);
         }
-        // 外扩整字号余量(字形left bearing/伸部/宽估误差, #16615残缺根因)
-        const float pxN = 1.0f * fsMax / (float)ve.jsDynW;
-        const float pyN = 1.0f * fsMax / (float)ve.jsDynH;
+        // 外扩半字号余量(字形伸部/宽估误差) + clamp画布域
+        const float pxN = 0.5f * fsMax / (float)ve.jsDynW;
+        const float pyN = 0.5f * fsMax / (float)ve.jsDynH;
         bx0 = std::max(0.f, bx0 - pxN); by0 = std::max(0.f, by0 - pyN);
         bx1 = std::min(1.f, bx1 + pxN); by1 = std::min(1.f, by1 + pyN);
         if (bx1 <= bx0) { bx0 = 0.f; bx1 = 1.f; }
@@ -1862,41 +1813,19 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                     if (gd.is_string()) ns.jsGradDefs.push_back(gd.get<std::string>());
             {
                 nlohmann::json je = nlohmann::json::parse(ns.jsElemsJson, nullptr, false);
-                if (!je.is_discarded() && je.is_array()) {
-                    // (#3406) 挂载g文档序(jsElemDom)=锚曲线: 自身首曲线(ci.min
-                    // 或idToCurve)或后继je锚(容器无自身曲线, 由紧邻后继定位) —
-                    // 倒序遍历传播后继锚。包裹根容器(scene, ci=全文档)的max
-                    // 污染正序lastCurve是87错值根因; min锚不受包裹容器影响。
-                    int maxCi = -1;
+                if (!je.is_discarded() && je.is_array())
                     for (const auto& e : je)
-                        if (e.is_object() && e.contains("ci") && e["ci"].is_array())
-                            for (auto& c : e["ci"])
-                                if (c.is_number_integer())
-                                    maxCi = std::max(maxCi, c.get<int>());
-                    int nextCurve = maxCi + 1;
-                    for (auto it = je.rbegin(); it != je.rend(); ++it) {
-                        const auto& e = *it;
-                        if (!e.is_object() || !e.contains("id")) continue;
-                        std::string eid = e["id"].get<std::string>();
-                        if (eid.empty()) continue;
-                        if (e.value("tag", std::string()) == "svg") continue;
-                        int own = -1;
-                        if (e.contains("ci") && e["ci"].is_array()) {
-                            int mn = -1;
-                            for (auto& c : e["ci"])
-                                if (c.is_number_integer())
-                                    mn = (mn < 0) ? c.get<int>() : std::min(mn, c.get<int>());
-                            own = mn;
+                        if (e.is_object() && e.contains("id")) {
+                            std::string eid = e["id"].get<std::string>();
+                            if (eid.empty()) continue;
+                            std::string p = e.value("p", std::string());
+                            if (!p.empty()) ns.jsElemParent[eid] = p;
+                            ns.jsElemTag[eid] = e.value("tag", std::string());
+                            if (e.contains("attrs") && e["attrs"].is_object())
+                                for (auto it = e["attrs"].begin(); it != e["attrs"].end(); ++it)
+                                    if (it.value().is_string())
+                                        ns.jsElemAttrs[eid][it.key()] = it.value().get<std::string>();
                         }
-                        if (own < 0) {
-                            auto cit = ns.idToCurve.find(eid);
-                            if (cit != ns.idToCurve.end() && !cit->second.empty())
-                                own = cit->second.front();
-                        }
-                        ns.jsElemDom[eid] = (own >= 0) ? own : nextCurve;
-                        if (own >= 0) nextCurve = own;
-                    }
-                }
             }
             if (js::available()) {
                 std::string scripts;
@@ -2666,8 +2595,8 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                 auto git = ve.groupDesc.find(ch.id);
                 if (git == ve.groupDesc.end() || git->second.empty()) {
                     static std::unordered_set<std::string> s_bypass2;   // 节流: 未知id每帧狂刷(sr2 12MB)
-                if (s_bypass2.insert(ch.id + "#" + ch.attr).second)
-                    LOGD("[svgjs] 变更无目标曲线: %s#%s\n", ch.id.c_str(), ch.attr.c_str());
+                    if (s_bypass2.insert(ch.id + "#" + ch.attr).second)
+                        LOGD("[svgjs] 变更无目标曲线: %s#%s\n", ch.id.c_str(), ch.attr.c_str());
                     continue;
                 }
                 it = git;   // 组后代曲线集作目标
@@ -3381,37 +3310,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         //   动画层=统一动画渲染器(持久RT+GPU物化, 与编辑模式完全共用);
         //   静止层=内容规范签名+区域混入的共享缓存(跨模式命中同一张RT)。
         uint32_t tex = 0;
-        uint32_t texB = render::INVALID_TEX;
         if (ve->anyAnim) {
             // (#3363) JS层传 live 表+gen → 渲染槽 ownedSynth 活性同步(值变更当帧回流);
             // 非JS层(纯SMIL)默认参数零影响。
-            // (#3406修正) 层级分层domSplit=JS挂载点文档序(jsElemDom)中位数 —
-            // back组(挂载序<split: sr.svg星空1/路边树32=背景挂载)画在静态层两段
-            // 之间(松鼠不被遮挡#16615), front组(≥split: 天气45/控件47)画最上;
-            // 静态层曲线序≥split段渲texB(松鼠等主体), <split段tex(天空地面云)。
-            int domSplit = 0;
-            if (ve->hasJs && !ve->dynElems.empty()) {
-                std::vector<int> mounts;
-                std::set<int> uniq;   // (#3406) 挂载点去重(与物化同规则)
-                for (const auto& kv : ve->dynElems) {
-                    const std::string& pid = kv.second.parent;
-                    if (pid.empty() || pid == "@root") continue;
-                    auto dit = ve->jsElemDom.find(pid);
-                    if (dit != ve->jsElemDom.end() && dit->second < 9000 &&
-                        uniq.insert(dit->second).second)
-                        mounts.push_back(dit->second);
-                }
-                if (mounts.size() >= 2) {
-                    std::sort(mounts.begin(), mounts.end());
-                    domSplit = mounts[(mounts.size() - 1) / 2];   // 中位偏前(与物化同规则)
-                }
-            }
             tex = editor::svgAnimVectorDisplayFrame(
                 ve->key, ve->vd, ve->perCurve, ve->base, svganim::docTime(),
                 ls.canvasW, ls.canvasH, reg, nullptr, nullptr,
-                ve->hasJs ? &ve->jsSynth : nullptr, ve->hasJs ? ve->jsGen : 0,
-                domSplit);
-            if (ve->hasJs) texB = editor::svgAnimVecTexBOf(ve->key);
+                ve->hasJs ? &ve->jsSynth : nullptr, ve->hasJs ? ve->jsGen : 0);
         } else {
             uint64_t sig = ve->staticSig ^ editor::regionMixKey(reg);
             if (sig == 0) sig = 1;
@@ -3445,24 +3350,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
             l.rotation, l.scaleX, l.scaleY,
             mesh, warpMvp, uvRect, l.opacity);
-        // (#3406) 层级分层: dynBack(星空/路边树, 挂载序<11的JS动态元素)画在
-        // staticA(天空地面)与staticB(骑行者松鼠)之间 — DOM真实z序还原。
-        if (ve->jsDynBackTex != render::INVALID_TEX)
-            editor::drawVectorLayerQuad(
-                ve->jsDynBackTex, ls.canvasW, ls.canvasH, reg, quadRegion,
-                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
-                (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
-                l.rotation, l.scaleX, l.scaleY,
-                mesh, warpMvp, uvRect, l.opacity);
-        // (#3406) staticB段(骑行者/松鼠等DOM≥11): 画在dynBack之上 — 松鼠
-        // 不再被星空/树遮挡。
-        if (texB != render::INVALID_TEX)
-            editor::drawVectorLayerQuad(
-                (render::TexHandle)texB, ls.canvasW, ls.canvasH, reg, quadRegion,
-                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
-                (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
-                l.rotation, l.scaleX, l.scaleY,
-                mesh, warpMvp, uvRect, l.opacity);
         B->setNearestFilter(nearestByScale);
         // (#3380) SVG文字叠加: 烘焙文字纹理经同一drawVectorLayerQuad上屏, 盖在矢量曲线之上
         // (sr2.svg文字须在背景rect之上; 合成底图会被curve覆盖)。全画布纹理→uvRect=nullptr全幅映射。
@@ -3498,20 +3385,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         }
         // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
         // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
-        if (ve->jsDynDirty && (zoomSettled || ve->jsDynTex == render::INVALID_TEX)) {
-            // (#3406) 缩放中不物化(旧RT连续显示防闪烁; 无RT首帧必建);
-            // settle后按新region重渲(槽内region检测) — 旧键含regionMixKey
-            // =缩放中每帧键变→槽miss→树消失重建=疯狂闪烁(#16615问题2根因)。
+        if (ve->jsDynDirty) {   // (#3406) dirty→渲染点物化(拼mini-SVG→GPU dyn槽)
             svgJsDynOverlayFrame(*ve, reg, svganim::docTime());
             ve->jsDynDirty = false;
-        } else {
+        } else if (ve->jsDynTex != render::INVALID_TEX) {
             // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
-            if (ve->jsDynTex != render::INVALID_TEX)
-                ve->jsDynTex = editor::svgJsDynSlotTex(
-                    ve->key ^ 0x9E3779B97F4A7C15ull);
-            if (ve->jsDynBackTex != render::INVALID_TEX)
-                ve->jsDynBackTex = editor::svgJsDynSlotTex(
-                    ve->key ^ 0x9E3779B97F4A7C15ull ^ 0xA5A5A5A5A5A5A5A5ull);
+            ve->jsDynTex = editor::svgJsDynSlotTex(
+                ve->key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(reg));
         }
         if (ve->jsDynTex != render::INVALID_TEX) {
             float dur[4]; const float* dynUvRect = nullptr;
