@@ -2685,9 +2685,8 @@ static bool animVecSyncJsTracks(AnimVecSlot& slot,
 // (animDispOn)+renderVectorCurvesToRT 跳过承接; 此处=GPU 链(animVecRenderGpu/
 // 动态组链共用)。
 static bool svgGrpHasDispNone(const AnimVecSlot& slot, const AnimVecGroup& g) {
-    for (int k = g.curveBegin; k < g.curveEnd; k++)
-        if (k >= 0 && k < (int)slot.baseVd.styles.size() &&
-            slot.baseVd.styles[k].dispNone)
+    for (size_t k = g.curveBegin; k < g.curveEnd; k++)
+        if (k < slot.baseVd.styles.size() && slot.baseVd.styles[k].dispNone)
             return true;
     return false;
 }

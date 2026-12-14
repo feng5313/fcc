@@ -174,7 +174,7 @@ static bool writeJpgCache(const std::string& jpgPath, const uint8_t* rgba,
     std::vector<uint8_t> jpg;
     auto capture = [](void* ctx, void* data, int size) {
         auto* p = (std::vector<uint8_t>*)ctx;
-        p->insert(p->end(), (uint8_t*)data, (uint8_t*)size);
+        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
     };
     stbi_write_jpg_to_func(capture, &jpg, w, h, 4, rgba, 90);
     if (jpg.empty()) return false;
