@@ -840,8 +840,21 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
                 // (画布域)两点解算均匀烘焙矩阵(lineMat), data-* 属性浏览器忽略。
                 std::string prod = "<path" + kept + " data-fcc-line=\"" + x1 + "," +
                                    y1v + "," + x2 + "," + y2 + "\" d=\"M " + x1 +
-                                   " " + y1v + " L " + x2 + " " + y2 + "\"/>";
-                out += prod;
+                                   " " + y1v + " L " + x2 + " " + y2 + "\"";
+                // (#3426根修) 非自闭合line(带子级animate/animateTransform): 保留子级 —
+                // 输出 <path ...>子级</path>。旧版自闭合+pos=endPos跳过子级 → 路面虚线
+                // translate/速度线opacity轨全丢(两问题根因)。prescan se.raw含子级 →
+                // extractEmbeddedTracks内嵌轨提取(hostElem精确配对); nanosvg SAX
+                // startElement("path")解析形状, animate子级无分支=忽略。
+                if (selfClose) {
+                    out += prod + "/>";
+                } else {
+                    out += prod + ">";
+                    size_t c = svgMatchClose(text, gt + 1, nm);
+                    if (c != std::string::npos)
+                        out += text.substr(gt + 1, c - (gt + 1));   // 子级原文
+                    out += "</path>";
+                }
                 pos = endPos; continue;
             }
         }

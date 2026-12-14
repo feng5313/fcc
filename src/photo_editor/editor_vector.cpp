@@ -2574,13 +2574,22 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             // 4.4ms的组成)。阴影/辉光/毛绒/dispNone均为shade/像素域特效, 不改变
             // coverage本身 → 不排除。JS合成轨后期加轨由animVecSyncJsTracks
             // 就地失效本标记。
+            // (#3426根修) animateTransform轨attribute=类型名(translate/rotate/
+            // scale/skewX/skewY), 旧判仅"transform"漏类型名→旋转/平移组被误缓存,
+            // coverage冻结首帧角度(太阳光线/车轮辐条静止根因)。几何变轨全排除:
+            // xform族+motion+stroke-width(带宽动画改带几何)。
             bool covBlock = g.hasGeo || g.bandedDash;
             if (!covBlock)
-                for (const svganim::Track* tr : g.tracks)
-                    if (tr && (tr->isMotion || tr->attribute == "transform")) {
+                for (const svganim::Track* tr : g.tracks) {
+                    if (!tr) continue;
+                    const std::string& a = tr->attribute;
+                    if (tr->isMotion || a == "transform" || a == "css-transform" ||
+                        a == "translate" || a == "scale" || a == "rotate" ||
+                        a == "skewX" || a == "skewY" || a == "stroke-width") {
                         covBlock = true;
                         break;
                     }
+                }
             g.covCacheOk = !covBlock;
             slot.groups.push_back(std::move(g));
         }
