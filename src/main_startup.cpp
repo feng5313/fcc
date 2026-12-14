@@ -1311,13 +1311,9 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             (code & 0xFFFFFF00u) == 0xE24C4A00u ||// LuaJIT LJ_EXCODE(lua
                                                   // error()/运行时错误的SEH投递,
                                                   // lua_pcall一阶即捕获, 非崩溃)
-            (code & 0xFFFF0000u) == 0x80010000u ||  // RPC/COM 0x8001xxxx族
+            (code & 0xFFFF0000u) == 0x80010000u)  // RPC/COM 0x8001xxxx族
                                                    // (0x80010108 RPC_S_CALLPENDING
                                                    // 等套间跨线程, 非崩溃投递)
-            code < 0x10000u)                        // 低位Win32错误码族(RPC_S_*如
-                                                   // 0x6BA经KERNELBASE!RaiseException
-                                                   // 传播, RpcTryExcept/RPC运行时
-                                                   // 内部捕获的正常控制流, 非崩溃)
             return EXCEPTION_CONTINUE_SEARCH;
 
         // 限流: 500ms 窗口内重复异常(任意码)只计数, 不碰磁盘
