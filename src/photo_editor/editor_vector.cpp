@@ -3378,7 +3378,14 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                                  std::min(slot.H - 1, bb[3] + gpad) };
                 B->applyBlurPass(glowRT, gtmp, slot.W, slot.H, radius, 0, gbbox, true);   // (#3208) premul域
                 B->applyBlurPass(gtmp, glowRT, slot.W, slot.H, radius, 1, gbbox, true);
-                B->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0, 0xF, gbbox, true);
+                B->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0, 0xF, gbbox, true);   // 辉光halo(下)
+                // (#3430) feMerge SourceGraphic顶层: 复施清晰源图形叠于辉光之上。
+                // 旧仅合成blur版=月亮/太阳失硬边核心成模糊光团根因(feMerge=blur底+源顶)。
+                if (!B->beginPaintTarget(gtmp)) return false;
+                B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                B->endPaintTarget();
+                if (!shadeTimed(gtmp, covSrc, sp)) return false;
+                B->compositeTexPass(dstRT, gtmp, render::INVALID_TEX, 0, 0, 0xF, gbbox, true);   // 清晰核心(上)
                 return true;
             }
             // (#3199/#3204) fur像素域(feDisplacementMap精确语义): 共用furPixelPass
