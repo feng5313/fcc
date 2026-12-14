@@ -183,11 +183,21 @@ void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor
         double _tPumpStart = platformGetTime();
         processRawInput();
         MSG msg;
+        // (#3423) hung自踢: Windows的IsHungAppWindow按"线程取走消息"计时,
+        // 队列空时PeekMessage返回FALSE不刷新计时器 → 播放/看图期无输入
+        // 5s后窗口被判Not Responding → ghost接管输入(鼠标点击转圈丢失/
+        // 右键菜单不弹/面板唤起死; 键盘因WM_KEYDOWN入队被取走而看似正常,
+        // 实测xin: 90s空闲hung=1, PostMessage(WM_NULL)后hung=0, 60s后又=1)。
+        // 空闲超2s投一条WM_NULL(无输入语义, WndProc默认忽略), 下帧泵取走
+        // 即刷新计时; 2s<5s判定阈值, 恒不触发hung。
+        static double s_lastMsgTaken = 0;
+        bool gotAny = false;
         // 泵慢时输出本泵处理的消息序列(定位DWM同步阻塞消息)
         static bool s_msgDiagOn = false;
         static unsigned s_msgDiagList[64];
         static int s_msgDiagN = 0;
         while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+            gotAny = true;
             if (s_msgDiagN < 64) s_msgDiagList[s_msgDiagN++] = msg.message;
             // RegisterHotKey(nullptr,...) 投递的 WM_HOTKEY 消息 hwnd 为 NULL，
             // DispatchMessageW 不会将其路由到窗口过程。
@@ -211,6 +221,12 @@ void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor
             }
         }
         tPump = platformGetTime() - _tPumpStart;
+        double nowPump = _tPumpStart + tPump;
+        if (gotAny) {
+            s_lastMsgTaken = nowPump;               // 取到消息→刷新计时
+        } else if (g_hwnd && nowPump - s_lastMsgTaken > 2.0) {
+            PostMessageW(g_hwnd, WM_NULL, 0, 0);    // 空闲>2s自踢(见函数头注释)
+        }
         if (tPump > 0.5) {
             dbgPrint("[帧时序诊断] 消息泵%.0fms 处理%d条: ", tPump * 1000.0, s_msgDiagN);
             for (int i = 0; i < s_msgDiagN && i < 24; i++)
