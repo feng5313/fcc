@@ -1116,9 +1116,6 @@ struct ViewerVecCacheEntry {
     std::vector<std::string> jsGradDefs;
     std::map<std::string, DynElem> dynElems;
     std::vector<std::string> dynOrder;
-    // (#3406) 父静态组opacity当前值(变更队列直存): dyn根继承父组显隐用。
-    // 不依赖jsSynth轨(#stars等空静态组groupDesc空→轨旁路不建, 值仍须可达)。
-    std::unordered_map<std::string, float> jsDynParentOp;
     std::map<std::string, std::pair<double, double>> jsCirclePos;   // (#3390) 圆当前位(cx,cy) — translate-delta合成用
     // (#3390) 静态元素transform锚点空间缓存: P=祖先静态链复合, Oinv=自身静态
     // transform逆。曲线锚点已烘焙 P∘O_static; JS setAttribute('transform')为
@@ -1583,51 +1580,27 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
                  xf[0], xf[1], xf[2], xf[3], xf[4], xf[5]);
         return buf;
     };
-    // (#3406) 父静态组opacity当前值: dyn根继承父组显隐(星昼隐/夜显, #16615问题4)。
-    // 读jsDynParentOp(变更队列直存) — #stars等空静态组无轨(groupDesc空旁路)值仍可达。
-    auto parentOpacityOf = [&](const std::string& parentId) -> float {
-        if (parentId.empty() || parentId == "@root") return 1.f;
-        auto it = ve.jsDynParentOp.find(parentId);
-        return it != ve.jsDynParentOp.end() ? it->second : 1.f;
-    };
     std::string body;
-    std::function<void(const std::string&, const std::string&, float)> emit =
-        [&](const std::string& id, const std::string& xfWrap, float op) {
+    std::function<void(const std::string&, const std::string&)> emit =
+        [&](const std::string& id, const std::string& xfWrap) {
             auto de = ve.dynElems.find(id);
             if (de == ve.dynElems.end()) return;
             const ViewerVecCacheEntry::DynElem* e = &de->second;
             if (!xfWrap.empty())
                 body += "<g transform=\"" + xfWrap + "\">";
             body += "<" + e->tag;
-            // (#3406) 父组opacity乘入根元素自身opacity属性(dyn管线逐元素opacity
-            // 确定生效; <g opacity>包裹不被dyn槽继承=星昼隐失效根因)。
-            bool hasOp = false;
             for (const auto& kv : e->attrs) {
                 if (kv.first == "textContent") continue;   // 文本=inner text
                 if (kv.first == "display") continue;       // 剪枝已定可见性
                 if (kv.first == "pointer-events") continue; // 命中层语义, 非光栅
-                if (kv.first == "opacity" && op < 0.999f) {
-                    char ob[40];
-                    snprintf(ob, sizeof ob, " opacity=\"%.4f\"",
-                             (float)atof(kv.second.c_str()) * op);
-                    body += ob;
-                    hasOp = true;
-                    continue;
-                }
                 body += " " + kv.first + "=\"";
                 svgJsXmlEsc(body, kv.second);
                 body += "\"";
-                if (kv.first == "opacity") hasOp = true;
-            }
-            if (op < 0.999f && !hasOp) {
-                char ob[40];
-                snprintf(ob, sizeof ob, " opacity=\"%.4f\"", op);
-                body += ob;
             }
             body += ">";
             auto kid = kidsOf.find(id);
             if (kid != kidsOf.end())
-                for (auto& kp : kid->second) emit(kp.second, {}, 1.f);
+                for (auto& kp : kid->second) emit(kp.second, {});
             auto tit = e->attrs.find("textContent");
             if (tit != e->attrs.end() && !tit->second.empty()) {
                 if (kid == kidsOf.end())
@@ -1636,11 +1609,7 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             body += "</" + e->tag + ">";
             if (!xfWrap.empty()) body += "</g>";
         };
-    for (auto& rp : roots) {
-        auto de = ve.dynElems.find(rp.second);
-        float op = (de != ve.dynElems.end()) ? parentOpacityOf(de->second.parent) : 1.f;
-        emit(rp.second, rootXfOf(rp.second), op);
-    }
+    for (auto& rp : roots) emit(rp.second, rootXfOf(rp.second));
     // mini-SVG: defs渐变原文(仅收集到的, nanosvg原生解析gradient) + 动态树
     std::string xml =
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
@@ -1667,11 +1636,8 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             uint64_t dSig = 0;
             svgJsDynToCurveData(img, W, H, dvl, dSig);
             nsvgDelete(img);
-            // (#3406) dyn槽键去regionMixKey: 缩放中region每帧变→旧键含region→
-            // 槽miss→树RT每帧销毁重建=疯狂闪烁(#16615问题2根因)。去region后
-            // 跨缩放命中同槽(旧分辨率RT连续显示), settle后槽内region检测重渲。
             ve.jsDynTex = editor::svgJsDynDisplayFrame(
-                ve.key ^ 0x9E3779B97F4A7C15ull,
+                ve.key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(dreg),
                 dvl, dSig, W, H, dreg, docTime);
         }
     }
@@ -1763,20 +1729,20 @@ static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, i
         bx0 = 1.f; by0 = 1.f; bx1 = 0.f; by1 = 0.f;
         for (const auto& ti : titems) {
             const float fsN = ti.fontSizePx / ts;
-            // 粗估文字宽(len×fs×1.0保守: 全角/宽字形足容) + text-anchor: 0左1中2右
-            const float wN = (float)ti.text.size() * fsN * 1.0f / (float)ve.jsDynW;
-            const float hN = fsN * 1.5f / (float)ve.jsDynH;
+            // 粗估文字宽(len×fs×0.62 保守) + text-anchor: 0左1中2右
+            const float wN = (float)ti.text.size() * fsN * 0.62f / (float)ve.jsDynW;
+            const float hN = fsN * 1.25f / (float)ve.jsDynH;
             float lx = ti.x, ux = ti.x;
             if (ti.textAlign == 0) ux += wN;
             else if (ti.textAlign == 1) { lx -= 0.5f * wN; ux += 0.5f * wN; }
             else lx -= wN;
-            const float ly = ti.y - 0.5f * hN, uy = ti.y + hN;
+            const float ly = ti.y - 0.25f * hN, uy = ti.y + hN;
             bx0 = std::min(bx0, lx); by0 = std::min(by0, ly);
             bx1 = std::max(bx1, ux); by1 = std::max(by1, uy);
         }
-        // 外扩整字号余量(字形left bearing/伸部/宽估误差, #16615残缺根因) + clamp画布域
-        const float pxN = 1.0f * fsMax / (float)ve.jsDynW;
-        const float pyN = 1.0f * fsMax / (float)ve.jsDynH;
+        // 外扩半字号余量(字形伸部/宽估误差) + clamp画布域
+        const float pxN = 0.5f * fsMax / (float)ve.jsDynW;
+        const float pyN = 0.5f * fsMax / (float)ve.jsDynH;
         bx0 = std::max(0.f, bx0 - pxN); by0 = std::max(0.f, by0 - pyN);
         bx1 = std::min(1.f, bx1 + pxN); by1 = std::min(1.f, by1 + pyN);
         if (bx1 <= bx0) { bx0 = 0.f; bx1 = 1.f; }
@@ -2414,9 +2380,6 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
                 ve.jsDynTextDirty = true;
             continue;
         }
-        // (#3406) 父组opacity当前值直存(变更队列): dyn根继承父组显隐用, 不依赖轨建立。
-        if (ch.attr == "opacity")
-            ve.jsDynParentOp[ch.id] = (float)atof(ch.value.c_str());
         // (#3380) textContent变更 → 更新文字项 + bakeTextItems重烘焙(现有文字机制, 动态文字)。
         // 独立分支增量插入(#3363组级/白名单逻辑之前, 不重构其代码); textContent不走曲线轨道。
         if (ch.attr == "textContent") {
@@ -3422,16 +3385,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         }
         // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
         // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
-        // (#3406) 缩放中不物化(zoomSettled门控): 旧RT连续显示防闪烁; 无RT首帧必建。
-        // settle后按新region重渲(槽内region检测)。查槽键去regionMixKey=跨缩放命中同槽。
-        if (ve->jsDynDirty && (zoomSettled || ve->jsDynTex == render::INVALID_TEX)) {
+        if (ve->jsDynDirty) {   // (#3406) dirty→渲染点物化(拼mini-SVG→GPU dyn槽)
             svgJsDynOverlayFrame(*ve, reg, svganim::docTime());
             ve->jsDynDirty = false;
-        } else {
+        } else if (ve->jsDynTex != render::INVALID_TEX) {
             // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
-            if (ve->jsDynTex != render::INVALID_TEX)
-                ve->jsDynTex = editor::svgJsDynSlotTex(
-                    ve->key ^ 0x9E3779B97F4A7C15ull);
+            ve->jsDynTex = editor::svgJsDynSlotTex(
+                ve->key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(reg));
         }
         if (ve->jsDynTex != render::INVALID_TEX) {
             float dur[4]; const float* dynUvRect = nullptr;
