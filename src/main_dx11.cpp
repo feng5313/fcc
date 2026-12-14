@@ -5686,22 +5686,36 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
 }
 
 // (#16649 风主令) 多开自动垂直同步: 双开/多开时前台高帧率(如500fps)饿死后台
-// (15fps)完全不合理。检测fcc多实例(≥2), 多开则运行时切垂直同步模式(不持久化,
-// 双开均锁刷新率均衡GPU), 只剩单开恢复用户配置FPS模式。画质不受影响(只受特效
-// 级别控制)。进程计数含本进程; gen/warmup子进程为fcc_cli.exe不计入。
-static int fccCountInstances() {
-    int n = 0;
+// (15fps)完全不合理。检测fcc多开(≥2查看器实例), 多开则运行时切垂直同步模式
+// (不持久化, 双开均锁刷新率均衡GPU), 只剩单开恢复用户配置FPS模式。画质不受
+// 影响(只受特效级别控制)。计数仅含有可见主窗口的fcc.exe进程(查看器实例),
+// 排除headless gen/warmup子进程(本exe --gen-shader-cache派生, 无窗口)防误判多开。
+struct FccPidCtx { std::set<DWORD> fccPids; std::set<DWORD> viewerPids; };
+static BOOL CALLBACK fccViewerWindowEnumProc(HWND h, LPARAM lp) {
+    auto* ctx = (FccPidCtx*)lp;
+    if (!IsWindowVisible(h)) return TRUE;
+    if (GetWindow(h, GW_OWNER)) return TRUE;  // owned弹窗非主窗
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (ctx->fccPids.count(pid)) ctx->viewerPids.insert(pid);
+    return TRUE;
+}
+static int fccCountViewerInstances() {
+    FccPidCtx ctx;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 1;
-    PROCESSENTRY32W pe = {};
-    pe.dwSize = sizeof(pe);
-    if (Process32FirstW(snap, &pe)) {
-        do {
-            if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0) n++;
-        } while (Process32NextW(snap, &pe));
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe = {};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0)
+                    ctx.fccPids.insert(pe.th32ProcessID);
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
     }
-    CloseHandle(snap);
-    return n;
+    EnumWindows(fccViewerWindowEnumProc, (LPARAM)&ctx);
+    return (int)ctx.viewerPids.size();
 }
 
 static void multiInstanceVsyncStep() {
@@ -5711,7 +5725,7 @@ static void multiInstanceVsyncStep() {
     double now = platformGetTime();
     if (s_lastCheckT > 0 && now - s_lastCheckT < 1.0) return;  // 1s节流
     s_lastCheckT = now;
-    const int n = fccCountInstances();
+    const int n = fccCountViewerInstances();
     const bool multi = (n >= 2);
     if (multi && !s_inMulti) {
         s_savedMode = g_config.fpsMode;   // 保存用户FPS模式(恢复用)
