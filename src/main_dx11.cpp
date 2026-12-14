@@ -5729,11 +5729,15 @@ static void multiInstanceVsyncStep() {
     const bool multi = (n >= 2);
     if (multi && !s_inMulti) {
         s_savedMode = g_config.fpsMode;   // 保存用户FPS模式(恢复用)
-        applyFpsMode(0);                  // 切垂直同步(运行时, 不持久化)
+        // 运行时切垂直同步: 只改派生字段 vsync/maxFps(config.h: 不独立持久化),
+        // fpsMode(持久化字段, settingsSave写盘)保持用户原值 → 落盘/重载不受影响
+        // (风主令: 不持久化)。vsync=true主导帧率限制段锁刷新率, maxFps=1000哨兵。
+        g_config.vsync = true;
+        g_config.maxFps = 1000;
         s_inMulti = true;
-        LOGI("[多开] 检测到%d个fcc实例 → 自动切垂直同步模式(不持久化, 均衡双开GPU)\n", n);
+        LOGI("[多开] 检测到%d个fcc实例 → 自动切垂直同步(运行时不持久化, 均衡双开GPU)\n", n);
     } else if (!multi && s_inMulti) {
-        applyFpsMode(s_savedMode >= 0 ? s_savedMode : g_config.fpsMode);  // 恢复用户模式
+        applyFpsMode(s_savedMode >= 0 ? s_savedMode : g_config.fpsMode);  // 恢复用户模式(派生vsync/maxFps)
         s_inMulti = false;
         LOGI("[多开] 恢复单开 → 还原用户FPS模式\n");
     }
