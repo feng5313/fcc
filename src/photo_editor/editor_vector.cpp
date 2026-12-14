@@ -3655,19 +3655,6 @@ uint32_t svgJsDynDisplayFrame(uint64_t dynKey, const VectorCurveData& vd,
         ns.lastT = t;
         return ns.tex;
     }
-    // (#3406②) 区域变更(缩放/平移)→重建RT域: 旧tex销毁+新尺寸+ss/ox/oy/W/H更新,
-    // 组cov缓存(RT像素域)失效重光栅。组几何=画布px域不随区域变, 无需重建组。
-    // 稳定键(去regionMixKey)下缩放期命中同槽, 此处分支保分辨率不停留旧域。
-    if (hit->ss != region.rasterScale || hit->ox != region.x0 || hit->oy != region.y0 ||
-        hit->W != region.W || hit->H != region.H) {
-        animVecFreeGroupCov(*hit);
-        if (hit->tex != render::INVALID_TEX)
-            render::g_backend->destroyTexture(hit->tex);
-        hit->ss = region.rasterScale; hit->ox = region.x0; hit->oy = region.y0;
-        hit->W = region.W; hit->H = region.H;
-        hit->tex = render::g_backend->createStagingTexture(region.W, region.H);
-        if (hit->tex == render::INVALID_TEX) return render::INVALID_TEX;
-    }
     // 命中: 几何签名变→组重建(旧组cov释放); 不变→样式通道(组基样式每帧同步)
     if (hit->dynStructSig != structSig) {
         animVecFreeGroupCov(*hit);

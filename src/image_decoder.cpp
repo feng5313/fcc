@@ -204,9 +204,6 @@ static void svgPreScanShapes(const std::string& text,
     shapes.clear();
     if (anims) anims->clear();
     size_t pos = 0, defsDepth = 0;
-    // (#3406③) 无id容器合成id计数(~cN): 与svgScanJsPayload同规则(文档序, 非自闭合
-    // g/svg/a, defs外)对齐 → 快照ci映射命中(groupRanges按~cN查区间)。
-    int noIdCnt = 0;
     std::vector<std::string> parentIds;             // 容器(svg/g/defs…) id栈: 动画缺省target=父元素
     std::vector<float> xfStack(6);                  // 容器累积矩阵(user space)
     nsvg__xformIdentity(xfStack.data());
@@ -415,11 +412,6 @@ static void svgPreScanShapes(const std::string& text,
             svgExtractAttr(body, "filter", filt);
             pushFrame(idv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark),
                       svgUrlId(filt));
-            // (#3406③) 无id容器登记合成id区间(供快照ci映射; defs外由319守卫保证)
-            if (idv.empty() && groupRanges) {
-                int slot = frameSlotStack.back();
-                groupRanges->push_back({ "~c" + std::to_string(noIdCnt++), { slot, -1 } });
-            }
             pos = gt + 1; continue;
         }
         pos = endPos;
@@ -3110,9 +3102,6 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
     // 的"p"=所属带iddefs容器(linearGradient/filter), 供宿主渐变stop色与毛绒
     // 噪声频率轨的目标解析。形状标签SVG实践全自闭合不入栈。
     std::vector<std::pair<std::string, std::string>> openIdStack;
-    // (#3406③) defs深度+无id容器合成id计数: 与svgPreScan同规则对齐(defs外, 文档序,
-    // 非自闭合g/svg/a) — defs内容preScan守卫跳过, 此处同跳防计数错位。
-    int defsDepth = 0, noIdCnt = 0;
     while (p < text.size()) {
         const size_t lt = text.find('<', p);
         if (lt == std::string::npos) break;
@@ -3126,7 +3115,6 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
                 std::string nm = body.substr(1);
                 size_t e2 = nm.find_first_of(" \t\r\n");
                 if (e2 != std::string::npos) nm.resize(e2);
-                if (nm == "defs" && defsDepth > 0) defsDepth--;   // (#3406③)
                 // (#3363 defs归属) 全元素栈配平: 尾部同名tag弹出(良构XML精确匹配;
                 // 中间未闭合畸形项连带弹出兜底)
                 for (size_t i = openIdStack.size(); i-- > 0; ) {
@@ -3143,7 +3131,6 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
         const size_t sp = body.find_first_of(" \t\r\n");
         const std::string tag = body.substr(0, sp == std::string::npos ? body.size() : sp);
         if (tag.empty()) continue;
-        if (tag == "defs" && !selfClose) defsDepth++;   // (#3406③) 与preScan defs守卫对齐
         // (#3390动态渲染) 渐变defs原文捕获: 动态元素(JS createElementNS)fill引用
         // url(#id)时, 宿主mini-SVG需完整defs原文 — <stop>无id不入e快照(3166),
         // 故此处原文截取(自闭合=开标签自身; 配对=至</tag>闭合)存out.gradDefs,
@@ -3205,16 +3192,7 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n == "id" && id.empty()) id = svgDecodeEntities(v);
         });
-        if (id.empty()) {
-            // (#3406③) 无id容器(g/svg/a, 非自闭合, defs外)合成id~cN入快照:
-            // querySelectorAll(.class)可选中→setAttribute变更可定向(云opacity/transform轨生效)。
-            // 计数规则与svgPreScan noIdCnt对齐(文档序同集合)。其余无id元素仍不入快照。
-            if (defsDepth == 0 && !selfClose &&
-                (tag == "g" || tag == "svg" || tag == "a"))
-                id = "~c" + std::to_string(noIdCnt++);
-            else
-                continue;
-        }
+        if (id.empty()) continue;   // (#3363根修) 无id不入快照(组ci已由groupRanges承载)
         nlohmann::json attrs = nlohmann::json::object();
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n != "id") attrs[n] = svgDecodeEntities(v);

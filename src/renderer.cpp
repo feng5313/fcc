@@ -1117,9 +1117,6 @@ struct ViewerVecCacheEntry {
     std::map<std::string, DynElem> dynElems;
     std::vector<std::string> dynOrder;
     std::map<std::string, std::pair<double, double>> jsCirclePos;   // (#3390) 圆当前位(cx,cy) — translate-delta合成用
-    // (#3406④) 父静态组opacity当前值(id→opacity): JS对无静态曲线组(如空#stars)的
-    // opacity变更无目标曲线旁路, dyn子元素经此继承父组opacity(昼隐星/夜显星)。
-    std::unordered_map<std::string, float> jsDynParentOp;
     // (#3390) 静态元素transform锚点空间缓存: P=祖先静态链复合, Oinv=自身静态
     // transform逆。曲线锚点已烘焙 P∘O_static; JS setAttribute('transform')为
     // DOM整体替换语义(脚本写完整绝对变换) → 有效矩阵 M=P∘O_live∘O_static⁻¹∘P⁻¹
@@ -1583,26 +1580,6 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
                  xf[0], xf[1], xf[2], xf[3], xf[4], xf[5]);
         return buf;
     };
-    // (#3406④) 祖先链opacity乘算: nanosvg不继承组opacity, dyn元素有效opacity=
-    // 自身×静态父组(jsDynParentOp)×dyn祖先opacity属性 — 逐元素独立烘焙全链积。
-    auto chainOp = [&](const std::string& id) -> float {
-        float op = 1.f;
-        auto de = ve.dynElems.find(id);
-        std::string cur = (de != ve.dynElems.end()) ? de->second.parent : std::string();
-        int guard = 0;
-        while (!cur.empty() && cur != "@root" && guard++ < 64) {
-            auto pit = ve.jsDynParentOp.find(cur);
-            if (pit != ve.jsDynParentOp.end()) op *= pit->second;
-            auto dit = ve.dynElems.find(cur);
-            if (dit != ve.dynElems.end()) {
-                auto oit = dit->second.attrs.find("opacity");
-                if (oit != dit->second.attrs.end()) op *= (float)atof(oit->second.c_str());
-            }
-            auto pIt = ve.jsElemParent.find(cur);
-            cur = (pIt == ve.jsElemParent.end()) ? std::string() : pIt->second;
-        }
-        return op;
-    };
     std::string body;
     std::function<void(const std::string&, const std::string&)> emit =
         [&](const std::string& id, const std::string& xfWrap) {
@@ -1611,27 +1588,14 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             const ViewerVecCacheEntry::DynElem* e = &de->second;
             if (!xfWrap.empty())
                 body += "<g transform=\"" + xfWrap + "\">";
-            float ownOp = 1.f;
-            {   auto oit = e->attrs.find("opacity");
-                if (oit != e->attrs.end()) ownOp = (float)atof(oit->second.c_str()); }
-            float effOp = ownOp * chainOp(id);
-            bool wroteOp = false;
             body += "<" + e->tag;
             for (const auto& kv : e->attrs) {
                 if (kv.first == "textContent") continue;   // 文本=inner text
                 if (kv.first == "display") continue;       // 剪枝已定可见性
                 if (kv.first == "pointer-events") continue; // 命中层语义, 非光栅
-                if (kv.first == "opacity") {
-                    body += " opacity=\""; body += std::to_string(effOp); body += "\"";
-                    wroteOp = true;
-                    continue;
-                }
                 body += " " + kv.first + "=\"";
                 svgJsXmlEsc(body, kv.second);
                 body += "\"";
-            }
-            if (!wroteOp && effOp < 0.999f) {
-                body += " opacity=\""; body += std::to_string(effOp); body += "\"";
             }
             body += ">";
             auto kid = kidsOf.find(id);
@@ -1672,11 +1636,8 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             uint64_t dSig = 0;
             svgJsDynToCurveData(img, W, H, dvl, dSig);
             nsvgDelete(img);
-            // (#3406②) dyn槽键去regionMixKey: 缩放期区域逐帧变→旧键每帧换槽+全量重建
-            // =churn闪烁。稳定键(内容哈希)命中同槽, 区域变更由svgJsDynDisplayFrame
-            // 命中路径检测重建RT域(防停留旧分辨率)。
             ve.jsDynTex = editor::svgJsDynDisplayFrame(
-                ve.key ^ 0x9E3779B97F4A7C15ull,
+                ve.key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(dreg),
                 dvl, dSig, W, H, dreg, docTime);
         }
     }
@@ -2418,13 +2379,6 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
             if (deIt->second.tag == "text")
                 ve.jsDynTextDirty = true;
             continue;
-        }
-        // (#3406④) 组级opacity变更直存: 无静态曲线组(空#stars)旁路前登记当前值,
-        // dyn子元素物化时继承(svgJsDynOverlayFrame父链乘算)。dyn元素自身opacity
-        // 已在上方直存分支处理, 此处仅静态组id。
-        if (ch.attr == "opacity") {
-            float op = (float)atof(ch.value.c_str());
-            ve.jsDynParentOp[ch.id] = op < 0.f ? 0.f : (op > 1.f ? 1.f : op);
         }
         // (#3380) textContent变更 → 更新文字项 + bakeTextItems重烘焙(现有文字机制, 动态文字)。
         // 独立分支增量插入(#3363组级/白名单逻辑之前, 不重构其代码); textContent不走曲线轨道。
@@ -3436,9 +3390,8 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             ve->jsDynDirty = false;
         } else if (ve->jsDynTex != render::INVALID_TEX) {
             // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
-            // (#3406②) 与dyn槽键同口径去regionMixKey(稳定键查槽弱引用同步)
             ve->jsDynTex = editor::svgJsDynSlotTex(
-                ve->key ^ 0x9E3779B97F4A7C15ull);
+                ve->key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(reg));
         }
         if (ve->jsDynTex != render::INVALID_TEX) {
             float dur[4]; const float* dynUvRect = nullptr;
