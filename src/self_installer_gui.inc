@@ -753,11 +753,11 @@ struct GenFracWarp {
             {"setup_config", 0.005},  {"setup_shaders", 0.010},
             {"setup_plugins", 0.050}, {"setup_device", 0.055},
             {"hlsl", 0.06},           {"particle_hlsl", 0.42},
-            {"pump_init", 0.53},      {"pump_lazy", 0.57},
-            {"pump_converge", 0.58},  {"pump_normal", 0.78},
-            {"pump_settle", 0.82},    {"inject_compile", 0.855},
-            {"save_cache", 0.86},     {"snapshot", 0.95},
-            {"done", 1.0},
+            {"jit_flush", 0.46},      {"pump_init", 0.53},
+            {"pump_lazy", 0.57},      {"pump_converge", 0.58},
+            {"pump_normal", 0.78},    {"pump_settle", 0.82},
+            {"inject_compile", 0.855}, {"save_cache", 0.86},
+            {"snapshot", 0.95},       {"done", 1.0},
         };
         std::vector<std::pair<double, double>> segsRaw;
         double rawSum = 0;
@@ -1484,17 +1484,25 @@ static bool genLogReachedDone(const std::wstring& logPath) {
 // 预热成果经 FCC_SHADER_CACHE_EXTRA_SEARCH(#2424)被安装步骤搬运复用。
 // force=true: 忽略清单判据(运行期 miss 风暴兜底 — 升级后部分条目冷编)。
 // ============================================================================
+// (#3435) 启动预热线程存活标志 — installThread 等待其收尾的完成信号。
+// 不能用 aq::warmPending 等待: 本段 gen 期也置 warmPending(让 GPU), 自置
+// 后条件恒真死锁; 预热线程收尾序 = 先 setWarmPending(false) 再清本标志,
+// 等待方观察本标志即安全接管 GPU 让路权。
+static std::atomic<bool> s_startupWarmRunning{false};
+static bool warmThreadRunning() {
+    return s_startupWarmRunning.load(std::memory_order_acquire);
+}
+
 void startupShaderWarm(bool force) {
     std::string cacheRoot = fccCacheDir();
     if (cacheRoot.empty()) return;
     std::error_code ec;
     fs::path scDir = fcc::utf8ToPath(cacheRoot) / L"shader_cache";
     if (!force && fs::exists(scDir / L"gen_keys.txt", ec)) return;
-    static std::atomic<bool> s_warmRunning{false};
     bool idle = false;
-    if (!s_warmRunning.compare_exchange_strong(idle, true)) return;
+    if (!s_startupWarmRunning.compare_exchange_strong(idle, true)) return;
     std::string exeDir = fccExeDir();
-    if (exeDir.empty()) { s_warmRunning.store(false); return; }
+    if (exeDir.empty()) { s_startupWarmRunning.store(false); return; }
     aq::setWarmPending(true);
     std::wstring scDirW = fcc::utf8ToWide(fcc::pathToUtf8(scDir));
     fs::create_directories(scDir, ec);
@@ -1507,7 +1515,7 @@ void startupShaderWarm(bool force) {
         if (!warmLock.h) {
             LOGD("[selfinst] startup warm: 另一实例正在预热(ShInstall), 跳过\n");
             aq::setWarmPending(false);
-            s_warmRunning.store(false);
+            s_startupWarmRunning.store(false, std::memory_order_release);
             return;
         }
         bool done = false;
@@ -1523,7 +1531,7 @@ void startupShaderWarm(bool force) {
                      attempt, rc, (int)done);
         }
         aq::setWarmPending(false);
-        s_warmRunning.store(false);
+        s_startupWarmRunning.store(false, std::memory_order_release);
     }).detach();
 }
 
@@ -1670,6 +1678,7 @@ static std::string genStageDetail(const char* stage, int n, int m) {
     else if (!strcmp(stage, "setup_device"))  zh = "初始化图形设备";
     else if (!strcmp(stage, "hlsl"))          zh = "编译着色器";
     else if (!strcmp(stage, "particle_hlsl")) zh = "编译粒子着色器";
+    else if (!strcmp(stage, "jit_flush"))     zh = "优化着色器（显卡驱动）";
     else if (!strcmp(stage, "pump_init"))     zh = "初始化粒子系统";
     else if (!strcmp(stage, "pump_lazy"))     zh = "构建粒子渲染程序";
     else if (!strcmp(stage, "pump_converge")) zh = "等待扩展脚本收敛";
@@ -2356,7 +2365,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     //    仅并行状态行(bgUac); 收尾 join, 耗时主线程按墙钟记账(InstTiming 非
     //    线程安全)。取消勾选且注册表无登记 → 无物可注销, 跳过(不做无谓弹窗)。
     std::thread shellExtTh;
-    double shellExtT0 = 0;
+    double shellExtExecMs = 0;   // (#3435) 线程内实际执行时长(join 后入账)
     bool shellExtRun = false;
     struct ShellExtJoin {
         std::thread* th;
@@ -2364,9 +2373,14 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             if (th && th->joinable()) th->join();
         }
     } shellExtJoin{&shellExtTh};
-    if (o.thumbExt || isShellThumbExtRegistered()) {
+    // (#3435风主令) 覆盖安装幂等: 勾选注册但注册表 InprocServer32 已指向
+    // 本安装目录 FccThumb.dll(同 CLSID 同路径 — dll 覆盖更新不改变 COM
+    // 注册信息) → 跳过注册, 不重复弹 UAC; 未注册/换目录(指向别处)才真正
+    // 发起。取消勾选仍注销(残留清理), 注销判定不含路径(旧目录注册一并清)。
+    if (o.thumbExt && isShellThumbExtRegistered(fcc::pathToUtf8(dir))) {
+        LOGD("[selfinst] 缩略图扩展已注册(同目录) → 覆盖安装幂等跳过, 不弹 UAC\n");
+    } else if (o.thumbExt || isShellThumbExtRegistered()) {
         shellExtRun = true;
-        shellExtT0 = nowSec();
         setProg(st, plan.b[PH_SHELLEXT], kStepShellExt, -1, nullptr,
                 _("注册时如弹出系统权限确认(UAC)窗口，请点击“是”"));
         {
@@ -2374,8 +2388,15 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             st.bgUac = "正在等待缩略图注册的权限确认（UAC）…";  // 中文键id, UI显示时翻译
         }
         std::string dirU8 = fcc::pathToUtf8(dir);
-        shellExtTh = std::thread([this_st = &st, dirU8, reg = o.thumbExt]() {
+        // (#3435风主令) 记账=线程内实际执行时长(发起→注册返回), 不再计
+        // "发起→安装末尾 join"墙钟 — 后者含主线 cache 15min(UAC 异步并行
+        // 不阻塞编译), timing log 里 shellext 913s 纯口径误导。join(RAII
+        // 或收尾汇合)提供 happens-before, 直接引用捕获即可。
+        shellExtTh = std::thread([this_st = &st, dirU8, reg = o.thumbExt,
+                                  &shellExtExecMs]() {
+            double t0 = nowSec();
             registerShellExt(fcc::utf8ToPath(dirU8), reg);
+            shellExtExecMs = (nowSec() - t0) * 1000.0;
             std::lock_guard<std::mutex> lk(this_st->mtx);
             this_st->bgUac.clear();  // 完成(结果不强制报告, 静默同前)
         });
@@ -2397,11 +2418,37 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         double tCache0 = nowSec();
         setProg(st, plan.b[PH_CACHE], kStepCache, -1, nullptr,
                 _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
-        // (#2655) 会话启动预热(gen 子进程)在跑 → 等其收敛再执行本步:
-        // 避免双 gen 并发争抢驱动编译锁; 预热完成后本步内容寻址全 HIT 秒过
-        // (完备性校验/增量重试照常)。ShInstall 锁语义(#2235)兜住其余并发。
-        while (aq::warmPending())
-            Sleep(250);
+        // (#3435风主令·根修) gen 期主进程特效全禁让 GPU: gen 子进程的驱动
+        // JIT(串行 Create*)与主进程特效渲染跨进程争抢 iGPU 驱动锁 — 主线程
+        // 每帧 UPLW/Present 等 GPU 队列排空 → 进度 UI 整窗冻结(xin UHD630
+        // 实测 7 分钟进度条钉死 3%, #2655 同机理)。向导安装中页无需特效,
+        // 复用 warmPending 特效全禁旁路(图片+UI 照常出, gen 独占 GPU →
+        // JIT 提速); RAII 兜底覆盖 grc==3 早退等全部出口。
+        // 顺序: 先等启动预热收尾(warmPending 由预热线程管理 — 它收尾的
+        // setWarmPending(false) 会清标志, 故接管让路权必须在等待之后),
+        // 等待期周期刷新 detail 消除死等无反馈观感。
+        {
+            double tWait0 = nowSec();
+            double lastWaitRef = 0;
+            while (warmThreadRunning()) {
+                Sleep(250);
+                if (nowSec() - lastWaitRef >= 1.0) {
+                    lastWaitRef = nowSec();
+                    char d[96];
+                    snprintf(d, sizeof(d), "%s %.0fs",
+                             _("正在后台预热着色器缓存"), nowSec() - tWait0);
+                    setProg(st, plan.b[PH_CACHE], nullptr, -1, d);
+                }
+            }
+        }
+        aq::setWarmPending(true);
+        struct WarmPendingGuard {
+            ~WarmPendingGuard() { aq::setWarmPending(false); }
+        } warmGuard;
+        // (#2655) 会话启动预热(gen 子进程)已收尾(上方等待): 双 gen 不再
+        // 并发争抢驱动编译锁; 预热产物经 FCC_SHADER_CACHE_EXTRA_SEARCH
+        // 被本步搬运复用(内容寻址全 HIT 秒过, 完备性校验/增量重试照常)。
+        // ShInstall 锁语义(#2235)兜住其余并发。
         // (#2235) 缓存步骤整体套安装级目录锁: 双安装并发时, 一方的
         // 清理会波及另一方 gen 刚落盘的缓存条目。与 gen 子进程的 ShBuild
         // 锁(编译粒度持锁)不同名不互斥; 等不到锁 = 另一安装实例正在做
@@ -2467,10 +2514,15 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         GenFracWarp fracWarp(&weights);
         // (#2532) 无GPU(WARP)预算加大: 暖机泵不再整体跳过(修复#11854 安装
         // 不全), 软件光栅上编译+泵+建对象显著慢于真GPU — 首轮 30min/重试
-        // 10min (真GPU 15min/5min 不变); 心跳保险丝(180s)与增量重试(缓存
-        // 内容寻址)既有机制照常兜底真楔死。
-        const DWORD genBudget1 = noGpuNoDx11() ? 1800000 : 900000;
-        const DWORD genBudgetR = noGpuNoDx11() ? 600000 : 300000;
+        // 10min; 心跳保险丝(180s)与增量重试(缓存内容寻址)既有机制照常兜
+        // 底真楔死。
+        // (#3435) 真GPU 首轮 15→25min/重试 5→10min: 老iGPU(UHD630级)驱动
+        // JIT 全量冷编实测 909s(D3DCompile 94s+串行 JIT ~785s), 旧 900s
+        // 预算第 900s 整杀掉即将完成的 gen(xin 铁证: attempt2 全 HIT 秒过
+        // 收尾=纯浪费一轮进程重启+全量扫描)。超时是上限非等待, 快机提前
+        // 完成零影响; 停滞保险丝(180s 日志无新增)保证真楔死仍被及早终止。
+        const DWORD genBudget1 = noGpuNoDx11() ? 1800000 : 1500000;
+        const DWORD genBudgetR = noGpuNoDx11() ? 600000 : 600000;
         int grc = 0;
         bool genComplete = false;
         for (int attempt = 1; attempt <= 3 && !genComplete; ++attempt) {
@@ -2705,11 +2757,12 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     }
 
 
-    // (#11703风主令) 缩略图注册(UAC)独立线程收尾汇合 — 耗时由主线程按
-    // 发起至完成的墙钟记账(InstTiming 单线程约定, 线程内不直接入账)。
+    // (#11703风主令) 缩略图注册(UAC)独立线程收尾汇合。
+    // (#3435) 记账=线程内实际执行时长(见发起处注释 — 墙钟口径曾把主线
+    // cache 的 15min 计入 shellext, 误呈"与编译同级瓶颈")。
     if (shellExtRun) {
         shellExtTh.join();
-        timing.phase(PH_SHELLEXT, (nowSec() - shellExtT0) * 1000.0);
+        timing.phase(PH_SHELLEXT, shellExtExecMs);
     }
 
     // 8. #2344 默认特效级别持久化 — 幂等合并进 <dir>\fcc.json

@@ -1935,16 +1935,30 @@ static std::wstring shellThumbDllW(const std::string& dirUtf8) {
     return dir + L"\\FccThumb.dll";
 }
 
-// CLSID 注册 + .glb shellex 关联同时存在才视为开启（部分残留=关）
-bool isShellThumbExtRegistered() {
+// CLSID 注册 + .glb shellex 关联同时存在才视为开启（部分残留=关）。
+// (#3435风主令) dirUtf8 非空: InprocServer32 默认值须指向该目录的
+// FccThumb.dll(大小写不敏感) — 同 CLSID 同路径 = 覆盖安装已注册,
+// dll 覆盖更新不改变 COM 注册信息, 幂等跳过重复注册(免 UAC 弹窗);
+// 指向别处(换目录重装)或未注册返回 false。
+bool isShellThumbExtRegistered(const std::string& dirUtf8) {
+    std::wstring wantDll;
+    if (!dirUtf8.empty()) {
+        wantDll = shellThumbDllW(dirUtf8);
+        for (auto& c : wantDll) c = (wchar_t)towlower(c);
+    }
     for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
         std::wstring k1 = std::wstring(L"Software\\Classes\\CLSID\\") +
                           kThumbExtClsid + L"\\InprocServer32";
-        HKEY h1 = nullptr;
-        bool hasClsid =
-            RegOpenKeyExW(root, k1.c_str(), 0, KEY_QUERY_VALUE, &h1) == ERROR_SUCCESS;
-        if (h1) RegCloseKey(h1);
-        if (!hasClsid) continue;
+        wchar_t val[MAX_PATH * 2] = {};
+        DWORD cb = sizeof(val);
+        if (RegGetValueW(root, k1.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, val,
+                         &cb) != ERROR_SUCCESS)
+            continue;
+        if (!wantDll.empty()) {
+            std::wstring got(val);
+            for (auto& c : got) c = (wchar_t)towlower(c);
+            if (got != wantDll) continue;
+        }
         std::wstring k2 = std::wstring(L"Software\\Classes\\.glb\\shellex\\") +
                           kThumbProviderKey;
         HKEY h2 = nullptr;

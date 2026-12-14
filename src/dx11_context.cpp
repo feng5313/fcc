@@ -35,9 +35,11 @@
 #include <psapi.h>   // (#2354) GetProcessMemoryInfo — 回读弃帧时打印进程/系统内存
 #pragma comment(lib, "psapi.lib")
 
-#include <mutex>     // s_lastErrMtx
+#include <mutex>     // s_lastErrMx
 #include <atomic>
 #include <thread>
+#include "gen_warmup.h"    // (#3435) genwarm::genProgress/printMx — JIT flush 逐条进度行
+#include "image_save.h"    // (#3435) cliPrint — JIT flush 逐条进度行
 #include <condition_variable>
 #include <deque>     // (#2655) bg kick 补编队列
 #include <unordered_set>  // (#2655) bg kick 去重
@@ -6543,10 +6545,17 @@ int dx11CompileProgressCount() {
 // (#2260→#2349) 驱动 JIT 挂起收取表: warm 模式(gen 暖机进程)下编译产出
 // blob 挂起登记, gen 段末 dx11FlushParallelJit 串行收取。#2217/#2228铁律:
 // 编译(D3DCompile纯CPU)可任意并发, 设备 Create*(驱动JIT)必须串行错峰。
-struct PendingJit { uint64_t h; std::string target; ID3DBlob* blob; };
+// (#3435) label = 编译线程源文件标签(t_shLabel, GENFILE 文件级显示/耗时
+// 记录键), flush 逐条耗时行据此上报。
+struct PendingJit { uint64_t h; std::string target; std::string label; ID3DBlob* blob; };
 static std::mutex s_pendingJitMtx;
 static std::vector<PendingJit> s_pendingJit;
-static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob);
+static double warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob);
+
+// (#3435风主令·进度按文件耗时比例) JIT 机器级缓存命中判据(ms):
+// UHD630 冷 JIT 平均 1.6s/条、热命中几 ms — 阈值区分 HIT(快=已缓存,
+// timing 不覆盖冷编实测)/MISS(真 JIT, 记入耗时实测)。
+static constexpr double kJitHitMs = 150.0;
 
 int dx11FlushParallelJit() {
     std::vector<PendingJit> local;
@@ -6554,30 +6563,45 @@ int dx11FlushParallelJit() {
         std::lock_guard<std::mutex> lk(s_pendingJitMtx);
         local.swap(s_pendingJit);
     }
-    // 串行收取(#2217): 并发建对象曾实测 NV 驱动机器级编译锁互踢卡死。
+    if (local.empty()) return 0;
+    // (#3435风主令) flush 段转移行: 安装器 GenSegDrive 接管 jit_flush 段
+    // (逐条耗时驱动 — UHD630 串行 JIT 785s 曾全程纹丝不动)。泵后段 flush
+    // 的 0.46 回退值被 genProgress 单调保护丢弃, 仅段转移语义需首处生效。
+    genwarm::genProgress(0.46, "jit_flush", 0, (int)local.size());
     for (auto& p : local) {
-        warmDriverJit(p.h, p.target.c_str(), p.blob);
+        double ms = warmDriverJit(p.h, p.target.c_str(), p.blob);
         p.blob->Release();
+        // 逐条耗时行(GENFILE 协议, id 前缀 jit: 与编译行键区分 — timing
+        // kind3 实测入 bin, 下次安装 fileRefMs 命中=文件耗时比例进度)
+        {
+            std::lock_guard<std::mutex> lk(genwarm::printMx());
+            cliPrint("GENFILE jit:%s %s %.1f %s\n",
+                     p.label.empty() ? "unknown" : p.label.c_str(),
+                     p.target.c_str(), ms > 0.0 ? ms : 0.0,
+                     ms < kJitHitMs ? "HIT" : "MISS");
+        }
     }
     return (int)local.size();
 }
 
 // 并行模式 JIT 挂起登记(blob AddRef 由挂起表持有, flush 时收取后 Release)
-static void collectPendingJit(uint64_t h, const char* target, ID3DBlob* blob) {
+static void collectPendingJit(uint64_t h, const char* target, const char* label,
+                              ID3DBlob* blob) {
     if (!blob) return;
     blob->AddRef();
     std::lock_guard<std::mutex> lk(s_pendingJitMtx);
-    s_pendingJit.push_back({h, target, blob});
+    s_pendingJit.push_back({h, target, label ? label : "", blob});
 }
 
 // target 前缀→对象类型, 建后立即释放(JIT 账已付)。D3D 设备无 SINGLETHREADED
-// 标志=Create* 线程安全, 编译线程可调。
-static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
-    if (!g_dx11.device || !blob) return;
+// 标志=Create* 线程安全, 编译线程可调。返回本条 Create* 耗时 ms(供 flush
+// 逐条耗时行, #3435)。
+static double warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
+    if (!g_dx11.device || !blob) return 0.0;
     const bool isVs = (target[0] == 'v' && target[1] == 's');
     const bool isPs = (target[0] == 'p' && target[1] == 's');
     const bool isCs = (target[0] == 'c' && target[1] == 's');
-    if (!isVs && !isPs && !isCs) return;
+    if (!isVs && !isPs && !isCs) return 0.0;
     double t0 = platformGetTime();
     HRESULT hr = E_INVALIDARG;
     if (isCs) {
@@ -6602,7 +6626,7 @@ static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
     if (FAILED(hr)) {
         LOGW("[DX11] 暖机建对象失败(%llu_%s): 0x%08lX\n",
                  (unsigned long long)h, target, (unsigned long)hr);
-        return;
+        return ms;
     }
     if (ms > 500.0) {
         s_warmSlow.fetch_add(1, std::memory_order_relaxed);
@@ -6612,6 +6636,7 @@ static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
                  (unsigned long long)h, target, ms);
         s_warmSlowList += line;
     }
+    return ms;
 }
 
 // (#2220v3.1) 设备渲染探针 — "设备能建" ≠ "渲染能完成": VM 显示子系统
@@ -7138,7 +7163,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // dx11FlushParallelJit 串行收取(#2217: 并发建对象曾实测 NV 驱动机器级
     // 编译锁互踢卡死 — 磁盘缓存命中条目同样收取, 首跑直载 DXBC 也要付账)
     if (s_warmMode.load(std::memory_order_relaxed))
-        collectPendingJit(h, target, *outBlob);
+        collectPendingJit(h, target, t_shLabel, *outBlob);
 
     notifyCompileProgress(entry, target, (platformGetTime() - tAll0) * 1000.0,
                           loadedFromCache);   // (#2219) gen 进度: 编译出口计数(主路径)

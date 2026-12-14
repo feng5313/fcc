@@ -479,8 +479,11 @@ static void genCompileNotify(int n, const char* label, const char* entry, const 
         return;
     }
     const bool ph = s_genHlslPhase != 0;
+    // (#3435) 粒子段 0.42..0.45(实测仅~3s, span 缩窄) — 0.45..0.53 让位
+    // jit_flush 段(JIT 挂起收取, 段转移行由 dx11FlushParallelJit 自打)。
+    // 区间与 gen_seg_drive.h genCompileSegRange 同步维护。
     const double base = ph ? 0.42 : 0.06;
-    const double span = ph ? 0.10 : 0.36;
+    const double span = ph ? 0.03 : 0.36;
     const int total = ph ? s_genHlslTotalPart : s_genHlslTotalHlsl;
     int seg = n - s_genHlslBase;
     if (seg < 0) seg = 0;

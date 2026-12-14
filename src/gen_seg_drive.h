@@ -38,10 +38,14 @@
 namespace selfinst {
 
 // 编译段 frac 边界 — 与 main_dx11.cpp genCompileNotify 段区间同步维护
+// (#3435) jit_flush = gen 段末驱动 JIT 串行收取(UHD630 实测 785s, 占 gen
+// 墙钟 86%) — 纳入文件级耗时驱动段; 粒子段 span 缩窄(实测仅~3s)腾位,
+// 段末 0.45 < jit_flush 转移行 0.46(genProgress 单调严格递增要求)。
 inline bool genCompileSegRange(const char* stage, double& base, double& span) {
     if (!stage) return false;
     if (strcmp(stage, "hlsl") == 0) { base = 0.06; span = 0.36; return true; }
-    if (strcmp(stage, "particle_hlsl") == 0) { base = 0.42; span = 0.10; return true; }
+    if (strcmp(stage, "particle_hlsl") == 0) { base = 0.42; span = 0.03; return true; }
+    if (strcmp(stage, "jit_flush") == 0) { base = 0.46; span = 0.07; return true; }
     return false;
 }
 
