@@ -1127,6 +1127,7 @@ struct ViewerVecCacheEntry {
     // (#3426) 静态祖先组opacity当前值(JS setAttribute更新): dyn物化时祖先链乘算
     // (nanosvg不继承组opacity→逐元素烘焙全链积; 星空#stars昼夜显隐根因)。
     std::unordered_map<std::string, float> jsDynParentOp;
+    bool jsWarmed = false;   // (#3430) 首帧JS预热标记: JS驱动云opacity经异步worker+rAF时序前2帧jsDynParentOp空→云全白过亮闪烁, 首调用阻塞预热至基线就绪
     int jsDynW = 0, jsDynH = 0;
     render::TexHandle jsDynTex = render::INVALID_TEX;
     // (#3426) dyn分层shapes: back(挂载<rider,星空/虚线/树)置texB下; front(天气+UI控件)置texB上。
@@ -2311,6 +2312,21 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
 // ============================================================================
 static void svgJsDrive(ViewerVecCacheEntry& ve) {
     if (ve.jsCtx.empty() || !js::available()) return;   // 插件缺席: 静态降级
+    // (#3430) 首帧预热: JS驱动云opacity(setAttribute→jsDynParentOp)经异步worker+rAF时序, 前2帧jsDynParentOp空
+    // →云无opacity全白过亮→出图闪烁。首调用阻塞预热: 推进docTime触发rAF updateWeather写云opacity,
+    // drain+处理opacity入jsDynParentOp, 直至基线就绪, 使首帧即带正确云opacity。
+    if (!ve.jsWarmed) {
+        ve.jsWarmed = true;
+        for (int i = 0; i < 150 && ve.jsDynParentOp.empty(); ++i) {
+            js::tickSvgContext(ve.jsCtx, svganim::docTime() + 0.02);   // 推进JS时钟触发rAF回调(updateWeather写云opacity)
+            auto ch = js::drainChanges(ve.jsCtx);
+            for (auto& c : ch) {
+                if (c.attr == "opacity") { ve.jsDynParentOp[c.id] = (float)atof(c.value.c_str()); ve.jsDynDirty = true; }
+            }
+            if (!ve.jsDynParentOp.empty()) break;
+            Sleep(1);
+        }
+    }
     js::tickSvgContext(ve.jsCtx, svganim::docTime());
     std::vector<js::Change> changes = js::drainChanges(ve.jsCtx);
     bool touched = false;   // (#3363) 合成轨被触碰 → jsGen 递增(槽 live-sync 依据)
