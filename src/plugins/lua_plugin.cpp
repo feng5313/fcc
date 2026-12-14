@@ -737,7 +737,7 @@ static int l_list_dir_async_start(lua_State* L) {
 
 // Install the Lua-side dispatcher used by pumpHttpResultsLocked:
 //   __fcc_http_dispatch(job_id, ok, body_or_err [, err]) — defined in Lua
-// (bootstrapped by loadAutoScripts via lua/lrc_download.lua or inline C).
+// (bootstrapped inline C — LUA_ASYNC_BOOTSTRAP, installed at state creation).
 static int g_httpDispatchRef = LUA_NOREF;
 
 static void installHttpDispatcherFromGlobal(lua_State* L) {

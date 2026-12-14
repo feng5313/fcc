@@ -81,7 +81,7 @@ static std::atomic<int> s_coverSaveResult{0}; // 0=未完成, 1=成功, -1=失�
 static std::mutex s_coverSaveMsgMutex;
 static std::string s_coverSaveMsg;
 
-// 歌词下载实现在 lua/lrc_download.lua。
+// 歌词下载实现已迁外部扩展 fcc-extension-lrc-download(扩展 lrc_download.lua)。
 // 下载完成后的歌词重建经 plugins().consumeRebuildLyrics()（见 renderMusicControlPanel 开头）。
 
 // 延迟保存内嵌歌词
@@ -1149,8 +1149,8 @@ static void musicPanelListPopup(ViewerState& v, MusicPanelCtx& ctx) {
 static void musicPanelLyricsPopup(ViewerState& v, MusicPanelCtx& ctx) {
     const float btnS = ctx.btnS, btnY = ctx.btnY, panelW = ctx.panelW;
     // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
-    // "下载歌词"实现在 lua/lrc_download.lua，经 register_menu_item
-    // 的 afterLabel="##mlyrpop" 声明归属本弹窗（同"设为封面"→"视频截帧"机制）。
+    // "下载歌词"实现在外部扩展 fcc-extension-lrc-download 的 lrc_download.lua，经
+    // register_menu_item 的 afterLabel="##mlyrpop" 声明归属本弹窗（同"设为封面"→"视频截帧"机制）。
     {
         int srcCount = media::musicLyricsSourceCount();
         int curSrc = media::musicLyricsSelectedSource();

@@ -146,7 +146,7 @@ static const wchar_t* kInstallFiles[]={
     L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",L"FccThumb.dll",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
     L"plugins\\fcc_webm_plugin.dll",L"plugins\\fcc_videoenc_plugin.dll",
-    L"lua\\explorer.lua",L"lua\\lrc_download.lua",
+    L"lua\\explorer.lua",
     L"fpk\\res.fpk",
     // i18n 翻译外置(官方 6 语言 JSON)
     L"i18n\\zh_CN.json",L"i18n\\en_US.json",L"i18n\\ja_JP.json",
