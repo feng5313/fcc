@@ -2312,19 +2312,14 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
 // ============================================================================
 static void svgJsDrive(ViewerVecCacheEntry& ve) {
     if (ve.jsCtx.empty() || !js::available()) return;   // 插件缺席: 静态降级
-    // (#3430) 首帧预热: JS驱动云opacity(setAttribute→jsDynParentOp)经异步worker+rAF时序, 前2帧jsDynParentOp空
-    // →云无opacity全白过亮→出图闪烁。首调用阻塞预热: 推进docTime触发rAF updateWeather写云opacity,
-    // drain+处理opacity入jsDynParentOp, 直至基线就绪, 使首帧即带正确云opacity。
+    // (#3430) 首帧预热: 云opacity经jsSynth离散轨由svgAnimVectorDisplayFrame应用; JS tick异步worker+rAF时序
+    // 致前2帧无云opacity轨→云全白过亮→出图闪烁。首调用阻塞预热: 推进docTime触发rAF updateWeather写云opacity;
+    // 变更累积不排空(树等动态元素@tag/@parent创建通知保留), 由下方正常drain+处理统一合成轨道, 首帧云即带正确opacity。
     if (!ve.jsWarmed) {
         ve.jsWarmed = true;
-        for (int i = 0; i < 150 && ve.jsDynParentOp.empty(); ++i) {
-            js::tickSvgContext(ve.jsCtx, svganim::docTime() + 0.02);   // 推进JS时钟触发rAF回调(updateWeather写云opacity)
-            auto ch = js::drainChanges(ve.jsCtx);
-            for (auto& c : ch) {
-                if (c.attr == "opacity") { ve.jsDynParentOp[c.id] = (float)atof(c.value.c_str()); ve.jsDynDirty = true; }
-            }
-            if (!ve.jsDynParentOp.empty()) break;
-            Sleep(1);
+        for (int i = 0; i < 10; ++i) {
+            js::tickSvgContext(ve.jsCtx, svganim::docTime() + 0.02);   // 推进JS时钟触发rAF回调(updateWeather写云opacity入变更队列)
+            Sleep(1);   // 异步worker处理tick任务(每tick触发一轮rAF回调)
         }
     }
     js::tickSvgContext(ve.jsCtx, svganim::docTime());
