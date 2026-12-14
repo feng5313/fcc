@@ -1300,9 +1300,10 @@ void enqueueHiResUpgrade(const std::string& path) {
 
     fcc::threads::spawn("tex/hires-decode", [path, cap]() {
 #ifdef _WIN32
-        // (#2678风主令) 后台全量升级解码 = 最低优先级：交互出图(quick/主线程
-        // 上传/消息泵)永远先吃CPU；xin实锤解码风暴饿死主线程(pres 200-460ms丢消息)
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        // 高清升级服务用户当前等待的图：NORMAL 与主线程均分时间片。旧 LOWEST 被
+        // NORMAL 后台工作(sky bake/布料物理)饿死(xin实测 quick→高清 11s, 实际计算仅~2s)。
+        // 单线程无解码风暴；交互期分块上传另有 setUploadWorkerGate 闸保护。
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
 #endif
         // (#2678) 用户已切走 → 本次升级纯属陈旧劳动，放弃
         if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
@@ -1368,7 +1369,8 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
     const std::string reqPath = path + "#d" + std::to_string(targetM);
     fcc::threads::spawn("tex/zoom-decode", [path, reqPath, targetM]() {
 #ifdef _WIN32
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        // 矢量放大升档同样服务用户当前等待的图：NORMAL 防饿死(同 hires-decode)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
 #endif
         if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
             lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
