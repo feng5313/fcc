@@ -241,11 +241,14 @@ int main() {
         CHECK_EQ_D(d.m, 38);
         CHECK(near(d.doneMs, 0.0, 1e-12));
         CHECK(d.budgetMode);
-        // genCompileSegRange 边界
+        // genCompileSegRange 边界(#3435: 粒子段 span 0.10→0.03 腾位,
+        // jit_flush 0.46..0.53 = 段末驱动 JIT 串行收取段)
         CHECK(genCompileSegRange("hlsl", b, sp) && near(b, 0.06, 1e-9) &&
               near(sp, 0.36, 1e-9));
         CHECK(genCompileSegRange("particle_hlsl", b, sp) && near(b, 0.42, 1e-9) &&
-              near(sp, 0.10, 1e-9));
+              near(sp, 0.03, 1e-9));
+        CHECK(genCompileSegRange("jit_flush", b, sp) && near(b, 0.46, 1e-9) &&
+              near(sp, 0.07, 1e-9));
         CHECK(!genCompileSegRange("setup_config", b, sp));
         CHECK(!genCompileSegRange(nullptr, b, sp));
         CHECK(!genCompileSegRange("h", b, sp));   // 撕裂残名不误匹配
