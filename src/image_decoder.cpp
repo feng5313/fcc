@@ -204,6 +204,7 @@ static void svgPreScanShapes(const std::string& text,
     shapes.clear();
     if (anims) anims->clear();
     size_t pos = 0, defsDepth = 0;
+    int anonN = 0;                                   // (#3406) 无id容器合成id计数(与svgScanJsPayload对齐)
     std::vector<std::string> parentIds;             // 容器(svg/g/defs…) id栈: 动画缺省target=父元素
     std::vector<float> xfStack(6);                  // 容器累积矩阵(user space)
     nsvg__xformIdentity(xfStack.data());
@@ -410,7 +411,16 @@ static void svgPreScanShapes(const std::string& text,
         if (!selfClose && (nm == "g" || nm == "svg" || nm == "a")) {
             std::string filt;                       // (#3199) 容器 filter="url(#id)"
             svgExtractAttr(body, "filter", filt);
-            pushFrame(idv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark),
+            // (#3406) 无id容器分配合成id: svgScanJsPayload(原文域快照)按同一
+            // 计数规则分配→两边id一致→区间表条目与je的ci匹配。仅非defs域
+            // (快照侧同样跳过defs内)且非use展开副本内(原文域看不见副本)分配,
+            // 保证两遍历的合成id计数序列对齐。'~'非XML Name首字符永不与真id
+            // 冲突; js组级属性轨(opacity/transform等)经groupDesc[合成id]=ci消费。
+            std::string pidv = idv;
+            if (pidv.empty() && groupRanges && defsDepth == 0 &&
+                useMark.empty() && !topUse())
+                pidv = "~c" + std::to_string(anonN++);
+            pushFrame(pidv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark),
                       svgUrlId(filt));
             pos = gt + 1; continue;
         }
@@ -3102,6 +3112,7 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
     // 的"p"=所属带iddefs容器(linearGradient/filter), 供宿主渐变stop色与毛绒
     // 噪声频率轨的目标解析。形状标签SVG实践全自闭合不入栈。
     std::vector<std::pair<std::string, std::string>> openIdStack;
+    int anonCtr = 0;   // (#3406) 无id容器合成id计数(与svgPreScanShapes 410区对齐)
     while (p < text.size()) {
         const size_t lt = text.find('<', p);
         if (lt == std::string::npos) break;
@@ -3192,7 +3203,29 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n == "id" && id.empty()) id = svgDecodeEntities(v);
         });
-        if (id.empty()) continue;   // (#3363根修) 无id不入快照(组ci已由groupRanges承载)
+        // (#3406) 无id容器(g/svg/a)分配合成id: JS querySelector 按class等选中
+        // 无id元素(sr.svg云g class="cloud"无id——旧"无id不入快照"(#3363)→
+        // querySelectorAll空→云opacity/transform失控恒文档原状)。计数=非自闭合
+        // g/svg/a文档序, 与svgPreScanShapes(410区)严格对齐: 该侧排除use展开
+        // 副本内(topUse)+defs域(defsDepth)+整块跳过标签内容(非容器不下降),
+        // 此处排除非渲染容器集栈域——两边排除域一致, 计数序列对齐(3221行
+        // 历史教训: 原文自计数与曲线域错位已废弃, 本方案=同规则两侧独立计数)。
+        // '~'非XML Name首字符永不与真id冲突; 组级属性轨经groupDesc[合成id]=ci消费。
+        if (id.empty()) {
+            bool inNonRender = false;
+            for (size_t i = openIdStack.size(); i-- > 0; )
+                if (openIdStack[i].first == "defs" || openIdStack[i].first == "symbol" ||
+                    openIdStack[i].first == "clipPath" || openIdStack[i].first == "mask" ||
+                    openIdStack[i].first == "pattern" || openIdStack[i].first == "marker") {
+                    inNonRender = true; break;
+                }
+            if (!selfClose && (tag == "g" || tag == "svg" || tag == "a") && !inNonRender)
+                id = "~c" + std::to_string(anonCtr++);
+        }
+        if (id.empty()) {   // 无id非容器/非渲染域: 不入elems; 栈占位维持</g>配平
+            if (!selfClose) openIdStack.push_back({tag, id});
+            continue;
+        }
         nlohmann::json attrs = nlohmann::json::object();
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n != "id") attrs[n] = svgDecodeEntities(v);
