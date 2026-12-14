@@ -5504,23 +5504,6 @@ void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动
                     doUplw = true;  // 脏跟踪缓冲不可用 → 兜底逐帧上屏
                     s_uplwStaticRun = 0;
                 }
-                // (#3442) 弹框振荡机制诊断: 背景像素+图纹理+AABB逐帧采样(前150帧)
-                {
-                    static int s_diagFr = 0;
-                    if (s_diagFr < 150 && w > 200 && h > 600) {
-                        const uint8_t* p = s_uplwBuf + (size_t)540 * (size_t)w * 4
-                                           + (size_t)100 * 4;
-                        float ix = 0, iy = 0, iw = 0, ih = 0;
-                        g_viewer.displayQuadAABB(ix, iy, iw, ih);
-                        LOGI("[#3442diag] fr=%d px=%d,%d,%d,%d fresh=%d doUplw=%d tex=%u"
-                             " aabb=%.0f,%.0f,%.0f,%.0f sc=%.3f\n",
-                             s_diagFr, p[0], p[1], p[2], p[3],
-                             (int)fresh, (int)doUplw,
-                             (unsigned)g_viewer.textureId,
-                             ix, iy, iw, ih, (double)g_viewer.scale);
-                        s_diagFr++;
-                    }
-                }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
                     s_uplwContentShown = true;   // (#2560) doUplw 仅含图帧可达(noImgFrame已拦)

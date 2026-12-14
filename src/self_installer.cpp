@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>  // (#3442) getenv (FCC_WIZ_PROMPT 调试钩子)
 #include <ctime>
 #include <cstring>
 #include <fcntl.h>   // _O_APPEND/_O_TEXT (install_timing.log 共享打开兜底)

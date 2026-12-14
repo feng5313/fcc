@@ -5264,24 +5264,6 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
     // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
     // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
     if (doRender && !uplwDragFreeze) {
-        // (#3442) UI前sceneTex回读采样: 分离场景(图像)贡献与UI/dim贡献(前150帧)。
-        // 与#3442diag(UI后s_uplwBuf)对照: pre=灰→图像渲染为灰; pre=黑→dim/UI加灰。
-        {
-            static int s_preFr = 0;
-            static std::vector<uint8_t> s_preBuf;
-            if (s_preFr < 150 && g_dx11.sceneTex) {
-                int bw = g_dx11.width, bh = g_dx11.height;
-                if ((size_t)s_preBuf.size() != (size_t)bw * bh * 4)
-                    s_preBuf.resize((size_t)bw * bh * 4);
-                if (dx11ReadbackFresh(s_preBuf.data(), bw, bh)) {
-                    const uint8_t* p = s_preBuf.data() + (size_t)540 * (size_t)bw * 4
-                                       + (size_t)100 * 4;
-                    LOGI("[#3442pre] fr=%d scene_px=%d,%d,%d,%d\n",
-                         s_preFr, p[0], p[1], p[2], p[3]);
-                }
-                s_preFr++;
-            }
-        }
         gpuDbgRegister(kGpuDbgComposite, "composite");
         GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
         if (dx11HdrOut()) {
@@ -6780,15 +6762,12 @@ static int mainImpl(int argc, char** argv) {
             frameRenderGateStep(curTime, frameContentChanged, dirtyWasSet, sceneSigStatic,
                                 s_widCompNextDueT, doRender, contentReady, mediaReady,
                                 uplwDragFreeze, t3DStart, tVideo, tDxBegin);
-            // (#3442) 弹框振荡门控逐帧诊断(前200帧): doRender是否恒真/静态门状态
-            {
-                static int s_gFr = 0;
-                if (s_gFr < 200) {
-                    LOGI("[#3442gate] fr=%d doR=%d cReady=%d sigSt=%d scrSt=%d fxDis=%d\n",
-                         s_gFr++, (int)doRender, (int)contentReady,
-                         (int)sceneSigStatic, (int)dx11ScreenStatic(),
-                         (int)aq::effectsDisabled());
-                }
+            // (#3442) sceneTex逐帧清零: WARP/UPLW模式UI直绘sceneTex, 图像AABB外区域
+            // 无覆写→模态dim每帧叠加累积(弹框期桌面闪烁/信息栏闪烁)。每帧清零后
+            // 图像区照常重绘, 边缘归零→dim单帧叠加即稳定。#2847保护: 未绘制帧不上屏。
+            if (doRender && !uplwDragFreeze && g_dx11.rtv) {
+                const float k3442Clear[4] = {0, 0, 0, 0};
+                g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k3442Clear);
             }
             // (#2847风主令) 本帧是否真正绘制了可见内容(图片/编辑场景/退出交接):
             // 未绘制帧的后备缓冲=全透明, Present即"露出桌面"闪烁(实测看图缩放

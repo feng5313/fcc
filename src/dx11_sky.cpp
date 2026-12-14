@@ -5225,6 +5225,14 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
         scW = (int)ceilf(skyScW * loK) + 1;
         scH = (int)ceilf(skyScH * loK) + 1;
     }
+    // (#3442) skyLo RT 每帧清除: ps_sky 域外 discard 不写, RT 保留旧帧;
+    // 拖动图片 bbox 移动后新区域混入旧位置陈旧天空 → 上采样 blit 铺回主 RT
+    // = 图片外重叠 + 底边白线。每帧清零保证域外恒为透明黑。
+    if (skyLo) {
+        g_dx11.context->OMSetRenderTargets(1, &s_skyLoRtv, nullptr);
+        const float zero[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(s_skyLoRtv, zero);
+    }
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
                s_psSky, srvs,

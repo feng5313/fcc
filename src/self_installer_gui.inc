@@ -109,9 +109,17 @@ bool wizardOverlayActive() { return g_wizardActive; }
 void installerAutoOpenWizard() {
     if (!g_installerMode || g_shareMode) return;
     g_wizardActive = true;
-    g_wizardPage = 0;
+    // (#3442调试钩子) FCC_WIZ_PROMPT=1 → 直达选项页并自动弹"硬件性能不足"框,
+    // 免鼠标点击复现弹框闪烁(VM无input工具)。
+    static int s_wizPromptEnv = -1;
+    if (s_wizPromptEnv < 0) {
+        const char* e = getenv("FCC_WIZ_PROMPT");
+        s_wizPromptEnv = (e && e[0] == '1') ? 1 : 0;
+    }
+    g_wizardPage = s_wizPromptEnv ? 1 : 0;
     ++g_wizSerial;
-    LOGI("[installer] 启动直接进入安装向导-用户协议页(#11852)\n");
+    LOGI("[installer] 启动直接进入安装向导-%s页(#11852)\n",
+         s_wizPromptEnv ? "选项(自动弹框)" : "用户协议");
 }
 
 void installOverlayButton() {
@@ -3476,6 +3484,17 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         //   不勾选 → 特效级别=无+硬件性能不足锁, 按无GPU流程安装(跳过缓存
         //            生成, 安装后禁用信息栏/设置窗口的特效级别调节)
         {
+            // (#3442调试钩子) FCC_WIZ_PROMPT=1 → 渲染稳定后自动弹框(免鼠标)
+            static int s_autoFrames = 0;
+            static bool s_autoDone = false;
+            const char* eAuto = getenv("FCC_WIZ_PROMPT");
+            if (eAuto && eAuto[0] == '1' && !s_autoDone) {
+                if (++s_autoFrames > 30) {
+                    ImGui::OpenPopup("##fx_hw_insufficient");
+                    s_autoDone = true;
+                    LOGI("[#3442] 自动弹框: 硬件性能不足确认框\n");
+                }
+            }
             ImVec2 ctr = ImGui::GetMainViewport()->GetCenter();
             ImGui::SetNextWindowPos(ctr, ImGuiCond_Appearing,
                                     ImVec2(0.5f, 0.5f));

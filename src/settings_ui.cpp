@@ -1647,15 +1647,20 @@ static void jsonToConfig(const json &j) {
         // 根据 fpsMode 派生 vsync 和 maxFps
         applyFpsMode(g_config.fpsMode);
    }
-   // 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动; 表已读, 越界回退4)
-   {
-       if (g_config.fxQuality < 0 || g_config.fxQuality > 4) g_config.fxQuality = 4;
-   }
-   // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认0=关; 表已读, 越界回退0)
-   {
-       if (g_config.antiAliasLevel < 0 || g_config.antiAliasLevel > 3)
-           g_config.antiAliasLevel = 0;
-   }
+    // 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动; installer门控条件键留手写区,
+    // 越界回退4) — #3442: 此前漏读取行(fx_quality不在FCC_CFG_TABLE, 手写区只越界检查),
+    // 启动恒默认4/Auto致持久化失效(切档重启丢档/强开特效仍无特效)
+    {
+        g_config.fxQuality = get("window", "fx_quality", g_config.fxQuality);
+        if (g_config.fxQuality < 0 || g_config.fxQuality > 4) g_config.fxQuality = 4;
+    }
+    // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认0=关; 越界回退0) — #3442: 同漏读取行
+    {
+        g_config.antiAliasLevel =
+            get("window", "anti_alias_level", g_config.antiAliasLevel);
+        if (g_config.antiAliasLevel < 0 || g_config.antiAliasLevel > 3)
+            g_config.antiAliasLevel = 0;
+    }
     // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
     g_config.fxHwInsufficient =
         get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
