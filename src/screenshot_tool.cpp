@@ -2590,6 +2590,11 @@ int runScreenshotMode() {
         if (pos != std::wstring::npos) exeDirW = exeDirW.substr(0, pos);
         char exeDirA[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, exeDirW.c_str(), -1, exeDirA, MAX_PATH, nullptr, nullptr);
+        // 语言初始化与主程序 main 相同顺序：init() 以系统UI语言为默认，
+        // settingsInit 内 fcc.json "language" 显式设置覆盖。截屏子进程经
+        // --screenshot 拦截进入，跳过了 main 的 I18n::init()；不补则 I18n
+        // 停留在单例构造默认 en_US，UI 文字全英文不跟随用户语言设置(#3429)
+        I18n::instance().init();
         settingsInit(exeDirA);
     }
 
