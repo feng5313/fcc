@@ -1951,6 +1951,11 @@ struct AnimVecSlot {
     // styles)。纯样式帧(渐变stop色变)签名不变→组零重建+组级cov缓存命中, 仅
     // 样式通道更新+shade重跑; 主槽恒0(不参与比较)。
     uint64_t dynStructSig = 0;
+    // (#3406) 层级分层: DOM序分段渲染(dynBack挂载点在静态层中间的元素须画
+    // 在静态层之下)。texB=第二段RT(domSplit=分段DOM序, 组DOM<split→tex,
+    // ≥split→texB); domSplit=0不分段(texB恒INVALID)。
+    uint32_t texB = 0;
+    int domSplit = 0;
 };
 // (#3385) 容器必须是deque(分段存储): push_back永不迁移既有槽元素 —
 // 槽内 perCurve/groups[].tracks/synthReg 指针与 ownedTracks/ownedSynth 缓冲
@@ -2685,9 +2690,8 @@ static bool animVecSyncJsTracks(AnimVecSlot& slot,
 // (animDispOn)+renderVectorCurvesToRT 跳过承接; 此处=GPU 链(animVecRenderGpu/
 // 动态组链共用)。
 static bool svgGrpHasDispNone(const AnimVecSlot& slot, const AnimVecGroup& g) {
-    for (int k = g.curveBegin; k < g.curveEnd; k++)
-        if (k >= 0 && k < (int)slot.baseVd.styles.size() &&
-            slot.baseVd.styles[k].dispNone)
+    for (size_t k = g.curveBegin; k < g.curveEnd; k++)
+        if (k < slot.baseVd.styles.size() && slot.baseVd.styles[k].dispNone)
             return true;
     return false;
 }
@@ -2931,6 +2935,14 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
     if (!B->beginPaintTarget(dstRT)) return false;
     B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
     B->endPaintTarget();
+    // (#3406) 分段第二段texB同步清零: 分流组渲到texB, 每帧重渲必须清零——
+    // 否则半透明内容逐帧叠加(云opacity 0.165×N帧累积→浓白铁证; 不透明
+    // 内容叠加无视觉差异=缺陷长期潜伏)。
+    if (slot.domSplit > 0 && slot.texB) {
+        if (!B->beginPaintTarget((render::TexHandle)slot.texB)) return false;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+    }
     // (#3181) geo重建缓冲复用(避免每帧每组malloc churn)
     std::vector<float> geoFill, geoBand;
     float geoBbox[4] = {0.f, 0.f, 0.f, 0.f};
@@ -3065,6 +3077,14 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
         const auto& g = slot.groups[grpIdx];
         auto& gm = slot.groups[grpIdx];   // (#3406) 可变引用: 组coverage缓存字段写入(g保持const防御)
+        // (#3406) 层级分段: 组DOM序≥domSplit→渲到texB(画布上层段, dynBack
+        // 插入层之下的静态段), 否则tex。curveDom空=恒等=曲线序即DOM序。
+        if (slot.domSplit > 0 && slot.texB) {
+            const int gDom = (int)((g.curveBegin < slot.curveDom.size())
+                                  ? slot.curveDom[g.curveBegin] : g.curveBegin);
+            dstRT = (gDom >= slot.domSplit) ? (render::TexHandle)slot.texB
+                                            : (render::TexHandle)slot.tex;
+        }
         // (#3199) shadow区间首组: 垫阴影层(成员正常渲染照旧)
         {
             int shG = grpShadowOf(g);
@@ -3448,18 +3468,41 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                     uint64_t* frameSig,
                                     const std::vector<int>* curveDom,
                                     const std::list<svganim::Track>* jsLive,
-                                    uint64_t jsGen) {
+                                    uint64_t jsGen,
+                                    int domSplit) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || region.W <= 0 || region.H <= 0) return 0;
     if (baseVd.anchors.empty()) return 0;
     // (#3345) 无像素钳制: region已视口有界, RT=显示分辨率(与静态链同口径,
     // 任意放大清晰)。槽key含region键 → 分辨率随窗口稳定=槽零抖动。
     VectorDisplayRegion reg = region;
-    uint64_t key = contentKey ^ regionMixKey(reg);
+    // (#3406) 键去region: 缩放中region每帧变→每帧槽miss重建(RT churn+cov
+    // 缓存重建+内容跳变=树闪烁疑源)。region变化改由命中分支检测同帧重渲。
+    uint64_t key = contentKey;
     if (key == 0) key = 1;
     AnimVecSlot* slot = nullptr;
     for (auto& s : s_animVecSlots)
         if (s.key == key) { s.use = ++s_animVecClock; slot = &s; break; }
+    if (slot &&
+        (slot->ss != reg.rasterScale || slot->ox != reg.x0 ||
+         slot->oy != reg.y0 || slot->W != reg.W || slot->H != reg.H)) {
+        // (#3406) region变化(缩放后新显示域): RT重分配+组全量重建重渲(同帧
+        // 完成无空窗, 键恒稳定=渲染参数连续)。等价旧miss建槽但LRU不动。
+        if (slot->tex) B->destroyTexture((render::TexHandle)slot->tex);
+        animVecFreeGroupCov(*slot);
+        slot->groups.clear();
+        slot->tex = (uint32_t)B->createStagingTexture(reg.W, reg.H);
+        slot->canvasW = canvasW; slot->canvasH = canvasH;
+        slot->ss = reg.rasterScale; slot->ox = reg.x0; slot->oy = reg.y0;
+        slot->W = reg.W; slot->H = reg.H;
+        if (slot->tex == render::INVALID_TEX) return 0;
+        bool gpuOk = animVecBuildSlot(*slot, slot->baseVd, slot->perCurve, slot->baseArr);
+        if (jsLive) animVecSyncJsTracks(*slot, *jsLive, jsGen);
+        if (gpuOk) gpuOk = animVecRenderGpu(*slot, t);
+        if (!gpuOk) animVecRenderCpu(*slot, t);
+        slot->lastT = t;
+        return slot->tex;
+    }
     if (!slot) {
         // (#3363诊断) miss原因取证: key构成(内容键^区域键)+区域参数(定位每帧miss)
         LOGD("[svganim][dbg] 槽MISS key=%llX content=%llX regMix=%llX reg=(%.1f,%.1f)-(%.1f,%.1f) rs=%.3f W=%d H=%d 槽数=%zu\n",
@@ -3469,6 +3512,9 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         // miss: 建槽(持久RT+静态几何), 成功光栅化首帧才登记(LRU淘汰超限)
         AnimVecSlot ns;
         ns.key = key;
+        ns.domSplit = domSplit;   // (#3406) 层级分段: 组DOM<split渲tex/≥渲texB
+        if (domSplit > 0)
+            ns.texB = (uint32_t)B->createStagingTexture(reg.W, reg.H);
         ns.canvasW = canvasW; ns.canvasH = canvasH;
         ns.ss = reg.rasterScale; ns.ox = reg.x0; ns.oy = reg.y0;
         ns.W = reg.W; ns.H = reg.H;
@@ -3591,6 +3637,16 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
     return slot->tex;
 }
 
+// (#3406) 层级分层: 静态层分段渲染的第二段RT(DOM序≥domSplit组)查询 —
+// 调用方在svgAnimVectorDisplayFrame(tex=首段)后用此取texB(staticB段),
+// dynBack quad画在两段之间。键=纯contentKey(与渲染函数同键)。
+uint32_t svgAnimVecTexBOf(uint64_t contentKey) {
+    if (!render::g_backend) return render::INVALID_TEX;
+    for (auto& s : s_animVecSlots)
+        if (s.key == contentKey && s.domSplit > 0) return s.texB;
+    return render::INVALID_TEX;
+}
+
 // (#3406) dyn槽RT弱引用同步: ve侧句柄在槽LRU淘汰(销毁RT)后会悬空,
 // 渲染点非dirty帧逐帧查槽取当前句柄(淘汰→INVALID_TEX自然跳过上屏)。
 uint32_t svgJsDynSlotTex(uint64_t dynKey) {
@@ -3657,7 +3713,25 @@ uint32_t svgJsDynDisplayFrame(uint64_t dynKey, const VectorCurveData& vd,
         return ns.tex;
     }
     // 命中: 几何签名变→组重建(旧组cov释放); 不变→样式通道(组基样式每帧同步)
-    if (hit->dynStructSig != structSig) {
+    // (#3406) region变化(缩放settle后新显示域)→RT重分配+全量重建重渲:
+    // 键不含region(稳定)防缩放中每帧槽miss闪烁; settle前不物化(旧RT连续)。
+    if (hit->ss != region.rasterScale || hit->ox != region.x0 ||
+        hit->oy != region.y0 || hit->W != region.W || hit->H != region.H) {
+        render::g_backend->destroyTexture(hit->tex);
+        hit->tex = render::g_backend->createStagingTexture(region.W, region.H);
+        if (hit->tex == render::INVALID_TEX) return render::INVALID_TEX;
+        hit->canvasW = canvasW; hit->canvasH = canvasH;
+        hit->ss = region.rasterScale; hit->ox = region.x0; hit->oy = region.y0;
+        hit->W = region.W; hit->H = region.H;
+        animVecFreeGroupCov(*hit);
+        hit->groups.clear();
+        if (!animVecBuildSlot(*hit, vd, {}, {})) {
+            LOGW("[svgjsdyn] dyn槽region重建失败 key=%llx\n", (unsigned long long)dynKey);
+            return render::INVALID_TEX;
+        }
+        hit->dynStructSig = structSig;
+        for (auto& g : hit->groups) g.covCacheOk = false;
+    } else if (hit->dynStructSig != structSig) {
         animVecFreeGroupCov(*hit);
         hit->groups.clear();
         if (!animVecBuildSlot(*hit, vd, {}, {})) {
