@@ -1122,6 +1122,9 @@ struct ViewerVecCacheEntry {
     // DOM整体替换语义(脚本写完整绝对变换) → 有效矩阵 M=P∘O_live∘O_static⁻¹∘P⁻¹
     // (仅替换自身静态, 祖先静态保留)。惰性计算一次。
     std::unordered_map<std::string, std::array<float, 6>> jsXfP, jsXfOinv;
+    // (#3426) 静态祖先组opacity当前值(JS setAttribute更新): dyn物化时祖先链乘算
+    // (nanosvg不继承组opacity→逐元素烘焙全链积; 星空#stars昼夜显隐根因)。
+    std::unordered_map<std::string, float> jsDynParentOp;
     int jsDynW = 0, jsDynH = 0;
     render::TexHandle jsDynTex = render::INVALID_TEX;
     bool jsDynDirty = false;
@@ -1580,12 +1583,38 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
                  xf[0], xf[1], xf[2], xf[3], xf[4], xf[5]);
         return buf;
     };
+    // (#3426) 静态祖先链opacity乘积(JS更新值jsDynParentOp优先, 否则源attrs opacity):
+    // dyn物化逐元素烘焙(nanosvg不继承组opacity; 星空#stars昼夜显隐根因)。
+    auto staticAncOp = [&](const std::string& parentId) -> float {
+        float op = 1.f;
+        std::string cur = parentId;
+        int guard = 0;
+        while (!cur.empty() && cur != "@root" && guard++ < 64) {
+            auto oIt = ve.jsDynParentOp.find(cur);
+            if (oIt != ve.jsDynParentOp.end()) op *= oIt->second;
+            else {
+                auto aIt = ve.jsElemAttrs.find(cur);
+                if (aIt != ve.jsElemAttrs.end()) {
+                    auto tIt = aIt->second.find("opacity");
+                    if (tIt != aIt->second.end()) op *= (float)atof(tIt->second.c_str());
+                }
+            }
+            auto pIt = ve.jsElemParent.find(cur);
+            cur = (pIt == ve.jsElemParent.end()) ? std::string() : pIt->second;
+        }
+        return op;
+    };
     std::string body;
-    std::function<void(const std::string&, const std::string&)> emit =
-        [&](const std::string& id, const std::string& xfWrap) {
+    std::function<void(const std::string&, const std::string&, float)> emit =
+        [&](const std::string& id, const std::string& xfWrap, float baseOp) {
             auto de = ve.dynElems.find(id);
             if (de == ve.dynElems.end()) return;
             const ViewerVecCacheEntry::DynElem* e = &de->second;
+            // (#3426) 有效opacity = 自身opacity × 祖先链(baseOp=静态祖先+dyn父累积)
+            float ownOp = 1.f;
+            auto oIt = e->attrs.find("opacity");
+            if (oIt != e->attrs.end()) ownOp = (float)atof(oIt->second.c_str());
+            const float effOp = ownOp * baseOp;
             if (!xfWrap.empty())
                 body += "<g transform=\"" + xfWrap + "\">";
             body += "<" + e->tag;
@@ -1593,14 +1622,20 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
                 if (kv.first == "textContent") continue;   // 文本=inner text
                 if (kv.first == "display") continue;       // 剪枝已定可见性
                 if (kv.first == "pointer-events") continue; // 命中层语义, 非光栅
+                if (kv.first == "opacity") continue;       // (#3426) 统一用effOp输出
                 body += " " + kv.first + "=\"";
                 svgJsXmlEsc(body, kv.second);
+                body += "\"";
+            }
+            if (effOp < 0.999f) {   // (#3426) opacity<1才输出(恒1零回归)
+                body += " opacity=\"";
+                body += std::to_string(effOp);
                 body += "\"";
             }
             body += ">";
             auto kid = kidsOf.find(id);
             if (kid != kidsOf.end())
-                for (auto& kp : kid->second) emit(kp.second, {});
+                for (auto& kp : kid->second) emit(kp.second, {}, effOp);
             auto tit = e->attrs.find("textContent");
             if (tit != e->attrs.end() && !tit->second.empty()) {
                 if (kid == kidsOf.end())
@@ -1609,7 +1644,11 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             body += "</" + e->tag + ">";
             if (!xfWrap.empty()) body += "</g>";
         };
-    for (auto& rp : roots) emit(rp.second, rootXfOf(rp.second));
+    for (auto& rp : roots) {
+        auto de = ve.dynElems.find(rp.second);
+        const float baseOp = (de != ve.dynElems.end()) ? staticAncOp(de->second.parent) : 1.f;
+        emit(rp.second, rootXfOf(rp.second), baseOp);
+    }
     // mini-SVG: defs渐变原文(仅收集到的, nanosvg原生解析gradient) + 动态树
     std::string xml =
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
@@ -1637,7 +1676,9 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             svgJsDynToCurveData(img, W, H, dvl, dSig);
             nsvgDelete(img);
             ve.jsDynTex = editor::svgJsDynDisplayFrame(
-                ve.key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(dreg),
+                // (#3426) 稳定槽键(去regionMixKey): 缩放区域变不再逐帧miss→槽LRU
+                // churn→句柄悬空闪烁; 区域变更由svgJsDynDisplayFrame命中路径重建RT域。
+                ve.key ^ 0x9E3779B97F4A7C15ull,
                 dvl, dSig, W, H, dreg, docTime);
         }
     }
@@ -2379,6 +2420,13 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
             if (deIt->second.tag == "text")
                 ve.jsDynTextDirty = true;
             continue;
+        }
+        // (#3426) 静态祖先组opacity变更(JS setAttribute) → 记录当前值供dyn物化
+        // 祖先链乘算(nanosvg不继承组opacity; 星空#stars昼夜显隐根因)。有dyn元素
+        // 即置脏触发overlay重光栅(动画路径本每帧重渲, 额外开销可忽略)。
+        if (ch.attr == "opacity" && !ve.dynElems.empty()) {
+            ve.jsDynParentOp[ch.id] = (float)atof(ch.value.c_str());
+            ve.jsDynDirty = true;
         }
         // (#3380) textContent变更 → 更新文字项 + bakeTextItems重烘焙(现有文字机制, 动态文字)。
         // 独立分支增量插入(#3363组级/白名单逻辑之前, 不重构其代码); textContent不走曲线轨道。
@@ -3390,8 +3438,9 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             ve->jsDynDirty = false;
         } else if (ve->jsDynTex != render::INVALID_TEX) {
             // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
+            // (#3426) 稳定键(去regionMixKey)与svgJsDynOverlayFrame建槽键一致。
             ve->jsDynTex = editor::svgJsDynSlotTex(
-                ve->key ^ 0x9E3779B97F4A7C15ull ^ editor::regionMixKey(reg));
+                ve->key ^ 0x9E3779B97F4A7C15ull);
         }
         if (ve->jsDynTex != render::INVALID_TEX) {
             float dur[4]; const float* dynUvRect = nullptr;

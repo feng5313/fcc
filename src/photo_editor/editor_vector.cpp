@@ -3655,8 +3655,29 @@ uint32_t svgJsDynDisplayFrame(uint64_t dynKey, const VectorCurveData& vd,
         ns.lastT = t;
         return ns.tex;
     }
+    // (#3426) 区域变更(缩放)→槽内全量重建(RT+cov新分辨率): 稳定槽键复用槽防LRU
+    // churn(ve.jsDynTex句柄恒有效=缩放闪烁根因: regionMixKey入键→逐帧miss→槽
+    // 淘汰→句柄悬空间歇不画)。区域不变才走签名/样式通道。
+    const bool regionChanged = (hit->W != region.W || hit->H != region.H ||
+                                hit->ss != region.rasterScale ||
+                                hit->ox != region.x0 || hit->oy != region.y0);
     // 命中: 几何签名变→组重建(旧组cov释放); 不变→样式通道(组基样式每帧同步)
-    if (hit->dynStructSig != structSig) {
+    if (regionChanged) {
+        animVecFreeGroupCov(*hit);
+        hit->groups.clear();
+        if (hit->tex != render::INVALID_TEX)
+            render::g_backend->destroyTexture(hit->tex);
+        hit->ss = region.rasterScale; hit->ox = region.x0; hit->oy = region.y0;
+        hit->W = region.W; hit->H = region.H;
+        hit->tex = render::g_backend->createStagingTexture(region.W, region.H);
+        if (hit->tex == render::INVALID_TEX) return render::INVALID_TEX;
+        if (!animVecBuildSlot(*hit, vd, {}, {})) {
+            LOGW("[svgjsdyn] dyn槽区域重建失败 key=%llx\n", (unsigned long long)dynKey);
+            return render::INVALID_TEX;
+        }
+        hit->dynStructSig = structSig;
+        for (auto& g : hit->groups) g.covCacheOk = false;
+    } else if (hit->dynStructSig != structSig) {
         animVecFreeGroupCov(*hit);
         hit->groups.clear();
         if (!animVecBuildSlot(*hit, vd, {}, {})) {

@@ -221,6 +221,9 @@ static void svgPreScanShapes(const std::string& text,
     std::vector<int> frameSlotStack;
     std::vector<std::string> frameFilter;           // (#3199) 每帧 filter 属性(url引用id; 空=无)
     std::vector<int> frameFilterSlot;               // (#3199) 最近带 filter 的祖先帧槽位(-1=无)
+    // (#3426) 无id带class容器合成id计数(~cN, 文档序): 与svgScanJsPayload同规则
+    // 计数对齐 → groupRanges ci映射 + JS快照querySelectorAll(.class)可选中。
+    int classSynthN = 0;
 
     auto topClip = [&]() -> const std::string& {
         for (size_t i = clipStack.size(); i-- > 0; )
@@ -412,6 +415,18 @@ static void svgPreScanShapes(const std::string& text,
             svgExtractAttr(body, "filter", filt);
             pushFrame(idv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark),
                       svgUrlId(filt));
+            // (#3426) 无id带class容器 → 合成id ~cN 记groupRange(文档序计数, 与
+            // svgScanJsPayload同规则对齐): JS querySelectorAll(.class)选中→setAttribute
+            // 变更经ci映射到组内后代曲线(云opacity/transform轨生效)。
+            if (idv.empty() && groupRanges) {
+                std::string cls;
+                svgExtractAttr(body, "class", cls);
+                if (!cls.empty()) {
+                    char sbuf[16];
+                    snprintf(sbuf, sizeof sbuf, "~c%d", classSynthN++);
+                    groupRanges->push_back({sbuf, {(int)frameShape0.size() - 1, -1}});
+                }
+            }
             pos = gt + 1; continue;
         }
         pos = endPos;
@@ -3052,6 +3067,8 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
     out.scripts.clear();
     out.elementsJson.clear();
     nlohmann::json elems = nlohmann::json::array();
+    // (#3426) 无id带class容器合成id计数(~cN, 文档序): 与svgPreScanShapes同规则对齐。
+    int classSynthN = 0;
     // 属性遍历: name="v" / name='v' / name=v(引号值内'>'已由 svgTagEnd 保证不截断标签)
     auto eachAttr = [](const std::string& body, auto&& fn) {
         size_t i = body.find_first_of(" \t\r\n");
@@ -3192,6 +3209,21 @@ static void svgScanJsPayload(const std::string& text, SvgVectorDoc& out,
         eachAttr(body, [&](const std::string& n, const std::string& v) {
             if (n == "id" && id.empty()) id = svgDecodeEntities(v);
         });
+        // (#3426) 无id带class的g/svg/a容器 → 合成id ~cN入快照(文档序计数, 与
+        // svgPreScanShapes同规则对齐): querySelectorAll(.class)可选中, setAttribute
+        // 变更经ci(groupRanges)映射到组内后代曲线(云opacity/transform轨生效)。
+        if (id.empty() && !selfClose && (tag == "g" || tag == "svg" || tag == "a")) {
+            std::string cls;
+            eachAttr(body, [&](const std::string& n, const std::string& v) {
+                if (n == "class" && cls.empty()) cls = svgDecodeEntities(v);
+            });
+            if (!cls.empty()) {
+                char sbuf[16];
+                snprintf(sbuf, sizeof sbuf, "~c%d", classSynthN);
+                ++classSynthN;
+                id = sbuf;
+            }
+        }
         if (id.empty()) continue;   // (#3363根修) 无id不入快照(组ci已由groupRanges承载)
         nlohmann::json attrs = nlohmann::json::object();
         eachAttr(body, [&](const std::string& n, const std::string& v) {
