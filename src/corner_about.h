@@ -31,19 +31,23 @@ struct HitRect { float x1 = 0, y1 = 0, x2 = 0, y2 = 0; bool valid = false; };
 const char* appName();
 const char* version();
 
-/// 悬浮特效(#15559): 进入悬浮沿随机二选一(彩虹逐字换色 / 波浪逐字起伏), 悬浮期保持。
-enum class HoverEff : unsigned char { None = 0, Rainbow, Wave };
+/// 悬浮特效(#15559 #3441): 进入悬浮沿在8种特效中均匀随机选一, 悬浮期保持。
+/// Rainbow=逐字换色流动 / Wave=逐字垂直起伏 / Blink=逐字错相闪烁 / Jump=逐字跳跃 /
+/// Shake=伪随机抖动 / ScaleWave=逐字小幅缩放波浪 / Queue=逐字排队(右入左出淡入淡出) / Twinkle=随机星闪。
+enum class HoverEff : unsigned char { None = 0, Rainbow, Wave, Blink, Jump, Shake,
+                                     ScaleWave, Queue, Twinkle };
+constexpr int kHoverEffCount = 8;   // 可选特效数(枚举值1..kHoverEffCount)
 
 /// 调用点身份 — 各自独立保持本次悬浮的随机特效选择。
 enum Slot : int { kSlotCorner = 0, kSlotMusic = 1, kSlotVideo = 2, kSlotSettings = 3,
                   kSlotInfoBar = 4, kSlotCount = 5 };
 
-/// 进入悬浮沿随机选彩虹/波浪(悬浮期保持, 离开复位) — 自排版调用点(设置「关于」页)复用。
+/// 进入悬浮沿随机选特效(悬浮期保持, 离开复位) — 自排版调用点(设置「关于」页)复用。
 HoverEff hoverEff(int slot, bool hovering);
 
 /// 单段文字统一式样绘制(#15561): bold=粗体(偏移1px重绘, 同信息栏); eff=悬浮动态特效;
-/// 返回绘制结束 x。y=顶对齐坐标; baseCol 为无特效时的字色。
-float drawTextRun(ImDrawList* dl, double t, float x, float y, float px, const char* s,
+/// 返回绘制结束 x。y=顶对齐坐标; baseCol 为无特效时的字色; effT=进入沿本地秒(Queue零点)。
+float drawTextRun(ImDrawList* dl, double t, double effT, float x, float y, float px, const char* s,
                   ImU32 baseCol, float alpha, bool bold, HoverEff eff, int& idx);
 
 /// 「风吹吹 + 版本号」统一式样绘制: 应用名绿(80,220,80)粗体 + 版本号蓝(80,160,255)

@@ -113,9 +113,10 @@ bool persistent() {
     return selfinst::g_installerMode || selfinst::g_shareMode || g_viewer.embeddedDisplay;
 }
 
-// ── 「风吹吹+版本号」式样与悬浮特效(#15559: 彩虹/波浪 二选一随机) ──────────
+// ── 「风吹吹+版本号」式样与悬浮特效(#15559 #3441: 8种特效均匀随机) ──────────
 HoverEff s_eff[kSlotCount] = {};     // 本次悬浮选定的特效
 bool s_wasHov[kSlotCount] = {};      // 上一帧悬浮态(取进入沿)
+double s_effT[kSlotCount] = {};      // 进入沿时刻(Queue 特效本地时间基准)
 uint32_t s_rng = 0;                  // xorshift32 随机态
 
 uint32_t rngNext() {
@@ -126,11 +127,14 @@ uint32_t rngNext() {
     return s_rng;
 }
 
-// 进入悬浮沿随机选彩虹/波浪(悬浮期保持, 避免逐帧抖动); 离开即复位
-HoverEff updateEff(int slot, bool hovering) {
+// 进入悬浮沿在8种特效中均匀随机选一(悬浮期保持, 避免逐帧抖动); 离开即复位。
+// t=当前时刻, 进入沿记录到 s_effT(Queue 特效以此为零点做逐字错峰滑入)
+HoverEff updateEff(int slot, bool hovering, double t) {
     if (slot < 0 || slot >= kSlotCount) return HoverEff::None;
-    if (hovering && !s_wasHov[slot])
-        s_eff[slot] = (rngNext() & 1u) ? HoverEff::Rainbow : HoverEff::Wave;
+    if (hovering && !s_wasHov[slot]) {
+        s_eff[slot] = (HoverEff)(1u + (rngNext() % (uint32_t)kHoverEffCount));
+        s_effT[slot] = t;
+    }
     if (!hovering) s_eff[slot] = HoverEff::None;
     s_wasHov[slot] = hovering;
     return hovering ? s_eff[slot] : HoverEff::None;
@@ -150,8 +154,22 @@ ImU32 rainbowCol(double t, int idx, float alpha) {
     return IM_COL32((int)(r * 255), (int)(g * 255), (int)(b * 255), (int)(255 * alpha));
 }
 
-// 单段文字绘制(粗体=偏移1px重绘, 同信息栏 #10882); eff=悬浮动态特效; 返回结束 x
-float drawRun(ImDrawList* dl, double t, float x, float y, ImFont* font, float px,
+// 字色透明度缩放(特效亮度作用于 baseCol 的 alpha 通道)
+ImU32 scaleAlpha(ImU32 col, float a) {
+    int ba = (int)((col >> 24) & 0xFFu);
+    return (col & 0x00FFFFFFu) | ((ImU32)(ba * a) << 24);
+}
+
+// 向白色混合(星闪的高光提亮)
+ImU32 blendWhite(ImU32 col, float k) {
+    int r = (col >> 16) & 0xFF, g = (col >> 8) & 0xFF, b = col & 0xFF;
+    r += (int)((255 - r) * k); g += (int)((255 - g) * k); b += (int)((255 - b) * k);
+    return IM_COL32(r, g, b, (int)((col >> 24) & 0xFFu));
+}
+
+// 单段文字绘制(粗体=偏移1px重绘, 同信息栏 #10882); eff=悬浮动态特效; 返回结束 x。
+// effT=进入沿以来的本地秒数(Queue 特效零点; 其余特效不用)
+float drawRun(ImDrawList* dl, double t, double effT, float x, float y, ImFont* font, float px,
               const char* s, ImU32 baseCol, float alpha, bool bold, HoverEff eff, int& idx) {
     if (eff == HoverEff::None) {
         dl->AddText(font, px, ImVec2(x, y), baseCol, s);
@@ -165,14 +183,67 @@ float drawRun(ImDrawList* dl, double t, float x, float y, ImFont* font, float px
         char buf[5] = {};
         memcpy(buf, p, (size_t)n);
         const ImVec2 sz = font->CalcTextSizeA(px, FLT_MAX, 0.0f, buf);
-        float oy = 0.0f;
+        float ox = 0.0f, oy = 0.0f;
+        float drawPx = px;   // 绘制字号(ScaleWave 逐字缩放; 步进仍按基准 px 防布局抖动)
         ImU32 col = baseCol;
-        if (eff == HoverEff::Wave)
+        switch (eff) {
+        case HoverEff::Wave:   // 波浪: 逐字垂直起伏
             oy = sinf((float)(t * 3.2) + (float)idx * 0.75f) * (px * kWaveAmp);
-        else
+            break;
+        case HoverEff::Rainbow:   // 彩虹: 逐字换色流动
             col = rainbowCol(t, idx, alpha);
-        dl->AddText(font, px, ImVec2(x, y + oy), col, buf);
-        if (bold) dl->AddText(font, px, ImVec2(x + 1.0f, y + oy), col, buf);
+            break;
+        case HoverEff::Blink: {   // 闪烁: 逐字错相透明度闪动
+            float f = sinf((float)(t * 9.0) + (float)idx * 2.4f);
+            col = scaleAlpha(col, 0.35f + 0.65f * (0.5f + 0.5f * f));
+            break;
+        }
+        case HoverEff::Jump:      // 跳动: 逐字垂直跳跃(|sin|弹跳, 振幅大于波浪)
+            oy = -fabsf(sinf((float)(t * 4.2) + (float)idx * 0.9f)) * (px * 0.35f);
+            break;
+        case HoverEff::Shake: {   // 抖动: 伪随机 x/y 高频抖动
+            ox = sinf((float)(t * 13.7) + (float)idx * 7.13f) * (px * 0.08f);
+            oy = sinf((float)(t * 11.3) + (float)idx * 4.77f) * (px * 0.08f);
+            break;
+        }
+        case HoverEff::ScaleWave: { // 缩放波浪: 逐字小幅缩放依次起伏成波(围绕垂直中心)
+            float s = 1.0f + 0.12f * sinf((float)(t * 3.0) - (float)idx * 0.7f);
+            drawPx = px * s;
+            oy += (px - drawPx) * 0.5f;   // 顶对齐→缩放围绕垂直中心补偿
+            break;
+        }
+        case HoverEff::Queue: { // 排队: 字符依次从右到左快速移动到位, 保持后依次向左移动淡出(周期循环)
+            constexpr float kStag = 0.10f;     // 逐字错峰间隔(s)
+            constexpr float kSlide = 0.22f;    // 滑入/滑出时长(s, 快速)
+            constexpr float kExitBase = 1.90f; // 出场基准(末字到位+保持后)
+            constexpr float kCycle = 3.60f;    // 周期(s)
+            const float ct = fmodf((float)effT, kCycle);
+            const float ei = (float)idx * kStag;   // 本字入场起步时刻
+            float a = 1.0f;
+            if (ct < ei) {                        // 未入场: 待命于右侧隐藏
+                ox = px * 3.0f; a = 0.0f;
+            } else if (ct < ei + kSlide) {        // 从右侧滑入到位(同步淡入)
+                float p = (ct - ei) / kSlide;
+                ox = (1.0f - p) * px * 3.0f; a = p;
+            } else if (ct < kExitBase + ei) {     // 到位保持
+                ox = 0.0f; a = 1.0f;
+            } else if (ct < kExitBase + ei + kSlide) {  // 依次向左移动淡出
+                float q = (ct - kExitBase - ei) / kSlide;
+                ox = -q * px * 3.0f; a = 1.0f - q;
+            } else {                              // 已淡出(周期尾)
+                ox = -px * 3.0f; a = 0.0f;
+            }
+            col = scaleAlpha(col, a);
+            break;
+        }
+        case HoverEff::Twinkle: { // 星闪: 逐字独立伪随机白色锐闪
+            float f = sinf((float)(t * 5.0) + (float)idx * 31.7f);
+            if (f > 0.0f) { float k = f * f; k *= k; col = blendWhite(col, k * k); }
+            break;
+        }
+        }
+        dl->AddText(font, drawPx, ImVec2(x + ox, y + oy), col, buf);
+        if (bold) dl->AddText(font, drawPx, ImVec2(x + 1.0f + ox, y + oy), col, buf);
         x += sz.x;
         p += n;
         ++idx;
@@ -186,16 +257,17 @@ float drawNameVersion(ImDrawList* dl, double t, float x, float y, float namePx, 
                       float alpha, bool hovering, int slot) {
     ImFont* font = ImGui::GetFont();
     if (!font) return x;
-    const HoverEff eff = updateEff(slot, hovering);
+    const HoverEff eff = updateEff(slot, hovering, t);
+    const double effT = t - s_effT[slot];   // 进入沿本地时间(Queue 零点)
     const int a = (int)(255.0f * alpha);
     const float nameH = font->CalcTextSizeA(namePx, FLT_MAX, 0.0f, appName()).y;
     const float verH = font->CalcTextSizeA(verPx, FLT_MAX, 0.0f, version()).y;
     int idx = 0;   // 逐字序号(特效相位; 名与版本连续计数=整体流动)
-    const float nx = drawRun(dl, t, x, y, font, namePx, appName(), IM_COL32(80, 220, 80, a),
-                             alpha, true, eff, idx);
+    const float nx = drawRun(dl, t, effT, x, y, font, namePx, appName(), IM_COL32(80, 220, 80, a),
+                              alpha, true, eff, idx);
     const float gap = font->CalcTextSizeA(namePx, FLT_MAX, 0.0f, " ").x;
-    return drawRun(dl, t, nx + gap, y + (nameH - verH) * 0.5f, font, verPx, version(),
-                   IM_COL32(80, 160, 255, a), alpha, false, eff, idx);
+    return drawRun(dl, t, effT, nx + gap, y + (nameH - verH) * 0.5f, font, verPx, version(),
+                    IM_COL32(80, 160, 255, a), alpha, false, eff, idx);
 }
 
 float nameLineHeight(float namePx) {
@@ -203,13 +275,13 @@ float nameLineHeight(float namePx) {
     return font ? font->CalcTextSizeA(namePx, FLT_MAX, 0.0f, appName()).y : 0.0f;
 }
 
-HoverEff hoverEff(int slot, bool hovering) { return updateEff(slot, hovering); }
+HoverEff hoverEff(int slot, bool hovering) { return updateEff(slot, hovering, g_viewer.currentTime); }
 
-float drawTextRun(ImDrawList* dl, double t, float x, float y, float px, const char* s,
+float drawTextRun(ImDrawList* dl, double t, double effT, float x, float y, float px, const char* s,
                   ImU32 baseCol, float alpha, bool bold, HoverEff eff, int& idx) {
     ImFont* font = ImGui::GetFont();
     if (!font) return x;
-    return drawRun(dl, t, x, y, font, px, s, baseCol, alpha, bold, eff, idx);
+    return drawRun(dl, t, effT, x, y, font, px, s, baseCol, alpha, bold, eff, idx);
 }
 
 bool updateHover(const POINT& cursor, bool uiBlocked) {
@@ -266,7 +338,7 @@ void draw() {
     const float a = s_alpha;
     dl->AddRectFilled(ImVec2(L.x1, L.y1), ImVec2(L.x2, L.y2),
                       IM_COL32(0, 0, 0, (int)(170 * a)), 4.0f);
-    // 式样统一入口(绿粗体名 + 蓝版本, 悬浮随机彩虹/波浪) — #15559 与音乐/视频面板同源
+    // 式样统一入口(绿粗体名 + 蓝版本, 悬浮随机8种特效) — #15559 与音乐/视频面板同源
     drawNameVersion(dl, g_viewer.currentTime, L.nameX, L.nameY, L.namePx, L.verPx, a,
                     s_hover, kSlotCorner);
 
