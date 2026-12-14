@@ -698,11 +698,11 @@ static void musicPanelButtonRow(ViewerState& v, ImDrawList* dl, MusicPanelCtx& c
         if(ImGui::ItemAdd(abb,aboutId)){
             bool aheld;
             bool aclick=ImGui::ButtonBehavior(abb,aboutId,&appHov,&aheld);
-            // (#15561 风主令) 悬浮不改变底色 — 反馈由彩虹/波浪特效呈现
+            // (#15561 风主令) 悬浮不改变底色 — 反馈由随机特效呈现(#3441: 8种)
             if(aclick){ openSettingsToAbout(); v.needsUpdate=true; setPanelResident(v); }
         }
         ImGui::SetCursorPos(curSave);
-        // (#15559) 式样同图片左下角徽标(绿粗体名+蓝版本), 悬浮随机彩虹/波浪动态特效
+        // (#15559) 式样同图片左下角徽标(绿粗体名+蓝版本), 悬浮随机8种动态特效(#3441)
         cornerabout::drawNameVersion(dl, ImGui::GetTime(), appX,
                                      appY - cornerabout::nameLineHeight(fontApp) * 0.5f,
                                      fontApp, fontVer, alpha, appHov, cornerabout::kSlotMusic);

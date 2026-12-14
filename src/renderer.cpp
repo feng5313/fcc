@@ -5453,7 +5453,7 @@ static void rfInfoBarDrawLeft(ViewerState& v, InfoBarCtx& c, float& curX) {
 
     // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + info(白) + 滚轮模式 + 速退模式
     // #10882: appName+ver 可点击打开设置「关于」页(仅登记热区;
-    // #15561 风主令: 悬浮不改变底色, 反馈由彩虹/波浪特效呈现)
+    // #15561 风主令: 悬浮不改变底色, 反馈由随机特效呈现(#3441: 8种))
     bool infoAboutHov = false;
     {
         float appLineH;
@@ -5470,7 +5470,7 @@ static void rfInfoBarDrawLeft(ViewerState& v, InfoBarCtx& c, float& curX) {
         g_infoBarAboutBtn.y2 = abY2;
         g_infoBarAboutBtn.valid = true;
     }
-    // #15561(风主令): 信息栏「风吹吹+版本号」加随机悬浮特效(彩虹/波浪二选一) —
+    // #15561(风主令): 信息栏「风吹吹+版本号」加随机悬浮特效(8种随机, #3441) —
     // 式样不变(baseSize 绿粗体名 + baseSize*0.8 蓝版本), 与左下角徽标/面板/关于页同源
     curX = cornerabout::drawNameVersion(ImGui::GetForegroundDrawList(), ImGui::GetTime(),
                                         curX, 3.0f, baseSize, baseSize * 0.8f, alpha,
