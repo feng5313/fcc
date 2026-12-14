@@ -50,8 +50,9 @@ struct Params {
     float gustAmp = 0.0f;         // 阵风增强 0~1.5 (声浪)
     // 摆动位移幅度 (UV): 满风时最大摆幅
     // 可见性约束: 摆幅<1.8%图片宽时屏上不可见(参照 sway 可见性经验定标)
-    float chainBend = 0.0225f;    // 链条: 甩尾幅度
-    float tasselBend = 0.021f;    // 吊穗: 末端高频微颤幅度
+    // (#3417) 拖拽惯性增强: 摆幅上调逼近ornAmax软限幅上限, 拖拽晃动更显著
+    float chainBend = 0.038f;     // 链条: 甩尾幅度
+    float tasselBend = 0.036f;    // 吊穗: 末端高频微颤幅度
     // 拖拽惯性直驱水平位移偏置
     // (-1~1, 已tanh归一; 绕过风向合成包络 — CPU端快攻慢衰平滑后进cb.r7.z)
     float impulseX = 0.0f;

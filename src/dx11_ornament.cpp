@@ -468,12 +468,13 @@ void runDetection() {
             sigImpl = s_prevLayerSigmas[pi];
         } else {
         // 裙边过渡带按线框大小自适应(不超过线框宽度一半):
-        //   UV域比例恒定(屏幕任何缩放下"带≤bbW/2"均成立). 理想带0.024UV
-        //   (≈26px@1080宽); 超限则压到bbW/2 → σ_target=band·res/3.33.
+        //   UV域比例恒定(屏幕任何缩放下"带≤bbW/2"均成立). 理想带0.045UV
+        //   (#3417拖拽惯性增强: 0.024→0.045, ornAmax≈0.9·band同步上调,
+        //    位移软限幅渐近值翻倍→拖拽摆幅更显著); 超限压到bbW/2.
         //   (bbW 在本循环已由 poly bbox 算出, 勿用 rasterize 输出
         //    bU1-bU0 — 那是调用后才赋值的未初始化变量!)
         float halfWuv = 0.5f * bbW;
-        float bandUv = (std::min)(0.024f, halfWuv);
+        float bandUv = (std::min)(0.045f, halfWuv);
         float sigTarget = bandUv * (float)s_layerRes / 3.33f;
         rasterizeOrnamentLayer(poly, s_layerRes, px, bin, sigTarget, sigImpl,
                                aU, aV, lV, bU0, bV0, bU1, bV1);
@@ -1145,11 +1146,11 @@ void frame(const Params& p) {
             const auto& f = s_detect.frames[(size_t)k];
             D3D11_VIEWPORT vpw = {};
             vpw.MaxDepth = 1.0f;
-            // viewport 外扩须覆盖最大摆幅: 链满摆+kick≈43px + 柔边V向
-            //   23mask-px≈86屏幕px(512res下1texel≈3.75px@1920宽) → 取96px。
+            // viewport 外扩须覆盖最大摆幅: (#3417摆幅增强 ornAmax≈0.0405UV)
+            //   4K宽(dxI=3840)满摆位移≈155屏幕px + 柔边余量 → 取170px。
             //   外扩不足时摆动前缘被viewport物理裁断且位移被钳制。
-            const float mU = 96.0f / (std::max)(dxI, 96.0f);
-            const float mV = 96.0f / (std::max)(dyI, 96.0f);
+            const float mU = 170.0f / (std::max)(dxI, 170.0f);
+            const float mV = 170.0f / (std::max)(dyI, 170.0f);
             float px_[4], py_[4];
             uvToPx(f.bbMinU - mU, f.bbMinV - mV, px_[0], py_[0]);
             uvToPx(f.bbMaxU + mU, f.bbMinV - mV, px_[1], py_[1]);
