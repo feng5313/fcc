@@ -6108,6 +6108,11 @@ static int mainImpl(int argc, char** argv) {
     // 不再串行排在 DX11+出图链之后 (旧 bake kick = sky链激活时, 实测晚 ~0.4s
     // 起步 + bake ~0.7s)。
     dx11sky::kickEarlyAssets();
+    // (#3423) 视频直通提前起播: 直通模式vid窗独立渲染, 媒体先行预热已就绪
+    // (暂停态)时提前 promote — 视频出画面不再串行排在设备创建(Intel驱动
+    // 内部实测1.9s)之后。失败/未命中=返回false, showImage 常规路径照常兜底。
+    if (firstIsVideo && !firstImageSource.empty())
+        earlyPromoteBootVideo(firstImageSource);
     if (!dx11Init(g_hwnd, fbW, fbH)) {
         LOGW("DX11 初始化失败\n");
         // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach
