@@ -1243,7 +1243,8 @@ void abortStaleInteractiveLoads(const std::string& targetPath) {
     {
         lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         for (auto& j : s_chunkJobs) {
-            if (j->path == targetPath) continue;
+            // 大小写不敏感保留当前图(warpboot 归一键 vs argv 键大小写可能不同)
+            if (_stricmp(j->path.c_str(), targetPath.c_str()) == 0) continue;
             if (j->state == 0 || j->state == 3) {
                 j->state = 2;   // worker 完成后自行释放产物
             } else if (j->state == 6) {
@@ -1261,12 +1262,13 @@ void abortStaleInteractiveLoads(const std::string& targetPath) {
     }
     lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
     for (auto it = g_pendingHiResUpgrade.begin(); it != g_pendingHiResUpgrade.end();) {
-        if (*it == targetPath) ++it;
+        // 大小写不敏感保留当前图(warpboot 归一键 vs argv 键大小写可能不同)
+        if (_stricmp(it->c_str(), targetPath.c_str()) == 0) ++it;
         else it = g_pendingHiResUpgrade.erase(it);
     }
 }
 
-void enqueueHiResUpgrade(const std::string& path) {
+void enqueueHiResUpgrade(const std::string& path, bool force) {
     if (path.empty()) return;
     // 内嵌图片不需要升级
     if (path.substr(0, 10) == "embedded:/") return;
@@ -1298,15 +1300,16 @@ void enqueueHiResUpgrade(const std::string& path) {
         g_hiResInFlight.insert(path);
     }
 
-    fcc::threads::spawn("tex/hires-decode", [path, cap]() {
+    fcc::threads::spawn("tex/hires-decode", [path, cap, force]() {
 #ifdef _WIN32
         // 高清升级服务用户当前等待的图：NORMAL 与主线程均分时间片。旧 LOWEST 被
         // NORMAL 后台工作(sky bake/布料物理)饿死(xin实测 quick→高清 11s, 实际计算仅~2s)。
         // 单线程无解码风暴；交互期分块上传另有 setUploadWorkerGate 闸保护。
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
 #endif
-        // (#2678) 用户已切走 → 本次升级纯属陈旧劳动，放弃
-        if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
+        // (#2678) 用户已切走 → 本次升级纯属陈旧劳动，放弃。force=调用方担保当前图
+        // (warpboot首图 currentSource 未设, 绕过此检查让解码与设备创建并行)。
+        if (!force && g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
             lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
             g_hiResInFlight.erase(path);
             return;
@@ -1518,8 +1521,21 @@ void pollHiResUpgrade() {
     {
         lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
         if (g_pendingHiResUpgrade.empty()) return;
-        // 优先匹配 currentSource
+        // 启动期 currentSource 未设(showImage 在设备创建后才跑): 保留 pending,
+        // 待设置后收割 — warpboot首图 hi-res 提前解码的成果不被误清。
+        if (g_viewer.currentSource.empty()) return;
+        // 匹配 currentSource — 大小写不敏感：warpboot 首图键经 weakly_canonical
+        // 归一为文件系统大小写(D:\Temp\test.JPG)，主链 currentSource 为 argv 原始
+        // 大小写(D:\temp\test.jpg)，精确匹配会漏掉提前解码的成果。
         auto it = g_pendingHiResUpgrade.find(g_viewer.currentSource);
+        if (it == g_pendingHiResUpgrade.end()) {
+            for (auto jt = g_pendingHiResUpgrade.begin();
+                 jt != g_pendingHiResUpgrade.end(); ++jt) {
+                if (_stricmp(jt->c_str(), g_viewer.currentSource.c_str()) == 0) {
+                    it = jt; break;
+                }
+            }
+        }
         if (it == g_pendingHiResUpgrade.end()) {
             // currentSource 没有待升级项，丢弃其它过期请求（用户已切走）
             g_pendingHiResUpgrade.clear();
@@ -1528,9 +1544,6 @@ void pollHiResUpgrade() {
         readyPath = *it;
         g_pendingHiResUpgrade.erase(it);
     }
-
-    // 仅替换当前显示的图（避免后台替换一张没人看的图）
-    if (readyPath != g_viewer.currentSource) return;
 
     {
         lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
@@ -1549,7 +1562,9 @@ void pollHiResUpgrade() {
     // 启动分块上传（大纹理）或同步上传（小纹理兜底）。
     // 分块路径本帧立即返回（uploading 中不切画面），完成后由上方第 2 步切换；
     // 旧纹理继续显示，内容一致仅更清晰，全程无冻结。
-    TexCacheEntry newTex = uploadPixelData(readyPath, pd);
+    // 以 currentSource 为键登记纹理缓存：readyPath 可能是归一大小写(warpboot)，
+    // 第 2 步按 currentSource 查找须一致。
+    TexCacheEntry newTex = uploadPixelData(g_viewer.currentSource, pd);
     if (newTex.uploading) return;  // 分块中：等待完成帧
     // 小纹理同步路径：立即切换（与原实现一致）
     if (newTex.id) {

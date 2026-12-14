@@ -123,8 +123,9 @@ bool pollQuickDecode();
 
 // ---- 渐进式加载：全分辨率升级管线 ----
 /// 请求后台全分辨率解码（仅当 quickMaxDim 路径降采样过才有意义）
-/// 复用预加载线程池，完成后写入 g_pixelCache 并标记 g_pendingHiResUpgrade
-void enqueueHiResUpgrade(const std::string& path);
+/// 复用预加载线程池，完成后写入 g_pixelCache 并标记 g_pendingHiResUpgrade。
+/// force=调用方担保当前图（warpboot首图 currentSource 未设时绕过 self-check）。
+void enqueueHiResUpgrade(const std::string& path, bool force = false);
 /// 主循环每帧调用：检查升级是否就绪，替换当前 viewer 纹理
 /// 替换后调用 suppressTextureRebuildFrames 防止物理被拍平
 void pollHiResUpgrade();

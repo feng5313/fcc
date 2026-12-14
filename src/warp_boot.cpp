@@ -663,6 +663,11 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 iw = pd.w; ih = pd.h;
                 origW = pd.origW > 0 ? pd.origW : iw;   // (#2678B) 原图捕获(回退像素)
                 origH = pd.origH > 0 ? pd.origH : ih;
+                // hi-res 提前入队(force): currentSource 尚未设置(showImage 在设备
+                // 创建后才跑), 绕过 self-check 让全分辨率解码与设备创建并行 —
+                // 弱机设备创建~3s, hi-res(~2s CPU)借此重叠, swap 在设备就绪即发生。
+                if ((origW > iw || origH > ih) && path.compare(0, 10, "embedded:/") != 0)
+                    enqueueHiResUpgrade(path, true);
             }
         }
         if (iw <= 0 || ih <= 0) {
