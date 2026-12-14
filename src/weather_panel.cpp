@@ -103,7 +103,8 @@ static void sectionTitle(const char* title) {
 
 // ============================================================================
 // 自定义预设区 (天空/海洋共用; 布局参考特效编辑面板 particle_ui)
-//   预设行: [名称按钮=应用][改名][删除]
+//   内置预设行: 一行2个名称按钮=应用, 无改名/删除 (#3424)
+//   自定义预设行: [名称按钮=应用][改名][删除]
 //   编辑行: 名称按钮位置直接变输入框 (#2792/#13686 同图层改名 c64fd006):
 //           Enter/失焦=确定, Esc=取消
 //   尾行:   [保存为预设][恢复默认]
@@ -168,31 +169,35 @@ static void customPresetUI(bool sky) {
                 }
                 s_editIdx[dom] = -1;
             }
+        } else if (presets[i].builtin) {
+            // #3424 内置预设: 一行2个名称按钮, 无改名/删除 (内置固定于列表前部)
+            float bw = (contentW - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+            if (i % 2 != 0) ImGui::SameLine();
+            if (ImGui::Button(_(presets[i].name.c_str()), ImVec2(bw, 0))) {
+                if (sky) applySkyPreset(i);
+                else     applyOceanPreset(i);
+            }
         } else {
+            // 自定义预设行: [名称按钮=应用][改名][删除]
             if (ImGui::Button(_(presets[i].name.c_str()),
                               ImVec2(contentW * 0.5f, 0))) {
                 if (sky) applySkyPreset(i);
                 else     applyOceanPreset(i);
             }
             ImGui::SameLine();
-            // #3325 内置预设禁改名/删除 (按钮禁用)
-            if (presets[i].builtin) ImGui::BeginDisabled();
             if (ImGui::Button(_("改名"), ImVec2(0, 0))) {
                 s_editIdx[dom] = i;
                 s_editFocus[dom] = true;
                 snprintf(s_editBuf[dom], sizeof(s_editBuf[dom]), "%s",
                          presets[i].name.c_str());
             }
-            if (presets[i].builtin) ImGui::EndDisabled();
             ImGui::SameLine();
-            if (presets[i].builtin) ImGui::BeginDisabled();
             if (ImGui::Button(_("删除"), ImVec2(0, 0))) {
                 if (sky) deleteSkyPreset(i);
                 else     deleteOceanPreset(i);
                 ImGui::PopID();
                 break;   // 列表已变, 后续索引失效
             }
-            if (presets[i].builtin) ImGui::EndDisabled();
         }
         ImGui::PopID();
     }
