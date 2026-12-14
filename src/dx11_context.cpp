@@ -1921,6 +1921,66 @@ static void nvDxCacheSweepBeforeDevice() {
              markHit, totalFiles, (platformGetTime() - t0) * 1000.0);
 }
 
+// ===== (#3423) 设备创建内部诊断: DLL加载通知追踪 =====
+// 现象: xin(UHD620) D3D11CreateDevice 稳定1.87-1.9s, 同机python进程同参
+// 数仅54ms(并发设备创建/CPU饱和/COM套间/MFTEnumEx/DEBUG层/DLL劫持/FL12_1
+// 逐项排除)。追踪调用期间每个DLL加载事件+时刻: 有加载事件但调用久未
+// 返回=LoaderLock等待(他线程持锁加载中); 零加载事件=内核/驱动内部等待。
+struct DevDiagRec { double atMs; char name[40]; };
+struct DevDiag {
+    static const int kMax = 96;
+    DevDiagRec recs[kMax];
+    volatile LONG n = 0;
+    double t0 = 0;
+    void* cookie = nullptr;
+};
+static DevDiag g_devDiag;
+static void CALLBACK devDiagOnDll(ULONG reason, const void* data, void*) {
+    if (reason != 1) return;  // 1=LDR_DLL_NOTIFICATION_REASON_LOADED
+    // 布局: {ULONG Flags; UNICODE_STRING* Full; UNICODE_STRING* Base; ULONG Size;}
+    struct US { unsigned short len, max; wchar_t* buf; };
+    const struct { ULONG flags; US* full; US* base; ULONG size; }* d =
+        (const decltype(d))data;
+    LONG i = InterlockedIncrement(&g_devDiag.n) - 1;
+    if (i < 0 || i >= DevDiag::kMax) return;
+    g_devDiag.recs[i].atMs = (platformGetTime() - g_devDiag.t0) * 1000.0;
+    int n = 0;
+    if (d->base && d->base->buf) {
+        for (; n < 39 && n * 2 < (int)d->base->len; n++) {
+            wchar_t c = d->base->buf[n];
+            g_devDiag.recs[i].name[n] = (c > 32 && c < 127) ? (char)c : '?';
+        }
+    }
+    g_devDiag.recs[i].name[n] = 0;
+}
+static void devDiagBegin() {
+    g_devDiag.n = 0;
+    g_devDiag.t0 = platformGetTime();
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    if (!nt) return;
+    auto reg = (long(WINAPI*)(ULONG, void*, void*, void**))GetProcAddress(
+        nt, "LdrRegisterDllNotification");
+    if (reg) reg(0, (void*)devDiagOnDll, nullptr, &g_devDiag.cookie);
+}
+static void devDiagEnd() {
+    if (g_devDiag.cookie) {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        if (nt) {
+            auto un = (long(WINAPI*)(void*))GetProcAddress(
+                nt, "LdrUnregisterDllNotification");
+            if (un) un(g_devDiag.cookie);
+        }
+        g_devDiag.cookie = nullptr;
+    }
+    LONG cnt = g_devDiag.n;
+    if (cnt > DevDiag::kMax) cnt = DevDiag::kMax;
+    for (LONG i = 0; i < cnt; i++)
+        LOGI("[#3423dev] +%7.1fms DLL %s\n", g_devDiag.recs[i].atMs,
+             g_devDiag.recs[i].name);
+    if (cnt == 0)
+        LOGI("[#3423dev] 调用期间零DLL加载(耗时=内核/驱动内部等待)\n");
+}
+
 static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
                                    double* devMs, D3D_FEATURE_LEVEL* flOut,
                                    bool forceWarp = false) {
@@ -1929,6 +1989,12 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     double t0 = platformGetTime();
     const bool lk = gpuInitLockAcquire(8000);
     double t1 = platformGetTime();
+    LOGI("[#3423dev] pre: igd10iumd64=%d igdusc64=%d libmpv=%d mpvPlugin=%d\n",
+         GetModuleHandleW(L"igd10iumd64.dll") ? 1 : 0,
+         GetModuleHandleW(L"igdusc64.dll") ? 1 : 0,
+         GetModuleHandleW(L"libmpv-2.dll") ? 1 : 0,
+         GetModuleHandleW(L"fcc_mpv_plugin.dll") ? 1 : 0);
+    devDiagBegin();
     // (#2354) --dx-debug: 加DEBUG层旗标(Graphics Tools未装会失败→回退重试)
     // (#2345) 实测(本机制, 各变量3轮): GPU串行锁等待0ms、去掉VIDEO_SUPPORT、
     // feature level只留11_0、adapter传null — 设备创建均恒840~930ms, 即驱动层
@@ -1958,6 +2024,7 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
             &g_dx11.device, flOut, &g_dx11.context);
     }
     double t2 = platformGetTime();
+    devDiagEnd();   // (#3423) D3D11CreateDevice期间DLL加载事件dump
     if (lk) gpuInitLockRelease();
     // (#2354) debug层InfoQueue接管(须在包装前用raw设备QI)
     if (g_dxDebugLayer && SUCCEEDED(hr) && g_dx11.device)
@@ -5436,6 +5503,23 @@ void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动
                 } else {
                     doUplw = true;  // 脏跟踪缓冲不可用 → 兜底逐帧上屏
                     s_uplwStaticRun = 0;
+                }
+                // (#3442) 弹框振荡机制诊断: 背景像素+图纹理+AABB逐帧采样(前150帧)
+                {
+                    static int s_diagFr = 0;
+                    if (s_diagFr < 150 && w > 200 && h > 600) {
+                        const uint8_t* p = s_uplwBuf + (size_t)540 * (size_t)w * 4
+                                           + (size_t)100 * 4;
+                        float ix = 0, iy = 0, iw = 0, ih = 0;
+                        g_viewer.displayQuadAABB(ix, iy, iw, ih);
+                        LOGI("[#3442diag] fr=%d px=%d,%d,%d,%d fresh=%d doUplw=%d tex=%u"
+                             " aabb=%.0f,%.0f,%.0f,%.0f sc=%.3f\n",
+                             s_diagFr, p[0], p[1], p[2], p[3],
+                             (int)fresh, (int)doUplw,
+                             (unsigned)g_viewer.textureId,
+                             ix, iy, iw, ih, (double)g_viewer.scale);
+                        s_diagFr++;
+                    }
                 }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);

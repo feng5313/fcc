@@ -1134,6 +1134,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
+        // (#3423诊断) WndProc收到RMB消息断点日志 — 定位wid视频模式右键
+        // 菜单不触发链: 低级钩子实锤事件命中主窗, 分层确认WndProc是否收到。
+        if (msg == WM_RBUTTONDOWN)
+            LOGI("[#3423诊断] WndProc WM_RBUTTONDOWN (%d,%d)\n",
+                 (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
         // (#2220) 按下期间捕获鼠标 — 拖拽/点击越过窗口边界时(快速渲染模式
         // ULW 逐像素 alpha 穿透区/阴影带/窗口边缘), WM_xBUTTONUP 会被路由给
         // 下层窗口, 本窗口收不到释放消息 → ImGui MouseDown 残留按下态:
@@ -5259,6 +5264,24 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
     // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
     // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
     if (doRender && !uplwDragFreeze) {
+        // (#3442) UI前sceneTex回读采样: 分离场景(图像)贡献与UI/dim贡献(前150帧)。
+        // 与#3442diag(UI后s_uplwBuf)对照: pre=灰→图像渲染为灰; pre=黑→dim/UI加灰。
+        {
+            static int s_preFr = 0;
+            static std::vector<uint8_t> s_preBuf;
+            if (s_preFr < 150 && g_dx11.sceneTex) {
+                int bw = g_dx11.width, bh = g_dx11.height;
+                if ((size_t)s_preBuf.size() != (size_t)bw * bh * 4)
+                    s_preBuf.resize((size_t)bw * bh * 4);
+                if (dx11ReadbackFresh(s_preBuf.data(), bw, bh)) {
+                    const uint8_t* p = s_preBuf.data() + (size_t)540 * (size_t)bw * 4
+                                       + (size_t)100 * 4;
+                    LOGI("[#3442pre] fr=%d scene_px=%d,%d,%d,%d\n",
+                         s_preFr, p[0], p[1], p[2], p[3]);
+                }
+                s_preFr++;
+            }
+        }
         gpuDbgRegister(kGpuDbgComposite, "composite");
         GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
         if (dx11HdrOut()) {
@@ -6757,6 +6780,16 @@ static int mainImpl(int argc, char** argv) {
             frameRenderGateStep(curTime, frameContentChanged, dirtyWasSet, sceneSigStatic,
                                 s_widCompNextDueT, doRender, contentReady, mediaReady,
                                 uplwDragFreeze, t3DStart, tVideo, tDxBegin);
+            // (#3442) 弹框振荡门控逐帧诊断(前200帧): doRender是否恒真/静态门状态
+            {
+                static int s_gFr = 0;
+                if (s_gFr < 200) {
+                    LOGI("[#3442gate] fr=%d doR=%d cReady=%d sigSt=%d scrSt=%d fxDis=%d\n",
+                         s_gFr++, (int)doRender, (int)contentReady,
+                         (int)sceneSigStatic, (int)dx11ScreenStatic(),
+                         (int)aq::effectsDisabled());
+                }
+            }
             // (#2847风主令) 本帧是否真正绘制了可见内容(图片/编辑场景/退出交接):
             // 未绘制帧的后备缓冲=全透明, Present即"露出桌面"闪烁(实测看图缩放
             // 与退出编辑偶发)。此类帧不上屏=保持上一已上屏画面。

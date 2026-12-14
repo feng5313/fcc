@@ -4114,6 +4114,9 @@ static void pmFastExitHover(ViewerState &v, const POINT &cursorPos, bool onImg,
 // SetWindowRgn裁剪的区域外WindowFromPoint返回桌面；交互区域内被遮挡返回遮挡窗口
 static bool pmOffWindowGuard(ViewerState &v, bool mouseOnOurWindow) {
   if (!mouseOnOurWindow && !v.isDragging) {
+    // (#3423诊断) 离窗guard触发(鼠标电平消息已到但光标域不在窗) —
+    // 定位右键菜单不触发链: guard return会跳过全部RMB/LMB交互。
+    LOGI("[#3423诊断] pmOffWindowGuard return\n");
     // 同步鼠标按键状态，防止其他窗口遮挡期间积累幽灵状态
     // (不更新会导致回到fcc区域时误触发释放事件→渐变应用/曲线收尾等交互)
     if (!(inBtn(VK_LBUTTON)))
@@ -5913,6 +5916,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 后半子函数族(#3168项11第二片纯搬运): RMB/LMB交互按域拆分;
   // 跨块共享static已提升文件级(见上方声明区)
   bool rmbDown = inBtn(VK_RBUTTON);
+  // (#3423诊断) RMB电平采样(500ms节流) — 定位wid视频模式右键菜单
+  // 不触发链: noteMouseButton有日志而此处无=processMouse未达/电平丢失。
+  {
+    static DWORD s_rmbDiagT = 0;
+    if (rmbDown && GetTickCount() - s_rmbDiagT > 500) {
+      s_rmbDiagT = GetTickCount();
+      LOGI("[#3423诊断] processMouse rmbDown=1 pos=(%.0f,%.0f)\n",
+           (float)cursorPos.x, (float)cursorPos.y);
+    }
+  }
   bool rmbOnEditorPanel = pmRmbOnEditorPanel(cursorPos);
   pmRmbGradPressEdge(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
   pmRmbCtrlPtRotate(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
@@ -6142,6 +6155,13 @@ void processWin32Input(double curTime, Win32InputBreakdown *out) {
   consumeSynthDrag();  // (#2946) RPC合成拖拽请求消费(与真实输入同线程同帧序)
   double t2 = platformGetTime();
 
+  // (#3423诊断) processMouse跳过(doButtons=false)断点 — trackCursor早退
+  // (ms.valid/residentMode离窗)会跳过全部RMB/LMB交互。
+  static DWORD s_skipDiagT = 0;
+  if (!doButtons && GetTickCount() - s_skipDiagT > 2000) {
+    s_skipDiagT = GetTickCount();
+    LOGI("[#3423诊断] processMouse跳过 doButtons=0\n");
+  }
   if (doButtons)
     processMouse(curTime, wasSettingsOpen, track);
   double t3 = platformGetTime();
