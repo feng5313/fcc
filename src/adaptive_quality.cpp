@@ -87,9 +87,6 @@ std::atomic<double> s_contentCapFps{0.0};
 // 老驱动冷编译大 shader 数十秒/条期间主线程上屏等待 GPU 队列的启动卡死。
 std::atomic<bool> s_warmPending{false};
 
-// (#3410) 非顶层后台动态内容粒子负载削减门(主线程每帧写, scaleParticleMax读)。
-std::atomic<bool> s_bgLoadReduced{false};
-
 // (#2562) 生效帧率上限(帧节奏口径, 镜像主循环帧率治理块 main_dx11
 // "帧率限制"段): 配置派生 maxFps(>0且<1000哨兵=有上限) + 壁纸进程硬上限
 // min(config,100)。覆盖率分档(20/10fps)不纳入 — 均低于降档阈值36,
@@ -460,16 +457,7 @@ int particlePoolCap() {
 // 设置最大粒子数1实测同屏3个粒子(#2584)
 int scaleParticleMax(int want) {
     static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
-    int base = std::max((int)std::lround(want * kMul[s_particleLevel & 3]), std::min(want, 3));
-    // (#3410) 非顶层后台动态内容: 粒子配额额外×0.25, 压低后台GPU负载缓解双开争用
-    // (上传侧每帧消费无rebuild风暴; 回顶层 setBackgroundLoadReduced(false) 自动恢复)。
-    if (s_bgLoadReduced.load(std::memory_order_relaxed))
-        base = std::max((int)std::lround(base * 0.25f), std::min(want, 3));
-    return base;
-}
-
-void setBackgroundLoadReduced(bool on) {
-    s_bgLoadReduced.store(on, std::memory_order_relaxed);
+    return std::max((int)std::lround(want * kMul[s_particleLevel & 3]), std::min(want, 3));
 }
 
 // 特效级别切换禁止: 安装程序写入的硬件性能不足标志(未勾选"开启特效"的

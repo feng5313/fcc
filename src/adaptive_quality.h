@@ -148,11 +148,6 @@ int particlePoolCap();
 ///   集合重建需 reapply 否则缩放对新发射器永不生效(#2281 active恒300)。
 int scaleParticleMax(int want);
 
-/// (#3410) 非顶层后台动态内容粒子负载削减门: true时 scaleParticleMax 额外×0.25,
-/// 压低后台GPU负载缓解双开争用(上传侧每帧消费, 无rebuild风暴; 回顶层自动恢复)。
-/// 主线程每帧设置(relaxed原子)。
-void setBackgroundLoadReduced(bool on);
-
 /// 自适应画质诊断快照（性能面板用）。
 struct DiagState {
     int level = 0;          // 当前链档位 0..12

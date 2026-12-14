@@ -5457,30 +5457,6 @@ static double framePresentStep(bool doRender, bool frameContentDrawn,
 // 精确睡到渲染放行时刻/节流上限镜像自适应画质/hpWaitUntil媒体帧节律+空转Sleep。
 // s_vsyncFrameTime/s_lastQueryT statics内化; s_mediaFrameRenderT为文件级(present段写)。
 
-// (#3410) 动态内容判定 — 视频/动图/各动画播放器在播, 或特效驱动的持续动画场景
-// (水波/海洋/摆动/挂饰)。静态无特效图片不在此列(可休眠省电)。
-static bool fccHasDynamicContent() {
-    if (vacc::isVideo() || vacc::isAnimatedGif()) return true;
-    if (vacc::gif().isLoaded() && vacc::gif().isAnimated()) return true;
-    if (vacc::webp().isLoaded() && vacc::webp().isAnimated()) return true;
-    if (vacc::cursorAnim().isLoaded() && vacc::cursorAnim().isAnimated()) return true;
-    if (vacc::fcp().isLoaded() && vacc::fcp().isAnimated()) return true;
-    if (vacc::webm().isLoaded() && vacc::webm().isAnimated()) return true;
-    if (vacc::fbx().isLoaded() && vacc::fbx().isAnimated()) return true;
-    // 特效驱动的动态场景(静态图+粒子/水波/海洋/摆动/挂饰持续动画) — 视觉动态。
-    // 粒子发射器在场(数据在场即激活)与水面/海洋/摆动/挂饰shouldRun并列。
-    if (!aq::effectsDisabled()) {
-        if (particles::g_particleUI &&
-            (particles::g_particleUI->hasMainEmitters() ||
-             particles::g_particleUI->hasFsEmitters()))
-            return true;
-        if (dx11ripples::shouldRun() || dx11ocean::shouldRun() ||
-            dx11sway::shouldRun() || dx11orn::shouldRun())
-            return true;
-    }
-    return false;
-}
-
 static void frameRateLimitStep(double frameStart, bool doRender) {
     // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
     // 桌面背景进程硬上限 120fps
@@ -5644,16 +5620,9 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
         if (dx11PresentStalled() &&
             (targetFrameTime <= 0.0 || targetFrameTime < 1.0 / 30.0))
             targetFrameTime = 1.0 / 30.0;
-        // (#3410) 非顶层动态内容锁定30fps节律 + 粒子负载削减: 窗口不在顶层(被覆盖/
-        // 失焦)时, 非静态内容(视频/动图/动画播放器/特效动态场景)①锁定30fps — 地板
-        // 保证流畅≥30fps, 封顶把后台GPU需求从满帧压到30fps缓解双开争用; ②粒子配额
-        // 额外×0.25(aq::setBackgroundLoadReduced)压低每帧粒子GPU成本。静态无特效图片
-        // 不强制(可休眠省电)。顶层独占(前台或壁纸)清除削减门自动恢复全量。
-        // 置于stall地板之后, 同口径。
-        const bool bgDynamic = !platformWindowIsForeground() &&
-                               !desktopWallpaperIsActive() && fccHasDynamicContent();
-        aq::setBackgroundLoadReduced(bgDynamic);
-        if (bgDynamic) targetFrameTime = 1.0 / 30.0;
+        // (#16649) 双开帧率失衡由多开自动垂直同步(multiInstanceVsyncStep)治理:
+        // 多开时双实例均锁刷新率(前台不再500fps饿死后台), 后台天然≥30fps, 无需
+        // 此处再按非顶层单独压节律(避免vsync下反把后台压到刷新率以下)。
         // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
         // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
         // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
@@ -5713,6 +5682,46 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
             // (内容fps估计与刷新率查询双双失败才落到这里)
             Sleep(1);
         }
+    }
+}
+
+// (#16649 风主令) 多开自动垂直同步: 双开/多开时前台高帧率(如500fps)饿死后台
+// (15fps)完全不合理。检测fcc多实例(≥2), 多开则运行时切垂直同步模式(不持久化,
+// 双开均锁刷新率均衡GPU), 只剩单开恢复用户配置FPS模式。画质不受影响(只受特效
+// 级别控制)。进程计数含本进程; gen/warmup子进程为fcc_cli.exe不计入。
+static int fccCountInstances() {
+    int n = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 1;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0) n++;
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return n;
+}
+
+static void multiInstanceVsyncStep() {
+    static double s_lastCheckT = 0;
+    static int s_savedMode = -1;   // 多开前用户FPS模式(-1=未保存)
+    static bool s_inMulti = false;
+    double now = platformGetTime();
+    if (s_lastCheckT > 0 && now - s_lastCheckT < 1.0) return;  // 1s节流
+    s_lastCheckT = now;
+    const int n = fccCountInstances();
+    const bool multi = (n >= 2);
+    if (multi && !s_inMulti) {
+        s_savedMode = g_config.fpsMode;   // 保存用户FPS模式(恢复用)
+        applyFpsMode(0);                  // 切垂直同步(运行时, 不持久化)
+        s_inMulti = true;
+        LOGI("[多开] 检测到%d个fcc实例 → 自动切垂直同步模式(不持久化, 均衡双开GPU)\n", n);
+    } else if (!multi && s_inMulti) {
+        applyFpsMode(s_savedMode >= 0 ? s_savedMode : g_config.fpsMode);  // 恢复用户模式
+        s_inMulti = false;
+        LOGI("[多开] 恢复单开 → 还原用户FPS模式\n");
     }
 }
 
@@ -6668,6 +6677,8 @@ static int mainImpl(int argc, char** argv) {
                               tPresent, tVideo, tUI, tMesh, tPart, tImGui))
             break;
 
+        // (#16649) 多开自动垂直同步(1s节流): 多开切vsync均衡双开GPU, 单开恢复
+        multiInstanceVsyncStep();
 
         // 资源热重载: 检测/编译/换装全在hotreload中心(watcher
         // 线程pollEvents去抖冷却→后台编译→fcc::mainThreadPost主线程换装);
