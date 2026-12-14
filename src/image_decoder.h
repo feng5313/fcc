@@ -65,8 +65,9 @@ struct SvgVecCurve {
     std::vector<float> dash;                        // stroke-dasharray(≤8段, px已含transform缩放)
     float dashOff = 0.f;                            // stroke-dashoffset(按周期归一化非负)
     std::string srcXml;                             // 源元素原文(<path d="..."/>/<rect ...>等; 空=预扫描未匹配)
-    bool siblingOfPrev = false;                     // 与前一条曲线同源(shape级填充+描边拆分): srcXml只在首条承载,
+    bool siblingOfPrev = false;                     // 与前一条曲线同源(shape级填充+描边拆分/同组同样式#3430/use展开): srcXml只在首条承载,
                                                     // 导出按原文还原首条时本条跳过(原文已含描边语义)
+    bool useSib = false;                            // (#3430) use展开耦合标记(非首副本): 动画同源扩展精确判定用
     int clipRefIdx = -1;                            // (#3041) 元素引用 clipPath 的展开实例序(=SvgVectorDoc.clipRefs 下标; -1=无)
     std::string groups;                             // (#3042) 祖先容器id链(空格分隔, 根→叶; SMIL/CSS组级目标解析)
     int docShapeIdx = -1;                           // (#3042) 预扫描文档序(CSS无id元素 "@shapeN" 目标解析)

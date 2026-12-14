@@ -134,6 +134,7 @@ struct SvgSrcElem {
     float clipChain[6] = {1, 0, 0, 1, 0, 0};   // 引用元素累积变换(user space, 含自身 transform)
     int docShapeIdx = 0;                // 收集序(=shapes.size() at push)
     std::string groups;                 // (#3042) 祖先容器 id 链(空格分隔, 根→叶; 组级动画目标解析)
+    std::string frameChain;             // (#3430) 祖先帧槽位链(逗号分隔, 含匿名容器唯一槽位; 同组判定)
     // (#3199) feDropShadow 组投影: 最近带 filter 属性祖先容器的引用 id + 该容器
     // 帧 append-only 槽位(匿名组也有唯一槽位 id → 组成员精确界定, 同槽位 shape
     // 集合 = 组员且 SVG 文档序连续)。仅记录最近祖先(嵌套 filter 组未支持)。
@@ -361,6 +362,10 @@ static void svgPreScanShapes(const std::string& text,
                 se.docShapeIdx = (int)shapes.size();
                 for (size_t gi = 0; gi < parentIds.size(); gi++)
                     if (!parentIds[gi].empty()) { if (!se.groups.empty()) se.groups += " "; se.groups += parentIds[gi]; }
+                for (size_t gi = 0; gi < frameSlotStack.size(); gi++) {   // (#3430) 帧槽位链(匿名容器亦有唯一槽位)
+                    if (!se.frameChain.empty()) se.frameChain += ",";
+                    se.frameChain += std::to_string(frameSlotStack[gi]);
+                }
                 {   // (#3199) 最近带 filter 属性祖先的引用 id + 帧槽位(匿名组也可界定)
                     int fs = frameFilterSlot.empty() ? -1 : frameFilterSlot.back();
                     if (fs >= 0 && (size_t)fs < frameFilter.size() && !frameFilter[fs].empty()) {
@@ -2378,6 +2383,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         std::string clipId;
         float clipChain[6] = {1, 0, 0, 1, 0, 0};
         std::string groups;      // (#3042) 祖先容器 id 链(动画组级目标)
+        std::string frameChain;  // (#3430) 祖先帧槽位链(含匿名容器; 同组判定)
         int docShapeIdx = -1;    // (#3042) 预扫描文档序(CSS "@shapeN" 目标)
         std::string shadowFilter;  // (#3199) 最近带 filter 祖先引用 id(组投影)
         int shadowFrame = -1;      // (#3199) 该祖先帧槽位(组实例 id)
@@ -2392,6 +2398,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         pairForShape[i].clipId = srcElems[j].clipId;
         memcpy(pairForShape[i].clipChain, srcElems[j].clipChain, 24);
         pairForShape[i].groups = srcElems[j].groups;
+        pairForShape[i].frameChain = srcElems[j].frameChain;   // (#3430)
         pairForShape[i].docShapeIdx = srcElems[j].docShapeIdx;
         pairForShape[i].shadowFilter = srcElems[j].shadowFilter;   // (#3199)
         pairForShape[i].shadowFrame = srcElems[j].shadowFrame;
@@ -2432,6 +2439,10 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
 
     int visIdx = -1;
     std::vector<int> curveVisIdx;   // (#3158) 曲线序 → 配对 shape 序(fill/stroke 双曲线同序)
+    // (#3430) 同组sibling比较: 前一产曲线shape+帧链+opacity(同父组同样式→并集渲染)
+    NSVGshape* prevSh = nullptr;
+    float prevOp = 0.f;
+    std::string prevFrameChain;
     // (#3363根修) JS文档隐藏元素产曲线: op=0+文档含script(JS可动态显示) →
     // 照常产曲线(paint alpha烘焙op=1, #3353 SMIL同款机制)。JS首轮强制设组
     // opacity建合成轨(sr2 cOp=-1初值) → base.op=0时ovr.op绝对驱动显隐。
@@ -2453,6 +2464,21 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             (svgHasOpacityAnim(pairForShape[visIdx].raw) || srcHasJs))
             op = 1.0f;
 
+        // (#3430) 同组同样式 sibling 判定: 前一产曲线 shape 同祖先帧链(含匿名容器)+
+        // 同实心填充色+同描边+双方 op=1 → forceSibling(SVG组语义=并集剪影按组opacity
+        // 单次渲染; 逐shape over混合致重叠区增亮暴露椭圆边界)。op<1 不标(逐shape独立
+        // 合成才是正确语义); 渐变填充保守不标(几何逐shape异, svgFillStyleEq自会拒链)。
+        bool groupSib = false;
+        if (prevSh && op == 1.0f && prevOp == 1.0f &&
+            sh->fill.type == NSVG_PAINT_COLOR && prevSh->fill.type == NSVG_PAINT_COLOR &&
+            sh->fill.color == prevSh->fill.color &&
+            sh->stroke.type == prevSh->stroke.type &&
+            (sh->stroke.type != NSVG_PAINT_COLOR ||
+             (sh->stroke.color == prevSh->stroke.color && sh->strokeWidth == prevSh->strokeWidth)) &&
+            visIdx >= 0 && visIdx < (int)pairForShape.size() &&
+            pairForShape[visIdx].frameChain == prevFrameChain)
+            groupSib = true;
+
         // (#3037) shape级 SVG 原生属性旁路(nanosvg 已解析; 两条曲线共享同一份)
         SvgBypassInfo bp;
         bp.fillRule   = sh->fillRule;
@@ -2469,11 +2495,13 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             if (sum > 1e-6f) { bp.dashOff = std::fmod(bp.dashOff, sum); if (bp.dashOff < 0.f) bp.dashOff += sum; }
             else bp.dashOff = 0.f;
         }
+        bool useCoupled = false;   // (#3430) use展开耦合(动画同源扩展精确判定)
         if (visIdx >= 0 && visIdx < (int)pairForShape.size()) {
             const SvgShapePair& pr = pairForShape[visIdx];
             if (!pr.useRaw.empty()) {                   // (#3041) use 展开副本: srcXml 指向原 use 元素
                 bp.srcXml = pr.useFirst ? pr.useRaw : "";
                 bp.forceSibling = !pr.useFirst;         // 组内非首曲线与前序同源(导出按原文还原耦合去重)
+                useCoupled = true;
             } else {
                 bp.srcXml = pr.raw;
             }
@@ -2500,6 +2528,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                 }
             }
         }
+        if (groupSib) bp.forceSibling = true;   // (#3430) 同组同样式→sibling链(并集渲染)
 
         // 旁路写入曲线(填充/描边共享同一份shape级数据; srcXml仅首条承载,
         // 导出侧据相同串识别同源并去重还原)
@@ -2523,6 +2552,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             c.dashOff  = bp.dashOff;
             if (firstCurve) { c.srcXml = bp.srcXml; c.siblingOfPrev = bp.forceSibling; firstCurve = false; }
             else { c.siblingOfPrev = true; }   // 同源第二曲线(导出还原去重标记)
+            c.useSib = useCoupled && bp.forceSibling;   // (#3430) use展开耦合(动画扩展精确判定)
             c.clipRefIdx = bp.clipRefIdx;      // (#3041) 引用 clipPath 展开实例
             // (#3042) 动画目标解析辅助字段(同源两曲线共享 shape 级身份)
             if (visIdx >= 0 && visIdx < (int)pairForShape.size()) {
@@ -2714,6 +2744,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         }
         sc[3] = 255;   // 边线不透明度走 st.opacity(dab alpha)，色通道不带 alpha
         if (!hasFill && !hasStroke) continue;
+        prevSh = sh; prevOp = op;   // (#3430) 产曲线shape参与同组sibling比较
+        if (visIdx >= 0 && visIdx < (int)pairForShape.size())
+            prevFrameChain = pairForShape[visIdx].frameChain;
 
         // (#3037) nanosvg addPath 为头插法 → 链表序 = d 串文档序的**逆序**。
         // 挖孔判定必须按文档序: 求每个子路径的"包含深度"(被其余子路径 bbox
@@ -2899,15 +2932,23 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                          tr.targetCurves.push_back((int)i);
                  }
              }
-             // 同源拆分对扩展: 命中曲线的 sibling 后继(填充+描边同 shape 双曲线)
-            if (!tr.targetCurves.empty()) {
-                std::vector<int> ext;
-                for (size_t i = 0; i < out.curves.size(); i++) {
-                    bool hit = std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i)
-                               != tr.targetCurves.end();
-                    if (hit && i + 1 < out.curves.size() && out.curves[i + 1].siblingOfPrev)
-                        ext.push_back((int)i + 1);
-                }
+              // 同源拆分对扩展: 命中曲线的 sibling 后继(填充+描边同 shape 双曲线)
+             // (#3430) 扩展精确判定: 仅真同源耦合扩展(同shape填充/描边拆分对=docShapeIdx
+             // 相同 / use展开副本=useSib); #3430同组sibling(异shape)不扩展 — 防单shape
+             // 动画误传至同组后续shape(组级动画经宿主区间已覆盖全组员, 无需扩展)。
+             if (!tr.targetCurves.empty()) {
+                 auto sibCoupled = [&](size_t i) {
+                     return out.curves[i].siblingOfPrev &&
+                            (out.curves[i].docShapeIdx == out.curves[i - 1].docShapeIdx ||
+                             out.curves[i].useSib);
+                 };
+                 std::vector<int> ext;
+                 for (size_t i = 0; i < out.curves.size(); i++) {
+                     bool hit = std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i)
+                                != tr.targetCurves.end();
+                     if (hit && i + 1 < out.curves.size() && sibCoupled(i + 1))
+                         ext.push_back((int)i + 1);
+                 }
                 for (int e : ext)
                     if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), e) == tr.targetCurves.end())
                         tr.targetCurves.push_back(e);
@@ -2923,9 +2964,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                         for (size_t i = 0; i + 1 < out.curves.size(); i++) {
                             bool hit = std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i)
                                        != tr.targetCurves.end();
-                            if (hit && out.curves[i + 1].siblingOfPrev &&
-                                std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i + 1)
-                                    == tr.targetCurves.end()) {
+                             if (hit && sibCoupled(i + 1) &&
+                                 std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)i + 1)
+                                     == tr.targetCurves.end()) {
                                 tr.targetCurves.push_back((int)i + 1);
                                 grew = true;
                             }
