@@ -1729,20 +1729,20 @@ static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, i
         bx0 = 1.f; by0 = 1.f; bx1 = 0.f; by1 = 0.f;
         for (const auto& ti : titems) {
             const float fsN = ti.fontSizePx / ts;
-            // 粗估文字宽(len×fs×0.62 保守) + text-anchor: 0左1中2右
-            const float wN = (float)ti.text.size() * fsN * 0.62f / (float)ve.jsDynW;
-            const float hN = fsN * 1.25f / (float)ve.jsDynH;
+            // 粗估文字宽(len×fs×1.0保守: 全角/宽字形足容) + text-anchor: 0左1中2右
+            const float wN = (float)ti.text.size() * fsN * 1.0f / (float)ve.jsDynW;
+            const float hN = fsN * 1.5f / (float)ve.jsDynH;
             float lx = ti.x, ux = ti.x;
             if (ti.textAlign == 0) ux += wN;
             else if (ti.textAlign == 1) { lx -= 0.5f * wN; ux += 0.5f * wN; }
             else lx -= wN;
-            const float ly = ti.y - 0.25f * hN, uy = ti.y + hN;
+            const float ly = ti.y - 0.5f * hN, uy = ti.y + hN;
             bx0 = std::min(bx0, lx); by0 = std::min(by0, ly);
             bx1 = std::max(bx1, ux); by1 = std::max(by1, uy);
         }
-        // 外扩半字号余量(字形伸部/宽估误差) + clamp画布域
-        const float pxN = 0.5f * fsMax / (float)ve.jsDynW;
-        const float pyN = 0.5f * fsMax / (float)ve.jsDynH;
+        // 外扩整字号余量(字形left bearing/伸部/宽估误差, #16615残缺根因) + clamp画布域
+        const float pxN = 1.0f * fsMax / (float)ve.jsDynW;
+        const float pyN = 1.0f * fsMax / (float)ve.jsDynH;
         bx0 = std::max(0.f, bx0 - pxN); by0 = std::max(0.f, by0 - pyN);
         bx1 = std::min(1.f, bx1 + pxN); by1 = std::min(1.f, by1 + pyN);
         if (bx1 <= bx0) { bx0 = 0.f; bx1 = 1.f; }
