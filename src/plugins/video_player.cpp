@@ -3203,8 +3203,12 @@ static HWND vpEnsureWidWindow() {
         wc.lpszClassName = L"fcc_wid_video";
         RegisterClassW(&wc);
         // 初始1x1左上隐藏窗 — 首次同步前不挡主窗UI/透出(大黑窗裸奔旧弊)
+        // (#3423) 创建即穿透+永不激活: 装载期(每帧幂等收敛生效前的窗口期)
+        // vid窗可被点击激活→抢键盘焦点→键盘永久被吞(风主双击4k实测键鼠
+        // 卡死根因); TRANSPARENT挡鼠标命中, NOACTIVATE挡激活抢焦点。
         HWND hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW, L"fcc_wid_video", L"fcc_wid_video",
+            WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            L"fcc_wid_video", L"fcc_wid_video",
             WS_POPUP, 0, 0, 1, 1,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p (待同步)\n", (void*)hwnd);
@@ -3253,13 +3257,15 @@ void VideoPlayer::widSyncWindow() {
         videoGpuLog("[视频] #2665 owner链解除: vid窗改为主窗同级下层窗\n");
     }
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (!(ex & WS_EX_TRANSPARENT)) {
-        // 命中穿透: 鼠标全归主窗(缩放/拖动/右键/滚轮即时), vid仅视觉层
+    if ((ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) !=
+        (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) {
+        // 命中穿透: 鼠标全归主窗(缩放/拖动/右键/滚轮即时), vid仅视觉层;
+        // NOACTIVATE防mpv vo_w32重置样式后vid窗被激活抢键盘焦点。
         // #3423: 置EXSTYLE+FRAMECHANGED是SendMessage语义, 投递vid线程执行
-        // (幂等: 应用前每帧重复投递, 下帧读到TRANSPARENT即收敛)
+        // (幂等: 应用前每帧重复投递, 下帧读到双标志即收敛)
         WidSyncCmd c;
         c.op = 2;
-        c.exStyle = ex | WS_EX_TRANSPARENT;
+        c.exStyle = ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         vpWidPostCmd(c);
     }
     float rx = 0, ry = 0, rw = 0, rh = 0;
