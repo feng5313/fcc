@@ -1523,7 +1523,11 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                     uint64_t* frameSig = nullptr,
                                     const std::vector<int>* curveDom = nullptr,
                                     const std::list<svganim::Track>* jsLive = nullptr,
-                                    uint64_t jsGen = 0);
+                                    uint64_t jsGen = 0,
+                                    int domSplit = 0);
+// (#3426) 分层: domSplit>0时槽内建texB(曲线DOM序>=domSplit组渲染目标), 返回texB句柄
+// (键=contentKey^regionMixKey(region), 与主槽同键)。domSplit=0/无texB返INVALID_TEX。
+uint32_t svgAnimVecTexBOf(uint64_t contentKey, const VectorDisplayRegion& region);
 // (#3363) jsLive/jsGen — SVG内嵌JS合成轨道**活性同步**参数(仅看图JS层传):
 // jsLive=宿主侧活轨道表(每帧可变: 值原位更新/新轨追加); jsGen=宿主编号(任一
 // 变更递增)。渲染槽深拷贝轨道(ownedTracks)本与宿主表隔离 — JS值非时间函数,

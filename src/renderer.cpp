@@ -1072,6 +1072,8 @@ struct ViewerVecCacheEntry {
     // (#3363) 组id→后代叶曲线并集(e快照"p"链上溯): JS组级setAttribute(组transform/
     // opacity等)展开到组内全部后代叶(浏览器语义: 组属性影响子孙显示)
     std::unordered_map<std::string, std::vector<int>> groupDesc;
+    // (#3426) id→"e"快照数组序(文档序): dyn挂载父相对rider前后判定(分层back/front)
+    std::unordered_map<std::string, int> eIndexOf;
     // (#3363 stop-color/baseFrequency) defs引用映射: 渐变stop id→(渐变id, offset)
     // feTurbulence id→filter id; 渐变/filter id→引用曲线集(曲线srcXml fill/filter=
     // "url(#id)"提取) — JS驱动渐变stop色与毛绒噪声频率的目标解析。
@@ -1127,6 +1129,9 @@ struct ViewerVecCacheEntry {
     std::unordered_map<std::string, float> jsDynParentOp;
     int jsDynW = 0, jsDynH = 0;
     render::TexHandle jsDynTex = render::INVALID_TEX;
+    // (#3426) dyn分层shapes: back(挂载<rider,星空/虚线/树)置texB下; front(天气+UI控件)置texB上。
+    render::TexHandle jsDynBackTex = render::INVALID_TEX;
+    render::TexHandle jsDynFrontTex = render::INVALID_TEX;
     bool jsDynDirty = false;
     // (#3380) 动态文字分离overlay: dynElems text元素按显示分辨率独立烘焙(jsDynTex shapes
     // 保持1x每帧 — 动画场景每帧置脏, 整overlay高分辨率每帧重光栅=性能反模式)。
@@ -1520,6 +1525,8 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
     if (W <= 0 || H <= 0) return;
     if (ve.dynElems.empty()) {   // 空树: 清纹理(槽RT为弱引用, 仅断开不动所有权)
         ve.jsDynTex = render::INVALID_TEX;
+        ve.jsDynBackTex = render::INVALID_TEX;   // (#3426) dyn分层纹理同步清理
+        ve.jsDynFrontTex = render::INVALID_TEX;
         if (ve.jsDynTextTex != render::INVALID_TEX) {   // (#3380) 动态文字纹理同步清理
             render::g_backend->destroyTexture(ve.jsDynTextTex);
             ve.jsDynTextTex = render::INVALID_TEX;
@@ -1604,9 +1611,24 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
         }
         return op;
     };
-    std::string body;
-    std::function<void(const std::string&, const std::string&, float)> emit =
-        [&](const std::string& id, const std::string& xfWrap, float baseOp) {
+    // (#3426) dyn分层: back(挂载<rider,星空/虚线/树)置texB下; front(天气+UI控件)置texB上。
+    auto riderDomIt = ve.eIndexOf.find("rider");
+    const int riderDom = (riderDomIt != ve.eIndexOf.end()) ? riderDomIt->second : -1;
+    auto mountDomOf = [&](const std::string& rootId) -> int {
+        auto de = ve.dynElems.find(rootId);
+        std::string cur = (de != ve.dynElems.end()) ? de->second.parent : std::string();
+        int guard = 0;
+        while (!cur.empty() && cur != "@root" && guard++ < 64) {
+            auto eIt = ve.eIndexOf.find(cur);
+            if (eIt != ve.eIndexOf.end()) return eIt->second;
+            auto pIt = ve.jsElemParent.find(cur);
+            cur = (pIt == ve.jsElemParent.end()) ? std::string() : pIt->second;
+        }
+        return -1;
+    };
+    std::string bodyBack, bodyFront;
+    std::function<void(const std::string&, const std::string&, float, std::string&)> emit =
+        [&](const std::string& id, const std::string& xfWrap, float baseOp, std::string& out) {
             auto de = ve.dynElems.find(id);
             if (de == ve.dynElems.end()) return;
             const ViewerVecCacheEntry::DynElem* e = &de->second;
@@ -1616,72 +1638,65 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
             if (oIt != e->attrs.end()) ownOp = (float)atof(oIt->second.c_str());
             const float effOp = ownOp * baseOp;
             if (!xfWrap.empty())
-                body += "<g transform=\"" + xfWrap + "\">";
-            body += "<" + e->tag;
+                out += "<g transform=\"" + xfWrap + "\">";
+            out += "<" + e->tag;
             for (const auto& kv : e->attrs) {
                 if (kv.first == "textContent") continue;   // 文本=inner text
                 if (kv.first == "display") continue;       // 剪枝已定可见性
                 if (kv.first == "pointer-events") continue; // 命中层语义, 非光栅
                 if (kv.first == "opacity") continue;       // (#3426) 统一用effOp输出
-                body += " " + kv.first + "=\"";
-                svgJsXmlEsc(body, kv.second);
-                body += "\"";
+                out += " " + kv.first + "=\"";
+                svgJsXmlEsc(out, kv.second);
+                out += "\"";
             }
             if (effOp < 0.999f) {   // (#3426) opacity<1才输出(恒1零回归)
-                body += " opacity=\"";
-                body += std::to_string(effOp);
-                body += "\"";
+                out += " opacity=\"";
+                out += std::to_string(effOp);
+                out += "\"";
             }
-            body += ">";
+            out += ">";
             auto kid = kidsOf.find(id);
             if (kid != kidsOf.end())
-                for (auto& kp : kid->second) emit(kp.second, {}, effOp);
+                for (auto& kp : kid->second) emit(kp.second, {}, effOp, out);
             auto tit = e->attrs.find("textContent");
             if (tit != e->attrs.end() && !tit->second.empty()) {
                 if (kid == kidsOf.end())
-                    svgJsXmlEsc(body, tit->second);   // 叶text: inner text
+                    svgJsXmlEsc(out, tit->second);   // 叶text: inner text
             }
-            body += "</" + e->tag + ">";
-            if (!xfWrap.empty()) body += "</g>";
+            out += "</" + e->tag + ">";
+            if (!xfWrap.empty()) out += "</g>";
         };
     for (auto& rp : roots) {
         auto de = ve.dynElems.find(rp.second);
         const float baseOp = (de != ve.dynElems.end()) ? staticAncOp(de->second.parent) : 1.f;
-        emit(rp.second, rootXfOf(rp.second), baseOp);
+        const int md = mountDomOf(rp.second);
+        std::string& out = (riderDom >= 0 && md >= 0 && md < riderDom) ? bodyBack : bodyFront;
+        emit(rp.second, rootXfOf(rp.second), baseOp, out);
     }
-    // mini-SVG: defs渐变原文(仅收集到的, nanosvg原生解析gradient) + 动态树
-    std::string xml =
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
-        "\" height=\"" + std::to_string(H) + "\" viewBox=\"0 0 " +
-        std::to_string(W) + " " + std::to_string(H) + "\">";
-    for (const auto& gd : ve.jsGradDefs) xml += gd;
-    xml += body;
-    xml += "</svg>";
-    // (#3406) JS动态层GPU化: mini-SVG→nsvgParse(与导入同源实现)→dyn槽GPU矢量
-    // 管线。分辨率口径=RT原生reg域(coverage/shade全GPU), 画质不低于旧CPU路径
-    // (旧: 画布分辨率CPU光栅化+GPU拉伸上屏)。
-    {
+    // (#3426) 两mini-SVG→两dyn槽纹理(back/front)。defs渐变原文嵌入(仅收集到的)。
+    auto buildTex = [&](const std::string& bodyStr, uint64_t texKey) -> uint32_t {
+        std::string xml =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(W) +
+            "\" height=\"" + std::to_string(H) + "\" viewBox=\"0 0 " +
+            std::to_string(W) + " " + std::to_string(H) + "\">";
+        for (const auto& gd : ve.jsGradDefs) xml += gd;
+        xml += bodyStr;
+        xml += "</svg>";
         std::vector<char> buf(xml.begin(), xml.end());
         buf.push_back('\0');
         NSVGimage* img = nsvgParse(buf.data(), "px", 96.f);
         if (!img)   // 仅失败时打(每帧LOGD=IO拖帧+日志爆炸, #3380遗留已删)
             LOGW("[svgjsdyn] mini-SVG parse失败 %zuB (dyn=%zu)\n",
                  xml.size(), ve.dynElems.size());
-        if (img) {
-            // (#3406) GPU化: NSVG→VectorCurveData→dyn槽(animVecBuildSlot分组+cov CS
-            // 光栅+shade PS, 与主矢量层同一管线), CPU只留拼装+parse+锚点展平 —
-            // 替代nsvgRasterize逐像素CPU光栅化(8.4ms/帧, 4K全屏35%最大瓶颈)。
-            editor::VectorCurveData dvl;
-            uint64_t dSig = 0;
-            svgJsDynToCurveData(img, W, H, dvl, dSig);
-            nsvgDelete(img);
-            ve.jsDynTex = editor::svgJsDynDisplayFrame(
-                // (#3426) 稳定槽键(去regionMixKey): 缩放区域变不再逐帧miss→槽LRU
-                // churn→句柄悬空闪烁; 区域变更由svgJsDynDisplayFrame命中路径重建RT域。
-                ve.key ^ 0x9E3779B97F4A7C15ull,
-                dvl, dSig, W, H, dreg, docTime);
-        }
-    }
+        if (!img) return render::INVALID_TEX;
+        editor::VectorCurveData dvl;
+        uint64_t dSig = 0;
+        svgJsDynToCurveData(img, W, H, dvl, dSig);
+        nsvgDelete(img);
+        return editor::svgJsDynDisplayFrame(texKey, dvl, dSig, W, H, dreg, docTime);
+    };
+    ve.jsDynBackTex = buildTex(bodyBack, ve.key ^ 0x9E3779B97F4A7C15ull ^ 0x1ull);
+    ve.jsDynFrontTex = buildTex(bodyFront, ve.key ^ 0x9E3779B97F4A7C15ull ^ 0x2ull);
     // (#3380) 动态文字已从shapes overlay分离 → svgJsBakeDynTextAtScale按显示分辨率独立烘焙
     // (nanosvg不渲染<text>, mini-SVG内text元素被解析器忽略, 无双影; dyn层=纯shapes)。
 }
@@ -1855,10 +1870,12 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             {
                 nlohmann::json je = nlohmann::json::parse(ns.jsElemsJson, nullptr, false);
                 if (!je.is_discarded() && je.is_array())
-                    for (const auto& e : je)
+                    for (size_t ei = 0; ei < je.size(); ++ei) {
+                        const auto& e = je[ei];
                         if (e.is_object() && e.contains("id")) {
                             std::string eid = e["id"].get<std::string>();
                             if (eid.empty()) continue;
+                            ns.eIndexOf[eid] = (int)ei;   // (#3426) 文档序
                             std::string p = e.value("p", std::string());
                             if (!p.empty()) ns.jsElemParent[eid] = p;
                             ns.jsElemTag[eid] = e.value("tag", std::string());
@@ -1867,6 +1884,7 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
                                     if (it.value().is_string())
                                         ns.jsElemAttrs[eid][it.key()] = it.value().get<std::string>();
                         }
+                    }
             }
             if (js::available()) {
                 std::string scripts;
@@ -3358,13 +3376,25 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         //   动画层=统一动画渲染器(持久RT+GPU物化, 与编辑模式完全共用);
         //   静止层=内容规范签名+区域混入的共享缓存(跨模式命中同一张RT)。
         uint32_t tex = 0;
+        // (#3426) 分层边界: rider组曲线起点(主subject)。dyn(星空/路边树/路面虚线)
+        // 落texA与texB之间=松鼠下方。仅当存在dyn元素时启用(domSplit>0建texB)。
+        int domSplit = 0;
+        if (ve->hasJs && !ve->dynElems.empty()) {
+            auto it = ve->groupDesc.find("rider");
+            if (it != ve->groupDesc.end() && !it->second.empty()) {
+                int mn = it->second.front();
+                for (int ci : it->second) if (ci < mn) mn = ci;
+                domSplit = mn;
+            }
+        }
         if (ve->anyAnim) {
             // (#3363) JS层传 live 表+gen → 渲染槽 ownedSynth 活性同步(值变更当帧回流);
             // 非JS层(纯SMIL)默认参数零影响。
             tex = editor::svgAnimVectorDisplayFrame(
                 ve->key, ve->vd, ve->perCurve, ve->base, svganim::docTime(),
                 ls.canvasW, ls.canvasH, reg, nullptr, nullptr,
-                ve->hasJs ? &ve->jsSynth : nullptr, ve->hasJs ? ve->jsGen : 0);
+                ve->hasJs ? &ve->jsSynth : nullptr, ve->hasJs ? ve->jsGen : 0,
+                domSplit);
         } else {
             uint64_t sig = ve->staticSig ^ editor::regionMixKey(reg);
             if (sig == 0) sig = 1;
@@ -3399,11 +3429,58 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             l.rotation, l.scaleX, l.scaleY,
             mesh, warpMvp, uvRect, l.opacity);
         B->setNearestFilter(nearestByScale);
-        // (#3380) SVG文字叠加: 烘焙文字纹理经同一drawVectorLayerQuad上屏, 盖在矢量曲线之上
-        // (sr2.svg文字须在背景rect之上; 合成底图会被curve覆盖)。全画布纹理→uvRect=nullptr全幅映射。
+        // (#3426) 分层: 文字叠加移至texB之后(dyn块后), 此处仅dyn overlay。
+        // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
+        // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
+        if (ve->jsDynDirty) {   // (#3406) dirty→渲染点物化(拼mini-SVG→GPU dyn槽)
+            svgJsDynOverlayFrame(*ve, reg, svganim::docTime());
+            ve->jsDynDirty = false;
+        } else {
+            // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
+            // (#3426) 稳定键(去regionMixKey)与svgJsDynOverlayFrame建槽键一致(back/front各^1/^2)。
+            if (ve->jsDynBackTex != render::INVALID_TEX)
+                ve->jsDynBackTex = editor::svgJsDynSlotTex(
+                    ve->key ^ 0x9E3779B97F4A7C15ull ^ 0x1ull);
+            if (ve->jsDynFrontTex != render::INVALID_TEX)
+                ve->jsDynFrontTex = editor::svgJsDynSlotTex(
+                    ve->key ^ 0x9E3779B97F4A7C15ull ^ 0x2ull);
+        }
+        // (#3426) dynBack(星空/路边树/路面虚线)置texA与texB之间=松鼠下方。
+        if (ve->jsDynBackTex != render::INVALID_TEX) {
+            float dur[4]; const float* dynUvRect = nullptr;
+            if (meshCarrier) {
+                const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
+                const float iy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
+                dur[0] = ix; dur[1] = iy;
+                dur[2] = -warpPadX * ix; dur[3] = -warpPadY * iy;
+                dynUvRect = dur;
+            }
+            editor::drawVectorLayerQuad(
+                ve->jsDynBackTex, ls.canvasW, ls.canvasH, reg, false,
+                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+                (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
+                0.f, 1.f, 1.f,
+                mesh, warpMvp, dynUvRect, l.opacity);
+        }
+        // (#3426) 分层: dyn文字(UI控件标签)烘焙+绘制移至text块之后(panel背景texB之上,
+        // 防panel背景遮挡dyn标签)。dyn shapes(星空/虚线/树/天气)保持texA/texB间。
+        // (#3426) 分层texB(主subject层rider+ambient+panel): dyn之上、文字之下。
+        // 星空/路边树/路面虚线(dyn)落texA与texB之间=松鼠下方; texB=rider曲线域起。
+        {
+            uint32_t texB = editor::svgAnimVecTexBOf(ve->key, reg);
+            if (texB) {
+                B->setNearestFilter(false);
+                editor::drawVectorLayerQuad(
+                    (render::TexHandle)texB, ls.canvasW, ls.canvasH, reg, quadRegion,
+                    fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+                    (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
+                    l.rotation, l.scaleX, l.scaleY,
+                    mesh, warpMvp, uvRect, l.opacity);
+                B->setNearestFilter(nearestByScale);
+            }
+        }
+        // (#3380) SVG文字叠加(分层后移至texB之上): 烘焙文字纹理上屏盖在矢量曲线之上
         if (ve->textTex != render::INVALID_TEX) {
-            // (#3380预防·方案1) 中心化重烘焙触发: 策略统一于viewerTextRebakeScale(zoomSettled门+5%阈值
-            // +clamp护栏)。静态文字无dirty — textContent变更由svgJsDrive按当前尺度即时重烘焙。
             if (!ve->textItems.empty()) {
                 const float ts = viewerTextRebakeScale(showScale, ve->textBakeScale, zoomSettled, false,
                                                        ls.canvasW, ls.canvasH);
@@ -3412,10 +3489,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                                        (int)std::lround(ls.canvasW * (double)ts),
                                        (int)std::lround(ls.canvasH * (double)ts));
             }
-            // (#3380) regionQuad=false→整层口径(layerW/H=全画布)。mesh载体路径(warpMvp非空):
-            // 文字全画布纹理须经uvRect补偿主图阴影pad(映射到mesh quad画布区, 与底图/曲线对齐;
-            // uvRect语义finalUV=u*scale+off, 全画布口径同曲线公式reg=全画布: scale=1/(1-2pad),
-            // off=-pad·scale)。flat路径(warpMvp=null,warpPad=0)uvRect=nullptr恒等。
             float tur[4]; const float* textUvRect = nullptr;
             if (meshCarrier) {
                 const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
@@ -3431,35 +3504,25 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 0.f, 1.f, 1.f,
                 mesh, warpMvp, textUvRect, l.opacity);
         }
-        // (#3390动态渲染) JS动态元素overlay: 曲线/静态文字之上(DOM创建序最末=
-        // 顶层语义 — 控件/天气粒子不被静态内容遮挡)。全画布纹理同文字叠加口径。
-        if (ve->jsDynDirty) {   // (#3406) dirty→渲染点物化(拼mini-SVG→GPU dyn槽)
-            svgJsDynOverlayFrame(*ve, reg, svganim::docTime());
-            ve->jsDynDirty = false;
-        } else if (ve->jsDynTex != render::INVALID_TEX) {
-            // 槽RT弱引用同步: 槽LRU淘汰(销毁RT)后句柄悬空→查槽刷新(无槽=跳过上屏)
-            // (#3426) 稳定键(去regionMixKey)与svgJsDynOverlayFrame建槽键一致。
-            ve->jsDynTex = editor::svgJsDynSlotTex(
-                ve->key ^ 0x9E3779B97F4A7C15ull);
-        }
-        if (ve->jsDynTex != render::INVALID_TEX) {
-            float dur[4]; const float* dynUvRect = nullptr;
-            if (meshCarrier) {
-                const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
-                const float iy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
-                dur[0] = ix; dur[1] = iy;
-                dur[2] = -warpPadX * ix; dur[3] = -warpPadY * iy;
-                dynUvRect = dur;
+        // (#3426) dyn文字(UI控件标签)烘焙+绘制: 移至text之后=panel背景texB之上(UI明亮不被遮挡)。
+        {
+            // (#3426) dynFront(天气+UI控件shapes:滑杆knob/按钮rect等)置text之后=panel背景之上。
+            if (ve->jsDynFrontTex != render::INVALID_TEX) {
+                float fdur[4]; const float* fdynUv = nullptr;
+                if (meshCarrier) {
+                    const float fix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
+                    const float fiy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
+                    fdur[0] = fix; fdur[1] = fiy;
+                    fdur[2] = -warpPadX * fix; fdur[3] = -warpPadY * fiy;
+                    fdynUv = fdur;
+                }
+                editor::drawVectorLayerQuad(
+                    ve->jsDynFrontTex, ls.canvasW, ls.canvasH, reg, false,
+                    fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+                    (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
+                    0.f, 1.f, 1.f,
+                    mesh, warpMvp, fdynUv, l.opacity);
             }
-            editor::drawVectorLayerQuad(
-                ve->jsDynTex, ls.canvasW, ls.canvasH, reg, false,
-                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
-                (float)ls.canvasW, (float)ls.canvasH, 0.f, 0.f,
-                0.f, 1.f, 1.f,
-                mesh, warpMvp, dynUvRect, l.opacity);
-            // (#3380预防·方案1) 中心化重烘焙触发: 策略统一于viewerTextRebakeScale; dirty=jsDynTextDirty
-            // (内容/结构变更强制按当前显示尺度重烘焙)。clamp维度用jsDynW/H(与烘焙缓冲域一致,
-            // 修正旧口径clamp用ls.canvasW而缓冲用jsDynW/H的非对齐层错位)。shapes保持1x每帧。
             const float dts = viewerTextRebakeScale(showScale, ve->jsDynTextBakeScale, zoomSettled,
                                                     ve->jsDynTextDirty, ve->jsDynW, ve->jsDynH);
             if (dts > 0.f) {
@@ -3469,10 +3532,14 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
                 ve->jsDynTextDirty = false;
             }
             if (ve->jsDynTextTex != render::INVALID_TEX) {
-                // (#3406) 文字quad=bbox子区域: layer几何=烘焙RT域映射画布
-                // (非warp口径); warp/mesh载体下quad走warpMvp(顶点UV=全画布
-                // 归一化+pad补偿), RT为bbox子区域 → uvRect复合bbox映射:
-                // u_warp=u*ix+offx → u_bbox=(u_warp-bx0N)/bwN 链式展开。
+                float dur[4]; const float* dynUvRect = nullptr;
+                if (meshCarrier) {
+                    const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
+                    const float iy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
+                    dur[0] = ix; dur[1] = iy;
+                    dur[2] = -warpPadX * ix; dur[3] = -warpPadY * iy;
+                    dynUvRect = dur;
+                }
                 const float twN = (float)ve->jsDynTextCanvasW /
                     std::max(1.f, (float)ve->jsDynW * ve->jsDynTextBakeScale);
                 const float thN = (float)ve->jsDynTextCanvasH /

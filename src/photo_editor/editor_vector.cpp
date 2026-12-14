@@ -1951,6 +1951,10 @@ struct AnimVecSlot {
     // styles)。纯样式帧(渐变stop色变)签名不变→组零重建+组级cov缓存命中, 仅
     // 样式通道更新+shade重跑; 主槽恒0(不参与比较)。
     uint64_t dynStructSig = 0;
+    // (#3426) 分层: domSplit>0时texB=曲线DOM序>=domSplit组的渲染目标(主subject
+    // 之上层), tex=其下背景层。逐组路由dstRT, texB每帧清零防半透明累积。
+    uint32_t texB = 0;
+    int domSplit = 0;
 };
 // (#3385) 容器必须是deque(分段存储): push_back永不迁移既有槽元素 —
 // 槽内 perCurve/groups[].tracks/synthReg 指针与 ownedTracks/ownedSynth 缓冲
@@ -2930,6 +2934,12 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
     if (!B->beginPaintTarget(dstRT)) return false;
     B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
     B->endPaintTarget();
+    // (#3426) texB每帧清零(半透明组逐帧累积浓白根修)
+    if (slot.domSplit > 0 && slot.texB) {
+        if (!B->beginPaintTarget((render::TexHandle)slot.texB)) return false;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+    }
     // (#3181) geo重建缓冲复用(避免每帧每组malloc churn)
     std::vector<float> geoFill, geoBand;
     float geoBbox[4] = {0.f, 0.f, 0.f, 0.f};
@@ -3064,6 +3074,13 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
         const auto& g = slot.groups[grpIdx];
         auto& gm = slot.groups[grpIdx];   // (#3406) 可变引用: 组coverage缓存字段写入(g保持const防御)
+        // (#3426) 分层路由: 曲线DOM序>=domSplit的组渲染到texB(主subject层), 否则tex
+        if (slot.domSplit > 0 && slot.texB) {
+            const int gDom = (int)((g.curveBegin < slot.curveDom.size())
+                                  ? slot.curveDom[g.curveBegin] : g.curveBegin);
+            dstRT = (gDom >= slot.domSplit) ? (render::TexHandle)slot.texB
+                                            : (render::TexHandle)slot.tex;
+        }
         // (#3199) shadow区间首组: 垫阴影层(成员正常渲染照旧)
         {
             int shG = grpShadowOf(g);
@@ -3438,6 +3455,16 @@ bool animVecRenderCpu(AnimVecSlot& slot, double t) {
 // 钳制在任何>1MP视口放大时降采样RT后quad拉伸=动画放大锯齿根因。每帧GPU成本由
 // 边光栅化主导(#3204 CS路径+bbox scissor限域, svgcov 0.4-3ms), RT尺寸仅影响
 // ClearUAV带宽(视口级≈MB/帧可忽略)。返回texture句柄。
+// (#3426) 分层texB查询: 键=contentKey^regionMixKey(region)(与主槽同键), 返槽texB
+uint32_t svgAnimVecTexBOf(uint64_t contentKey, const VectorDisplayRegion& region) {
+    VectorDisplayRegion reg = region;
+    uint64_t key = contentKey ^ regionMixKey(reg);
+    if (key == 0) key = 1;
+    for (auto& s : s_animVecSlots)
+        if (s.key == key && s.domSplit > 0 && s.texB) return s.texB;
+    return render::INVALID_TEX;
+}
+
 uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                     const VectorCurveData& baseVd,
                                     const std::vector<std::vector<const svganim::Track*>>& perCurve,
@@ -3446,8 +3473,9 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                     const VectorDisplayRegion& region,
                                     uint64_t* frameSig,
                                     const std::vector<int>* curveDom,
-                                    const std::list<svganim::Track>* jsLive,
-                                    uint64_t jsGen) {
+                                     const std::list<svganim::Track>* jsLive,
+                                     uint64_t jsGen,
+                                     int domSplit) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || region.W <= 0 || region.H <= 0) return 0;
     if (baseVd.anchors.empty()) return 0;
@@ -3509,6 +3537,12 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         render::TexHandle rt = B->createStagingTexture(reg.W, reg.H);
         if (rt == render::INVALID_TEX) return 0;
         ns.tex = (uint32_t)rt;
+        // (#3426) 分层: domSplit>0建texB(主subject层RT, 与tex同域同分辨率)
+        ns.domSplit = domSplit;
+        if (domSplit > 0) {
+            render::TexHandle rtB = B->createStagingTexture(reg.W, reg.H);
+            if (rtB != render::INVALID_TEX) ns.texB = (uint32_t)rtB;
+        }
         bool gpuOk = animVecBuildSlot(ns, baseVd, ns.perCurve, base);
         if (jsLive) animVecSyncJsTracks(ns, *jsLive, jsGen);   // (#3363) 首帧即带JS当前值
         if (gpuOk) gpuOk = animVecRenderGpu(ns, t);
