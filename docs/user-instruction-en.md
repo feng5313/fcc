@@ -31,7 +31,7 @@ Besides "adding wind", it is also a very complete media tool:
 | Sharing | Bundle your picture together with its effects into a tiny program a friend can just double-click |
 | Desktop background | Turn a moving picture into your Windows desktop wallpaper |
 
-FCC is developed on the principle of "make full use of the hardware you already have", and it renders with the GPU, so **a decent graphics card gives the best experience**. A modest card — or none at all — is fine too: set the FX level to `FX:None` and FCC becomes a clean, fast image viewer.
+FCC is developed on the principle of "make full use of the hardware you already have", and it renders with the GPU, so **a decent graphics card gives the best experience**. A modest card — or none at all — is fine too: set the dynamic mode to `static` and FCC becomes a clean, fast image viewer.
 
 ---
 
