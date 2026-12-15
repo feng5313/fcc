@@ -2440,11 +2440,6 @@ bool earlyPromoteBootVideo(const std::string& path) {
         v.isAnimatedGif = false;
         v.isMusic = false;
         v.needsUpdate = true;
-        // (#3423) vid窗提前SHOW就位: widSyncWindow 本由主循环 Present 后每帧
-        // 调用(主循环需等设备创建1.9s), 提前手动调一次让 vid 窗在装载期即
-        // SHOW+DWM 重定向建立(插件内矩形去抖幂等, 主线程调用安全) —
-        // mpv 渲染首帧直接透出, 不等主循环起来。
-        media::widSyncWindow();
     }
     return promoted;
 }
