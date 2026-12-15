@@ -2531,6 +2531,10 @@ static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastM
 static std::string s_pfxImg;
 static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
 
+// (#16858) 交互活跃窗本帧状态(interactHold): WARP 慢机鼠标 hover/点击期
+// 场景冻结+UI 照常刷新。frameRenderGateStep 写, framePostRenderStep 读。
+static bool g_interactHoldUiDraw = false;
+
 // (#3313 C6a) 渲染门段 — 原mainImpl 3500..3659 纯搬运提取:
 // DX11渲染头/媒体(视频)帧更新/contentReady/doRender渲染门/缩放拖动冻结/
 // 拖动看门狗/gateDiag2诊断。
@@ -2634,10 +2638,22 @@ static void frameRenderGateStep(double curTime, bool frameContentChanged,
     const bool dragFreeze =
         vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
         dx11UplwDragFreezeReady();
+    // (#16858) 交互活跃帧冻结 — WARP 软渲染慢机(600-1000ms/帧)上 hover/
+    // 点击等鼠标活动(非拖动, 拖动归 dragFreeze 全冻)期间: 重渲染段(3d/
+    // sky/ripples/ocean/particle)整段跳过(场景保持上帧 sceneTex), 但
+    // composite+UI 照常刷新(区别于拖动全冻) — 旧场景+新UI上屏, 点击
+    // 反馈即时不被慢帧拖死。帧级布尔"本帧泵见过鼠标消息"(非时间窗,
+    // 慢帧下帧末判定时间窗必过期): 点击帧即冻结快速出响应, hover 持
+    // 续每帧续冻, 停止交互下一帧即恢复正常渲染。
+    const bool interactHold =
+        dx11IsWarpSoftwareAdapter() && !vacc::isDragging() &&
+        dx11UplwPresentActive() && dx11UplwDragFreezeReady() &&
+        inputFrameSawMouse();
+    g_interactHoldUiDraw = interactHold;
     // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
     // 真实UPLW回读路径(dx11UplwPresentActive)。
     uplwDragFreeze =
-        dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
+        dx11UplwPresentActive() && (zoomFreeze || dragFreeze || interactHold);
     // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
     if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
     if (doRender) gpuprof::frameBegin(g_dx11.context);
@@ -5329,7 +5345,10 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
     // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
     // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
     // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
-    if (doRender && !uplwDragFreeze) {
+    // (#16858) UPLW拖动跳过 composite+UI(冻结帧语义); 交互活跃窗
+    // (interactHold, 场景冻结+UI刷新)时照常 — 旧场景+新UI上屏, 点击
+    // 反馈即时(区别于拖动中UI不刷新的#2354正确语义)。
+    if (doRender && (!uplwDragFreeze || g_interactHoldUiDraw)) {
         gpuDbgRegister(kGpuDbgComposite, "composite");
         GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
         if (dx11HdrOut()) {
@@ -6176,6 +6195,11 @@ static int mainImpl(int argc, char** argv) {
     // 不再串行排在 DX11+出图链之后 (旧 bake kick = sky链激活时, 实测晚 ~0.4s
     // 起步 + bake ~0.7s)。
     dx11sky::kickEarlyAssets();
+    // (#3423/#3452) 视频直通提前起播: 直通模式vid窗独立渲染, 媒体先行预热已就绪
+    // (暂停态)时提前 promote — 视频出画面不再串行排在设备创建(Intel驱动
+    // 内部实测1.9s)之后。失败/未命中=返回false, showImage 常规路径照常兜底。
+    if (firstIsVideo && !firstImageSource.empty())
+        earlyPromoteBootVideo(firstImageSource);
     if (!dx11Init(g_hwnd, fbW, fbH)) {
         LOGW("DX11 初始化失败\n");
         // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach

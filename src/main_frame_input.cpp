@@ -177,17 +177,37 @@ namespace fs = std::filesystem;
 // 原行 3500..3584; static 局部随函数内化(每帧调用=原循环语义); t*/引用传出.
 // curTimeOut = 段内 curTime 透传(pre 段/渲染链消费, 保持原取值时刻).
 // ============================================================================
+// (#16858) 鼠标交互帧标记: 本帧消息泵见到鼠标消息(hover/点击/滚轮)。
+// 帧级布尔(非时间窗): 慢帧(600-1000ms)下帧末 gate 判定时相对时间窗
+// 必已过期, 帧级"本帧泵见过"才是可靠信号。frameInputStep 帧首重置,
+// 泵内置位, frameRenderGateStep 消费(交互帧冻结重渲染段, UI 照常刷新)。
+static bool s_frameSawMouse = false;
+bool inputFrameSawMouse() { return s_frameSawMouse; }
+
 void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor,
                     double& curTimeOut) {
         // Win32 消息泵
         double _tPumpStart = platformGetTime();
+        s_frameSawMouse = false;   // (#16858) 新帧重置, 泵内见鼠标消息置位
         processRawInput();
         MSG msg;
+        // (#3423/#3452) hung自踢: IsHungAppWindow按"线程取走消息"计时, 队列空时
+        // PeekMessage空转不刷新计时器, 播放期无输入5s后窗口被判Not Responding→
+        // ghost接管输入(鼠标转圈/点击丢失/右键菜单不弹/面板唤起死)。空闲>2s投
+        // WM_NULL自踢(2s<5s阈值, 无输入语义, 每2s一条零成本)保持hung恒0。
+        static double s_lastMsgTaken = 0;
+        bool gotAny = false;
         // 泵慢时输出本泵处理的消息序列(定位DWM同步阻塞消息)
         static bool s_msgDiagOn = false;
         static unsigned s_msgDiagList[64];
         static int s_msgDiagN = 0;
         while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+            gotAny = true;
+            // (#16858) 鼠标活动记录: 帧级布尔供 frameRenderGateStep 判
+            // 交互活跃帧(WARP 软渲染帧率低时 hover/点击期间冻结重渲染
+            // 段, UI 照常刷新)。
+            if (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST)
+                s_frameSawMouse = true;
             if (s_msgDiagN < 64) s_msgDiagList[s_msgDiagN++] = msg.message;
             // RegisterHotKey(nullptr,...) 投递的 WM_HOTKEY 消息 hwnd 为 NULL，
             // DispatchMessageW 不会将其路由到窗口过程。
@@ -211,6 +231,14 @@ void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor
             }
         }
         tPump = platformGetTime() - _tPumpStart;
+        // (#3423/#3452) hung自踢(声明注释见上): 本泵取到消息→刷新计时器; 队列空
+        // (gotAny=false)且空闲>2s→投WM_NULL刷新IsHungAppWindow计时器防ghost接管。
+        double nowPump = _tPumpStart + tPump;
+        if (gotAny) {
+            s_lastMsgTaken = nowPump;
+        } else if (g_hwnd && nowPump - s_lastMsgTaken > 2.0) {
+            PostMessageW(g_hwnd, WM_NULL, 0, 0);
+        }
         if (tPump > 0.5) {
             dbgPrint("[帧时序诊断] 消息泵%.0fms 处理%d条: ", tPump * 1000.0, s_msgDiagN);
             for (int i = 0; i < s_msgDiagN && i < 24; i++)

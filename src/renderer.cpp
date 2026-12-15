@@ -3647,7 +3647,20 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     // (#3326) 0字节文件无解码 dimsLoaded=false/textureId=0, 但编辑器空白文档
     // 已建合成纹理 — 看图底图早退判定豁免编辑器模式, 否则编辑器合成永不渲染(黑屏)
     if ((!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) && !editor::isEditorActive()) { blankDiag("几何未就绪"); return; }
-    if (!v.textureId && !editor::isEditorActive()) { blankDiag("底图纹理缺失"); return; }
+    if (!v.textureId && !editor::isEditorActive()) {
+        // (#3452) wid嵌入视频: mpv自呈现到vid窗, 宿主textureId恒0(renderVideoFrame
+        // wid分支只置dimsLoaded不设纹理)。图片区由vid窗覆盖, 主窗swapchain只需承载
+        // UI(imgui面板/右键菜单/信息栏) — 标记已绘制放行Present。否则frameContentDrawn
+        // =false→framePresentStep跳过dx11Present→UI永不上屏(全黑窗+面板/菜单全灭)。
+        // #2847 tex=0早退未豁免wid嵌入, wid重启用(5de88555f)后暴露。图片quad无纹理
+        // 可画, 直接跳过(同imageHidden语义)。
+        if (v.isVideo && media::widEmbed()) {
+            if (outDrawn) *outDrawn = true;
+            return;
+        }
+        blankDiag("底图纹理缺失");
+        return;
+    }
     // (#3025) 悬垂纹理门禁 — 退出编辑链 invalidateTexture 已销毁缓存纹理,
     // showImage cache-miss 分支保留旧句柄+旧几何(解码期间延续画面口径);
     // 旧口径对"缓存仍存活"的普通切图成立, 对已销毁句柄=GPU采样未定义行为

@@ -2388,6 +2388,62 @@ void bootMediaWarmup(const std::string& path, double startTime) {
              path.c_str());
 }
 
+// (#3423/#3452) 启动期视频提前起播 — 语义见 image_ops.h 声明处注释。
+// 与 showImage 媒体段同款链(media::init 幂等 + tryPromote 秒切), 但调用
+// 点在 dx11Init(主线程等设备段)之前: 设备创建(慢)与视频上屏解耦。
+// tryPromote 仅命中 Ready 活跃槽(媒体先行预热产物); 未命中返回 false,
+// 不冷加载不排队 — 主流程 showImage 照常兜底, 零干扰。
+bool earlyPromoteBootVideo(const std::string& path) {
+    if (path.empty()) return false;
+    auto& v = g_viewer;
+    if (!plugins().videoReady()) return false;      // 插件未就绪 → 常规路径
+    // media::init 幂等(媒体先行线程已做 mpv 核心, 两阶段收尾主线程)
+    if (!v.mediaInitialized) {
+        if (!media::init(true)) return true;        // init 失败: 标记已完成防重入
+        media::setVolume(v.videoVolume);
+        if (g_config.audioBalance != 0.0f)
+            media::setAudioBalance(g_config.audioBalance);
+        bool hasEqGain = false;
+        for (int i = 0; i < EQ_BAND_COUNT; i++)
+            if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
+        if (hasEqGain)
+            media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
+        media::setStereoMode(g_overlay.vrStereoModeFor(path));
+        v.mediaInitialized = true;
+        LOGI("[显示图片] #3423 媒体播放器已初始化（启动期提前, 主线程同步）\n");
+    }
+    double t0 = platformGetTime();
+    // (#3423) 等媒体先行预热装载(实测~11ms) — tryPromote 仅命中 Ready 活跃槽,
+    // 预热 loadFile(paused) 未完成时立即返回 false。短窗重试(0.5s 兜底) +
+    // 泵消息(dx11Init 前主线程等待期保持窗口响应); 未命中=返回走常规路径。
+    bool promoted = false;
+    for (int i = 0; i < 25; ++i) {
+        if (g_fccExiting.load()) return false;
+        promoted = media::tryPromote(path, /*startTime=*/-1.0, /*startPaused=*/false);
+        if (promoted) break;
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return false;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    LOGI("[显示图片] #3423 启动期提前promote: %.1fms promoted=%d\n",
+             (platformGetTime() - t0) * 1000, (int)promoted);
+    if (promoted) {
+        media::setStereoMode(g_overlay.vrStereoModeFor(path));
+        v.pendingVideoInit = false;
+        v.pendingVideoPath.clear();
+        v.currentSource = path;
+        v.isVideo = true;
+        v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.needsUpdate = true;
+    }
+    return promoted;
+}
+
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
     // (#2665) 直通重建异步慢段续接 — 快段(toggle: shutdown+initBegin)已秒回,

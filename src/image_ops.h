@@ -20,6 +20,14 @@ void bootMediaWarmup(const std::string& path, double startTime);
 /// (壁纸/嵌入/设备已建等守卫评估后) SetEvent 放行, 拒绝时线程静默退出。
 void bootMediaWarmupSetGate(void* gateEvent, const bool* allowFlag);
 
+/// (#3423/#3452) 启动期视频提前起播 — DX11段(等设备)之前主线程调用一次。
+/// 直通模式vid窗由mpv插件线程独立渲染(DComp合成), 视频画面不依赖主D3D
+/// 设备; 媒体先行预热已装载活跃槽(暂停态, 实测~300ms), 此处提前
+/// tryPromote 起播 → 出画面=max(预热,本调用)≈0.4s, 不再串行排在设备
+/// 创建(Intel驱动内部实测1.9s)之后。返回false(插件未就绪/预热未装载/
+/// promote未命中)=主流程 showImage 常规路径照常兜底, 无副作用。
+bool earlyPromoteBootVideo(const std::string& path);
+
 /// 排队删除当前文件（Del/菜单）；由 processPendingDelete 在帧头执行
 void requestDeleteCurrentFile();
 /// 消费 pendingDeletePath：releasePath → 回收站 → removeAt → deferredNavigateAbs
