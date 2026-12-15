@@ -2360,18 +2360,24 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         s_trailTanD = 0.0f;   // (#2873⑦) 场排空 → 角半径锁存同步归零
     if (!s_trailOn || !s_psTrail || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
-    s_trailLastT = now;
-    if (dt <= 0.0 || dt > 0.25) dt = 0.016;
     // (#3443/#16771) 静态/节能档: 交互云场冻结 — 非触发帧 dt=0(场幅/年龄/
     // 平流/AABB不演化 = 生成云带/驱散洞保持现状), 图案时间冻结(消散噪声
     // 静止); stamp注入照常(用户划过立即呈现静止新带); 触发帧(参数变化/
     // 缩放静定)dt=真实时长推进。仿真钟照常推进→恢复无跳变。
+    // (#3445根修) 门控档触发帧 dt 须=距上次触发的累计真实时长(与 weather
+    // timeSec 的 s_timeAccum 同步推进)。旧式 s_trailLastT 每帧推进 → 触发帧
+    // dt≈单帧间隔(0.016) ≪ timeSec 累计量 → 场平流滞后 march 偏移补偿
+    // (wind·advectK·(timeSec−bakeBaseT)), 缩放期逐触发帧累积错位 = 云带
+    // 拉伸斜拉丝状(风主#16820②)。门控档 s_trailLastT 仅触发帧推进。
     static double s_patFrozen = 0.0;
     if (dynmode::oceanSkyGated() && !dynmode::consumeTrigger()) {
         dt = 0.0;
-        now = s_patFrozen;
+        now = s_patFrozen;   // s_trailLastT 不推进: 下次触发帧 dt=累计真实时长
     } else {
         s_patFrozen = now;
+        s_trailLastT = now;  // 门控档仅触发帧推进; 动态档每帧推进(原语义)
+        if (dt <= 0.0) dt = 0.016;
+        if (!dynmode::oceanSkyGated() && dt > 0.25) dt = 0.016;
     }
     s_trailEnergy *= expf(-(float)dt / 8.0f);   // #13708-1 τ=8s 场衰减同源
     trailScreenReset();   // #2851 本帧 stamp 屏幕足迹包络重新累积 (cb.trailBox 并集)
@@ -5349,26 +5355,31 @@ void frame() {
     // 空闲渲染节流 (~1fps) 下「每调用 4ms 份额」只推进 2 块/s, 整幅重建要 30s,
     // 期间 show dome 仍是旧快照而场景光照已按遮挡压暗 → 「满云层场景黑/天空亮」。
     double cloudElapsed = 1.0 / 60.0;
+    // (#3445) 门控档冻结判定(下方 cloudElapsed/runClouds/s_lastCloudT 共用)
+    const bool gatedFreeze = dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady;
     if (cloudsOn) {
         const double prevT = s_lastCloudT;
         if (prevT < 0.0 || (now - prevT) >= 1.0 / (double)cloudMaxHz) {
             cloudElapsed = (prevT < 0.0) ? 1.0 / 60.0 : (now - prevT);
-            s_lastCloudT = now;
             runClouds = true;
+            // (#3445根修) 门控档 s_lastCloudT 仅在 march 实际运行(非冻结帧)推进,
+            // 触发帧 cloudElapsed=距上次march真实间隔 → 预算按"触发帧按真实间隔
+            // 推进"追赶。旧式每帧推进 → 触发帧 cloudElapsed≈1/60 ≪ 真实间隔,
+            // 预算低估(~1块/帧) → 缩放期 dome 周期拉伸, 相邻快照 snap.t 差大 →
+            // crossfade 斜拉重影(风主#16820②)。动态档每帧推进(原语义不变)。
+            if (!gatedFreeze) s_lastCloudT = now;
         }
     }
     // (#3443/#16771) 静态/节能档: 云march平流冻结 — 非触发帧 cloudElapsed=0
     // (云介质/噪声域不漂移=云层静止), march重算照常(输出恒定);
     // 触发帧按真实间隔推进。
-    if (dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady)
-        cloudElapsed = 0.0;
+    if (gatedFreeze) cloudElapsed = 0.0;
     // (#3443/#16771/#16802) 静态/节能档非触发帧: march重算整段跳过 —
     // 云纹理保留上帧(输出恒定, 合成PS照常消费), 渲染帧省出march重算成本
     // 保高帧率; 触发帧(参数变化/缩放静定)恢复重算。
     // (#3443修复) dome未烘成(干净重启)须每帧跑march烘焙, 否则dome永不就绪→无云;
     // 烘成(s_domeReady)后才冻结平流与march。
-    if (dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady)
-        runClouds = false;
+    if (gatedFreeze) runClouds = false;
 
     // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
     // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·kAdvectCapAltM (#3194

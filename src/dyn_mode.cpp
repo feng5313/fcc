@@ -122,4 +122,8 @@ bool consumeRenderTrigger() {
     return s_paramChanged || s_zoomSettled || s_dayNightTick;
 }
 
+void endFrame() {
+    s_paramChanged = s_zoomSettled = s_dayNightTick = false;
+}
+
 } // namespace dynmode

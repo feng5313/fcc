@@ -1049,9 +1049,13 @@ void frame() {
     static unsigned s_fftTick = 0;
     // (#3443) 静态/节能触发帧强制推进: 参数变化须即时重烘谱(不等1/3轮次);
     // FFT未就绪亦强制推进(冻结前烘成波场); 动态档维持 1/3 节流。
-    bool fftAdvance = (dynmode::oceanSkyGated() &&
-                       (dynmode::consumeRenderTrigger() || !dx11oceanfft::ready())) ||
-                      ((++s_fftTick % 3u) == 0u);
+    // (#3445根修) 旧式两子句 OR: 门控档第二子句 `++s_fftTick%3==0` 仍每3帧
+    // 推进 FFT — 拖动/缩放期 ocFrozenHit 失配走全渲染(不早退), 波场随帧率
+    // 持续演化 = 特效在拖动/缩放时更新(风主#16820①)。门控档 FFT 只在触发帧
+    // (或FFT未就绪)推进, 1/3 节流仅动态档。
+    bool fftAdvance = dynmode::oceanSkyGated()
+        ? (dynmode::consumeRenderTrigger() || !dx11oceanfft::ready())
+        : ((++s_fftTick % 3u) == 0u);
     dx11oceanfft::frameUpdate(fftAdvance);
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
@@ -1149,6 +1153,11 @@ void frame() {
         // (#3443) 冻结帧经 frame() 入口早退不达此处; 触发帧恢复时 dt>0.5s
         // 钳到单帧步长(下方既有钳幅) = 平流相位冻结无跳变。
         if (fdt < 0.0f || fdt > 0.5f) fdt = 0.016f;
+        // (#3445根修) 门控档拖动/缩放期 ocFrozenHit 失配走全渲染(不早退),
+        // 平流须显式冻结: 非触发帧 fdt=0, 否则水流随帧率推进 = 特效在拖动/
+        // 缩放时更新(风主#16820①)。触发帧(参数/缩放静定/昼夜tick)照常推进。
+        if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger())
+            fdt = 0.0f;
         dx11oceanfft::CascadeDebug cd;
         dx11oceanfft::cascadeDebug(0, cd);
         float wp = 7.0f * (cd.tile > 1.0f ? cd.tile : 22.0f);
