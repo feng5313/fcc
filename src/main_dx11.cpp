@@ -2633,34 +2633,49 @@ static void frameRenderGateStep(double curTime, bool frameContentChanged,
     // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
     // (#16858) 拖动周期补全 — 拖动平移帧 = 冻结快照屏内像素位移, 快照只含
     // 冻结时刻屏内内容; 图片屏外部分拖入屏幕时无内容源 = 透明残缺, 松手才
-    // 完整。周期(0.5s下限+上次补全成本自适应)放行一帧全渲染: 按当前 offset
-    // 渲染(移入区域含图) → dx11Present pan 门置 false 走回读上屏补全 → UPLW
-    // 端 fresh 处快照失效 → 下帧 pan 分支重取快照(完整内容)。仅 WARP(Intel
-    // 回读病态 maptest 实锤, 补全走回读必须限软光栅即时路径); 松手复位。
+    // 完整。放行一帧全渲染: 按当前 offset 渲染(移入区域含图) → dx11Present
+    // pan 门置 false 走回读上屏补全 → UPLW 端 fresh 处快照失效 → 下帧 pan
+    // 分支重取快照(完整内容)。仅 WARP(Intel 回读病态 maptest 实锤, 补全走
+    // 回读必须限软光栅即时路径); 松手复位。
+    // (#16858二轮·风主令"立刻补全") 渲染成本分档: 补全帧成本观测 ≤80ms 的
+    // 轻场景(test.jpg实测~50ms)进入拖动直渲染模式 — 每帧全渲染+回读上屏,
+    // 移入区域即时显示(拖动帧率=渲染节奏 13-20fps, 50-76ms 跟手延迟无感);
+    // >120ms 重场景(w3.jpg全特效~850ms)退回周期补全(0.5s下限+成本自适应)
+    // 保拖动跟手性。80/120ms 滞后带防模式抖动; 直渲染期成本逐帧持续观测,
+    // 场景中途变重即时降档。拖动开始首 0.5s 周期补全帧兼作成本探测帧。
     static double s_dragFullT = -1.0;
-    static double s_dragFullStamp = 0.0;   // 补全帧gate时刻(成本观测)
-    static double s_dragFullDur = 0.0;     // 上次补全帧总成本(渲染+回读+UPLW)
+    static double s_dragFullStamp = 0.0;   // 补全/直渲染帧gate时刻(成本观测)
+    static double s_dragFullDur = 0.0;     // 上次全渲染帧总成本(渲染+回读+UPLW)
+    static bool s_dragLiveMode = false;    // 拖动直渲染模式(轻场景立刻补全)
     if (!vacc::isDragging()) {
         s_dragFullT = -1.0;
         s_dragFullDur = 0.0;
+        s_dragLiveMode = false;
     } else if (s_dragFullT < 0.0) {
-        s_dragFullT = platformGetTime() + 0.5;   // 拖动开始0.5s后首补
+        s_dragFullT = platformGetTime() + 0.5;   // 拖动开始0.5s后首补(探测帧)
     }
-    // 补全帧后的首个gate帧: 观测补全帧实际成本(长帧=渲染阻塞, gate间隔
-    // 即总耗时 — 大图WARP全渲染可达400ms+, 不补偿则喘息期仅0.5s-cost
-    // ≈45ms = 近乎连续卡顿风暴)
+    // 全渲染帧后的首个gate帧: 观测实际成本(长帧=渲染阻塞, gate间隔即总耗时
+    // — 大图WARP全渲染可达400ms+, 不补偿则周期模式喘息期仅0.5s-cost≈45ms
+    // = 近乎连续卡顿风暴)
     if (s_dragFullStamp > 0.0) {
         s_dragFullDur = platformGetTime() - s_dragFullStamp;
         s_dragFullStamp = 0.0;
+        // 分档滞后带: 进入直渲染 ≤80ms, 退出 >120ms(带间保持现模式)
+        if (!s_dragLiveMode && s_dragFullDur > 0.0 && s_dragFullDur <= 0.08)
+            s_dragLiveMode = true;
+        else if (s_dragLiveMode && s_dragFullDur > 0.12)
+            s_dragLiveMode = false;
     }
     const bool dragFullRefresh =
         dx11IsWarpSoftwareAdapter() && s_dragFullT >= 0.0 &&
-        platformGetTime() >= s_dragFullT;
+        (platformGetTime() >= s_dragFullT || s_dragLiveMode);
     if (dragFullRefresh) {
-        // 下次到期 = 0.5s下限 + 上次成本(卡顿后至少等成本等长的喘息期,
-        // 鼠标积压追赶+用户感知恢复; 成本观测首帧后生效)
-        s_dragFullT = platformGetTime() + 0.5 + s_dragFullDur;
-        s_dragFullStamp = platformGetTime();
+        if (!s_dragLiveMode) {
+            // 周期模式: 下次到期 = 0.5s下限 + 上次成本(卡顿后至少等成本
+            // 等长的喘息期, 鼠标积压追赶+用户感知恢复)
+            s_dragFullT = platformGetTime() + 0.5 + s_dragFullDur;
+        }
+        s_dragFullStamp = platformGetTime();   // 直渲染模式逐帧观测持续
     }
     const bool dragFreeze =
         vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
