@@ -2476,7 +2476,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (!viewChanged && s_frameLastT >= 0.0 && dynmode::oceanSkyGated() &&
         !rippleGateOk) {
         s_simLastTime = tNow;
-        blitDispFrame();
+        // (#3447) 静态/节能冻结档不铺回disp缓存: 水波整段冻结(非节流), 无"扭曲/
+        // 干净交替闪烁"需铺回; 铺回反而以陈旧快照盖水域mask bbox(上半img3d活体)
+        // →接缝撕裂(#3446遗留)。移除后水域显img3d活体底图(与上半一致), 与直接
+        // 启动态(s_dispValid=0无blit)趋同。动态档节流blit(下方)不受影响。
         return;
     }
     if (!viewChanged && s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
