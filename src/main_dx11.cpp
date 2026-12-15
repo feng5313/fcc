@@ -6862,6 +6862,11 @@ static int mainImpl(int argc, char** argv) {
         // (#16649) 多开自动垂直同步(1s节流): 多开切vsync均衡双开GPU, 单开恢复
         multiInstanceVsyncStep();
 
+        // (#16890) 静态/节能档运行时强制垂直同步(不持久化): 每帧重申(幂等,
+        // 只写派生字段 vsync/maxFps) — 防多开恢复/env热改fps_mode/settingsLoad
+        // 重派生覆盖强制态; 动态档不动(用户fpsMode派生由setMode切换时恢复)。
+        dynmode::enforceFpsOverride();
+
         // 资源热重载: 检测/编译/换装全在hotreload中心(watcher
         // 线程pollEvents去抖冷却→后台编译→fcc::mainThreadPost主线程换装);
         // 主循环不调用pollHotReload(同步路径会与中心双重重建)。

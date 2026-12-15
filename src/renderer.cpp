@@ -5433,7 +5433,7 @@ static void rfInfoBarLayout(ViewerState& v, InfoBarCtx& c) {
     dynMode = dynmode::mode();
     if (dynMode < 0 || dynMode > 2) dynMode = 2;
     float& dynW = c.dynW; dynW = ImGui::CalcTextSize(dynLabels[dynMode]).x;
-    // 静态/节能档: fpsMode强制垂直同步, 隐藏FPS段(#3443)
+    // 静态/节能档: 运行时强制垂直同步(#16890不持久化), 隐藏FPS段
     c.hideFps = dynmode::fpsModeForcedVsync();
     float& kFxGap = c.kFxGap; kFxGap = 20.0f; // 左右间隔(像素)
     float& kSwGap = c.kSwGap; kSwGap = 14.0f; // #2281 开关组(fps..多实例)热区间真实间隙

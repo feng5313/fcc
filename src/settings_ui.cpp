@@ -5135,7 +5135,7 @@ static void renderGeneralDisplaySection() {
           g_config.themeAccentB = d.themeAccentB;
           g_config.themeAccentA = d.themeAccentA;
           // 动态模式(#3443): 恢复默认(动态)并立即生效; setMode内部静态/节能
-          // 顺带强制FPS模式=垂直同步(动态档不动fpsMode, 上方applyFpsMode已重置)
+          // 运行时强制vsync(不持久化), 切动态按用户fpsMode恢复(上方applyFpsMode已重置)
           dynmode::setMode(d.dynamicMode);
           g_config.dynamicMode = d.dynamicMode;
           s_configDirty = true; v.needsUpdate = true;
@@ -5168,7 +5168,7 @@ static void renderGeneralDisplaySection() {
       }
       // ---- 动态模式 (#3443): 接管原特效级别设置位(特效级别已固定为高) ----
       // 静态/节能/动态, 拖动立即生效(直调dynmode::setMode, 同FPS模式下拉框);
-      // (#16789暂时) 静态/节能不再强制FPS垂直同步/隐藏FPS组 — 先验证算力节省;
+      // (#16890) 静态/节能运行时强制vsync+隐藏FPS组(不持久化, 切动态恢复);
       // dynLabels不static缓存 — 语言切换后按新语言显示(与信息栏同规则);
       // fmt为纯档名(无%字符), SliderInt直接原样显示。
       {
@@ -5306,7 +5306,7 @@ static void renderGeneralDisplaySection() {
           s_configDirty = true;
         }
       }
-      // FPS模式组 (#3443): 静态/节能档隐藏(fpsMode已强制垂直同步, 无需调节);
+      // FPS模式组 (#3443): 静态/节能档隐藏(运行时强制垂直同步, 无需调节);
       // 仅动态档显示。
       if (dynmode::isDynamic()) {
         {

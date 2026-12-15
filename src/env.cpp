@@ -717,7 +717,7 @@ void Env::initBuiltins() {
                 // setMode→settingsSave → 主线程路由(与信息栏切换同路径)
                 fcc::mainThreadPost([m] { dynmode::setMode(m); });
             },
-             "动态模式 0静态/1节能/2动态 (写=主线程立即生效+持久化; #16789暂时不联动FPS模式)");
+             "动态模式 0静态/1节能/2动态 (写=主线程立即生效+持久化; 静态/节能联动运行时强制vsync+隐藏FPS, 不持久化, 切动态档恢复用户FPS模式)");
         registerInt("dyn.dayNightInterval",
                      [] { return (long long)dynmode::dayNightIntervalSec(); }, nullptr,
                      "昼夜循环更新间隔秒(静态5/节能1/动态0逐帧, 只读)");

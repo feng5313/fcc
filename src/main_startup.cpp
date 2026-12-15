@@ -53,6 +53,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "tip_dismiss.h"   // #2836: toast「不再提示」链接点击拦截
 #include "ui_theme.h"
 #include "settings_ui.h"
+#include "dyn_mode.h"  // 动态模式 init(#3443)/启动期vsync强制(#16890)
 #include "sfx_file.h"  // fccaudio::ensure() 启动预热(COM MTA主线程永驻)
 #include "file_write_guard.h"
 #include "texture_cache.h"
@@ -2231,6 +2232,8 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     fccaudio::ensure();
     // (#3443) 特效级别固定为高 — aq::init 已强制高档, 不再从持久化 fxQuality
     // 应用(任何逻辑不得再更改特效级别)。动态模式(dyn_mode)接管原设置位。
+    // (#16890) init: 启动即静态/节能档时立即运行时强制vsync(不持久化)。
+    dynmode::init();
     LOGD("[自适应画质] 特效级别固定=高 (动态模式=%d)\n", g_config.dynamicMode);
 
     // 统一日志: 配置要求始终记录 → 直接开启(%TEMP%\fcc_log.txt)

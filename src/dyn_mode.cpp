@@ -41,6 +41,8 @@ void init() {
     s_lastZoomScale = -1.0f;
     s_zoomLatched = false;
     s_paramChanged = s_zoomSettled = s_dayNightTick = false;
+    // (#16890) 启动即静态/节能档: 立即运行时强制垂直同步(见 enforceFpsOverride)
+    enforceFpsOverride();
 }
 
 int mode() { return g_config.dynamicMode; }
@@ -49,8 +51,13 @@ void setMode(int m) {
     if (m < (int)Mode::Static || m > (int)Mode::Dynamic) m = (int)Mode::Dynamic;
     if (m == g_config.dynamicMode) return;
     g_config.dynamicMode = m;
-    // (#16789风主令·暂时) 静态/节能档不再强制垂直同步、动态档不再恢复 —
-    // fpsMode 全程保持用户设置不动, 先验证算力节省(休眠降帧)。
+    // (#16890风主令) 静态/节能档: 运行时强制垂直同步(不持久化 — 只改派生
+    // 字段 vsync/maxFps, fpsMode 用户原值保持不动); 切回动态档: applyFpsMode
+    // 按用户 fpsMode 重派生 = 恢复原设置。主循环每帧 enforceFpsOverride 重申。
+    if (!isDynamic())
+        enforceFpsOverride();
+    else
+        applyFpsMode(g_config.fpsMode);
     settingsSave();
 }
 
@@ -76,10 +83,18 @@ bool lineFxUpdateGate() {
     return s_paramChanged;                              // 静态: 不更新(拖拽/缩放/昼夜tick均不驱动), 仅参数变化放行一帧
 }
 bool particlesSkipFadeIn(){ return isStatic(); }
-// (#16789风主令·暂时) 静态/节能档不再强制垂直同步、不再隐藏FPS设置 —
-// 信息栏FPS段与设置窗FPS组恢复显示, fpsMode全程保持用户设置, 先验证
-// 算力节省(休眠降帧)。恢复时机: 算力节省验证通过后。
-bool fpsModeForcedVsync() { return false; }
+// (#16890风主令) 静态/节能档: 运行时强制垂直同步+隐藏FPS显示(信息栏FPS段
+// +设置窗FPS组)。不持久化: fpsMode 用户原值不动, 切回动态档恢复原设置。
+bool fpsModeForcedVsync() { return !isDynamic(); }
+
+// (#16890) 强制落地(幂等): 只写派生字段 vsync/maxFps(config.h: 不独立持久化),
+// fpsMode(持久化字段)保持用户原值 → 落盘/重载不受影响。动态档不动 — 用户
+// fpsMode 派生在切档瞬间由 setMode 恢复, 每帧重申会把用户非vsync档也覆盖。
+void enforceFpsOverride() {
+    if (!fpsModeForcedVsync()) return;
+    g_config.vsync = true;
+    g_config.maxFps = 1000;
+}
 
 double dayNightIntervalSec() {
     if (isStatic()) return 5.0;
