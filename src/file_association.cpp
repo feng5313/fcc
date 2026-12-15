@@ -862,7 +862,8 @@ static void writeUserChoiceLatest(const std::wstring& ext, const std::wstring& p
                              KEY_READ | KEY_WRITE, nullptr, &hUcl, nullptr);
     }
     if (r1 != ERROR_SUCCESS) {
-        LOGW("[关联] UCL 打开失败: %S\n", ext.c_str());
+        // (#3454) 密封键保护(同 setUserChoiceWithHash): 风主令接受现状不强行更改。
+        LOGW("[关联] UCL 打开失败(疑被系统密封保护): %S\n", ext.c_str());
         return;
     }
     LONG r2 = RegCreateKeyExW(HKEY_CURRENT_USER, pidPath.c_str(), 0,
@@ -933,7 +934,11 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
     HKEY hKey;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        LOGW("[关联] 无法创建 UserChoice 键: %S\n", ucPath.c_str());
+        // (#3454) 密封键: Windows/Edge 创建的 UserChoice 带 DENY SET_VALUE ACE, 键上
+        // 一切写操作(值/DACL替换/删除/覆盖重建)冻结(xin .pdf 实测)。风主令: 系统保护
+        // 导致的无法更改不得用现有手段以外强行更改 → 接受保护现状, 不改名逃生。
+        // 无广播后果由「仅真变化才广播」守卫兜底(闪烁根修)。
+        LOGW("[关联] 无法创建 UserChoice 键(疑被系统密封保护): %S\n", ucPath.c_str());
         return;
     }
 
@@ -1289,6 +1294,7 @@ int guideDefaultAppsForPending(const std::vector<std::string>& exts) {
 // SHChangeNotify
 // ============================================================================
 static void notifyShell() {
+    LOGD("[关联] 广播 SHCNE_ASSOCCHANGED(桌面图标刷新)\n");  // (#3454) 闪烁诊断锚点
     // 先作废 COM 判定缓存: UI 轮询期的陈旧缓存值(点击前=AppX)会让刚写成功的项
     // 被误判为"需确认"→多弹设置页(单次勾选 bug 根因; 批量路 force 判定无此问题)
     {
@@ -1302,6 +1308,110 @@ static void notifyShell() {
         if (pfn) pfn(0x08000000, 0x0000, nullptr, nullptr);
         FreeLibrary(hShell32);
     }
+}
+
+// ============================================================================
+// (#3454) 生效默认快照/diff — 「仅真变化才广播」闪烁守卫
+// SHCNE_ASSOCCHANGED 广播会令 Explorer 全量刷新桌面图标(闪烁)。无变化广播=白
+// 唤醒关联监视器: xin 上 .pdf UC 被 Windows 密封(DENY SET_VALUE ACE)永远无法
+// 生效 → 每次运行重试重写+广播×2 → 每次运行桌面图标闪烁(根因)。写前快照 COM
+// 权威生效默认, 写后复查 diff, 仅真变化才广播。COM 不可用 → 调用方回退旧 dirty 广播。
+// ============================================================================
+static std::string normExtKey(const std::string& e) {
+    std::string el = (e.size() > 0 && e[0] == '.') ? e.substr(1) : e;
+    for (char& c : el) c = (char)tolower((unsigned char)c);
+    return el;
+}
+
+static bool snapshotEffectiveDefaults(const std::vector<std::string>& exts,
+                                      std::unordered_map<std::string, std::string>& out) {
+    out.clear();
+    bool anyOk = false;
+    for (const auto& e : exts) {
+        std::string el = normExtKey(e);
+        std::string eff;
+        if (queryEffectiveProgId(toWStr(el), eff, true)) {
+            out[el] = eff;
+            anyOk = true;
+        }
+    }
+    return anyOk;
+}
+
+static bool effectiveDefaultsChanged(const std::unordered_map<std::string, std::string>& before,
+                                     const std::vector<std::string>& exts) {
+    for (const auto& e : exts) {
+        std::string el = normExtKey(e);
+        std::string eff;
+        if (!queryEffectiveProgId(toWStr(el), eff, true)) continue;
+        auto it = before.find(el);
+        if (it == before.end() || it->second != eff) return true;
+    }
+    return false;
+}
+
+// ============================================================================
+// (#3454) 受保护关联失败计数 — 连续失败2次即略过自动重试（风主令）
+// Windows 密封 UserChoice(DENY SET_VALUE ACE)等受保护关联永远无法生效, 每次运行
+// 重试=无谓忙碌(写尝试+闭环沉降+COM查询)。HKCU\Software\FanSeeSee\AssocFail\<ext>
+// = "<count>|<exePath>": count=连续失败次数; exePath=期望状态签名(重装/换目录→
+// 签名不符→自动重置重试)。成功/显式用户操作/解除关联 → 清零。
+// ============================================================================
+static std::wstring assocFailKey(const std::string& ext) {
+    return toWStr(normExtKey(ext));
+}
+
+static bool readAssocFail(const std::wstring& extName, int& outCount, std::wstring& outSig) {
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee\\AssocFail", 0,
+                      KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    wchar_t val[1200] = {};
+    DWORD len = sizeof(val), type = 0;
+    LONG r = RegQueryValueExW(hKey, extName.c_str(), nullptr, &type,
+                              reinterpret_cast<BYTE*>(val), &len);
+    RegCloseKey(hKey);
+    if (r != ERROR_SUCCESS || type != REG_SZ) return false;
+    std::wstring data(val);
+    size_t pos = data.find('|');
+    if (pos == std::wstring::npos) return false;
+    outCount = _wtoi(data.substr(0, pos).c_str());
+    outSig = data.substr(pos + 1);
+    return true;
+}
+
+static void writeAssocFail(const std::wstring& extName, int count, const std::wstring& sig) {
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FanSeeSee\\AssocFail", 0, nullptr, 0,
+                        KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
+        return;
+    std::wstring data = std::to_wstring(count) + L"|" + sig;
+    RegSetValueExW(hKey, extName.c_str(), 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(data.c_str()),
+                   static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(hKey);
+}
+
+static void clearAssocFail(const std::string& ext) {
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\FanSeeSee\\AssocFail",
+                       assocFailKey(ext).c_str());
+}
+
+// 略过判定: 连续失败>=2 且期望状态签名(exePath)一致 → 自动重试无谓(风主令)
+static bool assocFailSkip(const std::string& ext, const std::wstring& exePathW) {
+    int count = 0; std::wstring sig;
+    if (!readAssocFail(assocFailKey(ext), count, sig)) return false;
+    return count >= 2 && _wcsicmp(sig.c_str(), exePathW.c_str()) == 0;
+}
+
+static void bumpAssocFail(const std::string& ext, const std::wstring& exePathW) {
+    int count = 0; std::wstring sig;
+    if (readAssocFail(assocFailKey(ext), count, sig) &&
+        _wcsicmp(sig.c_str(), exePathW.c_str()) == 0)
+        count++;
+    else
+        count = 1;
+    writeAssocFail(assocFailKey(ext), count, exePathW);
 }
 
 // ============================================================================
@@ -1357,8 +1467,8 @@ static int verifyRepairAssocBatch(const std::string& exePath,
             addShellExtensionInfo(wExt, getProgIdTypeName(wExt), command, wExe, 0);
         }
         LOGD("[关联] 闭环第%d轮重写 %d 项(被系统自愈回系统默认)\n",
-                 p + 1, (int)pending.size());
-        notifyShell();
+             p + 1, (int)pending.size());
+        // (#3454) 不再逐轮广播: 调用方写后 diff 生效默认, 仅真变化才 notifyShell
         // 沉降：等 Explorer 自愈写完后复查，避免读到中间态
         Sleep(kAssocSettleBaseMs + (DWORD)p * kAssocSettleStepMs);
         cur = pending;
@@ -1389,6 +1499,9 @@ int registerExtensionsForInstall(const std::string& exePath,
         LOGD("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+    // (#3454) 写前快照生效默认: 仅真变化才广播(闪烁守卫)
+    std::unordered_map<std::string, std::string> effBefore;
+    bool comOk = snapshotEffectiveDefaults(exts, effBefore);
     registerFccFriendlyAppName(wExe);
     int written = 0;
     for (const auto& e : exts) {
@@ -1404,12 +1517,14 @@ int registerExtensionsForInstall(const std::string& exePath,
         addShellExtensionInfo(wExt, title, command, wExe, 0);
         written++;
     }
-    // 整批一次广播：逐项广播会反复唤醒 Explorer 关联监视器，撞上后续写入窗口放大竞态
-    if (written)
-        notifyShell();
     int pending = verifyRepairAssocBatch(exePath, exts, 3);
+    // (#3454) 整批一次广播且仅生效默认真变化时: 逐项/无变化广播会反复唤醒 Explorer
+    // 关联监视器(桌面图标闪烁), 撞上后续写入窗口还会放大竞态。COM 不可用回退旧 written 广播。
+    bool changed = comOk && effectiveDefaultsChanged(effBefore, exts);
+    if (changed || (!comOk && written))
+        notifyShell();
     LOGI("[关联] 批量注册 %d 项完成(新写 %d)，闭环后残余未生效 %d 项\n",
-             (int)exts.size(), written, pending);
+          (int)exts.size(), written, pending);
     return pending;
 }
 
@@ -1619,14 +1734,25 @@ void registerOneExtension(const std::string& exePath, const std::string& ext, bo
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
     std::wstring title = getProgIdTypeName(wExt);
 
+    // (#3454) 显式用户操作(设置页勾选)=全新尝试: 失败计数清零
+    if (interactive) clearAssocFail(extLower);
+
+    std::vector<std::string> one{ "." + extLower };
+    // (#3454) 写前快照生效默认: 仅真变化才广播(闪烁守卫)
+    std::unordered_map<std::string, std::string> effBefore;
+    bool comOk = snapshotEffectiveDefaults(one, effBefore);
     registerFccFriendlyAppName(wExe);
     addShellExtensionInfo(wExt, title, command, wExe, 0);
-    notifyShell();
 
     // 闭环：被系统自愈回系统默认的项自动重写重试；仍残余 + 用户显式操作(设置面板
     // 勾选)才打开该项「设置→默认应用」页引导点选（兜底，不再是每次必弹）
-    std::vector<std::string> one{ "." + extLower };
     int pending = verifyRepairAssocBatch(exePath, one, interactive ? 3 : 2);
+    // (#3454) 仅生效默认真变化才广播; COM 不可用回退旧无条件广播
+    if (!comOk || effectiveDefaultsChanged(effBefore, one))
+        notifyShell();
+    // (#3454) 失败计数: 闭环后仍未生效→+1; 生效→清零(连续2次失败后自动路略过)
+    if (pending > 0) bumpAssocFail(extLower, wExe);
+    else clearAssocFail(extLower);
     if (interactive && pending > 0)
         openSettingsDefaultApps(toWStr(extLower));
 }
@@ -1635,6 +1761,7 @@ void unregisterOneExtension(const std::string& ext) {
     AssocBatchLock assocLock;  // 解除同样串行化(与注册方互斥)
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
     deleteShellExtensionInfo(toWStr(extNoDot));
+    clearAssocFail(extNoDot);  // (#3454) 解除=显式意图, 失败计数清零
     notifyShell();
     LOGI("[关联] 取消 %s\n", ext.c_str());
 }
@@ -1711,11 +1838,17 @@ int registerPluginFormatSystemDefault(const std::string& ext) {
     // 幂等: 已生效默认(权威 COM 判定) → 不重写 UserChoice(避免无谓竞态)。
     // 设置页勾选态同源查询——自动关联成功后 UI 勾选框自动显示已勾。
     if (isExtAssociatedWithFcc(dotExt)) {
+        clearAssocFail(extLower);  // (#3454) 已生效 → 失败计数清零
         LOGI("[关联] 插件格式 %s 已是 fcc 默认(幂等跳过)\n", dotExt.c_str());
         return 2;
     }
     std::string exePath = getFccExePath();
     if (exePath.empty()) return 0;
+    // (#3454) 风主令: 连续失败2次即略过自动重试(受保护关联永远无法生效, 每次重试无谓忙碌)
+    if (assocFailSkip(extLower, toWStr(exePath))) {
+        LOGI("[关联] 插件格式 %s 连续失败≥2次, 略过自动关联(受保护关联)\n", dotExt.c_str());
+        return 3;
+    }
     // 设置页勾选完全同链(顺序铁律: ProgID键树→.ext默认→UC/UCL ProgId先
     // Hash后 + 闭环权威复查重写); 后台自动路 interactive=false 不弹
     // 「设置→默认应用」引导页(弹页属 GUI 显式操作语义)。
@@ -1806,34 +1939,58 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
         LOGD("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+    std::vector<std::string> dots;
+    dots.reserve((size_t)count);
+    for (int i = 0; i < count; i++)
+        dots.push_back(std::string(".") + exts[i]);
+    // (#3454) 写前快照生效默认: 仅真变化才广播(闪烁守卫)
+    std::unordered_map<std::string, std::string> effBefore;
+    bool comOk = snapshotEffectiveDefaults(dots, effBefore);
     registerFccFriendlyAppName(wExe);
     int registered = 0;
     bool dirty = false;
-    std::vector<std::string> dots;
-    dots.reserve((size_t)count);
+    int skipped = 0;
+    std::vector<std::string> dotsToVerify;  // (#3454) 略过项不进闭环(已知失败, 免无谓重写+沉降)
     for (int i = 0; i < count; i++) {
-        std::string dotExt = std::string(".") + exts[i];
-        dots.push_back(dotExt);
+        const std::string& dotExt = dots[i];
         std::wstring wExt = toWStr(exts[i]);
         std::wstring title = getProgIdTypeName(wExt);
         // 已关联且命令指向当前 exe：只刷新类型显示名，避免重写 UserChoice
         if (isExtAssociatedWithFcc(dotExt) && progIdCommandCurrent(wExt, command)) {
             dirty |= updateProgIdDisplayName(wExt, title);
+            clearAssocFail(exts[i]);  // (#3454) 已生效 → 失败计数清零
+            continue;
+        }
+        // (#3454) 风主令: 连续失败2次即略过自动重试(交互路不略过)
+        if (!interactive && assocFailSkip(exts[i], wExe)) {
+            skipped++;
             continue;
         }
         addShellExtensionInfo(wExt, title, command, wExe, 0);
         registered++;
         dirty = true;
+        dotsToVerify.push_back(dotExt);
     }
-    if (dirty)
-        notifyShell();
+    if (skipped)
+        LOGD("[关联] 略过 %d 项连续失败≥2(受保护关联)\n", skipped);
     LOGI("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
 
     // 闭环：权威复查 + 自动重写被系统自愈的项（非交互也修 —— 自动关联语义 = 真生效）
-    int pending = verifyRepairAssocBatch(exePath, dots, interactive ? 3 : 2);
+    int pending = verifyRepairAssocBatch(exePath, dotsToVerify, interactive ? 3 : 2);
+    // (#3454) 失败计数更新(略过项保持原计数): 闭环后仍未生效→+1; 生效→清零
+    for (const auto& d : dotsToVerify) {
+        if (isExtAssociatedWithFcc(d)) clearAssocFail(d);
+        else bumpAssocFail(d, wExe);
+    }
+    // (#3454) 写后 diff 生效默认: 仅真变化才广播 SHCNE_ASSOCCHANGED。无变化广播=白
+    // 唤醒 Explorer 关联监视器 → 桌面图标闪烁(如密封 UC 键永远无法生效的扩展名,
+    // 每次运行重试重写却零净变化)。COM 不可用回退旧 dirty 广播。
+    bool changed = comOk && effectiveDefaultsChanged(effBefore, dots);
+    if (changed || (!comOk && dirty))
+        notifyShell();
     if (interactive && pending > 0) {
         LOGW("[关联] %d/%d 项闭环后仍未生效，需用户在系统设置中确认(打开默认应用页)\n",
-                 pending, count);
+              pending, count);
         openSettingsDefaultApps(L"");
     }
 }
@@ -1850,8 +2007,10 @@ void ensureFileAssociations(const std::string& exePath, bool includeVideoMusic) 
 
 static void doUnregisterBatch(const char* const* exts, int count) {
     AssocBatchLock assocLock;  // 整组解除与注册方互斥
-    for (int i = 0; i < count; i++)
+    for (int i = 0; i < count; i++) {
         deleteShellExtensionInfo(toWStr(exts[i]));
+        clearAssocFail(exts[i]);  // (#3454) 解除=显式意图, 失败计数清零
+    }
     notifyShell();
 }
 
