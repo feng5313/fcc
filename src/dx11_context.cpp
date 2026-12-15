@@ -7,6 +7,7 @@
 
 #include "adaptive_quality.h" // (#2316) effectsDisabled: 直渲快速路径判定
 #include "config.h"
+#include "dyn_mode.h"       // (#3450) isStatic/consumeRenderTrigger: 静态档渲染触发门
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "cache_paths.h"
@@ -3931,6 +3932,20 @@ bool dx11RenderDue(bool contentChanged) {
         if (force) pkForceLastT() = nowF;
         pkDueFlag() = force;
         return force;
+    }
+    // (#3450) 静态档触发帧门(所有FPS档统一): 特效更新全冻结(dyn_mode), 画面
+    // 静止时唯一需要渲染的时刻=触发帧(天气参数变化/缩放静定边沿/昼夜tick)。
+    // 无触发帧返回 false → doRender=false → 跳过渲染段 GPU 写与 Present
+    // (屏幕保持上次上屏帧, #2361 "跳帧帧无新内容"语义)。WARP 软光栅 VM
+    // (win10 无显卡虚拟机)上 vsync 档"任一特效开→恒渲染"(下方 fx 档路径)
+    // 是帧率<10fps 根因(全屏软光栅≈100-900ms/帧, 风主令#16841); 也不走槽
+    // 位门+遮挡保活(#3363: 静止期 DWM 不 retire → 90 次失败→恒放行+30fps
+    // 地板, WARP VM 上退化为每帧全渲染)。contentChanged=true 的交互/UI 帧
+    // 走上方 force 路径不受本门影响。
+    if (dynmode::isStatic()) {
+        const bool trig = dynmode::consumeRenderTrigger();
+        pkDueFlag() = trig;
+        return trig;
     }
     const int pmode = presentModeCached();
     if (!g_config.vsync) {

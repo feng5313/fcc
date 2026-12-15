@@ -380,11 +380,23 @@ bool frameUiSleepGateStep(double curTime, bool& frameContentChanged, bool& dirty
                 // 欠屏、#13683 缩略图采集、#2665 wid 合成期到期醒帧等历史漏项修复）；
                 // 新子系统在自身模块内 wake::add() 注册条件，不再需要改本处。
                 // 漏项由进循环前的类别审计 + debug-server /wake 枚举核对兜住。
-                // (#3443/#16790风主令) 静态/节能档禁止休眠: 特效计算已冻结
-                // (粒子帧跳过/FFT时间冻结/水波跳帧/云场冻结/水流平流冻结),
-                // 每帧渲染极快, 主循环全速跑出高帧率(目标680fps+)证明算力
-                // 节省; 动态档休眠逻辑不变。
-                if (!dynmode::oceanSkyGated() &&
+                // (#3450修正#3443/#16790) 静态档恢复休眠跳帧:
+                //   #3443 曾禁静态/节能档跳帧("跳帧期 dx11Present 重画内容与
+                //   渲染帧不一致=闪烁"→改每帧完整渲染, GPU 机每帧~1ms 成本可
+                //   忽略, 目标680fps); 但 WARP 软光栅 VM(win10 无显卡虚拟机)
+                //   全屏渲染≈100-900ms/帧 → 帧率<10fps(风主令#16841)。
+                //   静态档特效钟全冻结, 画面真正静止 → 恢复跳帧: 跳帧帧零渲染
+                //   零 Present(渲染段整段跳过, GPU 零写), 屏幕保持上次上屏帧
+                //   (#2361 "跳帧帧无新内容"语义, 与 edIdle 门/动态档休眠门同
+                //   机制); 触发帧(天气参数变化/缩放静定/昼夜tick)由
+                //   consumeRenderTrigger 唤醒渲染一帧。节能档粒子/水波仍逐帧
+                //   动画, 维持每帧渲染不跳帧。动态档休眠逻辑不变。
+                //   跳帧期昼夜钟由 dayNightStep 推进(防 5s/1s tick 死锁),
+                //   缩放静定/参数代数由主循环帧首 note* 推进(#3450 上移至本
+                //   休眠门之前)。
+                const bool staticIdle = dynmode::isStatic() &&
+                                        !dynmode::consumeRenderTrigger();
+                if ((staticIdle || !dynmode::oceanSkyGated()) &&
                     !wake::anyWake(wctx, wake::kSleepGate)) {
                     wake::idleSleepUs(500);   // 定时器到点或唤醒事件先到者醒
                     return true;

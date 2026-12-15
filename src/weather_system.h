@@ -253,6 +253,12 @@ void  setCloudCoverageRatio(float ratio); // 写 ratio + 同步 cov
 // 主循环每帧调用 (渲染帧内, dt 秒): 时间推进 + 状态派生
 void frameUpdate(float dt);
 
+// (#3450) 昼夜钟独立步进(自管真实时间): 主循环每迭代开头统一调用(先于
+// 休眠门/渲染门, frozen=拖动冻结#2354) — 提取自 frameUpdate: 渲染迭代内
+// frameUpdate 设置 tick 标志会被同迭代末 endFrame 清除(寿命<1迭代, 静态门
+// 消费不到=tick触发帧被吞), 统一迭代开头推进保证标志跨迭代存活。
+void dayNightStep(bool frozen);
+
 // 天气→粒子联动 (#9632): 依据 precipKind/lightning 增删/调节 雨/雪/冰雹/闪电
 // 发射器 (主循环每帧调用; precipKind=0 && lightning=0 → 移除联动发射器)
 void syncWeatherParticles(float dt);

@@ -897,8 +897,14 @@ static bool fccIsImGuiInputMsg(UINT m) {
 static bool wkViewerDirty(const wake::FrameCtx& c) { return c.needsUpdate; }
 static bool wkGesture(const wake::FrameCtx& c) { return c.animating; }
 static bool wkOverlay(const wake::FrameCtx& c) { return c.overlayActive; }
-static bool wkCurvesVisible(const wake::FrameCtx& c) { return c.hasVisibleCurves; }
-static bool wkSoftbodyActive(const wake::FrameCtx& c) { return c.softBodyActive; }
+static bool wkCurvesVisible(const wake::FrameCtx& c) {
+    // (#3450) 静态档 sb 冻结(updateSoftBody dt=0, 无逐帧动画): 唤醒源失效,
+    // 否则每迭代 force 渲染+UPLW Present(WARP 软光栅≈44ms/帧)=VM 帧率钉死
+    // (静态画面本无需新帧)。交互(拖动/编辑)由 gesture/animating 唤醒覆盖,
+    // sb 内容上屏由触发帧(参数变化 noteParamsGen)渲染覆盖。
+    return c.hasVisibleCurves && !dynmode::sbGated();
+}
+static bool wkSoftbodyActive(const wake::FrameCtx& c) { return c.softBodyActive && !dynmode::sbGated(); }
 static bool wkSway(const wake::FrameCtx& c) { return c.swayAnimating; }
 static bool wkRefresh(const wake::FrameCtx& c) { return c.needsRefresh; }
 static bool wkPendingLoad(const wake::FrameCtx& c) { return c.pendingLoad; }
@@ -6800,6 +6806,21 @@ static int mainImpl(int argc, char** argv) {
             bool dirtyWasSet = false;          // (#2351) 本帧脏快照(门控跳过时归还,防吞脏)
             bool sceneSigStatic = false;       // (#2665) 提到作用域外: wid合成期doRender门引用
             static double s_widCompNextDueT = 0;  // (#2665) 合成期面板进度周期刷新下次渲染时刻
+            // (#3443→#3450) 动态模式触发跟踪(帧首): 缩放静定边沿+天气参数代数变化 —
+            // 先于 frameImg3dStep(pfx 消费 consumeRenderTrigger; 上帧末 endFrame 已清零,
+            // 迟到采样=漏触发)。(#3450) 上移到休眠门之前: 静态档跳帧帧也必须更新
+            // (跳帧期 note* 不调用 → 缩放停止后静定边沿永不产生 → 静止画面死锁在
+            // 缩放中间态)。
+            dynmode::noteZoomScale(vacc::scale(), curTime);
+            dynmode::noteParamsGen(weather::paramsPublishGen());
+            // (#3450) 昼夜钟统一推进(迭代开头, 先于休眠门/渲染门): 提取自
+            // frameUpdate(渲染帧内) — 渲染迭代里 frameUpdate 设置 tick 标志会被
+            // 同迭代末的 endFrame 清除(标志寿命<1迭代), dx11RenderDue 静态门
+            // (消费点)永远看不到 → tick 触发帧被吞。统一在迭代开头推进: 跳帧/
+            // 渲染迭代都推钟, tick 标志跨迭代存活到静态门消费。
+            // frozen=拖动冻结(#2354: 原wDt=0路径的uplwDragFreeze含isDragging,
+            // 拖动期昼夜钟停防松手相位突进)。
+            weather::dayNightStep(vacc::isDragging());
             // (#3313) UI交互/休眠门段已纯搬运至 main_frame_ui.cpp
             // (返回 true = 跳帧, 原循环内 edIdle/主休眠门 continue 语义)
             if (frameUiSleepGateStep(curTime, frameContentChanged, dirtyWasSet, sceneSigStatic,
@@ -6839,11 +6860,6 @@ static int mainImpl(int argc, char** argv) {
             // 与退出编辑偶发)。此类帧不上屏=保持上一已上屏画面。
             bool frameContentDrawn = true;
             bool pfxReplayThisFrame = false;   // (#2795) 本帧前缀缓存回放
-            // (#3443) 动态模式触发跟踪(帧首): 缩放静定边沿+天气参数代数变化 —
-            // 上移自 frameWaterSyncStep, 先于 frameImg3dStep(pfx 消费
-            // consumeRenderTrigger; 上帧末 endFrame 已清零, 迟到采样=漏触发)。
-            dynmode::noteZoomScale(vacc::scale(), curTime);
-            dynmode::noteParamsGen(weather::paramsPublishGen());
             // (#3313 C6a) img3d 段已纯搬运至本文件上方 frameImg3dStep
             // (s_gateContentValid/s_pfx* 帧级statics 已提升文件级, sky/present 段继续消费)
             frameImg3dStep(doRender, contentReady, mediaReady, uplwDragFreeze,

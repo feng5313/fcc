@@ -836,25 +836,26 @@ void clampWaveOn(Params& p) {
 // ---------------------------------------------------------------------------
 // 每帧状态派生
 // ---------------------------------------------------------------------------
-void frameUpdate(float dt) {
-    // #9750: "动态天空"勾选框已移除 — 天空特效开关语义 =「天空」线框存在
-    // (与布料/水面特效一致, 线框即开关); 派生状态每帧同步, 持久化字段保留
-    const bool skyOn = hasSkySurfaceCurves();
-    if (params().skyEnabled != skyOn)   // 值不变零发布(每帧热路径免拷贝)
-        mutateParams([skyOn](Params& p) { p.skyEnabled = skyOn; });
-    const Params& p = params();   // 帧内一致快照(thread_local 持有)
-
-    // 自动昼夜循环 (#9736: cycleSpeed=每现实秒对应的特效分钟数, 分/秒;
-    // 0=1:1实时(1现实秒=1特效秒), 值越大循环越快)
-    // 运行钟与用户手设分离: 推进 g_cycleT (派生→State::timeOfDay 供渲染/面板),
-    // 不写 p.timeOfDay — 循环不修改用户设置, 自动时刻不落盘;
-    // 播种=手设基线(开启循环/切图/应用预设时), 关闭循环即回到手设时刻
+// (#3450) 昼夜钟独立步进: 提取自 frameUpdate(自管真实时间, dt 不由调用方
+// 传)。主循环每迭代开头统一调用(先于休眠门/渲染门, frozen=拖动冻结#2354)
+// — 渲染迭代内 frameUpdate 设置 tick 标志会被同迭代末 endFrame 清除
+// (寿命<1迭代, dx11RenderDue 静态门消费不到=tick 触发帧被吞); 统一在迭代
+// 开头推进, 跳帧/渲染迭代都推钟, 标志跨迭代存活到静态门消费。
+// 自管时间在两形态迭代间连续, 时间流速一致。
+void dayNightStep(bool frozen) {
+    const Params& p = params();   // thread_local 快照(与 frameUpdate 同口径)
     if (p.autoCycle) {
         if (g_cycleT < 0.0f) g_cycleT = p.timeOfDay;   // 待播种 → 从手设起循环
         // (#3443) 昼夜循环更新间隔: 动态=逐帧(间隔0), 节能=1s, 静态=5s。
         // 累计真实dt, 到间隔按累计量步进 g_cycleT(动态间隔0→逐帧, 与旧行为等价);
         // 节能/静态步进时 noteDayNightTick 触发天空重渲染(光照更新)。
+        static double s_dnLastT = 0.0;
         static double s_dnAccum = 0.0;
+        const double now = platformGetTime();
+        double dt = (s_dnLastT > 0.0 && now > s_dnLastT) ? now - s_dnLastT : 0.0;
+        s_dnLastT = now;
+        if (dt > 0.25) dt = 0.25;    // 与 frameWaterSyncStep 的 wDt clamp 同口径
+        if (frozen) dt = 0.0;
         const double dnInterval = dynmode::dayNightIntervalSec();
         s_dnAccum += dt;
         if (dnInterval <= 0.0 || s_dnAccum >= dnInterval) {
@@ -871,6 +872,21 @@ void frameUpdate(float dt) {
     } else {
         g_cycleT = -1.0f;                              // 关闭: 钟失效, 生效=手设
     }
+}
+
+void frameUpdate(float dt) {
+    // #9750: "动态天空"勾选框已移除 — 天空特效开关语义 =「天空」线框存在
+    // (与布料/水面特效一致, 线框即开关); 派生状态每帧同步, 持久化字段保留
+    const bool skyOn = hasSkySurfaceCurves();
+    if (params().skyEnabled != skyOn)   // 值不变零发布(每帧热路径免拷贝)
+        mutateParams([skyOn](Params& p) { p.skyEnabled = skyOn; });
+    const Params& p = params();   // 帧内一致快照(thread_local 持有)
+
+    // 自动昼夜循环钟(独立步进): (#3450) 昼夜块已提取 dayNightStep, 统一在
+    // 主循环迭代开头推进(先于休眠门/渲染门) — 本函数(渲染帧内)调用会造成
+    // "同迭代 endFrame 清标志"吞掉 tick 触发帧(标志寿命<1迭代, 静态门消费
+    // 不到)。派生(State::timeOfDay→太阳方位)在本函数, 渲染帧消费顺序=
+    // frameWaterSyncStep→frameSkyStep 之前 ✓。
 
     float t = g_state.timeOfDay = p.autoCycle ? g_cycleT : p.timeOfDay;
 
