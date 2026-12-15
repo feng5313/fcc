@@ -858,19 +858,6 @@ void updateHistory() {
 bool shouldRun() {
     if (aq::effectsDisabled()) return false;
     if (!weather::params().oceanEnabled) return false;
-    // 纯软件适配器(#3451): 全屏FFT海洋(101KB级巨型PS+128³天空体积采样)在
-    // CPU光栅器(WARP/BasicRenderDriver, VM无显卡)上单帧>2s(TdrDelay) →
-    // TDR设备重置(DEVICE_HUNG/REMOVED)。#2361的用户授权档豁免对粒子池
-    // 分缩有效, 海洋无按档缩机制, 授权档放行=必然TDR。与天气面板
-    // "快速渲染模式(无GPU/VM)下天空/海洋不可用"的UI层语义对齐。
-    if (dx11IsWarpSoftwareAdapter()) {
-        static bool s_logged = false;
-        if (!s_logged) {
-            s_logged = true;
-            LOGI("[ocean] 纯软件适配器(WARP/VM): 3D海洋禁用, 水面回退ripples 2D\n");
-        }
-        return false;
-    }
     // 低档(#10722): 3D海洋(FFT波场+海面pass+水面粒子overlay注入)整体禁用,
     // 水面线框区域保留 ripples 的 2D 水波输出(本pass在ripples之后替换水面,
     // 不跑即不替换)。天空不受影响(sky shouldRun独立判断, 低档1/4分辨率RT)。

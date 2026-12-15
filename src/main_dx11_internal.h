@@ -56,6 +56,9 @@ extern int g_frameNo;
 // curTimeOut 透传段内 curTime(pre 段/渲染链消费)
 void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor,
                     double& curTimeOut);
+// (#16858) 鼠标交互帧标记(main_frame_input.cpp 实现): WARP 软渲染帧率低
+// 时 hover/点击帧冻结重渲染段, composite+UI 照常刷新(点击反馈不被慢帧拖死)。
+bool inputFrameSawMouse();    // 本帧消息泵是否见到鼠标消息
 // 帧时序诊断(原 mainImpl 7683..7850): t* 只读传值; s_prevFrameTotal 引用传出
 // (doRender 主链自适应物理步数消费)
 void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, double tPlugin,

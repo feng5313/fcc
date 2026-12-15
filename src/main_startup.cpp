@@ -880,6 +880,11 @@ static void startupGenShaderCache(int argc, char** argv) {
                 swItems.push_back({std::move(rel), std::move(src), t1});
             });
             // 两轮编译: 主候选失败再试副候选(main) — 并行(64MB栈线程)
+            // (#3451) swProbeFail=盲试探测失败计数: include片段/宏变体源
+            // (如 cs_ocean_fft 无宏版)必败属预期(#2661 预编尝试语义),
+            // 非程序集真错误 — 循环出口回滚, 防 "Compile facts: errors N"
+            // 恒定底噪掩盖真错误(域表/主路径才是真错误暴露口)。
+            int swProbeFail = 0;
             for (int round = 0; round < 2 && !swItems.empty(); round++) {
                 std::vector<Dx11ShTask> swTasks;
                 std::vector<SwItem> retry;
@@ -900,10 +905,20 @@ static void startupGenShaderCache(int argc, char** argv) {
                 dx11CompileShadersParallel(swTasks, blobs);
                 for (size_t i = 0; i < blobs.size(); i++) {
                     if (blobs[i]) { blobs[i]->Release(); swCompiled++; }
-                    else if (round == 0) retry.push_back(swItems[i]);   // 主候选败→副候选轮
+                    else {
+                        // (#3451) 盲试探测失败: sweep 按文件名规则猜入口,
+                        // include 片段/宏变体源(如 cs_ocean_fft 无宏版)
+                        // 必败属预期(#2661 预编尝试语义), 非程序集真错误
+                        // ——计数出口回滚, 防 "Compile facts: errors N"
+                        // 恒定底噪掩盖真错误(域表/主路径才是真错误暴露口)。
+                        swProbeFail++;
+                        if (round == 0) retry.push_back(swItems[i]);   // 主候选败→副候选轮
+                    }
                 }
                 swItems = std::move(retry);
             }
+            // (#3451) sweep 盲试失败全属探测预期 — 回滚 err 底噪。
+            while (swProbeFail-- > 0) dx11CompileErrRetract();
             cliPrint("Auto sweep fallback: %d covered (already compiled by domain "
                      "tables/earlier passes), %d newly compiled, %d non-shader, %d srcfail\n",
                      swCovered, swCompiled, swNoEntry, swSrcFail);

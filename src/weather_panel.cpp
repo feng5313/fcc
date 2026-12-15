@@ -484,24 +484,13 @@ void waterSection() {
     // 模式: 海洋(3D水体) / 水波(经典涟漪特效) — RadioButton 需 int* 目标
     sectionTitle(_("水面模式"));
     int oceanSel = p.oceanEnabled ? 1 : 0;
-    // (#3451) 纯软件适配器(WARP/VM无显卡): 3D海洋CPU光栅单帧超TDR超时,
-    // 渲染层已禁(dx11ocean::shouldRun); UI同步禁选, 本会话强制水波模式,
-    // 不回写配置(换硬件后海洋配置恢复生效)。
-    const bool warpSoft = dx11IsWarpSoftwareAdapter();
     ImGui::PushStyleColor(ImGuiCol_Text,
         oceanSel ? ImVec4(0.6f, 0.9f, 1.0f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-    if (warpSoft) ImGui::BeginDisabled();
     ImGui::RadioButton(_("海洋 (3D水体)"), &oceanSel, 1);
-    if (warpSoft) {
-        ImGui::EndDisabled();
-        oceanSel = 0;
-        ImGui::SameLine();
-        ImGui::TextDisabled(_("(无GPU不可用)"));
-    }
     ImGui::SameLine();
     ImGui::RadioButton(_("水波 (涟漪特效)"), &oceanSel, 0);
     ImGui::PopStyleColor();
-    if (!warpSoft) p.oceanEnabled = (oceanSel == 1);
+    p.oceanEnabled = (oceanSel == 1);
     // #10112风主令: 每种线框mask独立边缘融合 — 此滑条只管水面线框
     // (水波/海洋两模式共用的几何融合参数, 放在模式切换后不受早退影响)
     // (#10150 风主令: UI滑条已删, 参数走默认值1.0/预设/env)
