@@ -211,10 +211,12 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                 }
 #endif
 
-                // (#2354) 设备TDR死亡自愈 — 每秒检测GetDeviceRemovedReason;
-                // 死设备Present假成功(画面冻结/presentedFps假60), 唯一可靠恢复=
-                // 重建全部GPU资源 → 自重启进程(桌面壁纸应用标准做法)。
-                // 防风暴: 60s窗口内>3次放弃重启保持运行(由用户/看门狗处理)。
+                // (#2354→#3451) 设备TDR移除检测 — 每秒查询GetDeviceRemovedReason;
+                // 死设备Present假成功(画面冻结/presentedFps假60)。
+                // #3451: 崩溃/设备移除禁止自动重启自身 — 历史CreateProcessW自重启的
+                // 防风暴计数是单进程static, 重启后新进程归零, 跨进程失效 →
+                // 无限重启循环(无显卡VM实测2.6s/代43连重启)。现仅记录一次日志
+                // 并保持运行, 后续由用户重启或看门狗(卡死弹窗人工选择)处理。
                 {
                     static double s_devChkT = 0;
                     if (frameEnd - s_devChkT > 1.0) {
@@ -222,34 +224,13 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                         if (g_dx11.device) {
                             HRESULT rrg = g_dx11.device->GetDeviceRemovedReason();
                             if (FAILED(rrg)) {
-                                static int s_rsN = 0;
-                                static double s_rsT0 = 0;
-                                if (frameEnd - s_rsT0 > 60.0) {
-                                    s_rsN = 0;
-                                    s_rsT0 = frameEnd;
-                                }
-                                dbgPrint("[deviceGuard] 设备移除 hr=0x%08lX — %s\n",
-                                         (unsigned long)rrg,
-                                         (s_rsN >= 3) ? "重启风暴保护, 保持运行" : "自动重启进程");
-                                if (s_rsN < 3) {
-                                    s_rsN++;
-                                    const wchar_t* cl = GetCommandLineW();
-                                    if (cl && *cl) {
-                                        wchar_t clBuf[2048];
-                                        size_t clLen = wcslen(cl);
-                                        if (clLen >= 2047) clLen = 2046;
-                                        memcpy(clBuf, cl, clLen * sizeof(wchar_t));
-                                        clBuf[clLen] = 0;
-                                        STARTUPINFOW si = {};
-                                        si.cb = sizeof(si);
-                                        PROCESS_INFORMATION pi = {};
-                                        if (CreateProcessW(nullptr, clBuf, nullptr, nullptr, FALSE,
-                                                           0, nullptr, nullptr, &si, &pi)) {
-                                            CloseHandle(pi.hProcess);
-                                            CloseHandle(pi.hThread);
-                                            fccForceExitNow(0);
-                                        }
-                                    }
+                                // 每个设备对象只报一次; 设备重建后重报
+                                static ID3D11Device* s_reportedDev = nullptr;
+                                if (s_reportedDev != g_dx11.device) {
+                                    s_reportedDev = g_dx11.device;
+                                    LOGW("[deviceGuard] 设备移除 hr=0x%08lX — 保持运行"
+                                         "不自动重启(画面可能冻结, 可手动重启程序)\n",
+                                         (unsigned long)rrg);
                                 }
                             }
                         }
