@@ -1026,6 +1026,28 @@ bool checkSoftBodyRebuild() {
 // ============================================================================
 // updateSoftBody — GPU物理步进 + 绑定deform buffer
 // ============================================================================
+
+// (#3447续) 柔体形变活动信号 — 海洋静帧缓存回放(dx11ocean #3443)的冻结判据:
+// 节能档布料逐帧演化(拖动惯性/交互/冲量余动/切档弹回/风驱动)期间, 海洋冻结
+// 回放会把水域bbox陈旧快照盖到逐帧更新的布料mesh上 → 上下不同帧=撕裂。
+// 驱动源出现时延长活动窗口; CPU路径用maxDisplacement帧间差精确续期(小窗口);
+// GPU路径无法读形变场, 用衰减常数估算余动窗口(zeta*omega保守下限)。
+static std::atomic<double> s_sbMotionUntilSec{0.0};
+static void sbNoteMotion(float quietSec) {
+  s_sbMotionUntilSec.store(platformGetTime() + quietSec,
+                           std::memory_order_relaxed);
+}
+// 残余晃动衰减到~1/200幅度所需时间: t=ln(200)/(zeta*omega), 钳[0.5,8]s
+static float sbDecayQuietSec(float zeta, float omega) {
+  zeta = std::max(zeta, 0.02f);
+  omega = std::max(omega, 0.01f);
+  return std::clamp(5.3f / (zeta * omega), 0.5f, 8.0f);
+}
+bool sbClothMotionActive() {
+  return platformGetTime() <
+         s_sbMotionUntilSec.load(std::memory_order_relaxed);
+}
+
 void updateSoftBody(float dt) {
   if (!s_initialized)
     initSoftBodyRender();
@@ -1042,6 +1064,31 @@ void updateSoftBody(float dt) {
   if (dynmode::isStatic() && !dynmode::lineFxUpdateGate())
     dt = 0.0f;
   bool rebuildTriggered = checkSoftBodyRebuild();
+
+  // (#3447续) 布料活动驱动源: 拖动惯性速度/交互/形变清除窗口/切档dt解冻
+  // (静态冻结姿态弹回)/rebuild(切图冲量)。CPU路径另加maxDisp帧间差精确
+  // 判定(见下), GPU路径加风驱动(见stepPhysics后)。驱动→延长海洋冻结豁免窗口。
+  static float s_prevPhysDt = -1.0f;
+  const bool physicsResumed = (dt > 0.0f && s_prevPhysDt == 0.0f);
+  s_prevPhysDt = dt;
+  // 余动锁存: 解冻弹回/rebuild冲量注入后, 形变进入无驱动衰减晃动期(GPU端
+  // CPU不可见) — 锁存到物理分支消费, 启动衰减估算长窗(仅0.3s短窗不够)。
+  static bool s_prevAwaiting = false;
+  static bool s_sbKickLatch = false;
+  if (physicsResumed || rebuildTriggered ||
+      (s_prevAwaiting && !s_awaitingAsyncRebuild))
+    s_sbKickLatch = true;
+  s_prevAwaiting = s_awaitingAsyncRebuild;
+  // (#3447续) 微风仅驱动曲线柔体粒子(全图布料粒子不吃微风, 见风参数注入段)
+  // — 无曲线图上 s_windActive(阵风事件)不构成布料驱动, 否则冻结永失=节能失效
+  const bool windDrivesCloth =
+      s_windActive && hasSoftbodyCurves(g_overlay.currentCurves());
+  const bool sbDriving =
+      std::fabs(s_smoothVelX) + std::fabs(s_smoothVelY) > 1e-3f ||
+      s_interactType != 0 || s_deformClearCountdown > 0 || physicsResumed ||
+      rebuildTriggered || s_awaitingAsyncRebuild || windDrivesCloth;
+  if (sbDriving && !(dynmode::isStatic() && !dynmode::lineFxUpdateGate()))
+    sbNoteMotion(0.3f);  // 驱动在: 先给短窗, CPU精确/GPU窗口续期在后
 
   // cd递减: 无条件递减, 独立于needRebuild/await状态
   if (s_deformClearCountdown > 0)
@@ -1286,6 +1333,15 @@ void updateSoftBody(float dt) {
     if ((hasCurves || g_softbody.active) && g_softbody.active) {
       g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
       s_cpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
+
+      // (#3447续) CPU路径精确活动续期: maxDisplacement帧间差>阈值=形变演化中
+      // (GPU无法读形变场, CPU可以 — 0.3s小窗每帧刷新, 静止即过期恢复冻结)
+      static float s_prevMaxDisp = 0.0f;
+      float md = g_softbody.maxDisplacement();
+      if (s_sbKickLatch || std::fabs(md - s_prevMaxDisp) > 1e-5f)
+        sbNoteMotion(0.3f);
+      s_prevMaxDisp = md;
+      s_sbKickLatch = false;  // CPU精确续期接管, 冲量锁存消费
 
       if (s_interactType != 0) {
         if (s_interactType == 1 || s_interactType == 11) {
@@ -1547,6 +1603,30 @@ void updateSoftBody(float dt) {
         params.dt = actualDt;
         sbgpu::stepPhysics(params);
         s_gpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
+
+        // (#3447续) GPU路径活动窗口: 形变场在GPU端CPU不可见, 按衰减常数
+        // 估算余动期(取最小衰减分量保守), 驱动源/冲量锁存/声浪风/布料风在→续窗
+        if (sbDriving || s_sbKickLatch || dwG->active || cwG->active) {
+          s_sbKickLatch = false;  // 冲量/解冻弹回: 启动衰减估算长窗
+          float zetaW = std::max(std::clamp(physDamping, 0.0f, 1.0f), 0.02f);
+          float omegaW = omegaCloth;
+          if (g_softbody.hybridMode && curveFree > 0) {
+            // 混合模式曲线柔体(软果冻低K)衰减可能更慢: 取更小 zeta*omega
+            float zetaC =
+                std::max(std::clamp(g_config.sbDamping * g_config.forceFactor,
+                                    0.0f, 1.0f),
+                         0.02f);
+            float perMass =
+                std::max(fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
+            float kEffC = curveSpringKScaled * g_config.sbStiffness;
+            float omegaC = sqrtf(kEffC / perMass);
+            if (zetaC * omegaC < zetaW * omegaW) {
+              zetaW = zetaC;
+              omegaW = omegaC;
+            }
+          }
+          sbNoteMotion(sbDecayQuietSec(zetaW, omegaW));
+        }
 
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();

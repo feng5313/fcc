@@ -122,6 +122,11 @@ void noteCurvesExternallyModified();
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 
+/// (#3447续) 柔体形变活动期(拖动惯性/交互/冲量余动/切档弹回/风驱动)。
+/// 海洋静帧缓存回放(dx11ocean #3443)的冻结判据消费: 活动期禁止冻结回放,
+/// 否则陈旧快照盖住逐帧布料mesh画面 → 水域/上半不同帧=上下撕裂(#3446)。
+bool sbClothMotionActive();
+
 /// 渲染前检查：曲线变更时重建布料。返回 true 表示本帧触发了重建。
 bool checkSoftBodyRebuild();
 

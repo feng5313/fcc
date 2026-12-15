@@ -26,6 +26,7 @@
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
 #include "adaptive_quality.h"      // aq::mode/effectsDisabled (#2180 特效级别env)
 #include "dyn_mode.h"              // dynmode::* (#3443 动态模式env)
+#include "softbody_render.h"       // sbClothMotionActive (#3447续 dyn.sbMotionActive)
 #include "media_api.h"             // #2654 media::estimatedFps()/contentFps() env键
 #include "photo_editor/editor.h"   // #2678 editor::g_cursorState/isEditorActive(光标跟随env诊断)
 #include "platform_time.h"         // #2678 platformGetTime(光标滞后ms)
@@ -720,6 +721,9 @@ void Env::initBuiltins() {
         registerInt("dyn.dayNightInterval",
                      [] { return (long long)dynmode::dayNightIntervalSec(); }, nullptr,
                      "昼夜循环更新间隔秒(静态5/节能1/动态0逐帧, 只读)");
+        registerInt("dyn.sbMotionActive",
+                    [] { return sbClothMotionActive() ? 1 : 0; }, nullptr,
+                    "(#3447续) 柔体形变活动期1/静止0 — 海洋静帧缓存冻结判据(活动期禁回放防撕裂, 只读)");
     }
 
     // ---- desktop.* (#2334 桌面壁纸模式窗口覆盖率/帧率分档) ----

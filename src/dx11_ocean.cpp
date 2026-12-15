@@ -930,8 +930,10 @@ static void ocRegionRect(const ImageXform& xf, int rect[4]) {
 static bool ocFrozenHit(const ImageXform& xf) {
     if (!s_ocValid || !s_ocTex || !g_dx11.sceneTex || !g_dx11.context) return false;
     if (s_ocW != g_dx11.width || s_ocH != g_dx11.height) return false;
-    // 布料已冻结(updateSoftBody dt=0, deform场恒定) — 海面输出恒定可回放;
-    // 布料活动期(触发帧/拖动)经 consumeRenderTrigger/视图元组失配走全渲染。
+    // 静态档布料冻结(updateSoftBody dt=0, deform场恒定) — 海面输出恒定可回放;
+    // 节能档布料逐帧演化, 拖动惯性/冲量余动不产生任何renderTrigger、视图6元组
+    // 容差0.05+帧尾重捕获下缓慢拖动恒命中 — 旧假设"布料活动期走全渲染"已证伪
+    // (#3447续: 活动期由 frame() 入口 sbClothMotionActive() 拦截走全渲染)。
     // (#3443/#16817) 移除鼠标失配检查: 静态/节能档海洋须冻结, 鼠标移动(天空视差→
     // 海面反射)不得触发重渲染(#16771/#16817风主实锤: 鼠标动即海洋更新)。反射随视差
     // 的微小错位可接受(冻结优先); 视图6元组/mask/rect 仍校验。
@@ -1028,8 +1030,11 @@ void frame() {
     // 海面PS/网格/LUT 整链跳过(仿真相位冻结, 恢复帧 dt 由既有 0.5s 钳幅收敛
     // 到单帧步长=无跳变), [水bbox±128]缓存拷回主RT: FFT海面效果恒显示,
     // 波形/水流/光照冻结; 触发帧(参数变化/缩放静定/昼夜tick)走全渲染+重捕获。
+    // (#3447续) 布料/柔体形变活动期禁冻结: 节能档布料逐帧演化(拖动惯性/
+    // 交互/冲量余动/风), 冻结回放=陈旧快照盖住水域活体画面 → 上下不同帧
+    // =撕裂(#3446/#16843实锤)。活动期走全渲染(同动态档), 静止后恢复冻结。
     if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger() &&
-        ocFrozenHit(xf)) {
+        ocFrozenHit(xf) && !sbClothMotionActive()) {
         ocFrozenReplay();
         return;
     }
