@@ -1926,7 +1926,7 @@ static void nvDxCacheSweepBeforeDevice() {
 // 数仅54ms(并发设备创建/CPU饱和/COM套间/MFTEnumEx/DEBUG层/DLL劫持/FL12_1
 // 逐项排除)。追踪调用期间每个DLL加载事件+时刻: 有加载事件但调用久未
 // 返回=LoaderLock等待(他线程持锁加载中); 零加载事件=内核/驱动内部等待。
-struct DevDiagRec { double atMs; char name[40]; unsigned tid; void* ret[3]; };
+struct DevDiagRec { double atMs; char name[40]; };
 struct DevDiag {
     static const int kMax = 96;
     DevDiagRec recs[kMax];
@@ -1944,9 +1944,6 @@ static void CALLBACK devDiagOnDll(ULONG reason, const void* data, void*) {
     LONG i = InterlockedIncrement(&g_devDiag.n) - 1;
     if (i < 0 || i >= DevDiag::kMax) return;
     g_devDiag.recs[i].atMs = (platformGetTime() - g_devDiag.t0) * 1000.0;
-    g_devDiag.recs[i].tid = GetCurrentThreadId();  // 加载线程=LoaderLock持有者
-    // 纯读栈抓3帧返回地址(回调持LoaderLock, 禁任何取锁调用; 模块名延后解析)
-    CaptureStackBackTrace(1, 3, g_devDiag.recs[i].ret, nullptr);
     int n = 0;
     if (d->base && d->base->buf) {
         for (; n < 39 && n * 2 < (int)d->base->len; n++) {
@@ -1977,26 +1974,9 @@ static void devDiagEnd() {
     }
     LONG cnt = g_devDiag.n;
     if (cnt > DevDiag::kMax) cnt = DevDiag::kMax;
-    for (LONG i = 0; i < cnt; i++) {
-        // 栈帧模块解析(此刻无LoaderLock冲突, GetModuleHandleEx只查已加载表)
-        char mods[3][24] = {"", "", ""};
-        for (int f = 0; f < 3; f++) {
-            HMODULE hm = nullptr;
-            if (g_devDiag.recs[i].ret[f] &&
-                GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   (LPCWSTR)g_devDiag.recs[i].ret[f], &hm) &&
-                hm) {
-                wchar_t bn[24];
-                if (GetModuleBaseNameW(GetCurrentProcess(), hm, bn, 24))
-                    WideCharToMultiByte(CP_UTF8, 0, bn, -1, mods[f], 24,
-                                        nullptr, nullptr);
-            }
-        }
-        LOGI("[#3423dev] +%7.1fms tid=%u DLL %s <- %s|%s|%s\n",
-             g_devDiag.recs[i].atMs, g_devDiag.recs[i].tid,
-             g_devDiag.recs[i].name, mods[0], mods[1], mods[2]);
-    }
+    for (LONG i = 0; i < cnt; i++)
+        LOGI("[#3423dev] +%7.1fms DLL %s\n", g_devDiag.recs[i].atMs,
+             g_devDiag.recs[i].name);
     if (cnt == 0)
         LOGI("[#3423dev] 调用期间零DLL加载(耗时=内核/驱动内部等待)\n");
 }
