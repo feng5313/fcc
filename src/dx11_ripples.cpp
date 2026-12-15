@@ -2446,9 +2446,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     static double s_frameLastT = -1.0;
     const double tNow = platformGetTime();
     // 低特效执行帧 30Hz (模拟仍 60Hz 步进)
-    const double execMinDt = s_lowMode
+    double execMinDt = s_lowMode
         ? (std::max)(1.0 / (double)s_maxHz, 1.0 / kLowExecHz)
         : 1.0 / (double)s_maxHz;
+    // (#3446) 节能档水波由上方触发帧门冻结(与海洋一致), execMinDt仅节流动态档。
     // (#3024) 视图变化(缩放/平移/旋转动画)强制执行帧: 跳帧 blitDispFrame 铺回的
     // disp 缓存是上次执行帧的旧视图(旧图片范围) — 滚轮缩放期间整屏盖回本帧新
     // 画面 = 图片外围严重残留。视图静止时铺回与执行帧画面视觉恒等(原节流语义
@@ -2464,12 +2465,16 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
              std::fabs(xfNow.cosR - s_dispView[4]) > 1e-4f ||
              std::fabs(xfNow.sinR - s_dispView[5]) > 1e-4f);
     }
+    // (#3446 #16825风主令) 静态/节能档水波冻结(与海洋一致, 仅触发帧放行):
+    // 静态=仅天气参数变化放行(lineFxUpdateGate); 节能=海洋触发帧放行
+    // (consumeRenderTrigger: 参数/缩放静定/昼夜tick); 动态档逐帧不冻结。
+    // 冻结时水波处理整段跳过(仿真+扭曲渲染+场景捕获零计算), blitDispFrame
+    // 铺回上帧扭曲画面(视图静止=视觉恒等); 仿真钟照常推进→放行帧无catch-up跳变。
+    const bool rippleGateOk = dynmode::isStatic()
+        ? dynmode::lineFxUpdateGate()
+        : dynmode::consumeRenderTrigger();
     if (!viewChanged && s_frameLastT >= 0.0 && dynmode::oceanSkyGated() &&
-        !dynmode::consumeTrigger()) {
-        // (#3443/#16778) 静态/节能档非触发帧: 水波处理整段跳过 — 仿真+
-        // 扭曲渲染+场景捕获零计算, blitDispFrame铺回上帧扭曲画面(视图
-        // 静止=视觉恒等, 复用既有节流跳帧机制); 仿真钟照常推进→触发帧
-        // 恢复无catch-up跳变。首帧(s_frameLastT<0)正常执行建立缓存。
+        !rippleGateOk) {
         s_simLastTime = tNow;
         blitDispFrame();
         return;

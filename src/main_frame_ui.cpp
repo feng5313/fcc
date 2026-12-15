@@ -591,7 +591,13 @@ void framePhysicsStep(double curTime, unsigned dbgSkip, double& physicsFixedDt,
                     // 冻结期间 hold frame 显示静止的 A, 等 B 纹理就绪后恢复物理.
                     bool imageTransitioning = !vacc::pendingImage().path.empty();
                     int maxPhysicsSteps = imageTransitioning ? 0 : s_physStepsThisFrame;
-                    while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
+                    // (#3446风主令) 节能档局部物理(全图动感/局部物理)与动态档一致 —
+                    // 逐帧步进(累积器+maxPhysicsSteps步数上限), 不做30fps节流
+                    // (#3444 ecoDrain 30fps节流致节能档物理更新缓慢~1fps)。
+                    // 静态档冻结由 updateSoftBody 内 dt=0 门控(仅参数变化放行)。
+                    int physStepCap = maxPhysicsSteps;
+                    while (s_physicsAccumulator >= physicsFixedDt &&
+                           physStepCap-- > 0) {
                         plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
                         if (!(dbgSkip & 8)) {  // (#2354) FCC_DBG_SKIP bit3: 跳softbody step
                             if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {

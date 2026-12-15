@@ -1128,12 +1128,16 @@ void frame(const Params& p) {
     //   (0.87 稳定) — 防偶发大 dt 帧数值失稳; 0.06 下 15fps 低帧率机
     //   时间流速≈90% (取值过小会使低帧率下摆动明显变慢)
     double now = platformGetTime();
-    float dt = windstate::step(s_wind, kWindSway, now, p.windAmp, p.gustAmp,
+    // (#3444风主令) 线框属性特效(树林/草地摆动)档位节流: 静态不更新/
+    // 节能最高30fps/动态逐帧 — 冻结/节流帧向 windstate 传恒定时间源 →
+    // 内部dt=0(状态冻结, 帧率无关积分); 放行帧dt=放行间隔(时间流速与
+    // 动态档一致, 风主令: 效果维持和动态模式一样)。静态档拖拽/缩放/
+    // 昼夜tick均不驱动(仅天气参数变化放行一帧)。
+    static double s_gateNow = 0.0;
+    if (s_gateNow <= 0.0 || dynmode::lineFxUpdateGate())
+        s_gateNow = now;
+    float dt = windstate::step(s_wind, kWindSway, s_gateNow, p.windAmp, p.gustAmp,
                                p.windDirX, p.windDirY);
-    // (#3443/#16771) 静态档: 树林/草地摆动冻结 — dt=0(求解器不推进=摆动
-    // 停止, 画面静止); 触发帧(参数变化/缩放静定)按真实dt推进一次。
-    if (dynmode::allEffectsGated() && !dynmode::consumeTrigger())
-        dt = 0.0f;
 
     // ── sway 覆盖区: 每槽各自 bounds → 屏幕 AABB (双 draw scissor) ──
     //   森林/草地矩形分开绘制: PS 像素 = 两矩形并集(通常远小于 bounds∪ 单矩形,

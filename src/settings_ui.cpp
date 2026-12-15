@@ -4159,17 +4159,28 @@ static void renderCtxPhysicsMenu() {
     ImGui::Separator();
     if (ImGui::BeginMenu(_("物理模拟"))) {
       // 局部物理
+      // (#3444风主令#16823) 静态档: 局部物理不更新 → 显示为未启用且禁用
+      // (不实际改变持久化的设置)
+      if (dynmode::sbGated()) ImGui::BeginDisabled();
       if (ImGui::MenuItem(_("局部物理"),
-                          g_config.sbEnabled ? _("ON") : nullptr)) {
+                          (g_config.sbEnabled && !dynmode::sbGated())
+                              ? _("ON")
+                              : nullptr)) {
         setRuntimeSbEnabled(!g_config.sbEnabled); // 含本图覆盖路由(#10838)
         v.showToast(g_config.sbEnabled ? _("局部物理: 开") : _("局部物理: 关"));
         v.needsUpdate = true;
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
+      if (dynmode::sbGated()) ImGui::EndDisabled();
       // 全图动感
+      // (#3444) 静态/节能档: 动态模式门控禁用全图动感 → 显示为未启用
+      // 且禁用(点击无效, 不实际改变持久化的设置)
+      if (dynmode::clothGated()) ImGui::BeginDisabled();
       if (ImGui::MenuItem(_("全图动感"),
-                          g_config.clothEnabled ? _("ON") : nullptr)) {
+                          (g_config.clothEnabled && !dynmode::clothGated())
+                              ? _("ON")
+                              : nullptr)) {
         setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
         v.showToast(g_config.clothEnabled ? _("全图动感: 开")
                                           : _("全图动感: 关"));
@@ -4177,6 +4188,7 @@ static void renderCtxPhysicsMenu() {
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
+      if (dynmode::clothGated()) ImGui::EndDisabled();
       // 微风
       if (ImGui::MenuItem(_("微风"), isWindEnabled() ? _("ON") : nullptr)) {
         bool enabled = toggleWind();
@@ -5747,6 +5759,9 @@ static void renderPhysicsTab() {
                         ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW2 * 0.5f);
       ImGui::TextColored(getAccentColor(), _("局部物理"));
+      // (#3444风主令#16823) 静态档: 局部物理不更新 → 本区(开关/滑条/恢复
+      // 默认)显示为未启用且禁用, 不实际改变持久化的设置
+      if (dynmode::sbGated()) ImGui::BeginDisabled();
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth"))) {
@@ -5773,7 +5788,8 @@ static void renderPhysicsTab() {
       }
       {
         // 设置窗口绑运行时有效值(g_config), 修改经路由写入正确数据源(#10838)
-        bool sbOn = g_config.sbEnabled;
+        // (#3444) 静态档: 显示为未启用(false); 禁用域内不可交互
+        bool sbOn = dynmode::sbGated() ? false : g_config.sbEnabled;
         if (ImGui::Checkbox(_("局部物理"), &sbOn)) {
           setRuntimeSbEnabled(sbOn);
           s_configDirty = true;
@@ -5798,9 +5814,13 @@ static void renderPhysicsTab() {
                       10.0f, "%.1f");
       sysSliderFloat(_("最大拉伸"), &systemPhysics().sbMaxStretch, 1.0f, 2.0f,
                      "%.2f");
+      if (dynmode::sbGated()) ImGui::EndDisabled(); // (#3444) 局部物理禁用域收口
 
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("全图动感"));
+      // (#3444) 静/节能档: 动态模式门控禁用全图动感 → 本区(开关/滑条/
+      // 恢复默认)显示为未启用且禁用, 不实际改变持久化的设置
+      if (dynmode::clothGated()) ImGui::BeginDisabled();
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##fullcloth"))) {
@@ -5821,7 +5841,8 @@ static void renderPhysicsTab() {
       }
       {
         // 设置窗口绑运行时有效值(g_config), 修改经路由写入正确数据源(#10838)
-        bool clothOn = g_config.clothEnabled;
+        // (#3444) 静/节能档: 显示为未启用(false); 禁用域内不可交互
+        bool clothOn = dynmode::clothGated() ? false : g_config.clothEnabled;
         if (ImGui::Checkbox(_("全图动感"), &clothOn)) {
           setRuntimeClothEnabled(clothOn);
           s_configDirty = true;
@@ -5841,6 +5862,7 @@ static void renderPhysicsTab() {
                      0.0f, 5.0f, "%.2f");
       sysSliderFloat(_("全图布料最大拉伸"), &systemPhysics().sbClothMaxStretch,
                      1.0f, 2.0f, "%.2f");
+      if (dynmode::clothGated()) ImGui::EndDisabled(); // (#3444) 全图动感禁用域收口
 
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("微风"));
@@ -7954,7 +7976,12 @@ void renderPhysicsParamsWindow() {
   };
 
   if (ImGui::CollapsingHeader(_("局部物理"))) {
-  ppSwitchRow(_("局部物理"), &params.swSb, "pp_sb", [&]() {
+  // (#3444风主令#16823) 静态档: 局部物理不更新 → 本区(开关/滑条/恢复
+  // 默认)显示为未启用且禁用; 开关绑临时显示值, 不改 params.swSb 等
+  // 持久化设置(切回节能/动态档即恢复)
+  bool sbSwView = dynmode::sbGated() ? false : params.swSb;
+  if (dynmode::sbGated()) ImGui::BeginDisabled();
+  ppSwitchRow(_("局部物理"), &sbSwView, "pp_sb", [&]() {
     params.swActive = true;
     g_config.sbEnabled = params.swSb;
     g_overlay.save(imgPath);
@@ -8009,10 +8036,16 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (uiSliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f, "%.2f"))
     s_ppDirty = true;
+  if (dynmode::sbGated()) ImGui::EndDisabled(); // (#3444) 局部物理禁用域收口
   } // 局部物理
 
   if (ImGui::CollapsingHeader(_("全图动感"))) {
-  ppSwitchRow(_("全图动感"), &params.swCloth, "pp_cloth", [&]() {
+  // (#3444) 静/节能档: 动态模式门控禁用全图动感 → 本区(开关/滑条/恢复
+  // 默认)显示为未启用且禁用; 开关绑临时显示值, 不改 params.swCloth 等
+  // 持久化设置(切回动态档即恢复)
+  bool clothSwView = dynmode::clothGated() ? false : params.swCloth;
+  if (dynmode::clothGated()) ImGui::BeginDisabled();
+  ppSwitchRow(_("全图动感"), &clothSwView, "pp_cloth", [&]() {
     params.swActive = true;
     g_config.clothEnabled = params.swCloth;
     g_overlay.save(imgPath);
@@ -8049,9 +8082,10 @@ void renderPhysicsParamsWindow() {
   if (uiSliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
                     0.0f, 5.0f, "%.2f"))
     s_ppDirty = true;
-  if (uiSliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
-                    2.0f, "%.2f"))
+  if (uiSliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f, 2.0f,
+                    "%.2f"))
     s_ppDirty = true;
+  if (dynmode::clothGated()) ImGui::EndDisabled(); // (#3444) 全图动感禁用域收口
   } // 全图动感
 
   ImGui::PopItemWidth();

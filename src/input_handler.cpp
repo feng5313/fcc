@@ -1864,6 +1864,8 @@ static bool duaViewToggleActions(const std::string &action, ViewerState &v) {
     g_config.windEnabled = enabled; // 同步到config以持久化
     v.showToast(enabled ? _("微风开") : _("微风关"));
   } else if (action == "toggle_softbody") {
+    // (#3444风主令#16823) 静态档: 局部物理被动态模式门控禁用 → 热键无操作
+    if (dynmode::sbGated()) return true;
     setRuntimeSbEnabled(!g_config.sbEnabled); // 含本图swActive覆盖路由(#10838)
     // (#11319) 安装/分享程序版: 用户开启布料 → 延迟预热兜底(sidecar
     // 判定无布料时未预热, 幂等无操作)
@@ -1894,6 +1896,9 @@ static bool duaViewToggleActions(const std::string &action, ViewerState &v) {
     // 新增文件立即热重载(watcher线程≤150ms拾取, 绕过常规节流/静默窗)
     hotreload::requestForceScan();
   } else if (action == "toggle_cloth") {
+    // (#3444) 静态/节能档: 全图动感被动态模式门控禁用 → 热键无操作
+    // (相关面板/右键菜单同步显示为未启用且禁用)
+    if (dynmode::clothGated()) return true;
     setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
     // (#11319) 安装/分享程序版: 用户开启全图布料 → 延迟预热兜底
     if (g_config.clothEnabled) warmupSoftBodyIfDeferred();

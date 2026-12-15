@@ -431,7 +431,9 @@ static void uploadToGPU() {
     // PBD混合模式判断(pa.z<0)正常工作
     // s_clothOverride: 声浪系统要求强制启用全图布料
     // s_clothForceDisable: 声浪系统要求强制禁用全图布料(有线框时idleMult=0)
-    if (((!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable) && p.curveIdx < 0)
+    // (#3444) 静态/节能档: 动态模式门控禁用全图布料(粒子固定, s_alwaysClothes豁免)
+    if (((!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable ||
+         (dynmode::clothGated() && !s_alwaysClothes)) && p.curveIdx < 0)
       invMass = 0.0f;
     gp[i].invMass = invMass;
     gp[i].boundaryFade = bf;
@@ -639,6 +641,15 @@ bool checkSoftBodyRebuild() {
     s_prevClothForceDisable = s_clothForceDisable;
     needRebuild = true;
   }
+  // (#3444) 静态/节能档禁用全图动感: 门控态翻转(档位切换)触发rebuild —
+  // 禁用时无曲线图走清空路径(平面图); 恢复时重建布料物理。s_alwaysClothes
+  // (严格全图布料命令行)豁免, 与上方 fastRenderBypass/forceDisable 同款尊重语义。
+  static bool s_prevDynClothGated = false;
+  const bool dynClothGated = dynmode::clothGated() && !s_alwaysClothes;
+  if (dynClothGated != s_prevDynClothGated) {
+    s_prevDynClothGated = dynClothGated;
+    needRebuild = true;
+  }
 
   // 线框独立物理参数 / 物体属性变化检测
   {
@@ -822,9 +833,13 @@ bool checkSoftBodyRebuild() {
     // clothActive: 全图布料是否参与仿真（可被声浪 idleMult=0 强制关掉）
     // 注意: 关掉全图布料 ≠ 关掉柔体。有线框时仍应走 hybrid，由 uploadToGPU
     // 把曲线外粒子 invMass 置 0，曲线内柔体继续动。
+    // (#3444) 静态/节能档: 动态模式门控禁用全图布料(运行时旁路, 不改
+    // clothEnabled 持久值; s_alwaysClothes 严格命令行豁免) — 无曲线图走
+    // 下方"两者皆假→清空"路径平面显示。
     bool clothActive = texReady &&
                        (g_config.clothEnabled || s_clothOverride) &&
-                       !s_clothForceDisable;
+                       !s_clothForceDisable &&
+                       !(dynmode::clothGated() && !s_alwaysClothes);
 
     // 路径选择 (恢复 bac1554 语义 — 320d232 的 clothActive&&hasCurves 是回归):
     // - 有曲线 → 永远 hybrid 异步 (柔体+可选冻结全图布料)
@@ -1014,13 +1029,17 @@ bool checkSoftBodyRebuild() {
 void updateSoftBody(float dt) {
   if (!s_initialized)
     initSoftBodyRender();
-  // (#3443) 静态/节能档非触发帧: 布料物理冻结 — dt=0 (Verlet pos+=vel·dt+acc·dt²
-  // 零位移, damping=exp(0)=1 速度保持) = 姿态恒定; rebuild/绑定/微风导出(时间基)
-  // 照常运行(粒子/摆动微风消费者不受影响); 触发帧(参数变化/缩放静定/昼夜tick)
-  // 与图片交互期(拖动惯性驱动布料)按真实dt步进。静态档=所有特效不动态更新,
-  // 节能档=重3D物理冻结保高帧率(粒子/摆动等轻量动效照常)。
-  if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger() &&
-      !vacc::isDragging())
+  // (#3443/#3444风主令) 柔体物理步进档位策略:
+  //   静态: 不更新 — 拖拽/缩放静定/昼夜tick均冻结(画面完全静止),
+  //   仅天气参数变化(用户调参)放行一帧(dt=0 语义: rebuild/绑定/微风
+  //   导出等每帧逻辑照常运行)。(#3444)全图布料另经 clothGated 整体
+  //   禁用(无曲线图平面显示)。
+  //   节能: 物理步进由主循环物理drain节流至最高30fps(main_frame_ui:
+  //   间隔<1/30s跳过整段步进循环, 到点一次drain多小步, 时间流速与动态
+  //   档一致 — 修冻结在冲量姿态的严重变形扭曲, 风主令: 效果与动态模式
+  //   一样)。
+  //   动态: 逐帧(90Hz物理固定步长)。
+  if (dynmode::isStatic() && !dynmode::lineFxUpdateGate())
     dt = 0.0f;
   bool rebuildTriggered = checkSoftBodyRebuild();
 
@@ -1458,7 +1477,10 @@ void updateSoftBody(float dt) {
       // 条件: (clothEnabled=false 且 无override) 或 forceDisable, 且无曲线无hybrid
       // s_clothOverride: 声浪系统强制启用全图布料
       // s_clothForceDisable: 声浪系统强制禁用全图布料
-      bool noCloth = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable;
+      // (#3444) 静态/节能档: 动态模式门控禁用全图布料(运行时旁路, 不改
+      // clothEnabled; s_alwaysClothes 严格命令行豁免)
+      bool noCloth = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable ||
+                     (dynmode::clothGated() && !s_alwaysClothes);
       params.clothRigid = (noCloth && !g_softbody.hybridMode &&
                            g_softbody.curves.empty()) ? 1 : 0;
       // 微风力参数 (已含sin(π·t)渐进渐消包络)
@@ -1502,7 +1524,9 @@ void updateSoftBody(float dt) {
       // 有曲线时即使cloth关闭也要运行柔体物理
       // s_clothOverride: 声浪系统强制启用全图布料
       // s_clothForceDisable: 声浪系统强制禁用全图布料(有线框时idleMult=0)
-      bool noClothExec = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable;
+      // (#3444) 静态/节能档: 动态模式门控禁用全图布料(s_alwaysClothes豁免)
+      bool noClothExec = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable ||
+                         (dynmode::clothGated() && !s_alwaysClothes);
       bool clothRigid = noClothExec &&
                         !g_softbody.hybridMode &&
                         g_softbody.curves.empty();
@@ -1692,7 +1716,8 @@ bool isFullClothDisplayReady() {
   if (aq::effectsDisabled())
     return true;
   const bool wantCloth =
-      g_config.clothEnabled || s_clothOverride || s_alwaysClothes;
+      (g_config.clothEnabled || s_clothOverride || s_alwaysClothes) &&
+      !(dynmode::clothGated() && !s_alwaysClothes); // (#3444) 静/节档门控: 允许平面图
   if (!wantCloth)
     return true;
 

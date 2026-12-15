@@ -608,10 +608,14 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
     double nowT = platformGetTime();
     if (s_lastPhysT < 0.0) s_lastPhysT = nowT;
     float dt = (float)((std::min)(nowT - s_lastPhysT, 0.05));
-    s_lastPhysT = nowT;
-    // (#3443/#16771) 静态档: 挂饰摆动冻结 — dt=0(物理不推进=摆动停止);
-    // 触发帧(参数变化/缩放静定)按真实dt推进一次
-    if (dynmode::allEffectsGated() && !dynmode::consumeTrigger())
+    // (#3444风主令) 线框属性特效(挂饰摆动)档位节流: 静态不更新/节能最高
+    // 30fps/动态逐帧 — 仅放行帧推进 s_lastPhysT → 冻结/节流帧 dt 累积到
+    // 放行帧(=放行间隔, 时间流速与动态档一致, 风主令: 效果维持和动态
+    // 模式一样; min钳0.05防档位切换瞬间数值冲击)。静态档拖拽/缩放/
+    // 昼夜tick均不驱动(仅天气参数变化放行一帧)。
+    if (dynmode::lineFxUpdateGate())
+        s_lastPhysT = nowT;
+    else
         dt = 0.0f;
     if (dt <= 0.0f) return;
     int n = (int)s_detect.frames.size();

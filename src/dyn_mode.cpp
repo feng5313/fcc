@@ -69,6 +69,12 @@ bool isDynamic()  { return g_config.dynamicMode == (int)Mode::Dynamic; }
 bool timeSecAnimates()    { return isDynamic(); }
 bool oceanSkyGated()      { return !isDynamic(); } // 静态/节能: 仅触发帧
 bool allEffectsGated()    { return isStatic(); }   // 仅静态: 粒子/水波也仅触发帧
+bool clothGated()         { return isStatic(); }   // (#3444) 仅静态: 禁用全图动感(运行时旁路, 不改clothEnabled; 节能/动态逐帧照常跑)
+bool sbGated()            { return isStatic(); }   // (#3444) 仅静态: 局部物理不更新, 相关设置显示未启用且禁用(不改sbEnabled)
+bool lineFxUpdateGate() {
+    if (!isStatic()) return true;                       // 动态/节能: 逐帧(#3446风主令: 节能与动态模式效果一致, 移除30fps节流)
+    return s_paramChanged;                              // 静态: 不更新(拖拽/缩放/昼夜tick均不驱动), 仅参数变化放行一帧
+}
 bool particlesSkipFadeIn(){ return isStatic(); }
 // (#16789风主令·暂时) 静态/节能档不再强制垂直同步、不再隐藏FPS设置 —
 // 信息栏FPS段与设置窗FPS组恢复显示, fpsMode全程保持用户设置, 先验证

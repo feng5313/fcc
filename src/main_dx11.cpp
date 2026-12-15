@@ -2818,7 +2818,13 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
         // tick)强制 miss 走全渲染+重捕获。动态档维持 kPfxRefresh 周期刷新
         // 覆盖云crossfade/昼夜漂移。
         const bool pfxGated = dynmode::oceanSkyGated();
-        const bool pfxTrigMiss = pfxGated && dynmode::consumeRenderTrigger();
+        // (#3444) 节能档线框属性特效(布料deform/水波/sway/挂饰)30fps放行帧
+        // 强制miss: img3d主mesh(VS读deform buffer)须同帧重渲才可见(回放拷贝
+        // 旧前缀=动效冻结在缓存形态)。静态档 lineFxUpdateGate 仅参数变化放行
+        // (=consumeTrigger触发源之一, 不叠加新行为)。
+        const bool pfxTrigMiss =
+            pfxGated && (dynmode::consumeRenderTrigger() ||
+                         dynmode::lineFxUpdateGate());
         // (#3443b) age 上限: 静/节能不限(慢漂移源全冻结); 动态档=1(1:1
         // 渲染/回放交替, 前缀陈旧≤1帧≈5ms 亚像素级)。
         const unsigned pfxAgeCap = pfxDynDecim ? 1u : kPfxRefresh;
@@ -5288,7 +5294,10 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
         !uplwDragFreeze && frameContentDrawn &&   // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
         // (#3443) 静态/节能档非触发帧跳过hold捕获: 内容冻结, 保留上次捕获
         // 恒等(省4K拷~0.2ms); 触发帧照常捕获最新内容。
-        !(dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger()))
+        // (#3444) 节能档线框属性特效30fps放行帧同帧捕获(画面随deform更新)。
+        !(dynmode::oceanSkyGated() &&
+          !(dynmode::consumeRenderTrigger() ||
+            dynmode::lineFxUpdateGate())))
     {
         gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
         GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
@@ -5898,7 +5907,9 @@ static int mainImpl(int argc, char** argv) {
             if (!needCloth && g_config.sbEnabled) {
                 auto cit = g_overlay.imageCurves.find(curKey);
                 bool hasCurves = cit != g_overlay.imageCurves.end() && !cit->second.empty();
-                needCloth = g_config.clothEnabled || hasCurves;  // 全图布料/曲线柔体
+                // (#3444) 静/节能档全图布料被门控禁用 → 不预热布料shader(曲线柔体除外)
+                needCloth = (g_config.clothEnabled && !dynmode::clothGated()) ||
+                            hasCurves;  // 全图布料/曲线柔体
             }
         }
         if (needCloth) {
@@ -6464,7 +6475,10 @@ static int mainImpl(int argc, char** argv) {
         // 挂饰摆动 shader 预热 (同样首帧前编译; 无独立预热入口,
         //         shouldRun 仅做曲线检查, 惰性编译由 frame() 首帧完成)
         // hold 帧已覆盖切换空洞; suppress 会让新纹理+旧 deform 短暂错配
-        if (!g_config.clothEnabled && !alwaysClothes()) suppressTextureRebuildFrames(4);
+        // (#3444) 静/节能档布料被门控禁用(deform不绑定) → 与布料关闭同款suppress
+        if ((!g_config.clothEnabled && !alwaysClothes()) ||
+            dynmode::clothGated())
+            suppressTextureRebuildFrames(4);
     }
 
     double tTotalEnd = platformGetTime();
