@@ -2531,10 +2531,6 @@ static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastM
 static std::string s_pfxImg;
 static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
 
-// (#16858) 交互活跃窗本帧状态(interactHold): WARP 慢机鼠标 hover/点击期
-// 场景冻结+UI 照常刷新。frameRenderGateStep 写, framePostRenderStep 读。
-static bool g_interactHoldUiDraw = false;
-
 // (#3313 C6a) 渲染门段 — 原mainImpl 3500..3659 纯搬运提取:
 // DX11渲染头/媒体(视频)帧更新/contentReady/doRender渲染门/缩放拖动冻结/
 // 拖动看门狗/gateDiag2诊断。
@@ -2638,44 +2634,32 @@ static void frameRenderGateStep(double curTime, bool frameContentChanged,
     const bool dragFreeze =
         vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
         dx11UplwDragFreezeReady();
-    // (#16858v3) 交互活跃帧冻结 — WARP 软渲染慢机(600-1000ms/帧)上 hover/
-    // 点击等鼠标活动期间: 重渲染段(3d/sky/ripples/ocean/particle)整段跳过
-    // (场景保持上帧 sceneTex), 但 composite+UI 照常刷新(区别于拖动全冻) —
-    // 旧场景+新UI上屏, 点击反馈即时不被慢帧拖死。帧级布尔"本帧泵见过
-    // 鼠标消息"(非时间窗, 慢帧下帧末判定时间窗必过期)。
-    // 冻结资格=视图签名门(v3): 上次**场景渲染帧**(全链非冻结, 场景段真跑)
-    // 的视图6元组+图索引与当前一致才可冻结——拖动/缩放/翻页/resize后签名
-    // 失配→强制走全渲染(视图同步+UPLW接管, #2560"放开一帧渲染保证回读源
-    // 真实")→签名恢复→下帧起恢复冻结资格。替代v2的postDash 2帧计数
-    // (0.50.822实测快速拖动下窗口期不足仍弹跳; 且dragFreeze帧场景跳过
-    // 不应更新签名)。
-    static float s_frozenViewV[6] = {0, 0, 0, 0, 0, 0};
-    static int   s_frozenViewImg = -1;
-    static bool  s_frozenViewValid = false;
-    if (vacc::isDragging() || zoomFreeze) s_frozenViewValid = false;
-    const float vNow[6] = {vacc::offsetX(), vacc::offsetY(), vacc::scale(),
-                           vacc::rotation(), (float)vacc::baseW(),
-                           (float)vacc::baseH()};
-    bool viewFrozenOk = s_frozenViewValid &&
-                         s_frozenViewImg == vacc::images().currentIndex();
-    for (int i = 0; i < 6 && viewFrozenOk; i++)
-        viewFrozenOk = s_frozenViewV[i] == vNow[i];
-    const bool interactHold =
-        dx11IsWarpSoftwareAdapter() && !vacc::isDragging() &&
-        dx11UplwPresentActive() && dx11UplwDragFreezeReady() &&
-        viewFrozenOk && inputFrameSawMouse() &&
-        !ImGui::IsAnyItemActive();
-    g_interactHoldUiDraw = interactHold;
-    // 场景渲染帧(全链非冻结=场景段真跑)更新冻结视图签名
-    if (!interactHold && !dragFreeze && !zoomFreeze) {
-        memcpy(s_frozenViewV, vNow, sizeof(vNow));
-        s_frozenViewImg = vacc::images().currentIndex();
-        s_frozenViewValid = true;
+    // (#16858诊断) 弹跳定位: 拖动期间及松手后帧的状态序列(渲染门/冻结/
+    // 鼠标/视图逐帧快照), 50ms限流。interactHold交互冻结已回退(v1-v3
+    // 均未解决弹跳, 待本诊断数据定位真因后重新设计)。数据回来后移除。
+    {
+        static bool s_wasDragging = false;
+        static int  s_postDragDiag = 0;
+        static double s_lastDiagT = 0;
+        if (vacc::isDragging()) s_postDragDiag = 3;   // 拖动中持续采样
+        if (s_wasDragging && !vacc::isDragging()) s_postDragDiag = 8;
+        s_wasDragging = vacc::isDragging();
+        if (s_postDragDiag > 0 &&
+            platformGetTime() - s_lastDiagT > 0.05) {
+            s_lastDiagT = platformGetTime();
+            s_postDragDiag--;
+            LOGI("[interactDiag] drag=%d zoom=%d dragF=%d render=%d "
+                 "chg=%d mouse=%d v=[%.1f,%.1f,%.2f]\n",
+                 (int)vacc::isDragging(), (int)zoomFreeze,
+                 (int)dragFreeze, (int)doRender,
+                 (int)frameContentChanged, (int)inputFrameSawMouse(),
+                 vacc::offsetX(), vacc::offsetY(), vacc::scale());
+        }
     }
     // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
     // 真实UPLW回读路径(dx11UplwPresentActive)。
     uplwDragFreeze =
-        dx11UplwPresentActive() && (zoomFreeze || dragFreeze || interactHold);
+        dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
     // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
     if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
     if (doRender) gpuprof::frameBegin(g_dx11.context);
@@ -5367,10 +5351,9 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
     // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
     // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
     // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
-    // (#16858) UPLW拖动跳过 composite+UI(冻结帧语义); 交互活跃窗
-    // (interactHold, 场景冻结+UI刷新)时照常 — 旧场景+新UI上屏, 点击
-    // 反馈即时(区别于拖动中UI不刷新的#2354正确语义)。
-    if (doRender && (!uplwDragFreeze || g_interactHoldUiDraw)) {
+    // (#16858) UPLW拖动跳过 composite+UI(冻结帧语义, #2354拖动中UI不
+    // 刷新=正确语义, sceneTex保持冻结帧)。
+    if (doRender && !uplwDragFreeze) {
         gpuDbgRegister(kGpuDbgComposite, "composite");
         GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
         if (dx11HdrOut()) {
