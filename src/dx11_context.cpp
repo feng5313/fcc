@@ -4351,6 +4351,13 @@ bool dx11UplwDragFreezeReady() {
     return s_uplwHasFrame && s_uplwBufOnScreen && !s_uplwScreenHasBar;
 }
 
+// (#16858) 拖动平移帧门 — 主循环 gate 每帧设置, dx11Present pan 分支消费
+// (同源判定, 仿 zoomFreezeFrame: 两侧独立判定会错位)。拖动中恒 true; WARP
+// 周期补全帧置 false 一帧 → pan 分支不激活落入回读路径, 按当前 offset 渲染
+// 的完整内容回读上屏(移入屏幕的屏外区域含图) → 快照失效重取 → 残缺补全。
+static bool s_uplwDragPanGate = true;
+void dx11UplwSetDragPanGate(bool v) { s_uplwDragPanGate = v; }
+
 // (#2642) 图片完整显示几何(物理px, double, 不裁剪) — 拖动/缩放冻结共用
 // 公式(中心=fbo/2+offset, 尺寸=base*scale, 旋转外接, 含阴影边距)取完整
 // 几何不clamp: 图片超出/拖出屏幕时屏外部分无内容(快照边界外采样=透明),
@@ -5113,7 +5120,8 @@ void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动
                 // =信息栏被拖着跑, 风主怒斥) — 拖动中信息栏不显示, 松手恢复。
                 if (!g_viewer.isDragging) {
                     s_dragFreezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
-                } else if (dx11UplwDragFreezeReady() && s_dragFreeze &&
+                } else if (dx11UplwDragFreezeReady() && s_uplwDragPanGate &&
+                           s_dragFreeze &&
                            s_frzW == w) {
                     // (#2642) 冻结源就绪门(dx11UplwDragFreezeReady): 屏幕当前
                     // 内容==s_uplwBuf 且无信息栏像素(干净帧)。未就绪(缩放合成
@@ -5346,6 +5354,10 @@ void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动
                 if (noImgFrame) fresh = false;
                 if (fresh) {
                     s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
+                    // (#16858) 屏幕内容已更新(正常渲染帧/拖动周期补全帧) →
+                    // 拖动平移快照作废: 旧快照=旧屏内容, 复用会把补全后的完整
+                    // 画面跳回冻结时刻(残缺位)。下帧 pan 分支重新 memcpy 取样。
+                    s_dragFreezeValid = false;
                     // (#2642) 记录本帧图片完整几何+当时scale — 缩放快照的
                     // 采样区/仿射基准(与缓冲内容同帧同源, 首帧动画已推进一步
                     // 时按快照时刻重算会错位=环带残影)

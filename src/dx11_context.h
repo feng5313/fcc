@@ -206,6 +206,11 @@ bool dx11UplwBarChoked();
 /// 状态无栏渲染上屏后自动就绪(根除陈旧源冻结=拖动变小/擦带残缺)。
 bool dx11UplwDragFreezeReady();
 
+/// (#16858) 拖动平移帧门 — 主循环 gate 每帧设置, dx11Present pan 分支
+/// 消费(同源判定, 防错位)。拖动中恒 true; WARP 周期补全帧置 false 一帧
+/// → present 走回读路径上屏完整渲染帧, 移入屏幕的屏外区域补全。
+void dx11UplwSetDragPanGate(bool v);
+
 /// (#2560) UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移帧)。
 /// warpboot 拆卸安全网: UPLW 机"视觉出图"打点必须等含图帧物理上屏
 /// (先行图被真实覆盖), 而非仅 present 被调用 — 否则先行图资源被拆而

@@ -2631,9 +2631,48 @@ static void frameRenderGateStep(double curTime, bool frameContentChanged,
     // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
     // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
     // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
+    // (#16858) 拖动周期补全 — 拖动平移帧 = 冻结快照屏内像素位移, 快照只含
+    // 冻结时刻屏内内容; 图片屏外部分拖入屏幕时无内容源 = 透明残缺, 松手才
+    // 完整。周期(0.5s下限+上次补全成本自适应)放行一帧全渲染: 按当前 offset
+    // 渲染(移入区域含图) → dx11Present pan 门置 false 走回读上屏补全 → UPLW
+    // 端 fresh 处快照失效 → 下帧 pan 分支重取快照(完整内容)。仅 WARP(Intel
+    // 回读病态 maptest 实锤, 补全走回读必须限软光栅即时路径); 松手复位。
+    static double s_dragFullT = -1.0;
+    static double s_dragFullStamp = 0.0;   // 补全帧gate时刻(成本观测)
+    static double s_dragFullDur = 0.0;     // 上次补全帧总成本(渲染+回读+UPLW)
+    if (!vacc::isDragging()) {
+        s_dragFullT = -1.0;
+        s_dragFullDur = 0.0;
+    } else if (s_dragFullT < 0.0) {
+        s_dragFullT = platformGetTime() + 0.5;   // 拖动开始0.5s后首补
+    }
+    // 补全帧后的首个gate帧: 观测补全帧实际成本(长帧=渲染阻塞, gate间隔
+    // 即总耗时 — 大图WARP全渲染可达400ms+, 不补偿则喘息期仅0.5s-cost
+    // ≈45ms = 近乎连续卡顿风暴)
+    if (s_dragFullStamp > 0.0) {
+        s_dragFullDur = platformGetTime() - s_dragFullStamp;
+        s_dragFullStamp = 0.0;
+    }
+    const bool dragFullRefresh =
+        dx11IsWarpSoftwareAdapter() && s_dragFullT >= 0.0 &&
+        platformGetTime() >= s_dragFullT;
+    if (dragFullRefresh) {
+        // 下次到期 = 0.5s下限 + 上次成本(卡顿后至少等成本等长的喘息期,
+        // 鼠标积压追赶+用户感知恢复; 成本观测首帧后生效)
+        s_dragFullT = platformGetTime() + 0.5 + s_dragFullDur;
+        s_dragFullStamp = platformGetTime();
+    }
     const bool dragFreeze =
         vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
-        dx11UplwDragFreezeReady();
+        dx11UplwDragFreezeReady() && !dragFullRefresh;
+    // (#16858) 补全帧强制放行渲染 — 静止拖住期 needsUpdate 已消费,
+    // dx11RenderDue 可能拒帧(gap/静态门)。拖动中鼠标驱动帧必唤醒 gate;
+    // 按住不动期屏幕静止无补全必要, 鼠标一动首帧即补。
+    if (dragFullRefresh) doRender = true;
+    // (#16858) pan 门同源通知 UPLW 端(补全帧=false → present 走回读)。
+    // 不含 WARP/Ready 条件: Intel UPLW 拖动同样用 pan 平移帧(渲染照跑,
+    // 上屏平移), 门语义=「本帧走平移上屏」而非「本帧跳渲染」。
+    dx11UplwSetDragPanGate(vacc::isDragging() && !dragFullRefresh);
     // (#16858诊断) 弹跳定位: 拖动期间及松手后帧的状态序列(渲染门/冻结/
     // 鼠标/视图逐帧快照), 50ms限流。interactHold交互冻结已回退(v1-v3
     // 均未解决弹跳, 待本诊断数据定位真因后重新设计)。数据回来后移除。
