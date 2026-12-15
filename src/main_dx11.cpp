@@ -2638,27 +2638,40 @@ static void frameRenderGateStep(double curTime, bool frameContentChanged,
     const bool dragFreeze =
         vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
         dx11UplwDragFreezeReady();
-    // (#16858v2) 交互活跃帧冻结 — WARP 软渲染慢机(600-1000ms/帧)上 hover/
+    // (#16858v3) 交互活跃帧冻结 — WARP 软渲染慢机(600-1000ms/帧)上 hover/
     // 点击等鼠标活动期间: 重渲染段(3d/sky/ripples/ocean/particle)整段跳过
     // (场景保持上帧 sceneTex), 但 composite+UI 照常刷新(区别于拖动全冻) —
     // 旧场景+新UI上屏, 点击反馈即时不被慢帧拖死。帧级布尔"本帧泵见过
     // 鼠标消息"(非时间窗, 慢帧下帧末判定时间窗必过期)。
-    // 0.50.820v1回归教训(v2修正): ①拖动松手帧(BUTTONUP也是鼠标消息)
-    // 冻结过期 sceneTex(拖动中视图已变)=图片弹回原位; ②松手后的UPLW
-    // 接管帧被冻结打断(#2560"放开一帧渲染保证回读源真实")→多次拖动
-    // 状态机累积损坏=图片消失。修正: 拖动/缩放结束后2帧内(s_postDrag
-    // Frames)强制走全渲染完成接管+视图同步; UI控件拖动(滑条等, ImGui
-    // 活跃项)需实时预览不冻结。
-    static int s_postDragFrames = 0;
-    if (vacc::isDragging() || zoomFreeze) s_postDragFrames = 2;
-    else if (s_postDragFrames > 0) s_postDragFrames--;
+    // 冻结资格=视图签名门(v3): 上次**场景渲染帧**(全链非冻结, 场景段真跑)
+    // 的视图6元组+图索引与当前一致才可冻结——拖动/缩放/翻页/resize后签名
+    // 失配→强制走全渲染(视图同步+UPLW接管, #2560"放开一帧渲染保证回读源
+    // 真实")→签名恢复→下帧起恢复冻结资格。替代v2的postDash 2帧计数
+    // (0.50.822实测快速拖动下窗口期不足仍弹跳; 且dragFreeze帧场景跳过
+    // 不应更新签名)。
+    static float s_frozenViewV[6] = {0, 0, 0, 0, 0, 0};
+    static int   s_frozenViewImg = -1;
+    static bool  s_frozenViewValid = false;
+    if (vacc::isDragging() || zoomFreeze) s_frozenViewValid = false;
+    const float vNow[6] = {vacc::offsetX(), vacc::offsetY(), vacc::scale(),
+                           vacc::rotation(), (float)vacc::baseW(),
+                           (float)vacc::baseH()};
+    bool viewFrozenOk = s_frozenViewValid &&
+                         s_frozenViewImg == vacc::images().currentIndex();
+    for (int i = 0; i < 6 && viewFrozenOk; i++)
+        viewFrozenOk = s_frozenViewV[i] == vNow[i];
     const bool interactHold =
         dx11IsWarpSoftwareAdapter() && !vacc::isDragging() &&
         dx11UplwPresentActive() && dx11UplwDragFreezeReady() &&
-        s_postDragFrames == 0 && inputFrameSawMouse() &&
+        viewFrozenOk && inputFrameSawMouse() &&
         !ImGui::IsAnyItemActive();
     g_interactHoldUiDraw = interactHold;
-    g_interactHoldUiDraw = interactHold;
+    // 场景渲染帧(全链非冻结=场景段真跑)更新冻结视图签名
+    if (!interactHold && !dragFreeze && !zoomFreeze) {
+        memcpy(s_frozenViewV, vNow, sizeof(vNow));
+        s_frozenViewImg = vacc::images().currentIndex();
+        s_frozenViewValid = true;
+    }
     // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
     // 真实UPLW回读路径(dx11UplwPresentActive)。
     uplwDragFreeze =
