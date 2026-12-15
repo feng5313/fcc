@@ -2848,8 +2848,14 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
                     (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
         float pcx = (vacc::screenW() * 0.5f + vacc::offsetX()) * psx;
         float pcy = (vacc::screenH() * 0.5f + vacc::offsetY()) * psy;
-        float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f + 32.0f;
-        float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f + 32.0f;
+        // (#3449) imgBox 边距须覆盖图片阴影边距(shadowBlur+spread 设计px × psx/psy),
+        // 否则 pfx 回放拷贝与 scenesnap dirty 漏掉阴影外带 → 阴影硬边界/闪烁。
+        float imgShPx = (imageShadowEnabled() && !aq::shadowOff())
+                            ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f
+                    + (std::max)(32.0f, imgShPx * psx);
+        float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f
+                    + (std::max)(32.0f, imgShPx * psy);
         float prad = vacc::rotation() * 3.14159265f / 180.0f;
         float pcR = cosf(prad), psR = sinf(prad);
         float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
