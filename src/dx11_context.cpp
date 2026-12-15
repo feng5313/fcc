@@ -117,6 +117,7 @@ bool g_fastRenderMode = false;
 namespace render { void dx11FlushRetiredTextures(); }
 // 左右翻转 — viewer状态 + FS层镜像翻转(定义在本文件后部)
 #include "viewer.h"
+#include "viewer_access.h"   // (#3460) vacc::setTexture 交接帧清纹理引用
 #include "media_api.h"   // (#2665 P1b) widEmbed/视频区alpha洞判定
 void dx11FsOverlayFlipH(float mirrorUC);
 
@@ -5076,6 +5077,13 @@ void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动
             // 交接帧重绘(静止节流门下场景不刷=旧帧位图滞留盖vid窗)
             extern void releaseVideoDisplayTexture();
             releaseVideoDisplayTexture();
+            // (#3460) 交接帧同步清viewer纹理引用: 图片→视频切换保留旧图片纹理
+            // (showImage"保留上一帧画面"), releaseVideoDisplayTexture只释放视频
+            // 流式纹理不清引用 → renderer tex!=0不早退, 旧图片quad不透明续绘
+            // 盖住vid窗(视频被完全遮挡)。清引用后tex=0早退(#3452)只承载UI,
+            // 视频区透明透出vid窗; 兼除视频→视频悬垂纹理UB, 退出条件子句
+            // (s_widCompActive && textureId==0)按设计生效(装载期保持合成不翻转)
+            vacc::setTexture((ImTextureID)0, false);
             g_viewer.needsUpdate = true;
         } else {
             dx11ExitWidComposition(g_hwnd);
