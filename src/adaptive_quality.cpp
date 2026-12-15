@@ -72,7 +72,6 @@ constexpr int kMaxLevel = 12;
 constexpr double kUpFps = 100.0;        // 1秒平均帧率高于此值 → 升一档
 constexpr double kDownFps = 36.0;       // 1秒平均帧率低于此值 → 降一档
 constexpr double kStartGraceSec = 2.0;  // 启动宽限(加载期帧率噪声)
-constexpr double kAdjCooldownSec = 2.0; // 调整后冷却(网格/粒子重建稳定期)
 // (#2562) 封顶档贴住容差: pacing落点只能≤上限(高定时器亚毫秒~普通定时器
 // 数毫秒抖动), 均值≥上限×此系数 = 持续贴住 = 帧负载在预算内(升档等效信号)
 constexpr double kCapPinTolerance = 0.95;
@@ -131,7 +130,11 @@ int s_mode = (int)Mode::Auto;
 // ── 自动模式状态(主线程写; autoFx/autoFixed 供安装线程读 → atomic) ──
 std::atomic<int> s_autoFx{(int)Mode::High}; // 自动模式当前档位 0..3
 std::atomic<bool> s_autoFixed{false};       // 来回调节已固定, 冻结决策
-int s_autoBaseline = (int)Mode::High;       // 起步档(安装程序=低, 普通=高)
+int s_autoBaseline = (int)Mode::High;       // 起步档(#3443 固定高)
+// (#3443) 安装器实测帧率采集(供 dyn_mode 默认档判定)
+bool s_instMode = false;
+double s_instFpsSum = 0.0;
+int s_instFpsWindows = 0;
 // 来回调节检测: 滚动记录最近两次调节的方向/起点/时刻,
 // 最近三次方向严格交替(A,B,A)且时间连续(≤100s) = 在两档间弹跳。
 int s_lastAdjDir = 0;      // 上次调节方向 +1升/-1降/0无
@@ -330,41 +333,6 @@ const char* fxName(int fx) {
     return (fx >= 0 && fx <= 3) ? names[fx] : "?";
 }
 
-// 自动模式档位调整(主线程)
-//   target=目标档位 dir=+1升/-1降 fps=触发窗口的平均帧率
-// 来回调节检测: 最近三次调节方向严格交替(降-升-降 / 升-降-升)且每次
-// 距今≤100s = 在两档间弹跳(边界档帧率跨阈值的单步振荡) → 固定于振荡对
-// 中较低档 min(上次起点, 当前档)。多步同向阶段(图片内容切换/性能缓变)
-// 天然不触发(连续同向打破交替); 缓变热节流(半周期≤100s)同样可检出。
-void adjustAuto(int target, int dir, double fps, double now) {
-    int cur = s_autoFx.load();
-    const bool recent1 =
-        s_lastAdjDir != 0 && (now - s_lastAdjT) <= 100.0;
-    const bool recent2 =
-        s_prevDir2 != 0 && (now - s_prevDir2T) <= 100.0;
-    if (recent1 && recent2 && s_prevDir2 != s_lastAdjDir &&
-        dir == s_prevDir2) {
-        int low = std::min(s_lastAdjFrom, cur); // 振荡对中的低档
-        dbgPrint("[自适应画质] 检测到来回调节, 固定档位: %s (1s平均 %.1ffps)\n",
-                 fxName(low), fps);
-        s_autoFx.store(low);
-        applyFxProfile(low);
-        s_autoFixed.store(true);
-        resetAutoTrackers(now, /*keepFixed=*/true);
-        return;
-    }
-    // 滚动记录: 上次 → 上上次, 本次 → 上次
-    s_prevDir2 = s_lastAdjDir;
-    s_prevDir2T = s_lastAdjT;
-    s_lastAdjDir = dir;
-    s_lastAdjFrom = cur;
-    s_lastAdjT = now;
-    s_autoFx.store(target);
-    applyFxProfile(target);
-    dbgPrint("[自适应画质] 自动调节 %s: %s→%s (1s平均 %.1ffps)\n",
-             dir > 0 ? "升档" : "降档", fxName(cur), fxName(target), fps);
-}
-
 } // namespace
 
 // ============================================================================
@@ -374,21 +342,28 @@ void adjustAuto(int target, int dir, double fps, double now) {
 
 void init(bool stressTest, bool installerMode) {
     s_stress = stressTest;
-    // (#2678/#2706风主令) 特效默认关闭门槛(不超过 Intel HD Graphics 520/无卡)
-    // 自动档起步=无特效 — 该级硬件特效跑不动, 起步档即自动档最终值; 旧版普通
-    // 运行一律高起步 → xin"自动识别为高特效"+特效跑不动卡死。门槛外维持原分叉:
-    // 安装=低试探收敛(实测fps定档), 普通=高起步。
-    if (dx11FxLowEndGpu()) {
-        s_autoBaseline = (int)Mode::None;
-    } else {
-        s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;
-    }
-    s_autoFx.store(s_autoBaseline);
+    // (#3443) 特效级别固定为高 — 本项目为照片优化软件, 追求画质而非帧率。
+    // 任何逻辑不再更改特效级别(自动调节决策已移除); 安装程序模式仅用于采集
+    // 实测帧率定默认动态模式(dyn_mode), 不再试探档位。
+    s_autoBaseline = (int)Mode::High;
+    s_mode = (int)Mode::High;
+    s_autoFx.store((int)Mode::High);
     s_inited = true;
-    dbgPrint("[自适应画质] 启用 自动起步档=%s%s\n", fxName(s_autoBaseline),
+    // 安装器帧率采集复位(供 dyn_mode 默认档判定)
+    s_instFpsSum = 0.0;
+    s_instFpsWindows = 0;
+    s_instMode = installerMode;
+    dbgPrint("[自适应画质] 启用 特效级别固定=高%s\n",
              s_stress ? " (压测模式)" : "");
-    applyModeProfile(); // 持久化的模式立即生效
+    applyModeProfile(); // 高档 profile 立即生效
     resetAutoTrackers(platformTimeNow(), false);
+}
+
+// (#3443) 安装器实测帧率采集: tick 每完成一个1秒窗口(启动宽限后)累加,
+// 安装末尾 installerAvgFps() 读取均值 → dyn_mode 默认档(<30静态/30~60节能/>60动态)。
+double installerAvgFps() {
+    if (s_instFpsWindows <= 0) return 0.0;
+    return s_instFpsSum / (double)s_instFpsWindows;
 }
 
 // 特效全禁判定: 固定档=无, 或自动模式降到无档; (#2655) 预热期恒禁
@@ -521,29 +496,14 @@ void setMode(int m) {
 void tick(double /*frameSec*/, double curTime) {
     if (!s_inited) return;
 #ifdef _WIN32
-    // (#3410) 自动调节仅顶层独占时开启: 非顶层(被其他窗口/应用覆盖)时帧率被
-    // 节流/遮挡失真, 据此升降档必误判(双开fcc后台实例被降档→振荡混乱)。
-    // 壁纸模式窗口非前台属正常独占态, 不冻结。冻结期重置窗口统计, 防陈旧
-    // 数据污染回顶层后的首个决策窗口。
+    // (#3410) 帧率测量仅顶层独占时有效: 非顶层(被其他窗口/应用覆盖)时帧率被
+    // 节流/遮挡失真。壁纸模式窗口非前台属正常独占态, 不冻结。冻结期重置窗口
+    // 统计, 防陈旧数据污染回顶层后的首个窗口。
     if (!platformWindowIsForeground() && !desktopWallpaperIsActive()) {
         s_winFrames = 0;
         s_winElapsed = 0.0;
         return;
     }
-#endif
-    // 无GPU环境(非用户显式授权档): 物理已全禁用, 无可降级
-    // (#2361) 向导强制开启的固定档(低/中/高)恢复tick(粒子延迟重应用等);
-    // Auto/无档维持基准旁路
-    if (::g_fastRenderMode && !fastFxAllowedCore()) return;
-    // (#2354风主00:49令) UPLW 呈现路径(①Intel真GPU: staging回读病态 24-54ms
-    // 主导帧间隔; ②WARP: 软件光栅渲染本身慢) — avgFps 都不能反映可补救的
-    // 性能, 自动降档只会把用户硬件一路降到"无特效"(风主: win10特效高也
-    // 有15fps可接受/xin不是低性能硬件)。自动决策停用; 固定档/粒子重应用
-    // 等非决策逻辑照常, 用户手动档位不受影响。
-    if (dx11UplwActive()) return;
-#ifdef _WIN32
-    // 编辑器模式: 渲染管线完全不同(编辑器自己管网格), 不干预
-    if (editor::isEditorActive()) return;
 #endif
 
     // ── 真实帧间隔 = 本帧开始时刻 - 上帧开始时刻 ──
@@ -571,42 +531,17 @@ void tick(double /*frameSec*/, double curTime) {
 
     // 诊断: 每窗口打印一次(仅压测模式)
     if (s_stress)
-        dbgPrint("[自适应画质] win fps=%.1f 档=%s fixed=%d\n",
-                 avgFps, fxName(s_autoFx.load()), (int)s_autoFixed.load());
+        dbgPrint("[自适应画质] win fps=%.1f 档=%s\n",
+                 avgFps, fxName(s_autoFx.load()));
 
-    // 决策仅自动模式且未固定(#7822: 固定档位冻结自动决策)
-    if ((Mode)s_mode != Mode::Auto) return;
-    if (s_autoFixed.load()) return;
-    // 启动宽限(加载/首图期帧率噪声大) + 调整后冷却(重建稳定期)
-    if (curTime < kStartGraceSec) return;
-    if (curTime - s_lastAdjT < kAdjCooldownSec) return;
-
-    // 压测两阶段: 阶段1(前20s)强制降档驱动至无; 阶段2强制升档驱动至高
-    // — 验证档位profile全链(粒子缩放/清场补满/网格重建/渲染档)切换正确;
-    //   相位边界单次反转(降→升)不构成严格交替, 不会误触发来回调节固定
-    bool stressPhase1 = s_stress && curTime < 20.0;
-    // (#2562) 封顶档(默认100上限)测不出">阈值"——升档改判贴住上限等效信号
-    double upThreshold = kUpFps;
-    bool pinMode = upPinModeThreshold(upThreshold);
-    bool wantUp = s_stress ? !stressPhase1
-              : pinMode    ? (avgFps >= upThreshold)
-                           : (avgFps > kUpFps);
-    // (#2654) 降档阈值感知节流上限: 内容被mediaMode节流(如30fps视频)时
-    // 1秒平均30fps是节流结果≠过载 — 阈值收紧到cap×0.9, 贴住节流上限
-    // (含pacing落点容差)不降档; 无上限(0)维持原36fps语义。
-    double downThreshold = kDownFps;
-    {
-        double cap = effectiveCapFps();
-        if (cap > 0.0) downThreshold = std::min(kDownFps, cap * 0.9);
+    // (#3443) 安装器实测帧率采集: 启动宽限(加载期帧率噪声)后累加窗口均值,
+    // 安装末尾 installerAvgFps() 读取 → dyn_mode 默认档(<30静态/30~60节能/>60动态)。
+    if (s_instMode && curTime >= kStartGraceSec) {
+        s_instFpsSum += avgFps;
+        s_instFpsWindows++;
     }
-    bool wantDown = s_stress ? stressPhase1 : (avgFps < downThreshold);
 
-    int cur = s_autoFx.load();
-    if (wantDown && cur > 0) {
-        adjustAuto(cur - 1, -1, avgFps, curTime);
-    } else if (wantUp && cur < (int)Mode::High) {
-        adjustAuto(cur + 1, +1, avgFps, curTime);
-    }
+    // (#3443) 特效级别固定为高 — 自动升降档/来回调节检测决策已移除。
 }
 
 // 柔体渲染网格密度 pending (公开接口 — 匿名namespace外的包装)

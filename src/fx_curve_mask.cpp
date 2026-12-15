@@ -709,6 +709,14 @@ size_t currentCurveSig(Slot slot) {
     return curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
 }
 
+// (#3443) 已栅格化版本签名 — 掩码纹理实际内容版本(sync成功/后台烘焙
+// 完成时更新); 海洋静帧缓存指纹用(曲线编辑→mask重栅→缓存失效重渲染)。
+size_t rasterSig(Slot slot) {
+    const SlotState& s = slotRef(slot);
+    return s.lastCurveSig ^ (s.active ? ~size_t(0) : size_t(0)) ^
+           (size_t)s.res;
+}
+
 // 栅格版本一致性 — sync() 成功路径把 lastCurveSig 更新为当前
 //   sig; heavy 分帧跳过/quiet 期时保持旧值 → 据此判断"该槽 mask 已含 sig"
 bool rasterUpToDate(Slot slot, size_t curveSig) {

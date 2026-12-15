@@ -9,6 +9,7 @@
 #include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829); toast宽度 g_config.toastWidth
 #include "tip_dismiss.h" // (#2836) toast「不再提示」链接矩形登记
 #include "adaptive_quality.h" // 弱GPU自适应画质(阴影降级查询)
+#include "dyn_mode.h"         // 动态模式(#3443: 信息栏档名/隐藏FPS段)
 // 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
 extern "C" void selfInstOverlayHook();
 extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可交互)
@@ -5072,9 +5073,10 @@ struct InfoBarCtx {
     float baseSize = 0, centerFontH = 0;
     float appW = 0, verW = 0, spacerW = 0, nameVerGap = 0;
     float infoW = 0, fpsW = 0, suffixW = 0, wheelW = 0, hideW = 0;
-    float topmostW = 0, residentW = 0, multiInstW = 0, fxW = 0;
-    const char* fxLabels[5] = {};
-    int fxMode = 0;
+    float topmostW = 0, residentW = 0, multiInstW = 0, dynW = 0;
+    const char* dynLabels[3] = {}; // 动态模式档名(#3443): 静态/节能/动态
+    int dynMode = 2;               // 当前动态模式档(0静态/1节能/2动态)
+    bool hideFps = false;          // 静态/节能档隐藏FPS段(fpsMode强制垂直同步)
     float kFxGap = 20.0f, kSwGap = 14.0f;
     float kNavBtnS = 0, kNavBtnGap = 2.0f, kNavBtnsW = 0, kNavInfoGap = 10.0f;
     float startX = 0;
@@ -5408,25 +5410,25 @@ static void rfInfoBarLayout(ViewerState& v, InfoBarCtx& c) {
     float& topmostW = c.topmostW; topmostW = ImGui::CalcTextSize(c.topmostHint).x;
     float& residentW = c.residentW; residentW = ImGui::CalcTextSize(c.residentHint).x;
     float& multiInstW = c.multiInstW; multiInstW = ImGui::CalcTextSize(c.multiInstHint).x;
-    // 特效级别开关(FPS左侧, 左右各20px间隔)
+    // 动态模式开关(FPS左侧, 左右各20px间隔) (#3443: 接管原特效级别设置位)
     // 禁止static缓存_()结果 — static数组仅首次执行时初始化,
-    // 之后语言切换/翻译异步加载完成都不再更新(信息栏特效档位恒显启动时语言);
-    // 每帧查表(5次hash查询)开销可忽略, 与信息栏其他文案(snvprintf+_())同模式
-    const char* (&fxLabels)[5] = c.fxLabels;
-    fxLabels[0] = _("特效:无"); fxLabels[1] = _("特效:低"); fxLabels[2] = _("特效:中");
-    fxLabels[3] = _("特效:高"); fxLabels[4] = _("特效:自动");
-    int& fxMode = c.fxMode;
-    fxMode = aq::mode();
-    // 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
-    // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)
-    if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
-    float& fxW = c.fxW; fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
+    // 之后语言切换/翻译异步加载完成都不再更新;
+    // 每帧查表(3次hash查询)开销可忽略, 与信息栏其他文案(_())同模式
+    const char* (&dynLabels)[3] = c.dynLabels;
+    dynLabels[0] = _("静态"); dynLabels[1] = _("节能"); dynLabels[2] = _("动态");
+    int& dynMode = c.dynMode;
+    dynMode = dynmode::mode();
+    if (dynMode < 0 || dynMode > 2) dynMode = 2;
+    float& dynW = c.dynW; dynW = ImGui::CalcTextSize(dynLabels[dynMode]).x;
+    // 静态/节能档: fpsMode强制垂直同步, 隐藏FPS段(#3443)
+    c.hideFps = dynmode::fpsModeForcedVsync();
     float& kFxGap = c.kFxGap; kFxGap = 20.0f; // 左右间隔(像素)
     float& kSwGap = c.kSwGap; kSwGap = 14.0f; // #2281 开关组(fps..多实例)热区间真实间隙
     ImGui::PopFont();
     float& spacerW = c.spacerW; spacerW = ImGui::CalcTextSize("    ").x;
     float& nameVerGap = c.nameVerGap; nameVerGap = ImGui::CalcTextSize(" ").x;
-    // 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
+    // 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 动态模式
+    //          + FPS(静态/节能隐藏) + ...
     // （文件名单独绘制于信息栏最左侧，见下方最左组）
     // (#2581) 超大字体自适应：导航图标按钮随主字体放大(24px基准)，不顶满信息栏
     float& kNavBtnS = c.kNavBtnS;
@@ -5434,7 +5436,9 @@ static void rfInfoBarLayout(ViewerState& v, InfoBarCtx& c) {
     float& kNavBtnGap = c.kNavBtnGap; kNavBtnGap = 2.0f;
     float& kNavBtnsW = c.kNavBtnsW; kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
     float& kNavInfoGap = c.kNavInfoGap; kNavInfoGap = 10.0f;
-    float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
+    float centerW = kNavBtnsW + kNavInfoGap + infoW + dynW + kFxGap * 2 +
+                    (c.hideFps ? 0.0f : fpsW) +
+                    suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
     float totalW = appW + nameVerGap + verW + spacerW + centerW;
     float& startX = c.startX; startX = (v.screenW - totalW) * 0.5f;
 
@@ -5682,63 +5686,46 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
     const ImVec2 mousePos = c.mousePos;
     const float centerFontH = c.centerFontH;
 
-    // 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
-    // #10892 安装程序版: 纯展示 — 无hover高亮/tooltip/点击热区
+    // 动态模式开关（FPS左侧, 可点击循环 静态→节能→动态→静态, 左右各20px间隔）
+    // (#3443: 接管原特效级别设置位) #10892 安装程序版: 纯展示 — 无hover/tooltip/热区
     curX += c.kFxGap;
     {
-        const bool fxInteractive = !selfinst::g_installerMode;
-        float fx1 = curX, fy1 = 4.0f, fx2 = curX + c.fxW, fy2 = 4.0f + centerFontH;
-        bool fxHov = fxInteractive &&
+        const bool dynInteractive = !selfinst::g_installerMode;
+        float fx1 = curX, fy1 = 4.0f, fx2 = curX + c.dynW, fy2 = 4.0f + centerFontH;
+        bool fxHov = dynInteractive &&
                      (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
-        // 档位基色: 无=灰 低=红 中=橙 高=绿 自动=青蓝
-        ImU32 fxBasic;
-        switch ((aq::Mode)c.fxMode) {
-            case aq::Mode::None: fxBasic = IM_COL32(150, 150, 150, (int)(255 * alpha)); break;
-            case aq::Mode::Low:  fxBasic = IM_COL32(255, 90, 90, (int)(255 * alpha)); break;
-            case aq::Mode::Mid:  fxBasic = IM_COL32(255, 165, 30, (int)(255 * alpha)); break;
-            case aq::Mode::High: fxBasic = IM_COL32(80, 220, 80, (int)(255 * alpha)); break;
-            default:             fxBasic = IM_COL32(80, 200, 255, (int)(255 * alpha)); break; // 自动
+        // 基色: 静态=灰 节能=绿 动态=蓝 (#16770 风主令配色)
+        ImU32 dynBasic;
+        switch (c.dynMode) {
+            case 0:  dynBasic = IM_COL32(150, 150, 150, (int)(255 * alpha)); break; // 静态=灰
+            case 1:  dynBasic = IM_COL32(80, 220, 80, (int)(255 * alpha)); break;   // 节能=绿
+            default: dynBasic = IM_COL32(80, 160, 255, (int)(255 * alpha)); break;  // 动态=蓝
         }
-        ImU32 fxCol = fxHov
+        ImU32 dynCol = fxHov
             ? IM_COL32(255, 235, 120, (int)(255 * alpha))
-            : fxBasic;
+            : dynBasic;
         if (fxHov) {
+            // hover 高亮背景(#16769 风主令: 删除hover提示tooltip, 仅保留背景高亮)
             ImGui::GetForegroundDrawList()->AddRectFilled(
                 ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                 IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-            // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突);
-            // 特效锁定时不显示悬浮提示(点击给toast)
-            if (!aq::fxSwitchLocked() && (aq::Mode)c.fxMode == aq::Mode::Auto) {
-                int lv = aq::currentLevel();
-                const char* tip = (lv == 0) ? _("当前:高")
-                                 : (lv <= 4) ? _("当前:中")
-                                 : (lv <= 11) ? _("当前:低") : _("当前:无");
-                // 来回调节固定后追加"已固定"(#2344)
-                if (aq::autoFixed()) {
-                    char tipFx[96];
-                    snprintf(tipFx, sizeof(tipFx), "%s (%s)", tip,
-                             _("已固定"));
-                    infoBarTooltip(tipFx);
-                } else {
-                    infoBarTooltip(tip);
-                }
-            }
         }
         ImGui::GetForegroundDrawList()->AddText(
             ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
-            fxCol, c.fxLabels[c.fxMode]);
+            dynCol, c.dynLabels[c.dynMode]);
         // 记录点击区域(仅可交互版; 安装程序版保持 invalid,
         // input_handler 的 onFx 恒 false → 点击不触发切换)
-        if (fxInteractive) {
+        if (dynInteractive) {
             g_infoBarFxBtn.x1 = fx1; g_infoBarFxBtn.y1 = fy1;
             g_infoBarFxBtn.x2 = fx2; g_infoBarFxBtn.y2 = fy2;
             g_infoBarFxBtn.valid = true;
         }
     }
-    curX += c.fxW + c.kFxGap;
+    curX += c.dynW + c.kFxGap;
 
     // FPS 部分（可点击，根据模式着色：0=绿, 1=蓝, 2=橙）
-    {
+    // (#3443) 静态/节能档隐藏(fpsMode强制垂直同步, 无需调节)
+    if (!c.hideFps) {
         float fx1 = curX, fy1 = 4.0f, fx2 = curX + c.fpsW, fy2 = 4.0f + centerFontH;
         bool fpsHov = (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
         // 根据 fpsMode 选择基色
@@ -5783,8 +5770,10 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
         g_infoBarFpsBtn.x1 = fx1; g_infoBarFpsBtn.y1 = fy1;
         g_infoBarFpsBtn.x2 = fx2; g_infoBarFpsBtn.y2 = fy2;
         g_infoBarFpsBtn.valid = true;
+        curX += c.fpsW;
+    } else {
+        g_infoBarFpsBtn.valid = false; // 隐藏: 无热区, 点击不触发切换
     }
-    curX += c.fpsW;
 
     // suffix 部分（白色: 音量/进度等, 紧跟FPS的状态文字, 无热区）
     if (c.suffixStr[0]) {

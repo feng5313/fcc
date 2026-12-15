@@ -28,6 +28,7 @@
 #include "log.h"
 #include "wake_registry.h"   // 序14/16: pending进入编辑器即时唤醒
 #include "adaptive_quality.h" // 特效级别切换
+#include "dyn_mode.h"         // 动态模式切换(#3443)
 #include "debug_server.h"     // toggle_debug_server 动作
 #include "env.h"              // debugServerPort 记录
 #include "llm/llm_ui.h"       // toggle_llm_chat 动作(AI助手窗口)
@@ -4447,25 +4448,15 @@ static bool pmInfoBarTextHotspots(ViewerState &v, const POINT &cursorPos) {
           v.needsUpdate = true;
         }
         if (s_pressedOnFx && onFx) {
-          // 硬件性能不足锁(安装程序写入)下特效未安装 — 提示后不切换
-          if (aq::fxSwitchLocked()) {
-            v.showToast(_("特效未安装"));
-            v.showInfoBar();
-          } else {
-            // 简单正向循环 无→低→中→高→自动→无
-            int newFx = (aq::mode() + 1) % 5;
-            aq::setMode(newFx);
-            g_config.fxQuality = newFx;
-            settingsSave();
-            // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
-            // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
-            const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                       _("特效:中"), _("特效:高"),
-                                       _("特效:自动")};
-            v.showToast(fxLabels[newFx]);
-            v.showInfoBar();
-            v.needsUpdate = true;
-          }
+          // 动态模式正向循环 静态→节能→动态→静态 (#3443: 接管原特效级别设置位)
+          int newDyn = (dynmode::mode() + 1) % 3;
+          dynmode::setMode(newDyn);
+          // 不用static缓存 — 每次调用即查表(与上方modeName同模式)
+          const char* dynLabels[3] = {_("静态"), _("节能"), _("动态")};
+          v.showToast(std::string(_("动态模式")) + ": " + dynLabels[newDyn],
+                      g_config.toastDuration, kToastColDefault, "动态模式");
+          v.showInfoBar();
+          v.needsUpdate = true;
         }
         // 导航三按钮 — 左切换/右切换=切图；播放/暂停=媒体控制(同空格键)或幻灯片开关
         if (s_pressedOnNavPrev && onNavPrev) {

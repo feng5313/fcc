@@ -36,6 +36,7 @@
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
 #include "../platform_time.h"    // platformGetTime (#2655 FAILED日志节流)
 #include "../adaptive_quality.h"  // #2669 aq::effectiveMode(烟雾体积云分辨率/步数分级)
+#include "../dyn_mode.h"          // #3443 dynmode::particlesSkipFadeIn(静态档粒子跳淡入)
 #include "../dx11_sky.h"          // #2669 noise3DSrvLazy/noise3DSampler(云噪声3D桥接)
 #include <windows.h>             // VK_SHIFT(烟雾交互Shift反转, 云交互#2663同源)
 #include "particle/../input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
@@ -3011,6 +3012,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         bv.uLightDomain.w = lightOffY_;
         bv.uLightScale.x = lightScaleX_;
         bv.uLightScale.y = lightScaleY_;
+        // (#3443) z=静态档粒子跳淡入(uLightScale.zw保留位): 1=出生ramp跳过,
+        // 粒子直接满尺寸/满透明显示(vs_particle grow=1.0)
+        bv.uLightScale.z = dynmode::particlesSkipFadeIn() ? 1.0f : 0.0f;
         // 布料形变场(#2191跟随): 光影点光光心warp — 全图布料激活帧
         // deformSrv有效(uDeformParams.x=1); imgRectFbo_=RT域图片内容矩形
         {

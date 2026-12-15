@@ -18,6 +18,7 @@
 #include "dx11_context.h"
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
 #include "adaptive_quality.h"   // 特效级别=无 → 摆动全禁
+#include "dyn_mode.h"           // (#3443) 动态模式门控(静态档树林草地冻结)
 #include "fx_curve_mask.h"
 #include "curve.h"              // hasWindSwayCurves, g_overlay
 #include "texture_cache.h"      // g_pixelCache (叠加图导出读图像像素)
@@ -1129,6 +1130,10 @@ void frame(const Params& p) {
     double now = platformGetTime();
     float dt = windstate::step(s_wind, kWindSway, now, p.windAmp, p.gustAmp,
                                p.windDirX, p.windDirY);
+    // (#3443/#16771) 静态档: 树林/草地摆动冻结 — dt=0(求解器不推进=摆动
+    // 停止, 画面静止); 触发帧(参数变化/缩放静定)按真实dt推进一次。
+    if (dynmode::allEffectsGated() && !dynmode::consumeTrigger())
+        dt = 0.0f;
 
     // ── sway 覆盖区: 每槽各自 bounds → 屏幕 AABB (双 draw scissor) ──
     //   森林/草地矩形分开绘制: PS 像素 = 两矩形并集(通常远小于 bounds∪ 单矩形,

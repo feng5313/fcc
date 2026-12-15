@@ -11,6 +11,7 @@
 #include "dx11_ocean.h"
 #include "fov_util.h"   // (#3307) fovH 公共 util
 #include "dx11_context.h"
+#include "dyn_mode.h"        // (#3443) 动态模式门控(静态/节能水流平流冻结)
 #include "dx11_ocean_fft.h"   // #2100 FFT 波场 (GodotOceanWaves 移植)
 #include "dx11_ocean_grid.h"  // #2180 3D 网格几何 pass (风主钦定方案B)
 #include "dx11_worley.h"   // #9656二轮: 泡沫worley图集
@@ -21,6 +22,7 @@
 #include "fx_curve_mask.h"
 #include "weather_system.h"
 #include "viewer.h"
+#include "viewer_access.h"   // (#3443) vacc::lastMouseX — 静帧缓存指纹(经分域访问器)
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
@@ -863,11 +865,174 @@ bool shouldRun() {
     return fxcurvemask::active(fxcurvemask::Slot::Ripple);
 }
 
+// ── (#3443) 静态/节能档静帧区域缓存 ─────────────────────────────────────
+// 非触发帧: 海洋整链(场景捕获/FFT compute/海面PS/网格/LUT)全部跳过,
+// [水mask bbox±128px]区域缓存拷回主RT — FFT海面效果恒显示(#16786: 不动态
+// 更新≠不画), 波形/水流/光照冻结; 触发帧(参数变化/缩放静定/昼夜tick,
+// dynmode::consumeRenderTrigger)全链重渲染+重捕获。
+// 指纹: 视图6元组+鼠标(天空视差经反射入海面)+RT尺寸+mask签名+区域矩形;
+// 布料变形场在场(底图逐帧变化)不回放。动态档恒全渲染。
+static ID3D11Texture2D* s_ocTex = nullptr;
+static int s_ocW = 0, s_ocH = 0;
+static bool s_ocValid = false;
+static int s_ocRect[4] = {0, 0, 0, 0};        // 主RT像素 {x, y, w, h}
+static float s_ocV[6] = {0, 0, 0, 0, 0, 0};  // xf: cx cy dw dh cosR sinR
+static unsigned long long s_ocMaskSig = 0;
+
+// 主RT像素水bbox: 图像UV→屏幕(与 frame() 内 sb 计算同源)
+static bool ocMaskBBox(const ImageXform& xf, int& x, int& y, int& w, int& h) {
+    float uMin, vMin, uMax, vMax;
+    if (!fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
+                                  uMax, vMax))
+        return false;
+    auto uvPx = [&](float u, float v, float& ox, float& oy) {
+        float px = (u - 0.5f) * xf.dw, py = (v - 0.5f) * xf.dh;
+        ox = xf.cx + px * xf.cosR - py * xf.sinR;
+        oy = xf.cy + px * xf.sinR + py * xf.cosR;
+    };
+    float px[4], py[4];
+    uvPx(uMin, vMin, px[0], py[0]);
+    uvPx(uMax, vMin, px[1], py[1]);
+    uvPx(uMin, vMax, px[2], py[2]);
+    uvPx(uMax, vMax, px[3], py[3]);
+    float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
+    for (int i = 1; i < 4; i++) {
+        minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
+        minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
+    }
+    minX -= 2.0f; minY -= 2.0f; maxX += 2.0f; maxY += 2.0f;   // mask边缘半像素余量
+    int cx0 = (std::max)(0, (int)floorf(minX));
+    int cy0 = (std::max)(0, (int)floorf(minY));
+    int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
+    int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
+    if (cx1 <= cx0 || cy1 <= cy0) return false;
+    x = cx0; y = cy0; w = cx1 - cx0; h = cy1 - cy0;
+    return true;
+}
+
+// 区域矩形(±128px 余量, 与 scenesnap::dirty 同域: 网格位移/浪峰外溢)
+static void ocRegionRect(const ImageXform& xf, int rect[4]) {
+    int bx, by, bw, bh;
+    if (ocMaskBBox(xf, bx, by, bw, bh)) {
+        const int m = 128;
+        rect[0] = (std::max)(0, bx - m);
+        rect[1] = (std::max)(0, by - m);
+        rect[2] = (std::min)(g_dx11.width, bx + bw + m) - rect[0];
+        rect[3] = (std::min)(g_dx11.height, by + bh + m) - rect[1];
+    } else {
+        rect[0] = 0; rect[1] = 0;   // 无bbox → 全屏scissor路径, 缓存全幅
+        rect[2] = g_dx11.width;
+        rect[3] = g_dx11.height;
+    }
+}
+
+// 冻结帧缓存命中判定(指纹核对)
+static bool ocFrozenHit(const ImageXform& xf) {
+    if (!s_ocValid || !s_ocTex || !g_dx11.sceneTex || !g_dx11.context) return false;
+    if (s_ocW != g_dx11.width || s_ocH != g_dx11.height) return false;
+    // 布料已冻结(updateSoftBody dt=0, deform场恒定) — 海面输出恒定可回放;
+    // 布料活动期(触发帧/拖动)经 consumeRenderTrigger/视图元组失配走全渲染。
+    // (#3443/#16817) 移除鼠标失配检查: 静态/节能档海洋须冻结, 鼠标移动(天空视差→
+    // 海面反射)不得触发重渲染(#16771/#16817风主实锤: 鼠标动即海洋更新)。反射随视差
+    // 的微小错位可接受(冻结优先); 视图6元组/mask/rect 仍校验。
+    if (std::fabs(xf.cx - s_ocV[0]) > 0.05f ||
+        std::fabs(xf.cy - s_ocV[1]) > 0.05f ||
+        std::fabs(xf.dw - s_ocV[2]) > 0.05f ||
+        std::fabs(xf.dh - s_ocV[3]) > 0.05f ||
+        std::fabs(xf.cosR - s_ocV[4]) > 1e-4f ||
+        std::fabs(xf.sinR - s_ocV[5]) > 1e-4f)
+        return false;
+    // mask签名(线框编辑→重栅格) + 区域矩形
+    if (fxcurvemask::rasterSig(fxcurvemask::Slot::Ripple) != s_ocMaskSig)
+        return false;
+    int rect[4];
+    ocRegionRect(xf, rect);
+    for (int i = 0; i < 4; i++)
+        if (rect[i] != s_ocRect[i]) return false;
+    return true;
+}
+
+// 冻结帧回放: 区域拷回主RT + scenesnap 脏标记(下游 sway/orn 消费)
+// (#3443c根修) box 用绝对坐标 {rect0,rect1,rect0+w,rect1+h} + Dst偏移同值:
+// 源区域[R]→目的[R]同坐标拷贝。旧版 box={0,0,w,h}+Dst(rect0,rect1) 读源左上角
+// [0..w]而非[R] — 捕获写s_ocTex[R]、回放读s_ocTex[0..]错位, 水域在底部(rect1>0)
+// 时回放灌入顶部陈旧/未初始化内容 = 两条带狗屎(#16811风主实锤)。
+static void ocFrozenReplay() {
+    D3D11_BOX box = {};
+    box.left = (UINT)s_ocRect[0];
+    box.top = (UINT)s_ocRect[1];
+    box.right = (UINT)(s_ocRect[0] + s_ocRect[2]);
+    box.bottom = (UINT)(s_ocRect[1] + s_ocRect[3]);
+    box.back = 1;
+    g_dx11.context->CopySubresourceRegion(g_dx11.sceneTex, 0, s_ocRect[0],
+                                          s_ocRect[1], 0, s_ocTex, 0, &box);
+    int rect[4] = {s_ocRect[0], s_ocRect[1], s_ocRect[0] + s_ocRect[2],
+                   s_ocRect[1] + s_ocRect[3]};   // scenesnap 协议 {x0,y0,x1,y1}
+    scenesnap::dirty(rect);
+}
+
+// 全渲染帧尾捕获(仅静态/节能档启用期 — 动态档无需缓存)
+static void ocFrozenCapture(const ImageXform& xf) {
+    int rect[4];
+    ocRegionRect(xf, rect);
+    if (rect[2] <= 0 || rect[3] <= 0 || !g_dx11.sceneTex || !g_dx11.context) {
+        s_ocValid = false;
+        return;
+    }
+    if (!s_ocTex || s_ocW != g_dx11.width || s_ocH != g_dx11.height) {
+        if (s_ocTex) { s_ocTex->Release(); s_ocTex = nullptr; }
+        s_ocW = 0; s_ocH = 0;
+        D3D11_TEXTURE2D_DESC td = {};
+        g_dx11.sceneTex->GetDesc(&td);   // 格式与主RT一致(同pfx缓存)
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = 0;
+        td.MiscFlags = 0;
+        td.CPUAccessFlags = 0;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_ocTex))) {
+            s_ocTex = nullptr;
+            s_ocValid = false;
+            return;
+        }
+        s_ocW = g_dx11.width;
+        s_ocH = g_dx11.height;
+    }
+    // (#3443c根修) box 绝对坐标 {rect0,rect1,rect0+w,rect1+h} + Dst偏移同值:
+    // sceneTex[R]→s_ocTex[R]同坐标捕获(与 ocFrozenReplay 对称)。旧版读sceneTex
+    // 左上角[0..w]写入s_ocTex[R] — 与回放读取错位 = 水域底部狗屎根因。
+    D3D11_BOX box = {};
+    box.left = (UINT)rect[0];
+    box.top = (UINT)rect[1];
+    box.right = (UINT)(rect[0] + rect[2]);
+    box.bottom = (UINT)(rect[1] + rect[3]);
+    box.back = 1;
+    g_dx11.context->CopySubresourceRegion(s_ocTex, 0, rect[0], rect[1], 0,
+                                          g_dx11.sceneTex, 0, &box);
+    memcpy(s_ocRect, rect, sizeof(s_ocRect));
+    s_ocV[0] = xf.cx; s_ocV[1] = xf.cy; s_ocV[2] = xf.dw; s_ocV[3] = xf.dh;
+    s_ocV[4] = xf.cosR; s_ocV[5] = xf.sinR;
+    s_ocMaskSig = (unsigned long long)fxcurvemask::rasterSig(
+        fxcurvemask::Slot::Ripple);
+    s_ocValid = true;
+}
+
+
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
+    // (#3443) 静态/节能档非触发帧: 静帧区域缓存回放 — 场景捕获/FFT compute/
+    // 海面PS/网格/LUT 整链跳过(仿真相位冻结, 恢复帧 dt 由既有 0.5s 钳幅收敛
+    // 到单帧步长=无跳变), [水bbox±128]缓存拷回主RT: FFT海面效果恒显示,
+    // 波形/水流/光照冻结; 触发帧(参数变化/缩放静定/昼夜tick)走全渲染+重捕获。
+    if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger() &&
+        ocFrozenHit(xf)) {
+        ocFrozenReplay();
+        return;
+    }
     gpuDbgRegister(kGpuDbgAtmosComp, "atmos_comp");
     GPU_DBG_SCOPE(kGpuDbgAtmosComp);   // (#2354) 海洋帧全段: 捕获+FFT sim+海面PS+大气透视
     if (!captureScene()) return;
@@ -882,12 +1047,23 @@ void frame() {
     // 330fps时波场更新110Hz, 波速~1.8m/s×9ms≈1.6cm位移/更新 肉眼不可分辨。
     // SRV保留上帧, 海面PS照常全速渲染。
     static unsigned s_fftTick = 0;
-    bool fftAdvance = (++s_fftTick % 3u) == 0u;
+    // (#3443) 静态/节能触发帧强制推进: 参数变化须即时重烘谱(不等1/3轮次);
+    // FFT未就绪亦强制推进(冻结前烘成波场); 动态档维持 1/3 节流。
+    bool fftAdvance = (dynmode::oceanSkyGated() &&
+                       (dynmode::consumeRenderTrigger() || !dx11oceanfft::ready())) ||
+                      ((++s_fftTick % 3u) == 0u);
     dx11oceanfft::frameUpdate(fftAdvance);
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
     bool fftOn = dx11oceanfft::ready() && fftDisp && fftNorm;
+    // (#3443/#16810/#16811) 静态/节能档泡沫快进: FFT就绪后一次性大step连跑级联,
+    // 泡沫瞬时成熟(免实时暖机数秒持续更新), 海洋渲染完整即冻结。仅一次。
+    static bool s_ocFoamWarm = false;
+    if (dynmode::oceanSkyGated() && fftOn && !s_ocFoamWarm) {
+        dx11oceanfft::warmupFoam(25);
+        s_ocFoamWarm = true;
+    }
     auto ci0 = dx11oceanfft::cascadeInfo(0);
     auto ci1 = dx11oceanfft::cascadeInfo(1);
 
@@ -970,6 +1146,8 @@ void frame() {
         double fnow = platformGetTime();
         float fdt = (float)(s_flowLastT > 0 ? fnow - s_flowLastT : 0.016);
         s_flowLastT = fnow;
+        // (#3443) 冻结帧经 frame() 入口早退不达此处; 触发帧恢复时 dt>0.5s
+        // 钳到单帧步长(下方既有钳幅) = 平流相位冻结无跳变。
         if (fdt < 0.0f || fdt > 0.5f) fdt = 0.016f;
         dx11oceanfft::CascadeDebug cd;
         dx11oceanfft::cascadeDebug(0, cd);
@@ -1463,6 +1641,9 @@ void frame() {
     } else {
         scenesnap::dirtyAll();
     }
+    // (#3443) 静态/节能档启用期: 帧尾捕获区域缓存(供后续非触发帧回放)。
+    // FFT就绪(fftOn)即捕获(泡沫已warmupFoam快进成熟), 海洋渲染完整即冻结。
+    if (dynmode::oceanSkyGated() && fftOn) ocFrozenCapture(xf);
 }
 
 void setParticleOverlay(void* srv, bool flipY,
@@ -1518,6 +1699,10 @@ void shutdown() {
     SAFE_RELEASE(s_sampMask);
     SAFE_RELEASE(s_rs);
     SAFE_RELEASE(s_rsScissor);   // #2281 P6
+    SAFE_RELEASE(s_ocTex);   // (#3443) 静帧区域缓存
+    s_ocW = s_ocH = 0;
+    s_ocValid = false;
+    s_ocMaskSig = 0;
     SAFE_RELEASE(s_dss);
     SAFE_RELEASE(s_bs);
     s_shaderGen = -1;

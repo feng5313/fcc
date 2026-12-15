@@ -25,6 +25,7 @@
 #include "particle/particle_ui.h"  // g_particleUI(particle.uiVisible)
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
 #include "adaptive_quality.h"      // aq::mode/effectsDisabled (#2180 特效级别env)
+#include "dyn_mode.h"              // dynmode::* (#3443 动态模式env)
 #include "media_api.h"             // #2654 media::estimatedFps()/contentFps() env键
 #include "photo_editor/editor.h"   // #2678 editor::g_cursorState/isEditorActive(光标跟随env诊断)
 #include "platform_time.h"         // #2678 platformGetTime(光标滞后ms)
@@ -699,8 +700,29 @@ void Env::initBuiltins() {
                      [] { return aq::effectsDisabled(); }, nullptr,
                      "特效全禁(级别=无)");
         registerInt("aq.currentLevel",
-                    [] { return (long long)aq::currentLevel(); }, nullptr,
-                    "实际档位 0全开..12最低(只读)");
+                     [] { return (long long)aq::currentLevel(); }, nullptr,
+                     "实际档位 0全开..12最低(只读)");
+        registerInt("aq.installerAvgFps",
+                     [] { return (long long)aq::installerAvgFps(); }, nullptr,
+                     "(#3443) 安装器实测帧率均值(只读, 供动态模式默认档)");
+    }
+
+    // ---- dyn.* (动态模式 #3443: debug-server/Lua 实时切换) ----
+    {
+        registerInt("dyn.mode",
+            [] { return (long long)dynmode::mode(); },
+            [](long long v) {
+                int m = (int)v;
+                // setMode→settingsSave → 主线程路由(与信息栏切换同路径)
+                fcc::mainThreadPost([m] { dynmode::setMode(m); });
+            },
+             "动态模式 0静态/1节能/2动态 (写=主线程立即生效+持久化; #16789暂时不联动FPS模式)");
+        registerInt("dyn.dayNightInterval",
+                     [] { return (long long)dynmode::dayNightIntervalSec(); }, nullptr,
+                     "昼夜循环更新间隔秒(静态5/节能1/动态0逐帧, 只读)");
+        registerInt("dyn.triggerDebug",
+                     [] { return (long long)dynmode::triggerDebug(); }, nullptr,
+                     "本帧触发源位掩码 1参数/2缩放静定/4昼夜间隔(只读诊断)");
     }
 
     // ---- desktop.* (#2334 桌面壁纸模式窗口覆盖率/帧率分档) ----

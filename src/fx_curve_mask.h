@@ -65,6 +65,12 @@ bool containsScreenPixel(Slot slot, float screenX, float screenY);
 /// 当前图片该槽曲线签名 (线条检测缓存失效判定; 无签名变化返回稳定值)
 size_t currentCurveSig(Slot slot);
 
+/// 该槽**已栅格化** mask 的版本签名(lastCurveSig — sync 成功/后台烘焙
+/// 完成时更新) = 掩码纹理实际内容版本。与 currentCurveSig(曲线当前态)
+/// 区别: 后台烘焙在飞期二者不等(栅格落后于曲线)。(#3443 海洋静帧缓存
+/// 指纹 — 曲线编辑改mask后缓存须失效)
+size_t rasterSig(Slot slot);
+
 /// 该槽已栅格化 mask 是否已包含 curveSig 对应的曲线状态 —
 ///   编辑线框后 mask 每帧限1个heavy槽分帧栅格化, 存在数帧落后;
 ///   sway 识别必须等本槽栅格跟上再用 (否则旧mask识别却存新sig → 永不更新)

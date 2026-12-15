@@ -2214,10 +2214,9 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     //  ShowWindow后kick都会拖慢DWM窗口显示~900ms — 必须同步等它在窗口
     //  创建前完整结束, 26ms成本换窗口速度。)
     fccaudio::ensure();
-    // 应用持久化的特效级别(默认自动; 固定档立即生效)。
-    // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
-    LOGD("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
-    aq::setMode(g_config.fxQuality);
+    // (#3443) 特效级别固定为高 — aq::init 已强制高档, 不再从持久化 fxQuality
+    // 应用(任何逻辑不得再更改特效级别)。动态模式(dyn_mode)接管原设置位。
+    LOGD("[自适应画质] 特效级别固定=高 (动态模式=%d)\n", g_config.dynamicMode);
 
     // 统一日志: 配置要求始终记录 → 直接开启(%TEMP%\fcc_log.txt)
     if (g_config.debugLogAlways && !logDebugEnabled()) setDebugEnabled(true);

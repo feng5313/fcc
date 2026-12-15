@@ -16,6 +16,7 @@
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex 双缓冲
 #include "dx11_worley.h"
 #include "adaptive_quality.h"
+#include "dyn_mode.h"       // (#3443) 动态模式门控(静态/节能云场/平流冻结)
 #include "fx_curve_mask.h"
 #include "weather_system.h"
 #include "viewer.h"
@@ -2359,8 +2360,19 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         s_trailTanD = 0.0f;   // (#2873⑦) 场排空 → 角半径锁存同步归零
     if (!s_trailOn || !s_psTrail || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
-    if (dt <= 0.0 || dt > 0.25) dt = 0.016;
     s_trailLastT = now;
+    if (dt <= 0.0 || dt > 0.25) dt = 0.016;
+    // (#3443/#16771) 静态/节能档: 交互云场冻结 — 非触发帧 dt=0(场幅/年龄/
+    // 平流/AABB不演化 = 生成云带/驱散洞保持现状), 图案时间冻结(消散噪声
+    // 静止); stamp注入照常(用户划过立即呈现静止新带); 触发帧(参数变化/
+    // 缩放静定)dt=真实时长推进。仿真钟照常推进→恢复无跳变。
+    static double s_patFrozen = 0.0;
+    if (dynmode::oceanSkyGated() && !dynmode::consumeTrigger()) {
+        dt = 0.0;
+        now = s_patFrozen;
+    } else {
+        s_patFrozen = now;
+    }
     s_trailEnergy *= expf(-(float)dt / 8.0f);   // #13708-1 τ=8s 场衰减同源
     trailScreenReset();   // #2851 本帧 stamp 屏幕足迹包络重新累积 (cb.trailBox 并集)
 
@@ -5345,6 +5357,18 @@ void frame() {
             runClouds = true;
         }
     }
+    // (#3443/#16771) 静态/节能档: 云march平流冻结 — 非触发帧 cloudElapsed=0
+    // (云介质/噪声域不漂移=云层静止), march重算照常(输出恒定);
+    // 触发帧按真实间隔推进。
+    if (dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady)
+        cloudElapsed = 0.0;
+    // (#3443/#16771/#16802) 静态/节能档非触发帧: march重算整段跳过 —
+    // 云纹理保留上帧(输出恒定, 合成PS照常消费), 渲染帧省出march重算成本
+    // 保高帧率; 触发帧(参数变化/缩放静定)恢复重算。
+    // (#3443修复) dome未烘成(干净重启)须每帧跑march烘焙, 否则dome永不就绪→无云;
+    // 烘成(s_domeReady)后才冻结平流与march。
+    if (dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady)
+        runClouds = false;
 
     // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
     // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·kAdvectCapAltM (#3194

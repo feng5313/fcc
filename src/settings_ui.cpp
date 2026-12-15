@@ -27,6 +27,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "input_handler.h" // saveVideoFrame
 #include "input_core.h"    // (#3049) 统一事件系统: 鼠标键电平单一真值
 #include "adaptive_quality.h" // aq::setMode/mode/fastRenderBypass(特效级别 #10893)
+#include "dyn_mode.h"         // dynmode::setMode/mode(动态模式 #3443)
 #include "capture_recorder.h"  // #2304 截屏录屏: 菜单状态/动作
 #include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
 #include "keybind_system.h"
@@ -1287,8 +1288,9 @@ static json configToJson() {
     // 档与弱机锁 — aq安装期收敛值会把%TEMP%遗留fcc.json冻成任意档(实测
     // xin遗留fx=1), 下次安装继承→iGPU门控不命中→DComp全特效慢启动。
     // 档位持久化唯一权威=安装收尾writeDefaultFxQuality(目标目录)。
-    j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
+    j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别(#3443 固定高, 保留兼容)
     j["window"]["fx_hw_insufficient"] = g_config.fxHwInsufficient; // 硬件性能不足锁(#2344)
+    j["window"]["dynamic_mode"] = g_config.dynamicMode; // 动态模式(#3443 0静态/1节能/2动态)
   }
   j["window"]["anti_alias_level"] = g_config.antiAliasLevel; // 抗锯齿级别(FXAA)
   // #9656: 巨key防御(实测329MB曾致每次保存序列化21s冻结) — 加密后>64KB
@@ -1654,6 +1656,12 @@ static void jsonToConfig(const json &j) {
         g_config.fxQuality = get("window", "fx_quality", g_config.fxQuality);
         if (g_config.fxQuality < 0 || g_config.fxQuality > 4) g_config.fxQuality = 4;
     }
+    // 动态模式 (#3443: 0=静态 1=节能 2=动态, 默认动态; 越界回退动态) —
+    // 特效级别固定高后接管原设置位; 安装收尾按实测帧率写默认档(目标目录)。
+    {
+        g_config.dynamicMode = get("window", "dynamic_mode", g_config.dynamicMode);
+        if (g_config.dynamicMode < 0 || g_config.dynamicMode > 2) g_config.dynamicMode = 2;
+    }
     // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认0=关; 越界回退0) — #3442: 同漏读取行
     {
         g_config.antiAliasLevel =
@@ -1930,6 +1938,7 @@ configFieldGetters() {
             out = g_config.fxHwInsufficient;
             return true;
         };
+        FCC_CFG_G2("window.dynamic_mode", dynamicMode)
 #undef FCC_CFG_G2
         return m;
     }();
@@ -5113,12 +5122,10 @@ static void renderGeneralDisplaySection() {
           g_config.themeAccentG = d.themeAccentG;
           g_config.themeAccentB = d.themeAccentB;
           g_config.themeAccentA = d.themeAccentA;
-          // 特效级别(#10893): 恢复默认(自动)并立即生效; 硬件性能不足锁/
-          // 无GPU时特效被更底层旁路, 不动状态(与滑动条禁用一致)
-          if (!aq::fxSwitchLocked()) {
-            aq::setMode(d.fxQuality);
-            g_config.fxQuality = d.fxQuality;
-          }
+          // 动态模式(#3443): 恢复默认(动态)并立即生效; setMode内部静态/节能
+          // 顺带强制FPS模式=垂直同步(动态档不动fpsMode, 上方applyFpsMode已重置)
+          dynmode::setMode(d.dynamicMode);
+          g_config.dynamicMode = d.dynamicMode;
           s_configDirty = true; v.needsUpdate = true;
         }
       }
@@ -5147,28 +5154,19 @@ static void renderGeneralDisplaySection() {
           s_configDirty = true;
         }
       }
-      // ---- 特效级别 (#10893): 与信息栏特效开关同一状态 ----
-      // 无/低/中/高/自动, 拖动立即生效(直调aq::setMode, 同FPS模式下拉框);
-      // 硬件性能不足锁(#2344, 安装程序检测)或无GPU(快速渲染模式)下特效被
-      // 更底层旁路, 禁用滑动条;
-      // fxLabels不static缓存 — 语言切换后按新语言显示(与信息栏同规则);
+      // ---- 动态模式 (#3443): 接管原特效级别设置位(特效级别已固定为高) ----
+      // 静态/节能/动态, 拖动立即生效(直调dynmode::setMode, 同FPS模式下拉框);
+      // (#16789暂时) 静态/节能不再强制FPS垂直同步/隐藏FPS组 — 先验证算力节省;
+      // dynLabels不static缓存 — 语言切换后按新语言显示(与信息栏同规则);
       // fmt为纯档名(无%字符), SliderInt直接原样显示。
       {
-        const bool noGpuFx = aq::fxSwitchLocked();
-        const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
-                                   _("特效:高"), _("特效:自动")};
-        int fx = g_config.fxQuality;
-        ImGui::BeginDisabled(noGpuFx);
-        if (uiSliderInt(_("特效级别"), &fx, 0, 4,
-                        fxLabels[(fx >= 0 && fx <= 4) ? fx : 4])) {
-          aq::setMode(fx);
-          g_config.fxQuality = fx;
-          settingsSave();
+        const char* dynLabels[3] = {_("静态"), _("节能"), _("动态")};
+        int dm = g_config.dynamicMode;
+        if (uiSliderInt(_("动态模式"), &dm, 0, 2,
+                        dynLabels[(dm >= 0 && dm <= 2) ? dm : 2])) {
+          dynmode::setMode(dm);
           v.needsUpdate = true;
         }
-        ImGui::EndDisabled();
-        if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          uiTip("%s", _("特效未安装"));
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
@@ -5296,21 +5294,25 @@ static void renderGeneralDisplaySection() {
           s_configDirty = true;
         }
       }
-      {
-        std::vector<const char*> fpsModeNames = {_("垂直同步"), _("自定义FPS上限"), _("无限制")};
-        int fpsModeVal = g_config.fpsMode;
-        if (uiComboVec(_("FPS模式"), &fpsModeVal, fpsModeNames)) {
-          applyFpsMode(fpsModeVal);
-          s_configDirty = true;
+      // FPS模式组 (#3443): 静态/节能档隐藏(fpsMode已强制垂直同步, 无需调节);
+      // 仅动态档显示。
+      if (dynmode::isDynamic()) {
+        {
+          std::vector<const char*> fpsModeNames = {_("垂直同步"), _("自定义FPS上限"), _("无限制")};
+          int fpsModeVal = g_config.fpsMode;
+          if (uiComboVec(_("FPS模式"), &fpsModeVal, fpsModeNames)) {
+            applyFpsMode(fpsModeVal);
+            s_configDirty = true;
+          }
         }
-      }
-      // 自定义FPS上限滑条（仅自定义FPS上限档显示；带左右微调按钮，即时生效）
-      if (g_config.fpsMode == 1) {
-        int cap = g_config.customFpsCap;
-        if (uiSliderInt(_("自定义FPS上限"), &cap, 10, 300)) {
-          g_config.customFpsCap = cap;
-          g_config.maxFps = cap;   // fpsMode=1: maxFps=customFpsCap
-          s_configDirty = true;
+        // 自定义FPS上限滑条（仅自定义FPS上限档显示；带左右微调按钮，即时生效）
+        if (g_config.fpsMode == 1) {
+          int cap = g_config.customFpsCap;
+          if (uiSliderInt(_("自定义FPS上限"), &cap, 10, 300)) {
+            g_config.customFpsCap = cap;
+            g_config.maxFps = cap;   // fpsMode=1: maxFps=customFpsCap
+            s_configDirty = true;
+          }
         }
       }
       // 抗锯齿级别 (风主令#2804恢复) — 粒子RT FXAA开关: 0=关(默认) 1-3=开

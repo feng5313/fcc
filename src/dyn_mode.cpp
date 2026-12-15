@@ -1,0 +1,137 @@
+// ============================================================================
+// dyn_mode.cpp — 动态模式实现 (#3443)
+//
+// 状态源 = g_config.dynamicMode(持久化)。门控查询为纯函数(读档位)。
+// 触发帧跟踪: 缩放静定(100ms稳定边沿)/天气参数代数变化/昼夜间隔到期,
+// 主循环每帧 note* 置位, consumeTrigger 读取(不清), endFrame 统一清除。
+// ============================================================================
+#include "dyn_mode.h"
+
+#include "config.h"
+#include "settings_ui.h" // applyFpsMode / settingsSave
+
+#include <algorithm>
+#include <cmath> // std::abs(float) 缩放静定判据
+
+namespace dynmode {
+
+namespace {
+// 缩放静定门槛(秒): showScale 稳定≥此值产生一次静定边沿 (#3443: 100ms)
+constexpr double kZoomSettleSec = 0.1;
+constexpr float kZoomChangeEps = 1e-4f;
+
+// ── 触发源标志(主循环 note* 置位; consumeTrigger 读; endFrame 清) ──
+bool s_paramChanged = false;
+bool s_zoomSettled = false;
+bool s_dayNightTick = false;
+
+// ── 缩放静定跟踪 ──
+float s_lastZoomScale = -1.0f;
+double s_zoomLastChangeT = -1e9;
+bool s_zoomLatched = false; // 本次静定已触发(防重复), 缩放再变化时复位
+
+uint64_t s_lastParamsGen = 0;
+} // namespace
+
+void init() {
+    int m = g_config.dynamicMode;
+    if (m < (int)Mode::Static || m > (int)Mode::Dynamic) m = (int)Mode::Dynamic;
+    g_config.dynamicMode = m;
+    s_lastParamsGen = 0;
+    s_lastZoomScale = -1.0f;
+    s_zoomLatched = false;
+    s_paramChanged = s_zoomSettled = s_dayNightTick = false;
+}
+
+int mode() { return g_config.dynamicMode; }
+
+void setMode(int m) {
+    if (m < (int)Mode::Static || m > (int)Mode::Dynamic) m = (int)Mode::Dynamic;
+    if (m == g_config.dynamicMode) return;
+    g_config.dynamicMode = m;
+    // (#16789风主令·暂时) 静态/节能档不再强制垂直同步、动态档不再恢复 —
+    // fpsMode 全程保持用户设置不动, 先验证算力节省(休眠降帧)。
+    settingsSave();
+}
+
+const char* modeName(int m) {
+    switch (m) {
+        case (int)Mode::Static: return "静态";
+        case (int)Mode::Eco:    return "节能";
+        default:                return "动态";
+    }
+}
+
+bool isStatic()   { return g_config.dynamicMode == (int)Mode::Static; }
+bool isEco()      { return g_config.dynamicMode == (int)Mode::Eco; }
+bool isDynamic()  { return g_config.dynamicMode == (int)Mode::Dynamic; }
+
+bool timeSecAnimates()    { return isDynamic(); }
+bool oceanSkyGated()      { return !isDynamic(); } // 静态/节能: 仅触发帧
+bool allEffectsGated()    { return isStatic(); }   // 仅静态: 粒子/水波也仅触发帧
+bool particlesSkipFadeIn(){ return isStatic(); }
+// (#16789风主令·暂时) 静态/节能档不再强制垂直同步、不再隐藏FPS设置 —
+// 信息栏FPS段与设置窗FPS组恢复显示, fpsMode全程保持用户设置, 先验证
+// 算力节省(休眠降帧)。恢复时机: 算力节省验证通过后。
+bool fpsModeForcedVsync() { return false; }
+
+double dayNightIntervalSec() {
+    if (isStatic()) return 5.0;
+    if (isEco())    return 1.0;
+    return 0.0; // 动态: 逐帧连续
+}
+
+// ── 触发帧跟踪 ────────────────────────────────────────────────────────────
+void noteZoomScale(float showScale, double nowSec) {
+    if (s_lastZoomScale < 0.0f ||
+        std::abs(showScale - s_lastZoomScale) > kZoomChangeEps) {
+        // 缩放变化: 重置静定计时, 解除静定锁存
+        s_lastZoomScale = showScale;
+        s_zoomLastChangeT = nowSec;
+        s_zoomLatched = false;
+        return;
+    }
+    // 稳定≥门槛且未触发过 → 产生一次静定边沿
+    if (!s_zoomLatched && (nowSec - s_zoomLastChangeT) >= kZoomSettleSec) {
+        s_zoomSettled = true;
+        s_zoomLatched = true;
+    }
+}
+
+void noteParamsGen(uint64_t gen) {
+    if (gen != s_lastParamsGen) {
+        s_lastParamsGen = gen;
+        s_paramChanged = true;
+    }
+}
+
+void noteDayNightTick() { s_dayNightTick = true; }
+
+bool consumeTrigger() {
+    if (isDynamic()) return true; // 动态档无门控, 恒可更新
+    // 昼夜间隔 tick 不驱动 timeSec: 海洋/云/星空仅参数变化/缩放静定触发更新;
+    // 昼夜钟(g_cycleT)独立按1s/5s步进(天空光照每帧渲染照常更新)。
+    return s_paramChanged || s_zoomSettled;
+}
+
+bool consumeRenderTrigger() {
+    if (isDynamic()) return true;
+    // (#3443) 渲染级触发: 昼夜 tick 计入 — 缓存类特效(pfx前缀缓存/海洋区域
+    // 缓存)须按新光照重渲染重捕获; timeSec/仿真相位仍由 consumeTrigger 门控
+    // (昼夜 tick 不推进波形/云图案相位, 只更新光照)。
+    return s_paramChanged || s_zoomSettled || s_dayNightTick;
+}
+
+int triggerDebug() {
+    int m = 0;
+    if (s_paramChanged) m |= 1;
+    if (s_zoomSettled) m |= 2;
+    if (s_dayNightTick) m |= 4;
+    return m;
+}
+
+void endFrame() {
+    s_paramChanged = s_zoomSettled = s_dayNightTick = false;
+}
+
+} // namespace dynmode

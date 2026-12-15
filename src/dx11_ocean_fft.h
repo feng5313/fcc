@@ -51,6 +51,10 @@ void* normalSrv();
 // 模拟就绪 (资源+着色器编译完成, 至少跑过一个 unpack)
 bool ready();
 
+// (#3443/#16810) 静态/节能档泡沫快进: 大step一次性连跑N轮级联, 泡沫瞬时成熟,
+// 使海洋渲染完整即冻结(免实时暖机数秒持续更新)。需 ready() 后调用。
+void warmupFoam(int iterations);
+
 // 级联参数快照 (渲染端 cbuffer 用): uvScale=1/tile, disp/normScale
 struct CascadeInfo {
     float uvScaleX = 0, uvScaleY = 0;

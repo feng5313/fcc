@@ -386,8 +386,10 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         rs *= 2.4;
         // 生长=从小变大, 固定 0.3s, 与寿命解绑 (无限寿/短寿同一时钟)
         // grow不乘rs — 在t10块内以根锚(0,-0.5)为不动点缩放rot
+        // (#3443) uLightScale.z=1(静态档): 跳过出生淡入ramp, 火焰直接满尺寸显示
         float ageAbs = max(initLife - life, 0.0);
-        grow = lerp(0.15, 1.0, smoothstep(0.0, 0.3, ageAbs));
+        grow = (uLightScale.z > 0.5) ? 1.0
+             : lerp(0.15, 1.0, smoothstep(0.0, 0.3, ageAbs));
     }
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)

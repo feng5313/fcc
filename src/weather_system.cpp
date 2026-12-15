@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "config.h"
+#include "dyn_mode.h"          // 动态模式门控(#3443: 昼夜间隔/timeSec冻结)
 #include "env.h"
 #include "log.h"
 #include "platform_time.h"
@@ -850,12 +851,23 @@ void frameUpdate(float dt) {
     // 播种=手设基线(开启循环/切图/应用预设时), 关闭循环即回到手设时刻
     if (p.autoCycle) {
         if (g_cycleT < 0.0f) g_cycleT = p.timeOfDay;   // 待播种 → 从手设起循环
-        if (p.cycleSpeed > 0.01f)
-            g_cycleT += dt * p.cycleSpeed / 60.0f;     // speed分/秒 → /60=小时
-        else
-            g_cycleT += dt / 3600.0f;                  // 实时: 1秒=1秒
-        if (g_cycleT >= 24.0f) g_cycleT -= 24.0f;
-        if (g_cycleT < 0.0f) g_cycleT += 24.0f;
+        // (#3443) 昼夜循环更新间隔: 动态=逐帧(间隔0), 节能=1s, 静态=5s。
+        // 累计真实dt, 到间隔按累计量步进 g_cycleT(动态间隔0→逐帧, 与旧行为等价);
+        // 节能/静态步进时 noteDayNightTick 触发天空重渲染(光照更新)。
+        static double s_dnAccum = 0.0;
+        const double dnInterval = dynmode::dayNightIntervalSec();
+        s_dnAccum += dt;
+        if (dnInterval <= 0.0 || s_dnAccum >= dnInterval) {
+            const double adv = s_dnAccum;
+            s_dnAccum = 0.0;
+            if (p.cycleSpeed > 0.01f)
+                g_cycleT += (float)(adv * p.cycleSpeed / 60.0f); // speed分/秒 → /60=小时
+            else
+                g_cycleT += (float)(adv / 3600.0f);              // 实时: 1秒=1秒
+            if (g_cycleT >= 24.0f) g_cycleT -= 24.0f;
+            if (g_cycleT < 0.0f) g_cycleT += 24.0f;
+            if (dnInterval > 0.0) dynmode::noteDayNightTick();
+        }
     } else {
         g_cycleT = -1.0f;                              // 关闭: 钟失效, 生效=手设
     }
@@ -930,8 +942,19 @@ void frameUpdate(float dt) {
     g_state.cloudWindX = sinf(wd) * p.cloudWind;
     g_state.cloudWindZ = cosf(wd) * p.cloudWind;
 
-    // 动画钟
-    g_state.timeSec += dt;
+    // 动画钟 (#3443): 动态逐帧推进; 节能/静态冻结, 仅在触发帧(参数变化/缩放
+    // 静定)按累计真实时间推进 — 海洋/云/星空平时呈静帧, 触发时更新相位。
+    // 昼夜钟(g_cycleT)独立于此钟, 按1s/5s间隔步进(光照更新)。
+    if (dynmode::timeSecAnimates()) {
+        g_state.timeSec += dt;
+    } else {
+        static double s_timeAccum = 0.0;
+        s_timeAccum += dt;
+        if (dynmode::consumeTrigger()) {
+            g_state.timeSec += (float)s_timeAccum;
+            s_timeAccum = 0.0;
+        }
+    }
 
     // 闪电闪灭衰减 (#9632 / 二轮放慢: 云内闪要肉眼可辨云层明暗节奏)
     if (g_state.flash > 0.0f) {

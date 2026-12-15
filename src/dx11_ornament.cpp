@@ -23,6 +23,7 @@
 #include "softbody.h"           // pointInPolygon (PIP 栅格化)
 #include "object_kind.h"
 #include "viewer.h"
+#include "dyn_mode.h"     // (#3443) dynmode::allEffectsGated/consumeTrigger (静态档挂饰冻结)
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"     // shader 外部化+热重载
@@ -608,6 +609,10 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
     if (s_lastPhysT < 0.0) s_lastPhysT = nowT;
     float dt = (float)((std::min)(nowT - s_lastPhysT, 0.05));
     s_lastPhysT = nowT;
+    // (#3443/#16771) 静态档: 挂饰摆动冻结 — dt=0(物理不推进=摆动停止);
+    // 触发帧(参数变化/缩放静定)按真实dt推进一次
+    if (dynmode::allEffectsGated() && !dynmode::consumeTrigger())
+        dt = 0.0f;
     if (dt <= 0.0f) return;
     int n = (int)s_detect.frames.size();
     if (n > kMaxOrnaments) n = kMaxOrnaments;

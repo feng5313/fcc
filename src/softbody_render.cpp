@@ -27,6 +27,8 @@
 
 #include "softbody_gpu.h"
 #include "fx_curve_mask.h"
+#include "dyn_mode.h"          // (#3443) 静态/节能档布料物理冻结
+#include "viewer_access.h"     // (#3443) vacc::isDragging — 交互期不冻结
 #include "main_dispatch.h"   // fcc::mainThreadPost (#2217: initGPU设备Create*归主线程)
 // 快速渲染模式标志 (dx11_context.cpp)
 extern bool g_fastRenderMode;
@@ -1012,6 +1014,14 @@ bool checkSoftBodyRebuild() {
 void updateSoftBody(float dt) {
   if (!s_initialized)
     initSoftBodyRender();
+  // (#3443) 静态/节能档非触发帧: 布料物理冻结 — dt=0 (Verlet pos+=vel·dt+acc·dt²
+  // 零位移, damping=exp(0)=1 速度保持) = 姿态恒定; rebuild/绑定/微风导出(时间基)
+  // 照常运行(粒子/摆动微风消费者不受影响); 触发帧(参数变化/缩放静定/昼夜tick)
+  // 与图片交互期(拖动惯性驱动布料)按真实dt步进。静态档=所有特效不动态更新,
+  // 节能档=重3D物理冻结保高帧率(粒子/摆动等轻量动效照常)。
+  if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger() &&
+      !vacc::isDragging())
+    dt = 0.0f;
   bool rebuildTriggered = checkSoftBodyRebuild();
 
   // cd递减: 无条件递减, 独立于needRebuild/await状态

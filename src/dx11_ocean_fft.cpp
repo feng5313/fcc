@@ -118,6 +118,10 @@ void* normalSrv() {
 bool ready() {
     return s_curBank == kBankMid ? fccfft256::ready() : fccfft512::ready();
 }
+void warmupFoam(int iterations) {
+    if (s_curBank == kBankMid) fccfft256::warmupFoam(iterations);
+    else fccfft512::warmupFoam(iterations);
+}
 CascadeInfo cascadeInfo(int i) {
     return s_curBank == kBankMid ? fccfft256::cascadeInfo(i)
                                  : fccfft512::cascadeInfo(i);

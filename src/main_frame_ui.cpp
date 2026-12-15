@@ -14,6 +14,7 @@
 #include "cpu_affinity.h"  // CPU 选核（--cpu-affinity / fcc.json display.cpu_affinity）
 #include "curve.h"
 #include "adaptive_quality.h"  // 弱GPU自适应画质
+#include "dyn_mode.h"          // (#3443) 动态模式门控(静态档粒子冻结→休眠判据)
 #include "media_gate.h"        // #2654 媒体前台期(视频/动图)后台物化让路判定
 #include "image_list.h"
 #include "softbody.h"
@@ -334,6 +335,10 @@ bool frameUiSleepGateStep(double curTime, bool& frameContentChanged, bool& dirty
                 const bool edIdle = editor::isEditorActive() && !editor::editorFrameNeeded();
                 static double s_edIdleNextWake = 0;
                 // 序16: 跳帧门 = kEdIdleGate 唤醒源聚合（脏/输入/待进入/截图/采集）
+                // (#3443/#16790风主令·闪烁根修) 静态/节能档不走跳帧: 跳帧期
+                // dx11Present 重画内容与渲染帧不一致(FLIP_DISCARD+ImGui层) =
+                // 信息栏/粒子/树林草地疯狂闪烁; 改为每帧完整渲染(特效计算
+                // 冻结省算力→帧率高于动态档 = 算力节省证明), 休眠门同步跳过。
                 if (edIdle && curTime < s_edIdleNextWake &&
                     !wake::anyWake(wctx, wake::kEdIdleGate)) {
                     // (#15140) 静止空转: 渲染帧率口径统一由 dx11LoopIterationTick
@@ -375,7 +380,12 @@ bool frameUiSleepGateStep(double curTime, bool& frameContentChanged, bool& dirty
                 // 欠屏、#13683 缩略图采集、#2665 wid 合成期到期醒帧等历史漏项修复）；
                 // 新子系统在自身模块内 wake::add() 注册条件，不再需要改本处。
                 // 漏项由进循环前的类别审计 + debug-server /wake 枚举核对兜住。
-                if (!wake::anyWake(wctx, wake::kSleepGate)) {
+                // (#3443/#16790风主令) 静态/节能档禁止休眠: 特效计算已冻结
+                // (粒子帧跳过/FFT时间冻结/水波跳帧/云场冻结/水流平流冻结),
+                // 每帧渲染极快, 主循环全速跑出高帧率(目标680fps+)证明算力
+                // 节省; 动态档休眠逻辑不变。
+                if (!dynmode::oceanSkyGated() &&
+                    !wake::anyWake(wctx, wake::kSleepGate)) {
                     wake::idleSleepUs(500);   // 定时器到点或唤醒事件先到者醒
                     return true;
                 }

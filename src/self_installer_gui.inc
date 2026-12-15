@@ -1908,17 +1908,8 @@ static bool noGpuNoDx11() {
     return noGpu;
 }
 
-// (#2344/#2494/#2706/#13622风主令) 安装程序"硬件性能不足"弹框判定:
-// 只有硬件本身处于特效默认关闭门槛内(不超过 Intel HD Graphics 520)或无显卡/
-// 不支持 DX11 才弹"硬件性能不足,建议关闭特效"确认框(开启特效勾选, 默认不勾)。
-// aq 实测降档(#2425 保留的一半)不再触发弹框 — 门槛外(UHD630级及更强)的实测帧率
-// 不足是运行期自动调节的职责, 不该在安装期剥夺特效(xin UHD630 实测投诉"还是会
-// 弹出提示"); 门槛内机器上面已返回 true, 该路径对其等价保留。
-static bool installFxNoneDetected() {
-    if (noGpuNoDx11()) return true;   // (#2494) 无GPU/不支持DX11 → 弹框
-    if (dx11FxLowEndGpu()) return true;  // (#2706) 不超过 HD Graphics 520 → 弹框
-    return false;
-}
+// (#2344/#2494/#2706/#13622→#3443/#16781风主令) 安装程序不再判断低性能
+// 硬件是否开启特效 — 特效固定安装开启, "硬件性能不足"弹框/确认框/锁已全删。
 
 // (#2354风主05:02令) 安装时GPU检测持久化 — 枚举DXGI首个真硬件适配器写入
 // fcc.json "gpu" 节(vendor_id/name/dedicated_vram/is_software/detected_at)。
@@ -1972,27 +1963,10 @@ static void writeGpuInfoTo(nlohmann::json &j) {
     }
 }
 
-// (#2220/#2344) 安装默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
-// (window.fx_quality + window.fx_hw_insufficient; 用户既有配置原样保留;
-// 损坏/缺失则重建最小对象)。
-//   fx: 0=无 1=低 2=中 3=高 4=自动
-//   overwrite: true=无条件覆盖既有 fx_quality(向导"硬件性能不足"确认框的
-//              显式用户选择/静默无GPU兜底);
-//              false=自动捕获(取安装全程aq收敛档), 绝不解除既有弱机锁 —
-//              既往 fx_hw_insufficient=true 或 fx_quality=0(=用户已存的
-//              特效无)存在时保持 fx=0+锁=true(#2354/#11081: aq在iGPU上
-//              收敛>0会把用户fx=0+锁true改写漂移成fx>0+false,弱机下次
-//              启动静默回落DComp=交互卡顿回潮)。硬件改善后需解锁:用户在
-//              向导显式勾选开启特效(overwrite=true)或运行期手动改档。
-//   hwLowEnd (#2706风主令): 机器是否处于特效默认关闭门槛内(不超过 Intel HD
-//              Graphics 520/无卡)。门槛外时弱机锁保全不适用(旧门槛把 UHD620
-//              级误判为低性能, 其 fx=0+锁属误锁, 本次安装须解除而非钉死)。
-// 硬件性能不足锁 = 门槛内(hwLowEnd) 且 最终生效 fx == 0 且未解锁(#2361):
-// 安装后运行期禁用信息栏/设置窗口的特效级别切换(提示"特效未安装");
-// 硬件改善后重装自动解锁。向导勾选"开启特效"= unlock — 默认档保持无(0),
-// 仅解锁允许用户运行期自行切换(风主钦定: 不是默认写低档)。
-static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
-                                  bool unlock = false, bool hwLowEnd = true) {
+// (#2220/#2344/#16781风主令) 安装默认特效持久化 — 幂等合并进 <dir>\fcc.json。
+// 特效固定为高(#3443: 任何逻辑不得更改特效级别), 安装程序不再判断低性能
+// 硬件是否开启特效(#16781) — 硬件性能不足锁恒解除(存量锁一并清除)。
+static void writeDefaultFxQuality(const fs::path& dir) {
     try {
         fs::path p = dir / "fcc.json";
         nlohmann::json j = nlohmann::json::object();
@@ -2013,34 +1987,53 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
         // 非对象节点会抛异常, 保留其余顶层键
         if (!j.contains("window") || !j["window"].is_object())
             j["window"] = nlohmann::json::object();
-        const bool hadFx = j["window"].contains("fx_quality");
-        const bool staleFxNone = hadFx && j["window"].value("fx_quality", fx) == 0;
-        const bool staleLock = j["window"].value("fx_hw_insufficient", false);
-        const bool staleHw = staleLock || staleFxNone;
-        if (!overwrite && hwLowEnd && staleHw) {
-            // 弱机锁保全(仅门槛内成立): 自动捕获(aq收敛值)不得解锁/改档 — 钉死 fx=0
-            fx = 0;
-            overwrite = true;
-        } else if (!overwrite && !hwLowEnd && staleLock) {
-            // (#2706) 门槛外: 旧安装器误锁(把 UHD620 级当低性能)以本次实测档改写,
-            // 锁随 hwLowEnd=false 解除; 用户自选的"特效:无"(锁=false)仍被尊重
-            overwrite = true;
-        }
-        if (!hadFx || overwrite) j["window"]["fx_quality"] = fx;
-        const int effFx = j["window"].value("fx_quality", fx);
-        // (#2706风主令) 门槛外(性能超过 Intel HD Graphics 520)不写硬件不足锁:
-        // 该级硬件可跑特效, 旧门槛留下的误锁在此解除
-        j["window"]["fx_hw_insufficient"] = (effFx == 0) && !unlock && hwLowEnd;
+        j["window"]["fx_quality"] = 3;   // 特效固定高(#3443)
+        j["window"]["fx_hw_insufficient"] = false;   // (#16781) 不判断硬件, 存量锁清除
         writeGpuInfoTo(j);   // (#2354) GPU信息持久化(风主05:02令)
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         if (out) {
             out << j.dump(2) << "\n";
-            LOGI("[selfinst] 默认特效级别=%d%s已写入 %s\n", effFx,
-                     effFx == 0 ? "(硬件性能不足) " : "",
+            LOGI("[selfinst] 默认特效级别=高(固定开启)已写入 %s\n",
                      fcc::pathToUtf8(p).c_str());
         }
     } catch (...) {
         LOGW("[selfinst] fcc.json 默认特效级别写入失败(忽略)\n");
+    }
+}
+
+// #3443 动态模式默认档持久化 — 幂等合并进 <dir>\fcc.json "window"节点。
+// 安装期实测帧率定档(<30静态/30~60节能/>60动态); 用户既有 dynamic_mode
+// 保留(键已存在不覆盖, 升级安装尊重用户选择)。
+static void writeDefaultDynamicMode(const fs::path& dir, int dynMode) {
+    try {
+        fs::path p = dir / "fcc.json";
+        nlohmann::json j = nlohmann::json::object();
+        std::error_code ec;
+        if (fs::exists(p, ec)) {
+            std::ifstream in(p, std::ios::binary);
+            if (in) {
+                try {
+                    nlohmann::json parsed = nlohmann::json::parse(in);
+                    if (parsed.is_object()) j = parsed;
+                } catch (...) {
+                    // 损坏配置: 保留最小对象重建(与运行期容错读一致)
+                    LOGW("[安装] fcc.json损坏, 最小对象重建\n");
+                }
+            }
+        }
+        if (!j.contains("window") || !j["window"].is_object())
+            j["window"] = nlohmann::json::object();
+        // (#16783风主令) 每次安装都按当次实测帧率重新定档覆盖(硬件升级/
+        // 重装自动修正), 不保留旧键
+        j["window"]["dynamic_mode"] = dynMode;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out << j.dump(2) << "\n";
+            LOGI("[selfinst] 默认动态模式=%d 已写入 %s\n", dynMode,
+                 fcc::pathToUtf8(p).c_str());
+        }
+    } catch (...) {
+        LOGW("[selfinst] fcc.json 默认动态模式写入失败(忽略)\n");
     }
 }
 
@@ -2773,32 +2766,22 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         timing.phase(PH_SHELLEXT, shellExtExecMs);
     }
 
-    // 8. #2344 默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
-    //  - 检测流程值(点击安装时"硬件性能不足"确认框决定): 无条件覆盖
-    //    (勾选开启特效=无+解锁切换权 / 未勾选=无+硬件性能不足锁)
-    //  - 自动捕获: 取安装全程自动调节收敛后的档位(安装程序从低特效起步
-    //    试探, 来回调节时已固定于低档); 用户既有 fx_quality 保留(升级安装
-    //    不覆盖用户选择), 既往硬件性能不足锁按本次结果刷新
+    // 8. #3443 特效级别固定高 + 动态模式默认档持久化 — 幂等合并进 <dir>\fcc.json
+    // 特效级别不再由安装器设定(固定高 fx=3, 任何逻辑不改级别); 动态模式按安装期
+    // 实测帧率定档: <30静态 / 30~60节能 / >60动态(aq安装期采集窗口均值)。
+    // (#16783风主令) 每次安装都重新定档(帧率变化/硬件升级后重装自动修正)。
     {
-        int fx = o.fxQuality;
-        bool overwrite = (fx >= 0);
-        const bool hwLowEnd = dx11FxLowEndGpu();
-        // (#2678风主令续/#2706风主令) 特效默认关闭门槛 = 不超过 Intel HD Graphics
-        // 520(含无显卡) → fx=0+硬件性能不足锁, 优先于检测流程值/捕获档/既有值,
-        // 无条件覆盖(旧版判据仅在 fx<0 捕获路径生效, 显式auto(4)绕过=xin实测
-        // "安装强制开特效"残留真凶)。门槛外不关特效: 捕获档取安装全程 aq 收敛值,
-        // 旧 UHD620 级误锁由 writeDefaultFxQuality(hwLowEnd=false) 解除。旧#2425兜底并入。
-        if (hwLowEnd) {
-            fx = 0;
-            overwrite = true;
-        } else if (fx < 0) {
-            fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档
-            // (#13622风主令) 门槛外(UHD630级及更强)默认不落"无": 安装期实测降到
-            // 无档也保底低档 — 帧率不足由运行期 aq 自动调节负责, 安装器不据此关特效
-            if (fx < 1) fx = 1;
-        }
-        if (fx < 0 || fx > 4) fx = 4;
-        writeDefaultFxQuality(dir, fx, overwrite, o.fxUnlock, hwLowEnd);
+        writeDefaultFxQuality(dir); // 特效固定高+固定开启(#16781)
+        // 动态模式默认档: 安装期实测帧率均值(aq::installerAvgFps) → 档位映射
+        const double instFps = aq::installerAvgFps();
+        int dynMode;
+        if (instFps <= 0.0)       dynMode = 2;  // 无数据 → 动态(正常)
+        else if (instFps < 30.0)  dynMode = 0;  // <30 静态
+        else if (instFps <= 60.0) dynMode = 1;  // 30~60 节能
+        else                      dynMode = 2;  // >60 动态
+        LOGI("[selfinst] 动态模式定档: 安装期实测帧率=%.1ffps → 档位=%d"
+             "(0静态/1节能/2动态)\n", instFps, dynMode);
+        writeDefaultDynamicMode(dir, dynMode);
     }
 
     // (#11420) 耗时记录将随 TimingFin 落 <dir>\install_timing.bin —
@@ -2857,7 +2840,6 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
 static InstallOpts g_opts;
 static InstallState g_inst;
 static std::thread g_installTh;
-static bool g_fxForceEnable = false;  // #2344 "开启特效"勾选框(默认不勾)
 
 // (#2573) 完成页"清理显卡着色器缓存"勾选框(默认勾选)。仅当本进程设备创建
 // 耗时>300ms才显示 — NV驱动设备创建时按映像名加载/校验per-app缓存分区,
@@ -3466,74 +3448,10 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         }
         ImGui::SameLine();
         if (ImGui::Button(L.btnInstall, ImVec2(wInstall, btnH))) {
-            // #2344: 自动检测结果为无特效 → 先弹"硬件性能不足"确认框
-            if (installFxNoneDetected()) {
-                g_fxForceEnable = false;  // 勾选框默认不勾选
-                ImGui::OpenPopup("##fx_hw_insufficient");
-            } else {
-                g_opts.fxQuality = -1;  // 非无特效: 自动捕获(覆盖既往残留)
-                startWizardInstall();
-            }
-        }
-
-        // ---- #2344/#2361 硬件性能不足确认框(自动检测结果=无特效) ----
-        // 提示 + "开启特效"勾选框(默认不勾):
-        //   勾选(#2361) → 默认档保持无+解锁: 允许用户运行期自行切换档位
-        //              (信息栏点击/设置滑条, 从无到低/中/高; 切到非无档后
-        //               真跑该档特效, 慢=代价; 风主钦定: 不是默认为低档)
-        //   不勾选 → 特效级别=无+硬件性能不足锁, 按无GPU流程安装(跳过缓存
-        //            生成, 安装后禁用信息栏/设置窗口的特效级别调节)
-        {
-            // (#3442调试钩子) FCC_WIZ_PROMPT=1 → 渲染稳定后自动弹框(免鼠标)
-            static int s_autoFrames = 0;
-            static bool s_autoDone = false;
-            const char* eAuto = getenv("FCC_WIZ_PROMPT");
-            if (eAuto && eAuto[0] == '1' && !s_autoDone) {
-                if (++s_autoFrames > 30) {
-                    ImGui::OpenPopup("##fx_hw_insufficient");
-                    s_autoDone = true;
-                    LOGI("[#3442] 自动弹框: 硬件性能不足确认框\n");
-                }
-            }
-            ImVec2 ctr = ImGui::GetMainViewport()->GetCenter();
-            ImGui::SetNextWindowPos(ctr, ImGuiCond_Appearing,
-                                    ImVec2(0.5f, 0.5f));
-            if (ImGui::BeginPopupModal("##fx_hw_insufficient", nullptr,
-                                       ImGuiWindowFlags_NoMove)) {
-                ImGui::PushTextWrapPos((float)dpii(360));
-                ImGui::TextUnformatted(
-                    _("硬件性能不足，建议关闭特效。可强制开启，但体验会较差。"));
-                ImGui::PopTextWrapPos();
-                ImGui::Spacing();
-                ImGui::Checkbox(_("开启特效"), &g_fxForceEnable);
-                ImGui::Spacing();
-                float btnH3 = ImGui::GetFrameHeight();
-                float wCancel2 =
-                    (std::max)(ImGui::CalcTextSize(L.btnCancel).x +
-                                   st.FramePadding.x * 2.0f,
-                               (float)dpii(110));
-                const char* contLbl = _("继续安装");
-                float wCont = (std::max)(
-                    ImGui::CalcTextSize(contLbl).x + st.FramePadding.x * 2.0f,
-                    (float)dpii(110));
-                float rowW2 = wCancel2 + wCont + st.ItemSpacing.x;
-                float availW2 = ImGui::GetContentRegionAvail().x;
-                if (rowW2 < availW2)
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                                         (availW2 - rowW2) * 0.5f);
-                if (ImGui::Button(L.btnCancel, ImVec2(wCancel2, btnH3))) {
-                    ImGui::CloseCurrentPopup();  // 留在选项页
-                }
-                ImGui::SameLine();
-                if (ImGui::Button(contLbl, ImVec2(wCont, btnH3))) {
-                    // (#2361) 勾选=默认档保持无+解锁切换权; 不勾=无+硬件性能不足锁
-                    g_opts.fxQuality = 0;
-                    g_opts.fxUnlock = g_fxForceEnable;
-                    ImGui::CloseCurrentPopup();
-                    startWizardInstall();
-                }
-                ImGui::EndPopup();
-            }
+            // (#3443/#16781风主令) 安装不再判断低性能硬件是否开启特效 —
+            // 特效固定安装开启, 无"硬件性能不足"确认框
+            g_opts.fxQuality = -1;  // 自动捕获(覆盖既往残留)
+            startWizardInstall();
         }
     } else if (g_wizardPage == 2) {
         // ---- 安装中: spinner + 百分比 + 步骤 + 详情 + 已用/预计 + 提示

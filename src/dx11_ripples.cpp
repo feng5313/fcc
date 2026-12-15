@@ -13,6 +13,7 @@
 #include "dx11_context.h"
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
 #include "adaptive_quality.h" // 水波分辨率上限
+#include "dyn_mode.h"         // (#3443) 动态模式门控(静态/节能水波仿真冻结)
 #include "fx_curve_mask.h"
 #include "particle_system.h"
 #include "particle_ui.h"
@@ -2462,6 +2463,16 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
              std::fabs(xfNow.dh - s_dispView[3]) > 0.05f ||
              std::fabs(xfNow.cosR - s_dispView[4]) > 1e-4f ||
              std::fabs(xfNow.sinR - s_dispView[5]) > 1e-4f);
+    }
+    if (!viewChanged && s_frameLastT >= 0.0 && dynmode::oceanSkyGated() &&
+        !dynmode::consumeTrigger()) {
+        // (#3443/#16778) 静态/节能档非触发帧: 水波处理整段跳过 — 仿真+
+        // 扭曲渲染+场景捕获零计算, blitDispFrame铺回上帧扭曲画面(视图
+        // 静止=视觉恒等, 复用既有节流跳帧机制); 仿真钟照常推进→触发帧
+        // 恢复无catch-up跳变。首帧(s_frameLastT<0)正常执行建立缓存。
+        s_simLastTime = tNow;
+        blitDispFrame();
+        return;
     }
     if (!viewChanged && s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
         blitDispFrame();   // 铺回上次扭曲画面, 消除闪烁 (视图静止=视觉恒等)

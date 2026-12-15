@@ -101,6 +101,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "contour_fit_gpu.h"  // contourGpu precompileShaders (gen)
 #include "gpu_profiler.h"     // GPU timestamp query pass级剖析
 #include "weather_system.h"   // 动态天空/体积云/海洋 天气状态
+#include "dyn_mode.h"         // 动态模式门控(#3443: 触发跟踪/渲染门控)
 #include "dx11_sway.h"
 #include "sway_recog_gpu.h"  // kMaskRes (sway 槽识别分辨率)
 #include "dx11_ornament.h"
@@ -2753,9 +2754,19 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
             const char* e = fcc::envGet("FCC_PFX_ALLOW_DIRECT");
             return e && *e && *e != '0';
         }();
+        // (#3443b) 动态档前缀节流: 允许 age≤1 的 1:1 渲染/回放交替 — img3d+
+        // 天空链(skcomp+ps_sky+psLight) GPU 减半。依据: ①天空全部动画时基=
+        // 真实时间(timeSec/cloudBlend/advection/星旋, march 块调度时间驱动跨帧
+        // 累计补偿) — 采样率 100Hz 在 60Hz 显示下不可见; ②特效(海洋/水波/
+        // 粒子/布料sim)照常每帧跑, 底图=上帧前缀(5ms 陈旧: 云漂移<0.2px/
+        // tod<0.005% = 亚像素级, #2959 长 age 大漂移频闪前提不成立);
+        // ③闪电在场期禁用(闪灭为快瞬态, 陈旧前缀=图面亮暗交替频闪)。
+        const bool pfxDynDecim =
+            dynmode::isDynamic() && weather::params().lightning <= 0.001f;
         const bool pfxStaticScene =
             !s_pfxOff &&
-            weather::state().dayF >= 0.999f &&
+            (weather::state().dayF >= 0.999f ||
+             dynmode::oceanSkyGated() || pfxDynDecim) &&   // (#3443) 静/节能夜间冻结无闪烁源; (#3443b)动态档 age≤1 陈旧亚像素级
             (!dx11FrameDirectBackbuf() || s_pfxAllowDirect) &&
             platformGetTime() - s_pfxBootT >= 5.0;
         // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
@@ -2780,26 +2791,45 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
         // 不含 dx11sky: 天空链本就在前缀缓存内(#2795 设计目标, 回放帧
         // 与之同步跳过, 冻结与新鲜同域), 实测闪烁期天空区 range=0.21
         // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
+        // (#3443) 静态/节能档旁路: 特效计算冻结+海洋区域缓存回放,
+        // 全部下游输出帧间恒等(无交替错帧源) → 频闪前提不成立。
         const bool pfxFxDynamic =
-            dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
-            dx11sway::shouldRun() || dx11orn::shouldRun() ||
-            weather::params().lightning > 0.001f ||
-            (particles::g_particleSystem &&
-             particles::g_particleSystem->lastRenderHadContent()) ||
-            (particles::g_particleSystemFS &&
-             particles::g_particleSystemFS->lastRenderHadContent());
+            !dynmode::oceanSkyGated() && !pfxDynDecim &&   // (#3443b) 动态档节流解禁(闪电期除外, 见 pfxDynDecim 注)
+            (dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
+             dx11sway::shouldRun() || dx11orn::shouldRun() ||
+             weather::params().lightning > 0.001f ||
+             (particles::g_particleSystem &&
+              particles::g_particleSystem->lastRenderHadContent()) ||
+             (particles::g_particleSystemFS &&
+              particles::g_particleSystemFS->lastRenderHadContent()));
+        // (#3443) 静态/节能档旁路布料latch: 布料物理已冻结(updateSoftBody dt=0,
+        // deform场恒定) → 回放安全, 休眠/唤醒抖动源不存在; 动态档维持永久禁用。
+        // (#3443b) 动态档节流解禁: 布料渲染100Hz采样(微风慢运动+60Hz显示=
+        // 不可见), sim 照常每帧(渲染帧取最新 deform)。
+        const bool pfxClothBlock =
+            s_pfxClothEver && !dynmode::oceanSkyGated() && !pfxDynDecim;
         const bool pfxDynamicContent =
             editor::isEditorActive() ||
             vacc::isVideo() || vacc::isAnimatedGif() ||
-            vacc::isMusic() || s_pfxClothEver || !pfxStaticScene ||
+            vacc::isMusic() || pfxClothBlock || !pfxStaticScene ||
             pfxGesture || pfxFxDynamic;
-        bool pfxViewSame = !pfxDynamicContent && vacc::dimsLoaded() &&
+        // (#3443) 静态/节能档: 视图/鼠标不变且非触发帧即回放(不限 age —
+        // 慢漂移源全冻结, 周期刷新无对象); 触发帧(参数变化/缩放静定/昼夜
+        // tick)强制 miss 走全渲染+重捕获。动态档维持 kPfxRefresh 周期刷新
+        // 覆盖云crossfade/昼夜漂移。
+        const bool pfxGated = dynmode::oceanSkyGated();
+        const bool pfxTrigMiss = pfxGated && dynmode::consumeRenderTrigger();
+        // (#3443b) age 上限: 静/节能不限(慢漂移源全冻结); 动态档=1(1:1
+        // 渲染/回放交替, 前缀陈旧≤1帧≈5ms 亚像素级)。
+        const unsigned pfxAgeCap = pfxDynDecim ? 1u : kPfxRefresh;
+        bool pfxViewSame = !pfxDynamicContent && !pfxTrigMiss &&
+                           (pfxGated || s_pfxAge < pfxAgeCap) &&
+                           vacc::dimsLoaded() &&
                            s_pfxValid &&
                            s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
                            s_pfxImg == g_overlay.currentImage &&
                            s_pfxM[0] == vacc::lastMouseX() &&
-                           s_pfxM[1] == vacc::lastMouseY() &&
-                           s_pfxAge < kPfxRefresh;
+                           s_pfxM[1] == vacc::lastMouseY();
         for (int i = 0; i < 6 && pfxViewSame; i++)
             pfxViewSame = s_pfxV[i] == pfxVNow[i];
         const bool pfxHit = pfxViewSame && s_pfxTex && g_dx11.sceneTex &&
@@ -3183,6 +3213,10 @@ static void frameWaterSyncStep(bool contentReady, bool uplwDragFreeze) {
         // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
         // 松手后特效从拖动前相位无缝继续 = 零跳变。
         if (uplwDragFreeze) wDt = 0.0f;
+        // (#3443) 动态模式触发跟踪: 缩放静定(100ms稳定边沿)+天气参数代数变化。
+        // 必须先于 frameUpdate — 节能/静态档 timeSec 仅在触发帧按累计真实时间推进
+        // (海洋/云/星空平时呈静帧, 触发时更新相位)。
+        // 注: note* 调用已上移主循环(帧首, 先于 frameImg3dStep/pfx 消费)。
         weather::frameUpdate(wDt);
         weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
         weather::autoSaveIfChanged(wNow);
@@ -3210,6 +3244,9 @@ static void frameSkyStep(bool doRender, bool contentReady, bool uplwDragFreeze,
     const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
                          !vacc::imageHidden() && !(dbgSkip & 1) &&
                          !uplwDragFreeze && dx11sky::shouldRun();
+    // (#3443) 静态/节能档: 天空动画经 timeSec 冻结呈静帧(云/星空不漂移),
+    // 昼夜光照随 g_cycleT 间隔步进(触发帧重渲染); 帧级跳过由 pfx 前缀
+    // 缓存承担(回放帧本处整链跳过, 缓存含天空输出) — 语义正确且省整链GPU。
     if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
         g_curStageStr = "sky";
         dx11sky::frame();
@@ -4240,6 +4277,8 @@ static void frameOceanStep(bool doRender, bool contentReady, bool rippleEditorAc
         !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
         !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
         dx11ocean::shouldRun()) {
+        // (#3443) 静态/节能档: 海洋波相位经 timeSec 冻结呈静帧(同天空, 不做
+        // frame()级门控防闪烁); FFT仿真推进由 dx11ocean 内部按动态模式节流。
         g_curStageStr = "ocean";
         dx11ocean::frame();
         // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
@@ -5078,6 +5117,14 @@ static void frameParticleRunStep(bool contentReady, bool doRender, double curTim
         bool runParticleFrame =
             (s_particleBudget >= kParticleInterval) || (!s_particleTex && !s_fsParticleTex);
 
+        // (#3443/#16778) 静态档: 粒子帧整段跳过 — 模拟+渲染计算全不跑
+        // (纹理保留上帧, 后续blit合成静止画面, 同编辑器暂停粒子机制);
+        // 触发帧(参数变化/缩放静定)按累积预算正常跑一帧。
+        if (dynmode::allEffectsGated() && !dynmode::consumeTrigger()) {
+            runParticleFrame = false;
+            s_particleBudget = 0;   // 时间静止语义: 悬停期预算丢弃, 恢复小步前进
+        }
+
         // 编辑器激活时: 暂停粒子效果
         if (editor::isEditorActive()) {
             runParticleFrame = false;
@@ -5238,7 +5285,10 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
     g_curStageStr = "holdCapture";
 
     if (doRender && contentReady && !editor::isEditorActive() && !vacc::imageHidden() &&
-        !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
+        !uplwDragFreeze && frameContentDrawn &&   // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
+        // (#3443) 静态/节能档非触发帧跳过hold捕获: 内容冻结, 保留上次捕获
+        // 恒等(省4K拷~0.2ms); 触发帧照常捕获最新内容。
+        !(dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger()))
     {
         gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
         GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
@@ -6769,6 +6819,11 @@ static int mainImpl(int argc, char** argv) {
             // 与退出编辑偶发)。此类帧不上屏=保持上一已上屏画面。
             bool frameContentDrawn = true;
             bool pfxReplayThisFrame = false;   // (#2795) 本帧前缀缓存回放
+            // (#3443) 动态模式触发跟踪(帧首): 缩放静定边沿+天气参数代数变化 —
+            // 上移自 frameWaterSyncStep, 先于 frameImg3dStep(pfx 消费
+            // consumeRenderTrigger; 上帧末 endFrame 已清零, 迟到采样=漏触发)。
+            dynmode::noteZoomScale(vacc::scale(), curTime);
+            dynmode::noteParamsGen(weather::paramsPublishGen());
             // (#3313 C6a) img3d 段已纯搬运至本文件上方 frameImg3dStep
             // (s_gateContentValid/s_pfx* 帧级statics 已提升文件级, sky/present 段继续消费)
             frameImg3dStep(doRender, contentReady, mediaReady, uplwDragFreeze,
@@ -6826,6 +6881,9 @@ static int mainImpl(int argc, char** argv) {
             frameParticleFxOffStep();
             frameParticleDiagHooksStep(contentReady);
             frameParticleRunStep(contentReady, doRender, curTime);
+
+            // (#3443) 帧末: 清除动态模式触发源标志(门控特效均已消费consumeTrigger)
+            dynmode::endFrame();
 
             // 粒子纹理叠加已前移至涟漪后/海洋前 (#9657 鱼群水下: 海洋折射底部
             // 含粒子overlay; 旧位置=海洋之上会让鱼群"飘在海面上")

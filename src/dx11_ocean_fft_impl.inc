@@ -534,6 +534,9 @@ void frameUpdate(bool enabled) {
     double now = platformGetTime();
     float dt = (float)(now - (s_lastT > 0 ? s_lastT : now));
     s_lastT = now;
+    // (#3443) 静态/节能档冻结帧在 dx11ocean::frame() 入口整链早退(区域缓存
+    // 回放), 本函数仅在动态帧/触发帧到达 — dt>0.5s(冻结期久)钳到单帧步长
+    // = 波形相位冻结恢复无跳变(#16786: 冻结=不动态更新, 非不画)。
     if (dt < 0.0f || dt > 0.5f) dt = 0.016f;
 
     float c0DispS = 0.85f;   // c1 细节级联取 c0 的 dispS ×0.353
@@ -636,7 +639,11 @@ void frameUpdate(bool enabled) {
     // 裕量); 泡沫 grow/decay 按 dtStep 累积, 总速率不变。
     for (int c = 0; c < kCascades; ++c) {
         float step = (std::min)(s_c[c].acc, 0.1f);
-        if (step <= 0.0f) continue;
+        // (#3443/#16771/#16800) step=0 帧(dt=0, 同毫秒双调用)波场相位不
+        // 推进(time不变=波形恒定), 但 compute 照常执行 — 波场纹理保持有效
+        // (海面FFT效果恒显示); 旧 step<=0 continue 跳过 compute → 启动即
+        // 无波场纹理(FFT不画, 改参数才画)根因。静态/节能档冻结帧由
+        // dx11ocean::frame() 入口早退根本不到此处(区域缓存回放)。
         // 波速地板 0.05 (风主令#15352轮): waveSpeed=0 不再完全冻结波形 —
         // 与 2D水波链同源口径 (dx11_ripples s_waveSpeed=max(0.01,..)/交互波
         // c0=max(waveSpeed,0.05)), 海洋保持缓慢动态而非死水。
@@ -659,6 +666,25 @@ void frameUpdate(bool enabled) {
 void* displacementSrv() { return s_dispSrv; }
 void* normalSrv() { return s_normSrv; }
 bool ready() { return s_unpackedOnce; }
+
+// (#3443/#16810/#16811) 静态/节能档泡沫快进: 泡沫buffer随dtStep逐帧累积, 靠实时
+// 暖机攒泡沫=海洋持续更新数秒(#16811)。此函数用大step(0.1)一次性连跑N轮级联,
+// 把泡沫瞬时快进到动态档跑数秒的成熟状态(<100ms GPU), 使海洋渲染完整即冻结。
+// 需谱已就绪(butterfly+首次unpack); 末尾重建disp/norm mip链防LOD陈旧。
+void warmupFoam(int iterations) {
+    if (!s_butterflyDone || !s_unpackedOnce) return;
+    for (int i = 0; i < iterations; ++i) {
+        for (int c = 0; c < kCascades; ++c) {
+            s_c[c].time += 0.1f * (std::max)(s_c[c].windSpeed, 0.05f);
+            updateCascade(c, 0.1f);
+        }
+    }
+    if (s_dispSrv && s_normSrv) {
+        if (dx11HasIntelAdapter()) g_dx11.context->Flush();
+        g_dx11.context->GenerateMips(s_dispSrv);
+        g_dx11.context->GenerateMips(s_normSrv);
+    }
+}
 
 CascadeInfo cascadeInfo(int i) {
     CascadeInfo ci;
