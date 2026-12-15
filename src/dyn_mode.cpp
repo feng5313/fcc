@@ -122,16 +122,4 @@ bool consumeRenderTrigger() {
     return s_paramChanged || s_zoomSettled || s_dayNightTick;
 }
 
-int triggerDebug() {
-    int m = 0;
-    if (s_paramChanged) m |= 1;
-    if (s_zoomSettled) m |= 2;
-    if (s_dayNightTick) m |= 4;
-    return m;
-}
-
-void endFrame() {
-    s_paramChanged = s_zoomSettled = s_dayNightTick = false;
-}
-
 } // namespace dynmode

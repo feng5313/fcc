@@ -93,7 +93,4 @@ bool consumeRenderTrigger();
 /// 主循环帧末调用: 清除全部触发源标志(每帧一次)。
 void endFrame();
 
-/// 诊断: 当前触发源位掩码(1=参数 2=缩放静定 4=昼夜间隔)。
-int triggerDebug();
-
 } // namespace dynmode

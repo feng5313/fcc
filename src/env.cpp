@@ -720,9 +720,6 @@ void Env::initBuiltins() {
         registerInt("dyn.dayNightInterval",
                      [] { return (long long)dynmode::dayNightIntervalSec(); }, nullptr,
                      "昼夜循环更新间隔秒(静态5/节能1/动态0逐帧, 只读)");
-        registerInt("dyn.triggerDebug",
-                     [] { return (long long)dynmode::triggerDebug(); }, nullptr,
-                     "本帧触发源位掩码 1参数/2缩放静定/4昼夜间隔(只读诊断)");
     }
 
     // ---- desktop.* (#2334 桌面壁纸模式窗口覆盖率/帧率分档) ----
