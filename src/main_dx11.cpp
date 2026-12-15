@@ -2875,8 +2875,14 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
         // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
         // (#3443) 静态/节能档旁路: 特效计算冻结+海洋区域缓存回放,
         // 全部下游输出帧间恒等(无交替错帧源) → 频闪前提不成立。
+        // (#3464根修) 动态档特效在场守卫恢复: #3443b 的 !pfxDynDecim 在本守卫上
+        // 把动态档(无闪电)整体解禁 → pfxAgeCap=1 触发 1:1 回放/全渲染交替。但海洋
+        // 反射采样 scenesnap(t0), 回放帧底图/快照取自缓存冻结帧与相邻全渲染帧不同源
+        // → 两类帧海洋输出不同(实测水面亮暗 +11 交替频闪, FCC_PFX_OFF=1 归零)。
+        // #3443b"底图陈旧亚像素级"论证只覆盖 img3d+天空漂移, 漏了 scenesnap 含特效
+        // 写域。特效在场必须每帧全渲染; 节流(1:1 回放)仅保留给无特效 sky-only 场景。
         const bool pfxFxDynamic =
-            !dynmode::oceanSkyGated() && !pfxDynDecim &&   // (#3443b) 动态档节流解禁(闪电期除外, 见 pfxDynDecim 注)
+            !dynmode::oceanSkyGated() &&
             (dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
              dx11sway::shouldRun() || dx11orn::shouldRun() ||
              weather::params().lightning > 0.001f ||
