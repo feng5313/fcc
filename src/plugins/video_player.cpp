@@ -40,7 +40,6 @@ void fccWatchdogSetTimeout(int slot, unsigned ms);
 #include <windows.h>
 #include <mmsystem.h>
 #include <mmdeviceapi.h>
-#include <shlobj.h>                // (#3423) SHGetFolderPathA — mpv着色器缓存目录
 #include <GL/gl.h>
 static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 
@@ -3556,23 +3555,6 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         // 其余 hwdec/scale/video-rotate 等渲染相关 options 依 rc 类型在
         // createRenderContextInThread 的 applyMpvOptionsForRc 统一下发。
         mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "0");
-    }
-    // (#3423) vo=gpu着色器磁盘缓存: Intel UHD620 实测 d3d11 vo 装载
-    // SPIRV-Cross+D3DCompile 多着色器编译 ~0.5-1s 且每次启动重编;
-    // 持久缓存(LOCALAPPDATA\.cache\mpv_shader)二次启动直读省 ~1s
-    // (4K出画面3.5s→~2.5s)。选项在 mpv_initialize 前下发, vo=libmpv→gpu
-    // 切换后同样生效; 预读槽(vo=null 不渲染)设置无害。老 libmpv 无此选项
-    // 时 set 失败, 仅日志跳过不影响播放。
-    {
-        char shBase[MAX_PATH] = {};
-        if (SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, shBase) == S_OK) {
-            char shDir[MAX_PATH];
-            snprintf(shDir, sizeof(shDir), "%s\\FanSeeSee\\.cache\\mpv_shader", shBase);
-            SHCreateDirectoryExA(nullptr, shDir, nullptr);
-            const int scRet =
-                mpv_set_option_string(m_mpv, "gpu-shader-cache-dir", shDir);
-            videoGpuLog("[视频] #3423 mpv着色器缓存: %s ret=%d\n", shDir, scRet);
-        }
     }
     mpv_set_option_string(m_mpv, "terminal", "no");
     mpv_set_option_string(m_mpv, "osc", "no");

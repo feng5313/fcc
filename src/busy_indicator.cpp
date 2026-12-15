@@ -16,7 +16,6 @@
 #endif
 #include "hot_reload.h"           // hotreload::status().inFlight（编译着色器）
 #include "dx11_context.h"         // dx11IsWarpSoftwareAdapter（纯软件适配器判定）
-#include "media_api.h"            // (#3423) media::widEmbed/widReady — wid装载期反馈
 
 #include <chrono>
 #include <cstdio>   // snprintf（编译着色器提示 %s 拼接）
@@ -78,13 +77,6 @@ std::string sampleExtras() {
         v.pendingCursorLoad || v.pendingFcpLoad || v.pendingWebmLoad ||
         v.pendingFbxLoad)
         return (v.isVideo || v.isMusic) ? "正在加载视频..." : "正在加载...";
-
-    // (#3423) wid直通装载期反馈: 预热(demux)完成即清 pendingVideoInit, 但
-    // mpv VO装载(SPIRV-Cross+D3DCompile着色器~0.5-1s)+vid窗SHOW+首帧解码
-    // 实测仍有1.5-2s黑屏 — widReady(FILE_LOADED+2s兜底)成立前续显busy,
-    // 装载期(黑屏恒穿透)不再"无响应假象"(风主实测右键/面板出画面后均正常)。
-    if (v.isVideo && media::widEmbed() && !media::widReady())
-        return "正在加载视频...";
 
 #ifdef _WIN32
     // E. 生成缩略图（worker 在飞处理 + 队列待处理）

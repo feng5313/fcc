@@ -1134,11 +1134,6 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
-        // (#3423诊断) WndProc收到RMB消息断点日志 — 定位wid视频模式右键
-        // 菜单不触发链: 低级钩子实锤事件命中主窗, 分层确认WndProc是否收到。
-        if (msg == WM_RBUTTONDOWN)
-            LOGI("[#3423诊断] WndProc WM_RBUTTONDOWN (%d,%d)\n",
-                 (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
         // (#2220) 按下期间捕获鼠标 — 拖拽/点击越过窗口边界时(快速渲染模式
         // ULW 逐像素 alpha 穿透区/阴影带/窗口边缘), WM_xBUTTONUP 会被路由给
         // 下层窗口, 本窗口收不到释放消息 → ImGui MouseDown 残留按下态:

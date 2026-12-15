@@ -60,11 +60,6 @@ bool onWinMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         vk = (LOWORD(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
       POINT sp;
       clientToScreen(hWnd, (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam), &sp);
-      // (#3423诊断) RMB消息到达inputcore断点日志 — 定位wid视频模式右键
-      // 菜单不触发: 消息进WndProc但input_handler检测无反应时的分层定位。
-      if (vk == VK_RBUTTON)
-        LOGI("[#3423诊断] noteMouseButton RMB down (%d,%d)\n",
-             (int)sp.x, (int)sp.y);
       internal::noteMouseButton(vk, true, (float)sp.x, (float)sp.y, now, false, dev);
       return false;  // 不消费: ImGui/现有链路仍需该消息
     }
