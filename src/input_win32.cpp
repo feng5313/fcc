@@ -41,6 +41,11 @@ bool isSynthPointerMsg() { return GetMessageExtraInfo() == kPtrSynthExtraInfo; }
 
 bool onWinMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   double now = platformGetTime();
+  // (#3452) editor RPC注入消息在lParam bit32打kInjectTag(1<<32)标记。
+  // noteMouseButton的injected标志须承接该标记: reconcileMouseLevels对
+  // injected按压跳过物理电平对账(否则合成按压被GetAsyncKeyState=up立即清除,
+  // 按住态不持久→右键菜单down沿/长按/拖拽等跨帧交互失效)。物理消息bit32=0。
+  const bool injected = (lParam & (1ll << 32)) != 0;
   switch (msg) {
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
@@ -60,7 +65,7 @@ bool onWinMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         vk = (LOWORD(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
       POINT sp;
       clientToScreen(hWnd, (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam), &sp);
-      internal::noteMouseButton(vk, true, (float)sp.x, (float)sp.y, now, false, dev);
+      internal::noteMouseButton(vk, true, (float)sp.x, (float)sp.y, now, injected, dev);
       return false;  // 不消费: ImGui/现有链路仍需该消息
     }
     case WM_LBUTTONUP:
@@ -74,7 +79,7 @@ bool onWinMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       else if (msg == WM_XBUTTONUP) vk = (LOWORD(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
       POINT sp;
       clientToScreen(hWnd, (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam), &sp);
-      internal::noteMouseButton(vk, false, (float)sp.x, (float)sp.y, now, false, dev);
+      internal::noteMouseButton(vk, false, (float)sp.x, (float)sp.y, now, injected, dev);
       return false;
     }
     case WM_KEYDOWN:

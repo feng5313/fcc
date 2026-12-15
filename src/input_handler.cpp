@@ -5068,6 +5068,7 @@ static void pmAstroHover(ViewerState &v, const POINT &cursorPos,
 static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
                            bool rmbDown, bool rmbOnEditorPanel, double curTime) {
   if (!rmbOnEditorPanel && rmbDown && !s_rmbWasDown) {
+    LOGD("[输入] #3452diag RMB down-edge t=%.3f\n", curTime);
     s_rmbDownTime = curTime;
     s_rmbDownX = (float)cursorPos.x;
     s_rmbDownY = (float)cursorPos.y;
@@ -5137,6 +5138,8 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
       v.needsUpdate = true;
     }
   } else if (!rmbDown && s_rmbWasDown) {
+    LOGD("[输入] #3452diag RMB release longPressed=%d pressDur=%.3f\n",
+         (int)s_rmbLongPressed, curTime - s_rmbDownTime);
     // RMB释放
     // (#2820/#14019) Shift+右键矢量渐变填充拖拽: 释放应用渐变(两点=控制点)
     if (editor::editorVectorGradientDragActive()) {
