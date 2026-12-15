@@ -2638,17 +2638,26 @@ static void frameRenderGateStep(double curTime, bool frameContentChanged,
     const bool dragFreeze =
         vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
         dx11UplwDragFreezeReady();
-    // (#16858) 交互活跃帧冻结 — WARP 软渲染慢机(600-1000ms/帧)上 hover/
-    // 点击等鼠标活动(非拖动, 拖动归 dragFreeze 全冻)期间: 重渲染段(3d/
-    // sky/ripples/ocean/particle)整段跳过(场景保持上帧 sceneTex), 但
-    // composite+UI 照常刷新(区别于拖动全冻) — 旧场景+新UI上屏, 点击
-    // 反馈即时不被慢帧拖死。帧级布尔"本帧泵见过鼠标消息"(非时间窗,
-    // 慢帧下帧末判定时间窗必过期): 点击帧即冻结快速出响应, hover 持
-    // 续每帧续冻, 停止交互下一帧即恢复正常渲染。
+    // (#16858v2) 交互活跃帧冻结 — WARP 软渲染慢机(600-1000ms/帧)上 hover/
+    // 点击等鼠标活动期间: 重渲染段(3d/sky/ripples/ocean/particle)整段跳过
+    // (场景保持上帧 sceneTex), 但 composite+UI 照常刷新(区别于拖动全冻) —
+    // 旧场景+新UI上屏, 点击反馈即时不被慢帧拖死。帧级布尔"本帧泵见过
+    // 鼠标消息"(非时间窗, 慢帧下帧末判定时间窗必过期)。
+    // 0.50.820v1回归教训(v2修正): ①拖动松手帧(BUTTONUP也是鼠标消息)
+    // 冻结过期 sceneTex(拖动中视图已变)=图片弹回原位; ②松手后的UPLW
+    // 接管帧被冻结打断(#2560"放开一帧渲染保证回读源真实")→多次拖动
+    // 状态机累积损坏=图片消失。修正: 拖动/缩放结束后2帧内(s_postDrag
+    // Frames)强制走全渲染完成接管+视图同步; UI控件拖动(滑条等, ImGui
+    // 活跃项)需实时预览不冻结。
+    static int s_postDragFrames = 0;
+    if (vacc::isDragging() || zoomFreeze) s_postDragFrames = 2;
+    else if (s_postDragFrames > 0) s_postDragFrames--;
     const bool interactHold =
         dx11IsWarpSoftwareAdapter() && !vacc::isDragging() &&
         dx11UplwPresentActive() && dx11UplwDragFreezeReady() &&
-        inputFrameSawMouse();
+        s_postDragFrames == 0 && inputFrameSawMouse() &&
+        !ImGui::IsAnyItemActive();
+    g_interactHoldUiDraw = interactHold;
     g_interactHoldUiDraw = interactHold;
     // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
     // 真实UPLW回读路径(dx11UplwPresentActive)。
@@ -6014,9 +6023,14 @@ static int mainImpl(int argc, char** argv) {
     // (#2431) 启动媒体先行 — 首文件是**音乐或视频**时early-kick线程(argv扫描后
     // 已起, 此处仅守卫评估): 预热与NV设备创建/rc创建并行(音乐实测首帧尾部
     // 440-900ms→60-90ms; 视频实测全程出图1767→~694ms)。守卫通过→放行装载;
-    // 拒绝(壁纸/嵌入/设备已建)→线程经守恒点静默退出。
+    // 拒绝(壁纸/嵌入)→线程经守恒点静默退出。
+    // (#3452) 移除 !dx11DeviceCreated() 排除: 预热(media loadFile paused)与设备
+    // 创建相互独立, 设备已建时跳过预热是悖论——Intel集显设备创建快(实测50ms)时
+    // gate评估时设备已建→拒绝预热→earlyPromote/showImage无Ready槽→冷加载, 视频
+    // 出图反而慢(xin 4k.mp4实测: 设备快→无预热→首帧2.66s; 设备慢2234ms→守卫反而
+    // 通过→预热跑但设备创建主导4.5s)。预热无条件运行, 出图=max(设备创建, 预热)。
     if ((firstIsMusic || firstIsVideo) && !firstImageSource.empty() &&
-        !desktopWallpaperIsActive() && !vacc::embeddedDisplay() && !dx11DeviceCreated()) {
+        !desktopWallpaperIsActive() && !vacc::embeddedDisplay()) {
         g_bootWarmupAllow = true;
         bootMark("媒体先行守卫通过(#2431音乐/视频)");
     }
