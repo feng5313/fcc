@@ -574,7 +574,7 @@ private:
   float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 0.6; 见 getDefaultVfxF)
   float smokeBrushK_ = -0.2f;   // #12635-2 烟雾交互画笔(正=生成/负=驱散, 默认-0.2)
   float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
-  float fwSfxVolume_ = 1.0f;    // 烟花音效音量 0~1
+  float fwSfxVolume_ = 0.0f;    // 烟花音效音量 0~1, 默认静音
   int fwMaxRandomKinds_ = 3;    // 随机模型同时种类 1~10
   float viewAngle_ = 0.5f;      // 0=俯视 … 0.5=平视 … 1=仰视
   float lightDirRoll_ = 90.0f;  // 光照方向旋转 (度, 0-360)

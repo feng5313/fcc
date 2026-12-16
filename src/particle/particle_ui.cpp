@@ -5578,7 +5578,7 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.glowR = p.value("glowR", 0.2196f);
           cp.settings.glowG = p.value("glowG", 0.7412f);
           cp.settings.glowB = p.value("glowB", 0.9725f);
-          cp.settings.fwSfxVolume = p.value("fwSfxVolume", 1.0f);
+          cp.settings.fwSfxVolume = p.value("fwSfxVolume", 0.0f);
           cp.settings.fwMaxRandomKinds =
               std::clamp(p.value("fwMaxRandomKinds", 3), 1, 10);
           cp.settings.paramMass = p.value("paramMass", 1.0f);
