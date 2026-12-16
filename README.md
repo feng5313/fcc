@@ -12,11 +12,11 @@ Fan See See (FCC) applies GPU rendering technology to viewing and
 editing photos. So if you have a high-performance graphics card, you can make
 full use of it.
 
-![演示照片 Salzburg056.jpg / Demo photo](./assets/Salzburg056.jpg)
+<img src="./assets/Salzburg056.jpg" alt="演示照片 Salzburg056.jpg / Demo photo" width="250">
 
 🎬 演示视频（该照片在 FCC 内的显示效果）/ Video demo (the photo above as displayed in FCC):
 
-<video controls muted src="https://github.com/user-attachments/assets/84c8c94b-9560-4437-9c08-badcdb9fd812"></video>
+<video controls muted src="https://github.com/user-attachments/assets/0b15dbb1-04a9-41de-a2be-6923975ad503"></video>
 
 📖 使用说明 / User Instruction：**[中文](./docs/user-instruction.md)** · **[English](./docs/user-instruction-en.md)**
 
