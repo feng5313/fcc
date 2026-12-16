@@ -2824,6 +2824,40 @@ bool executeUIActionNow(const std::string &action) {
   return true;
 }
 
+// ============================================================================
+// (#3479) 文本输入焦点守卫 — 主分发循环与设置窗口分支共用(单一口径)
+// ============================================================================
+// ImGui输入框持有焦点(WantTextInput)时, 字符类按键归输入框打字/编辑, 不透传
+// keybind分发 — 防打字误触单字母快捷键(q=exit关闭面板、D=删除控制点、
+// A=添加控制点等)。带Ctrl/Alt组合键不属于文本输入, 放行(#2794口径)。
+// ESC=离开输入框(同改名InputText取消编辑), 不透传(#2791/#13681)。
+// 设置窗口分支曾缺本守卫: 愿望树输入框按q误触exit→closeHoveredImGuiPanel
+// 关闭整个设置窗(#3479)。
+static bool textInputConsumesKey(int glfwKey, bool ctrl, bool alt) {
+  if (!ImGui::GetIO().WantTextInput)
+    return false;
+  bool isCharKey = !ctrl && !alt &&
+      ((glfwKey >= GLFW_KEY_A && glfwKey <= GLFW_KEY_Z) ||
+       (glfwKey >= GLFW_KEY_0 && glfwKey <= GLFW_KEY_9) ||
+       glfwKey == GLFW_KEY_SPACE || glfwKey == GLFW_KEY_APOSTROPHE ||
+       glfwKey == GLFW_KEY_COMMA || glfwKey == GLFW_KEY_MINUS ||
+       glfwKey == GLFW_KEY_PERIOD || glfwKey == GLFW_KEY_SLASH ||
+       glfwKey == GLFW_KEY_SEMICOLON || glfwKey == GLFW_KEY_EQUAL ||
+       glfwKey == GLFW_KEY_LEFT_BRACKET || glfwKey == GLFW_KEY_RIGHT_BRACKET ||
+       glfwKey == GLFW_KEY_BACKSLASH || glfwKey == GLFW_KEY_GRAVE_ACCENT);
+  if (glfwKey == GLFW_KEY_ESCAPE)
+    isCharKey = true;
+  return isCharKey;
+}
+
+// 输入控件聚焦(WantCaptureKeyboard=ActiveId≠0, 覆盖ReadOnly输入框如AI助手
+// running态): Del/Backspace归输入框编辑, 不透传keybind(曾致AI输入框按Del
+// 误触发"删除图片")
+static bool textInputConsumesEditKey(int glfwKey) {
+  return ImGui::GetIO().WantCaptureKeyboard &&
+      (glfwKey == GLFW_KEY_DELETE || glfwKey == GLFW_KEY_BACKSPACE);
+}
+
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
   // 编程式UI动作队列消费 — 必须在全部键盘门卫(设置窗口/驻留/失焦/
@@ -2893,6 +2927,8 @@ static void processKeyboard(double curTime) {
     // 各窗口自身开关：再按同一快捷键可关闭（不要求鼠标仍在控制点上）
     {
       int popupMods = getCurrentMods();
+      bool ctrlNow = inputKeyDown(VK_CONTROL);
+      bool altNow = inputKeyDown(VK_MENU);
       for (int i = 0; i < g_vkToGlfwCount; i++) {
         int glfwKey = g_vkToGlfw[i].glfw;
         int vk = g_vkToGlfw[i].vk;
@@ -2900,6 +2936,13 @@ static void processKeyboard(double curTime) {
         bool pressed = inputKeyPressed(vk);
         g_keyWasDown[glfwKey] = down;
         if (!pressed)
+          continue;
+        // (#3479) 文本输入焦点(设置窗内各输入框): 字符类按键归打字, 不透传
+        // keybind(曾致愿望树输入框按q误触exit→closeHoveredImGuiPanel关闭整个
+        // 设置窗; 与主分发循环同口径: Ctrl/Alt组合放行, ESC=离开输入框)
+        if (textInputConsumesKey(glfwKey, ctrlNow, altNow))
+          continue;
+        if (textInputConsumesEditKey(glfwKey))
           continue;
         auto acts =
             keybinds().findActions(BindInputType::Keyboard, glfwKey, popupMods);
@@ -3090,35 +3133,12 @@ static void processKeyboard(double curTime) {
          glfwKey == GLFW_KEY_A))
       continue;
 
-    // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
-    // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
-    // 非字符键(F1/Esc/方向键等)不受影响, 保留其原有行为
-    // (#2794) 带Ctrl/Alt的组合键不属于文本输入: 放行到keybind主流程
-    // (AI窗口聚焦时Ctrl+I切换面板曾在本守卫被字符键判定吃掉不生效)
-    if (ImGui::GetIO().WantTextInput) {
-      bool isCharKey =
-          !ctrl && !alt &&
-          ((glfwKey >= GLFW_KEY_A && glfwKey <= GLFW_KEY_Z) ||
-           (glfwKey >= GLFW_KEY_0 && glfwKey <= GLFW_KEY_9) ||
-           glfwKey == GLFW_KEY_SPACE || glfwKey == GLFW_KEY_APOSTROPHE ||
-           glfwKey == GLFW_KEY_COMMA || glfwKey == GLFW_KEY_MINUS ||
-           glfwKey == GLFW_KEY_PERIOD || glfwKey == GLFW_KEY_SLASH ||
-           glfwKey == GLFW_KEY_SEMICOLON || glfwKey == GLFW_KEY_EQUAL ||
-           glfwKey == GLFW_KEY_LEFT_BRACKET || glfwKey == GLFW_KEY_RIGHT_BRACKET ||
-           glfwKey == GLFW_KEY_BACKSLASH || glfwKey == GLFW_KEY_GRAVE_ACCENT);
-      // (#2791/#13681) ESC=离开输入框(改名InputText取消编辑), 不透传keybind
-      // (曾致图层改名输入框按Esc误触editor_exit退出编辑器)
-      if (glfwKey == GLFW_KEY_ESCAPE)
-        isCharKey = true;
-      if (isCharKey)
-        continue;
-    }
-
-    // 输入控件聚焦(WantCaptureKeyboard=ActiveId≠0, 覆盖ReadOnly输入框如
-    // AI助手running态): Del/Backspace归输入框编辑, 不透传keybind
-    // (曾致AI输入框按Del误触发"删除图片")
-    if (ImGui::GetIO().WantCaptureKeyboard &&
-        (glfwKey == GLFW_KEY_DELETE || glfwKey == GLFW_KEY_BACKSPACE))
+    // (#3479) 文本输入焦点守卫(与设置窗口分支共用, 见textInputConsumesKey注释):
+    // 字符类按键归输入框打字, 不透传keybind; Ctrl/Alt组合放行(#2794);
+    // ESC=离开输入框(#2791/#13681); Del/Backspace归输入框编辑
+    if (textInputConsumesKey(glfwKey, ctrl, alt))
+      continue;
+    if (textInputConsumesEditKey(glfwKey))
       continue;
 
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
