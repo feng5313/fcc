@@ -2466,12 +2466,18 @@ void tryCompletePendingVideo() {
     // 过期挂起(用户已切走)不补发, 直接丢弃(补发会加载旧文件)。
     if (plugins().videoReady()) {
         if (media::videoHasPendingLoadAfterRc()) {
-            if (media::videoPendingLoadMatches(v.currentSource.c_str())) {
+            // fcp内嵌音频自动播放: 挂起加载路径=临时文件(≠currentSource),
+            // 仅按currentSource匹配会误判"已切走"丢弃 → 无声。临时文件由
+            // stopFcpAudioPlayback随切图清理, 无过期残留风险。
+            bool match = media::videoPendingLoadMatches(v.currentSource.c_str()) ||
+                (!s_fcpAudioTmpPath.empty() &&
+                 media::videoPendingLoadMatches(s_fcpAudioTmpPath.c_str()));
+            if (match) {
                 media::videoFlushPendingLoadAfterRc();
             } else {
                 media::videoDropPendingLoad();
                 LOGW("[视频] 丢弃过期挂起加载(已切走): 当前=%s\n",
-                         v.currentSource.c_str());
+                     v.currentSource.c_str());
             }
             return;
         }

@@ -128,8 +128,8 @@ struct ParticleSettings {
   float smokeBrushK = -0.2f;
   float glowR = 0.2196f, glowG = 0.7412f,
         glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
-  // 烟花音效总音量 (0~1, 仅 Firework 使用)
-  float fwSfxVolume = 1.0f;
+  // 烟花音效总音量 (0~1, 仅 Firework 使用, 默认静音)
+  float fwSfxVolume = 0.0f;
   // 烟花随机模型: 同时存在种类上限 (1~10, 默认3)
   int fwMaxRandomKinds = 3;
   // 视角: 0=俯视 … 0.5=平视 … 1=仰视

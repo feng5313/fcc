@@ -538,8 +538,8 @@ struct EmitterConfig {
     // = emitRadius×max(sw,sh); 0=按电场强度自动推算。上传GPU经 dirCone.z
     // (不经方向归一化), cs_emit出生写粒子extra3.z, CS每帧算有效半径存extra3.w
     float fieldRangePx = 0.0f;
-    // 烟花音效音量 (0~1; 其它类型忽略)
-    float sfxVolume = 1.0f;
+    // 烟花音效音量 (0~1, 默认静音; 其它类型忽略)
+    float sfxVolume = 0.0f;
     // 烟花随机模型: 同时存在的模型种类上限 (1~10)
     int fwMaxRandomKinds = 3;
     // 各向异性 (per-emitter: xyz=颜色, w=强度, 0=关)

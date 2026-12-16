@@ -210,7 +210,7 @@ void loadBanksFromEmbeddedMp3() {
 void reapFinishedVoices() {   // 退役: voice生命周期归fccaudio(#2077)
 }
 
-std::atomic<float> g_masterVol{1.0f};
+std::atomic<float> g_masterVol{0.0f}; // 默认静音, 由UI设置覆盖
 
 // 播放(#2077: 经fccaudio::playPcm 3D空间化 — 声像/衰减随发射器位置;
 // WavBuf.pcm进程常驻, 播放期有效性天然满足)
