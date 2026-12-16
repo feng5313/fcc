@@ -5410,6 +5410,18 @@ static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
                             dispW, dispH, editor::editorOverlayRotDeg(),
                             g_config.bezierHandleRadius, ci, ai,
                             editor::editorOverlayFlipH())) {
+        // (#3478风主令) 按下命中控制点→光标自动吸附到控制点中心: 单点拖拽
+        // 每帧anchors[ai]=npos取鼠标归一化位置, 若按下点偏离中心, 首帧控制点
+        // 即跳变到鼠标处; 吸附后lastMouseX/Y/dragCurveLastNorm/待拾基准全部
+        // 取控制点中心, 按下动作不再改变控制点位置(线框/矢量图/曲线通用)。
+        {
+          float warpX = 0, warpY = 0;
+          if (anchorScreenPos(g_overlay.currentCurves(), ci, ai, warpX, warpY)) {
+            SetCursorPos((int)warpX, (int)warpY);
+            v.lastMouseX = warpX;
+            v.lastMouseY = warpY;
+          }
+        }
         // (#2759/#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
         // 只要鼠标命中控制点即可直接拖拽编辑对应线框图层(未选中的线框层
         // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
@@ -5420,8 +5432,8 @@ static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
             editor::editorCtx().currentTool == editor::Tool::Brush &&
             !editor::editorCtx().brush.bindFrame) {
           s_edgePickCurve = ci;
-          s_edgePickX = cursorPos.x;
-          s_edgePickY = cursorPos.y;
+          s_edgePickX = (int)v.lastMouseX;
+          s_edgePickY = (int)v.lastMouseY;
           s_edgePickMoved = false;
         }
         // (#2830) 绑定线框模式: 画笔工具左键点击锚点=切换该线框边线与画笔的
