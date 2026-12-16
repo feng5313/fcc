@@ -75,7 +75,7 @@ void syncLabelColW() {
     };
     float maxW = 0.0f;
     for (const char* l : labels) {
-        float w = ImGui::CalcTextSize(l).x;
+        float w = ImGui::CalcTextSize(uisl::stripParens(l).c_str()).x;  // (#3473) 剥离括号后算列宽
         if (w > maxW) maxW = w;
     }
     s_labelColW = maxW;

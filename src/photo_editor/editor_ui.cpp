@@ -8651,7 +8651,8 @@ static void renderLeftPanel(){
             _("压缩质量"),_("右键功能"),_("帧时长(秒)"),_("插值(下一帧)")
         };
         float maxW=0;
-        for(const char* l:labels){float w=ImGui::CalcTextSize(l).x;if(w>maxW)maxW=w;}
+        // (#3473) 按剥离括号后的短文本算统一标签列宽(与实际显示一致)
+        for(const char* l:labels){float w=ImGui::CalcTextSize(uisl::stripParens(l).c_str()).x;if(w>maxW)maxW=w;}
         s_sliderLabelW=maxW+ImGui::GetStyle().ItemSpacing.x+8.f;
     }
 

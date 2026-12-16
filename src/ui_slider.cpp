@@ -81,7 +81,9 @@ static bool rowImpl(const char *label, T *v, T mn, T mx, const Opts &o,
   const float btnW = ImGui::GetFrameHeight() * 0.7f;
   const char *fmt = o.fmt ? o.fmt : defFmt;
   const float step = alignedStep((float)mn, (float)mx, fmt, o.step, o.stepFloor, isInt);
-  const char *shown = o.shown ? o.shown : label;
+  // (#3473) 标签剥离括号内容(非中文译文宽度瓶颈); PushID 仍用原 label 保 ID 稳定
+  const std::string shownBuf = stripParens(o.shown ? o.shown : label);
+  const char *shown = shownBuf.c_str();
   float labelReserve = 0.0f;
   if (o.labelRight) {
     const char *hash = strstr(shown, "##");
@@ -179,7 +181,9 @@ bool comboInt(const char *label, int *v, const char *const *items, int count,
   }
   if (*v < 0 || *v >= count) *v = 0;  // 列表变短/初值越界复位
   const float btnW = ImGui::GetFrameHeight() * 0.7f;
-  const char *shown = o.shown ? o.shown : label;
+  // (#3473) 标签剥离括号内容(非中文译文宽度瓶颈); PushID 仍用原 label 保 ID 稳定
+  const std::string shownBuf = stripParens(o.shown ? o.shown : label);
+  const char *shown = shownBuf.c_str();
   float labelReserve = 0.0f;
   if (o.labelRight) {
     const char *hash = strstr(shown, "##");

@@ -9,8 +9,44 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 namespace uisl {
+
+// (#3473) 剥离标签中的括号内容 "(…)"/"（…）"(含尾随空格): 括号描述是非中文译文
+// 撑宽面板的瓶颈, 所有面板所有语言统一按剥离后的短文本计算宽度并显示。
+// UTF-8 全角括号(（=EF BC 88, ）=EF BC 89)与 ASCII 括号均支持; 不嵌套(跳到匹配闭括号)。
+inline std::string stripParens(const char *s) {
+  if (!s) return {};
+  // 解码一个 UTF-8 码点, 返回其字节数
+  auto decode = [](const unsigned char *q, unsigned &cp) -> int {
+    unsigned c = *q;
+    if (c < 0x80) { cp = c; return 1; }
+    int ex; unsigned acc;
+    if ((c & 0xE0) == 0xC0) { ex = 1; acc = c & 0x1Fu; }
+    else if ((c & 0xF0) == 0xE0) { ex = 2; acc = c & 0x0Fu; }
+    else if ((c & 0xF8) == 0xF0) { ex = 3; acc = c & 0x07u; }
+    else { cp = c; return 1; }
+    for (int i = 1; i <= ex && q[i]; i++) acc = (acc << 6) | (q[i] & 0x3Fu);
+    cp = acc; return ex + 1;
+  };
+  std::string out;
+  const unsigned char *p = (const unsigned char *)s;
+  while (*p) {
+    unsigned cp; int n = decode(p, cp);
+    if (cp == '(' || cp == 0xFF08) {
+      const unsigned char *q = p + n;
+      while (*q) { unsigned c2; int n2 = decode(q, c2); if (c2 == ')' || c2 == 0xFF09) break; q += n2; }
+      if (*q) { unsigned c3; q += decode(q, c3); }  // 跳过闭括号
+      p = q;
+    } else {
+      out.append((const char *)p, n);
+      p += n;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();  // 括号前通常有空格
+  return out;
+}
 
 // 步进推导（也供调试/RPC查询）：期望步进 raw (=explicit>0 ? explicit : (mx-mn)/1000)
 // → 最近的10的整数次方，且不低于 floor（默认由 fmt 小数位推导；整型→1）。
