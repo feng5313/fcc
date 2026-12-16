@@ -6,6 +6,7 @@
 
 #include "i18n.h"          // _() 按钮行标签译文
 #include "panel_snap.h"    // psnap::noteDemand 单向宽度模式需求登记(#3070 F7)
+#include "ui_theme.h"      // uiPx 字号等比像素(#3473 滑条最小宽)
 #include "ui_tooltip.h"    // uiTip 统一 hover 提示
 
 #include <cfloat>
@@ -38,11 +39,18 @@ static T snapVal(T v, float step) {
 // NextItemData(SetNextItemWidth) 会被本组合首个 ItemAdd(微调按钮)消费
 // (imgui.cpp ItemAdd: "Lightweight clear of SetNextItemXXX data")，此处
 // 再调 CalcItemWidth() 已回退 DC.ItemWidth，调用方设置的宽度将失效 (#2786)。
+// 滑条最小宽(#3473): 非中文长译文使 labelReserve 增大吃掉可用宽, 滑条很短很丑;
+// 以固定最小宽为下限(随字号等比)。面板宽侧经 noteDemand 登记 D+minSliderW 紧凑
+// 撑宽(非翻倍凑"一半"——风主实测"空白太多超出必要"), 行总宽 D+w 不超内容区不截断。
+static float minSliderW() { return uiPx(150.0f); }
+
 static float sliderWidth(const Opts &o, float btnW, float labelReserve,
                          float itemWidth) {
   if (o.width >= 0.0f) return (std::max)(40.0f, o.width);
   float w;
   if (o.useItemWidth) {
+    // 调用方 PushItemWidth 显式定宽域(如半面板行宽): 行宽已由调用方给定,
+    // 不得再套最小宽下限把滑条顶回致整行溢出面板(#3473)
     w = itemWidth - 2.0f * btnW - 4.0f;
   } else {
     float avail = ImGui::GetContentRegionAvail().x;
@@ -50,6 +58,7 @@ static float sliderWidth(const Opts &o, float btnW, float labelReserve,
     w = avail - 2.0f * btnW - labelReserve - gaps;
     if (o.widthRatioCap > 0.0f)
       w = (std::min)(w, avail * o.widthRatioCap - 2.0f * btnW - 4.0f);
+    w = (std::max)(w, minSliderW());
   }
   return (std::max)(w, 40.0f);
 }
@@ -81,6 +90,15 @@ static bool rowImpl(const char *label, T *v, T mn, T mx, const Opts &o,
     float tw = ImGui::CalcTextSize(shown, hash).x;
     if (o.labelW >= 0.0f) tw = (std::max)(o.labelW, tw);
     labelReserve = tw + ImGui::GetStyle().ItemSpacing.x + o.labelPad;
+  }
+  // (#3473) 内在需求宽登记(F7单向模式, 见 panel_snap.h): 面板内容宽=D+minSliderW
+  // (紧凑撑宽, 非翻倍凑一半); D=双微调按钮+间距+右标签预留(全由文字/样式实测,
+  // 与面板宽无关→无自引用)。pw模式面板经 demandPrev 取用撑宽。
+  if (!o.useItemWidth && o.width < 0.0f) {
+    const float gaps = 4.0f + (o.labelRight ? ImGui::GetStyle().ItemSpacing.x : 0.0f);
+    psnap::noteDemand(2.0f * btnW + gaps + labelReserve + minSliderW()
+                      + ImGui::GetStyle().WindowPadding.x * 2.0f
+                      + ImGui::GetStyle().ScrollbarSize);
   }
   const T prev = *v;
   bool stepped = false, dragDone = false, hovered = false, edit = false;
@@ -170,6 +188,13 @@ bool comboInt(const char *label, int *v, const char *const *items, int count,
     float tw = ImGui::CalcTextSize(shown, hash).x;
     if (o.labelW >= 0.0f) tw = (std::max)(o.labelW, tw);
     labelReserve = tw + ImGui::GetStyle().ItemSpacing.x + o.labelPad;
+  }
+  // (#3473) 内在需求宽登记(与 rowImpl 同构, 见 panel_snap.h F7单向模式)
+  if (!o.useItemWidth && o.width < 0.0f) {
+    const float gaps = 4.0f + (o.labelRight ? ImGui::GetStyle().ItemSpacing.x : 0.0f);
+    psnap::noteDemand(2.0f * btnW + gaps + labelReserve + minSliderW()
+                      + ImGui::GetStyle().WindowPadding.x * 2.0f
+                      + ImGui::GetStyle().ScrollbarSize);
   }
   const int prev = *v;
   bool stepped = false, hovered = false;

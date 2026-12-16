@@ -25,6 +25,7 @@
 #include "adaptive_quality.h"  // (#2361) fastRenderBypass: 用户授权档天气面板解锁
 
 #include <algorithm>   // std::clamp/std::max
+#include <cfloat>      // FLT_MAX (#3473 面板宽约束上限)
 #include <cmath>
 #include <cstdio>
 #include <cstring>    // strstr/strchr
@@ -671,14 +672,23 @@ void drawWeatherPanel() {
     // (#2581) 超大字体自适应：面板尺寸随UI字号等比放大，上限不出屏幕(内容可滚动)
     const float PANEL_W = (std::min)(uiPx(360.0f), realSW0 - 16.0f);
     const float PANEL_H = (std::min)(uiPx(660.0f), realSH0 - 16.0f);
+    // (#3473) 非中文长译文撑宽标签列 → uisl滑条行登记内在需求(D+minSliderW紧凑
+    // 撑宽) → 面板相应加宽, 右标签不截断; demandPrev滞后一帧, 首帧由sliderWidth
+    // 最小宽下限兜底防截断
+    const char* wTitle = _("天气/天空/海洋设置##weather");
+    const float PANEL_W_eff = (std::min)(std::max(PANEL_W, psnap::demandPrev(wTitle)),
+                                         realSW0 - 16.0f);
 
     psnap::frame(s_snapCtx, {/*snapX*/ 1, /*snapY*/ 3,
                              /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                             /*estW*/ PANEL_W, /*estH*/ PANEL_H,
+                             /*estW*/ PANEL_W_eff, /*estH*/ PANEL_H,
                              /*name*/ "weather"});
-    ImGui::SetNextWindowSize(ImVec2(PANEL_W, PANEL_H), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(PANEL_W_eff, PANEL_H), ImGuiCond_Appearing);
+    // 宽度下限约束: 语言切长译文时约束即时撑宽(Appearing仅首开生效)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(PANEL_W_eff, 0.0f),
+                                        ImVec2(realSW0 - 16.0f, FLT_MAX));
 
-    if (!ImGui::Begin(_("天气/天空/海洋设置##weather"), &g_config.weatherPanelOpen,
+    if (!ImGui::Begin(wTitle, &g_config.weatherPanelOpen,
                       ImGuiWindowFlags_NoCollapse)) {
         psnap::end(s_snapCtx);
         ImGui::End();
