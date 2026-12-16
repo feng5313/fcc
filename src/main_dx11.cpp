@@ -4229,9 +4229,6 @@ static void frameOceanAlignStep() {
             const weather::State& wst = weather::state();
             const float fovV = wp.fovVRad();  // #2412 相机视角滑条(ocean CB 同源)
             float uMin, vMin, uMax, vMax;
-            float vC = 0.75f;  // mask不可用兜底: 水域典型中带
-            if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax))
-                vC = (vMin + vMax) * 0.5f;
             // #3016 锚定单一权威: 海洋几何地平线 cb.oceanHorizon (渲染网格
             // VS/rd/波面信息图同源), 海洋帧未产出回退天气天际线 — 旧用
             // wst.horizonV 在无天空线框图比渲染锚低 0.07·H → 粒子水线偏低,
@@ -4239,6 +4236,17 @@ static void frameOceanAlignStep() {
             const float anchorV = (std::max)(0.0f, (std::min)(0.92f,
                 dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
                                                    : wst.horizonV));
+            float vC = 0.75f;  // mask不可用兜底: 水域典型中带
+            if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax)) {
+                // #3467 海景窄带防护: 海景水带应延伸至图底(v=1.0)。mask烘焙先于
+                // 水曲线加载完成时band过窄→vC贴近anchorV→sinWm→0→k偏大→水线坍缩
+                // 中央(落叶落点随烘焙进度/图片大小变)。海景(anchorV≈vMin)且band
+                // 明显窄于应有水带时按图底估计水带中心, 落点与烘焙进度无关。
+                if (anchorV >= vMin - 0.02f && vMax - vMin < 0.5f * (1.0f - vMin))
+                    vC = (vMin + 1.0f) * 0.5f;
+                else
+                    vC = (vMin + vMax) * 0.5f;
+            }
             const float sinWm = sinf((anchorV - vC) * fovV);
             // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
             // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
