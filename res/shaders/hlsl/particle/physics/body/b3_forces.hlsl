@@ -86,8 +86,10 @@
             // #2902风主令: 微风/声浪力统一×windFactor — 风感度全通道线性生效
             // (0=不受风, 1=基准效果=旧版观感, 2=加倍); 微风/声浪系数是per-emitter
             // 环境响应倍率, windFactor是粒子自身受风灵敏度, 两级独立控制
-            windForce += uBreezeWind.xyz * breezeScale * 100.0 * windFactor;
-            windForce += uAirwaveWind.xyz * airwaveScale * 100.0 * windFactor;
+            // #3485 域修正: 微风/声浪=世界水平风(x=右, z=画面深处=远), 粒子z轴反平行
+            // (大=近) — z分量取负转入粒子域(与c2水流flowVZ同构); x/y同向直传(y恒0)
+            windForce += float3(uBreezeWind.x, uBreezeWind.y, -uBreezeWind.z) * breezeScale * 100.0 * windFactor;
+            windForce += float3(uAirwaveWind.x, uAirwaveWind.y, -uAirwaveWind.z) * airwaveScale * 100.0 * windFactor;
         }
         // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展
         float bN = clamp(breezeScale / 80000.0, 0.0, 1.0);
