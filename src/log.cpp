@@ -479,6 +479,8 @@ static void drainLogQueue() {
     }
 }
 
+void logFlushSync() { drainLogQueue(); }
+
 // 进程退出兜底: 停写线程(其退出前排空队列) — main后静态析构, 幂等
 struct LogShutdownGuard {
     ~LogShutdownGuard() {

@@ -1812,6 +1812,7 @@
     "update.remind_checkbox": "Notify me about new versions",
     "update.auto_checkbox": "Download and install updates automatically",
     "update.downloading": "Downloading...",
+    "update.downloading_progress": "Downloading... %.0f%% (%.1f MB / %.1f MB)",
     "update.verifying": "Verifying update...",
     "update.installing": "Installing update, restarting soon...",
     "update.ready": "Update ready (v%s)",

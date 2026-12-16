@@ -1782,6 +1782,9 @@ static bool duaSettingsSystemActions(const std::string &action, ViewerState &v) 
   } else if (action == "open_extensions_settings") {
     // 打开设置「扩展」页(安装区+插件/扩展管理; 供键位绑定与自动化)
     openSettingsToTab(3);
+  } else if (action == "open_about_settings") {
+    // 打开设置「关于」页(更新区块所在; 供键位绑定与自动化 #3476)
+    openSettingsToTab(4);
   } else if (action == "open_install_dir") {
     // Ctrl+Shift+O: 系统文件管理器打开 exe 所在目录
     // (与设置-关于页「打开安装目录」按钮共用入口; 失败内部弹 toast)

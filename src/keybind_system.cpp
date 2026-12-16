@@ -266,6 +266,7 @@ static std::vector<ActionDef> defaultActionDefs() {
       // Extensions management (no default binding)
       {"open_extensions_settings", "打开设置「扩展」页", "设置",
        false},
+      {"open_about_settings", "打开设置「关于」页", "设置", false},
 
       // Pay dialog（无默认绑定；键位绑定与 debug-server 自动化入口）。
       // hidden=true: 键鼠设置UI不显示付费分类（#2629风主令）；action注册

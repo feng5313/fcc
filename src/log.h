@@ -16,6 +16,10 @@ void setDebugEnabled(bool enabled, const std::string& logDir = "");
 /// 查询当前调试日志是否启用（默认关闭）
 bool logDebugEnabled();
 
+/// 同步排干日志队列（等写线程落盘完毕）。TerminateProcess 退出路径不跑
+/// 静态析构（LogShutdownGuard 失效）——stage 等短命进程退出前调用保诊断落盘。
+void logFlushSync();
+
 // (#2345) 启动关键路径细分打点(实现=main_dx11.cpp, 仅--debug打印; 任意线程可调)
 void bootMark(const char* what);
 

@@ -19,6 +19,7 @@
 
 #include "net_http.h"
 #include "../fcc_version.h"
+#include "../log.h"   // downloadToFile 失败诊断 LOGW（stage/worker 日志文件）
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "ws2_32.lib")
@@ -435,13 +436,14 @@ HttpResult postStream(const std::string& url, const std::string& body,
     return rv;
 }
 
-bool downloadToFile(const std::string& url, const std::wstring& destPath,
-                    uint32_t timeoutMs,
-                    const std::function<void(uint64_t, uint64_t)>& onProgress,
-                    const std::atomic<bool>* cancel) {
+// ---- 内部: 单次下载尝试（返回错误码, 0=成功; 非2xx时err=状态码） ----
+static uint32_t downloadOnce(const std::string& url, const std::wstring& destPath,
+                             uint32_t timeoutMs,
+                             const std::function<void(uint64_t, uint64_t)>& onProgress,
+                             const std::atomic<bool>* cancel) {
     // session 进程级复用(项18a)
     HINTERNET hSession = sharedSession(false);
-    if (!hSession) return false;
+    if (!hSession) return ERROR_INTERNAL_ERROR;
 
     std::wstring wurl = toWide(url);
     URL_COMPONENTSW uc = {};
@@ -450,44 +452,50 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
     uc.lpszHostName = host;   uc.dwHostNameLength = 256;
     uc.lpszUrlPath = path;    uc.dwUrlPathLength = 2048;
     uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;
-    bool ok = false;
+    uint32_t err = 0;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     HINTERNET hConnect = nullptr, hRequest = nullptr;
     uint64_t progTotal = 0, progGot = 0;   // (#2219) 须声明于全部 goto 之前
 
-    if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) goto done;
+    if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) {
+        err = GetLastError(); goto done;
+    }
     {
         std::wstring fullPath = path;
         if (uc.dwExtraInfoLength > 0) fullPath += extra;
         if (fullPath.empty()) fullPath = L"/";
 
         hConnect = WinHttpConnect(hSession, host, (INTERNET_PORT)uc.nPort, 0);
-        if (!hConnect) goto done;
+        if (!hConnect) { err = GetLastError(); goto done; }
         DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
         hRequest = WinHttpOpenRequest(hConnect, L"GET", fullPath.c_str(), nullptr,
                                       WINHTTP_NO_REFERER,
                                       WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-        if (!hRequest) goto done;
+        if (!hRequest) { err = GetLastError(); goto done; }
         // 超时设 request 级(共享session级设置会互相覆盖)
         WinHttpSetTimeouts(hRequest, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
 
         if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-            !WinHttpReceiveResponse(hRequest, nullptr))
-            goto done;
+                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+            err = GetLastError(); goto done;
+        }
+        if (!WinHttpReceiveResponse(hRequest, nullptr)) {
+            err = GetLastError(); goto done;
+        }
 
         DWORD status = 0, sz = sizeof(status);
         if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz,
-                                 WINHTTP_NO_HEADER_INDEX) ||
-            status < 200 || status >= 300)
-            goto done;
+                                 WINHTTP_NO_HEADER_INDEX)) {
+            err = GetLastError(); goto done;
+        }
+        if (status < 200 || status >= 300) { err = status; goto done; }
 
         // 先写 .part 临时文件，成功后原子改名（避免半截文件被当完整产物）
         std::wstring tmp = destPath + L".part";
         hFile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (hFile == INVALID_HANDLE_VALUE) goto done;
+        if (hFile == INVALID_HANDLE_VALUE) { err = GetLastError(); goto done; }
 
         // (#2219) Content-Length 总量(缺失/chunked=0, 进度显示为仅已收字节)
         {
@@ -501,17 +509,21 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
         }
         for (;;) {
             // (#10359) 取消检查: 用户"取消下载"/停滞看门狗置位即中止
-            if (cancel && cancel->load(std::memory_order_relaxed)) goto done;
+            if (cancel && cancel->load(std::memory_order_relaxed)) {
+                err = ERROR_CANCELLED; goto done;
+            }
             DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(hRequest, &avail)) goto done;
+            if (!WinHttpQueryDataAvailable(hRequest, &avail)) { err = GetLastError(); goto done; }
             if (avail == 0) break;
             char buf[64 * 1024];
             DWORD toRead = avail < sizeof(buf) ? avail : (DWORD)sizeof(buf);
             DWORD got = 0;
-            if (!WinHttpReadData(hRequest, buf, toRead, &got) ) goto done;
+            if (!WinHttpReadData(hRequest, buf, toRead, &got)) { err = GetLastError(); goto done; }
             if (got == 0) break;
             DWORD written = 0;
-            if (!WriteFile(hFile, buf, got, &written, nullptr) || written != got) goto done;
+            if (!WriteFile(hFile, buf, got, &written, nullptr) || written != got) {
+                err = GetLastError(); goto done;
+            }
             if (onProgress) {
                 progGot += got;
                 onProgress(progGot, progTotal);
@@ -520,16 +532,34 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
         CloseHandle(hFile); hFile = INVALID_HANDLE_VALUE;
         if (!MoveFileExW(tmp.c_str(), destPath.c_str(),
                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+            err = GetLastError();
             DeleteFileW(tmp.c_str());
             goto done;
         }
-        ok = true;
     }
 done:
     if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
     if (hRequest) WinHttpCloseHandle(hRequest);
     if (hConnect) WinHttpCloseHandle(hConnect);
-    return ok;
+    if (err)
+        LOGW("[net] downloadToFile 失败: url=%s err=%lu got=%llu/%llu\n",
+              url.c_str(), (unsigned long)err,
+              (unsigned long long)progGot, (unsigned long long)progTotal);
+    return err;
+}
+
+bool downloadToFile(const std::string& url, const std::wstring& destPath,
+                    uint32_t timeoutMs,
+                    const std::function<void(uint64_t, uint64_t)>& onProgress,
+                    const std::atomic<bool>* cancel) {
+    uint32_t err = downloadOnce(url, destPath, timeoutMs, onProgress, cancel);
+    // 连接类失败 → 强制IPv4解析重试一次(与postStream一致; 内网主机IPv6场景)
+    if (err && isConnectClassError(err)) {
+        std::string ipv4 = rewriteUrlIpv4(url);
+        if (ipv4 != url)
+            err = downloadOnce(ipv4, destPath, timeoutMs, onProgress, cancel);
+    }
+    return err == 0;
 }
 
 } // namespace net

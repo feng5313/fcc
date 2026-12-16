@@ -1457,14 +1457,21 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 必须极早拦截：stage 以 %TEMP% 副本运行，无插件/shader/i18n 环境，
     // 仅做「下载→校验→/S 静默安装→校验版本→重启/回滚」纯 Win32 编排，
     // 不进任何 UI（父进程退出不影响下载，#13830）。
+    // (#3476) stage 无 console 且日志未开(setDebugEnabled 在下方 CLI 段) —
+    // 先开启使 runUpdateStage/net 诊断落 %TEMP%\fcc_log.txt；退出前同步排干
+    // (TerminateProcess 不跑静态析构, LogShutdownGuard 失效)。
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--update-download") != 0) continue;
+        setDebugEnabled(true);
         const char* plan = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1] : nullptr;
         if (!plan) {
             cliPrint("%s", _("错误: --update-download 需要计划文件路径\n"));
+            logFlushSync();
             fccForceExitNow(1);
         }
-        fccForceExitNow(upd::runUpdateStage(plan));
+        int rc = upd::runUpdateStage(plan);
+        logFlushSync();
+        fccForceExitNow(rc);
     }
 
     // ---- 自安装: --installer <target> 生成安装程序版 ----

@@ -1807,6 +1807,7 @@
     "update.remind_checkbox": "新バージョンを通知する",
     "update.auto_checkbox": "更新を自動でダウンロードしてインストール",
     "update.downloading": "ダウンロード中...",
+    "update.downloading_progress": "ダウンロード中... %.0f%%（%.1f MB / %.1f MB）",
     "update.verifying": "更新を検証中...",
     "update.installing": "更新をインストール中、まもなく再起動...",
     "update.ready": "更新の準備完了（v%s）",

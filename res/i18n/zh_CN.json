@@ -359,6 +359,7 @@
     "update.remind_checkbox": "有新版本时提醒我",
     "update.auto_checkbox": "自动下载并安装更新",
     "update.downloading": "下载中...",
+    "update.downloading_progress": "下载中... %.0f%%（%.1f MB / %.1f MB）",
     "update.verifying": "校验更新中...",
     "update.installing": "安装更新中，即将重启...",
     "update.ready": "更新已就绪（v%s）",

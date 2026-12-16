@@ -230,6 +230,20 @@ static void testReleaseParse() {
     CHECK(!upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"sha256: " + sha + "\"}", ri));
     // body 缺 sha
     CHECK(!upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"no hash\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\"}]}", ri));
+    // (#3476) asset.digest 为主 sha256 源：body 无 sha 也能解析（GitHub 链恢复）
+    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"no hash\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:" + sha + "\"}]}", ri)
+          && ri.sha256 == sha && ri.assetUrl == "u");
+    // digest 优先于 body（两者不一致时取 digest）
+    const std::string other = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"sha256: " + other + "\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:" + sha + "\"}]}", ri)
+          && ri.sha256 == sha);
+    // digest 大写 hex → 归一小写；非法 digest 回退 body
+    std::string upperSha = sha;
+    for (auto &c : upperSha) c = (char)toupper((unsigned char)c);
+    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"no hash\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:" + upperSha + "\"}]}", ri)
+          && ri.sha256 == sha);
+    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"sha256: " + sha + "\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:short\"}]}", ri)
+          && ri.sha256 == sha);
     // 非 JSON
     CHECK(!upd::parseReleaseJson("<html>404</html>", ri));
     CHECK(!upd::parseReleaseJson("", ri));
@@ -446,6 +460,28 @@ static void testBackupRollback() {
     CHECK(upd::backupProgramsForTest(wideToUtf8Str(inst.wstring()).c_str(),
                                      wideToUtf8Str(bak5.wstring()).c_str()));
     CHECK(readFileStr(bak5 / L"program" / "fcc.exe", s) && s == "old-exe-v3");
+    // 场景8(#3476)：真实布局——installDir 含 legacy 嵌套 backup 垃圾 + 深路径，
+    // copyTreeRecursive 须完整复制任意深度条目（win10 备份失败回归防护）
+    std::filesystem::remove_all(inst, ec);
+    std::filesystem::remove_all(bakRoot / "8.0.0", ec);
+    std::filesystem::create_directories(inst, ec);
+    writeFileBytes(inst / "fcc.exe", "real-exe");
+    writeFileBytes(inst / L"backup" / "0.50.800" / "program" / "fcc.exe", "legacy-nested");
+    writeFileBytes(inst / L".cache" / "shader_cache" / L"a" / L"b" / L"c.bin", "deep");
+    auto bak8 = bakRoot / "8.0.0";
+    CHECK(upd::backupProgramsForTest(wideToUtf8Str(inst.wstring()).c_str(),
+                                     wideToUtf8Str(bak8.wstring()).c_str()));
+    CHECK(readFileStr(bak8 / L"program" / "fcc.exe", s) && s == "real-exe");
+    CHECK(readFileStr(bak8 / L"program" / L"backup" / "0.50.800" / "program" / "fcc.exe", s)
+          && s == "legacy-nested");
+    CHECK(readFileStr(bak8 / L"program" / L".cache" / "shader_cache" / L"a" / L"b" / "c.bin", s)
+          && s == "deep");
+    // 回滚往返：深路径+嵌套垃圾恢复后 installDir 与备份一致
+    writeFileBytes(inst / L".cache" / "shader_cache" / L"a" / L"b" / "c.bin", "corrupted");
+    CHECK(upd::rollbackProgramsForTest(wideToUtf8Str(bak8.wstring()).c_str(),
+                                       wideToUtf8Str(inst.wstring()).c_str()));
+    CHECK(readFileStr(inst / L".cache" / "shader_cache" / L"a" / L"b" / "c.bin", s)
+          && s == "deep");
 }
 
 // =====================================================================================

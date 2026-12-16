@@ -238,11 +238,14 @@ std::filesystem::path installDirW() {
     return defaultInstallDirW();
 }
 
+// 备份根：%LOCALAPPDATA%\fcc\backup（#3476：原 FanSeeSee\backup 位于 installDir
+// 内部 → backupPrograms 全量递归复制自我嵌套（program\backup\<ver>\program\...）
+// → MAX_PATH/自写自读 ec 失败，安装阶段必炸；移出 installDir 根治）
 std::filesystem::path backupRootW() {
 #ifdef UPDATER_TESTS
     if (!g_testBackupRoot.empty()) return std::filesystem::path(g_testBackupRoot);
 #endif
-    return defaultInstallDirW().parent_path() / L"FanSeeSee" / L"backup";
+    return defaultInstallDirW().parent_path() / L"fcc" / L"backup";
 }
 
 // ============================================================================
@@ -448,6 +451,43 @@ int rollbackConfigs(const std::filesystem::path& backupDir,
     return restored;
 }
 
+// 递归复制目录树（显式遍历：失败定位到具体路径+ec —— std::filesystem::copy
+// 只回粗粒度 ec 无法定位失败条目 #3476；installDir 树含历史嵌套备份/深路径，
+// 共享冲突/超长路径都可能在任意条目爆发）
+bool copyTreeRecursive(const std::filesystem::path& src,
+                       const std::filesystem::path& dst) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(src, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const std::filesystem::path target = dst / it->path().filename();
+        std::error_code e2;
+        if (it->is_directory(e2)) {
+            std::filesystem::create_directories(target, e2);
+            if (e2) {
+                LOGW("[updater] backupPrograms mkdir %ls: %s\n",
+                     target.c_str(), e2.message().c_str());
+                return false;
+            }
+            if (!copyTreeRecursive(it->path(), target)) return false;
+        } else {
+            std::filesystem::copy_file(it->path(), target,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       e2);
+            if (e2) {
+                LOGW("[updater] backupPrograms copy %ls: %s\n",
+                     it->path().c_str(), e2.message().c_str());
+                return false;
+            }
+        }
+    }
+    if (ec) {
+        LOGW("[updater] backupPrograms 遍历 %ls: %s\n",
+             src.c_str(), ec.message().c_str());
+        return false;
+    }
+    return true;
+}
+
 // 程序文件全量备份(installDir → backupDir\program\)
 // 安装失败旧逻辑只回滚配置——安装器半途被杀/崩溃时 installDir 半新半旧,
 // 状态却报「已回滚」(#3296/refine3 项7 静默损坏)
@@ -458,12 +498,12 @@ bool backupPrograms(const std::filesystem::path& installDir,
     std::filesystem::remove_all(dst, ec);  // 上次失败残留清掉重备
     if (!std::filesystem::exists(installDir, ec)) return true;  // 无目录=无可备份
     std::filesystem::create_directories(backupDir, ec);
-    if (ec) return false;
-    std::filesystem::copy(installDir, dst,
-                          std::filesystem::copy_options::recursive |
-                              std::filesystem::copy_options::overwrite_existing,
-                          ec);
-    if (ec) return false;
+    if (ec) {
+        LOGW("[updater] backupPrograms create_directories %ls: %s\n",
+             backupDir.c_str(), ec.message().c_str());
+        return false;
+    }
+    if (!copyTreeRecursive(installDir, dst)) return false;
     UPD_LOG("[updater] stage: 程序文件已备份 → %ls\n", dst.c_str());
     return true;
 }
@@ -647,6 +687,7 @@ struct Plan {
     std::string fallbackUrl;     // 下载回退（fcc.zyfun.com/dl/ 缓存直供）
     std::wstring installDir, backupDir;
     DWORD pid = 0;               // stage 进程 pid（stage 自写；重启收养用）
+    DWORD parentPid = 0;         // 发起 stage 的父进程 pid（#3476：备份前等其退出）
     std::vector<std::wstring> args;  // 重启参数（原命令行去调试参数）
 };
 
@@ -675,6 +716,7 @@ bool writePlanFile(const std::wstring& path, const Plan& p) {
         j["install_dir"] = fcc::pathToUtf8(p.installDir);
         j["backup_dir"] = fcc::pathToUtf8(p.backupDir);
         if (p.pid) j["pid"] = (uint64_t)p.pid;
+        if (p.parentPid) j["parent_pid"] = (uint64_t)p.parentPid;
         nlohmann::json arr = nlohmann::json::array();
         for (const auto& a : p.args) arr.push_back(fcc::wideToUtf8(a));
         j["args"] = arr;
@@ -702,6 +744,7 @@ bool readPlanFile(const std::wstring& path, Plan& p) {
         p.installDir = fcc::utf8ToPath(j.at("install_dir").get<std::string>()).wstring();
         p.backupDir = fcc::utf8ToPath(j.at("backup_dir").get<std::string>()).wstring();
         p.pid = j.value("pid", 0);
+        p.parentPid = j.value("parent_pid", 0);
         p.args.clear();
         for (const auto& a : j.at("args"))
             p.args.push_back(fcc::utf8ToWide(a.get<std::string>()));
@@ -761,6 +804,9 @@ bool g_toastPending = false;
 
 std::atomic<bool> g_dlCancel{false};  // UI 取消按钮 → watcher 杀 stage（#13830）
 std::atomic<bool> g_watching{false};  // 下载 watcher 线程在管 stage（清理跳过依据）
+// stage 下载进度外发（watcher 每700ms轮询写入，UI 关于页读取；#3476）
+std::atomic<uint64_t> g_dlGot{0};
+std::atomic<uint64_t> g_dlTotal{0};   // 0=总量未知（chunked/未收到头）
 
 void queueToast(const char* i18nKey, const std::string& arg) {
     std::lock_guard<std::mutex> lk(g_toastMx);
@@ -852,6 +898,10 @@ void downloadWatcher(HANDLE hProc) {
             }
             g_exitRequested = true;  // tick()（主线程）→ 优雅退出（配置落盘）
         } else if (ph == "download" || ph.empty()) {
+            if (have) {  // 进度外发 UI（#3476 真实进度条）
+                g_dlGot.store(s.got);
+                g_dlTotal.store(s.total);
+            }
             // 进度停滞检测（#13831）：got 字节 10 分钟无增长 → 杀 stage 取消
             if (have && s.got != lastGot) {
                 lastGot = s.got;
@@ -878,6 +928,8 @@ void downloadWatcher(HANDLE hProc) {
         }
     }
     CloseHandle(hProc);
+    g_dlGot.store(0);  // 进度清零（下次下载重新累积；#3476）
+    g_dlTotal.store(0);
     g_watching.store(false);
 }
 
@@ -926,6 +978,8 @@ bool spawnDownload(const ReleaseInfo& ri) {
     if (adoptDownloadIfRunning()) return true;  // 已在途（多实例）
 
     setState(St::Downloading);
+    g_dlGot.store(0);  // 新下载进度清零（#3476）
+    g_dlTotal.store(0);
     settingsSaveNow();  // 父进程随时可能被安装器终止 — 配置先落盘
 
     std::error_code ec;
@@ -943,6 +997,7 @@ bool spawnDownload(const ReleaseInfo& ri) {
                     "-x64.exe";
     p.installDir = installDirW().wstring();
     p.backupDir = (backupRootW() / fcc::utf8ToWide(currentVersion())).wstring();
+    p.parentPid = GetCurrentProcessId();  // (#3476) stage 备份前等父进程退出
     p.args = filteredRestartArgs();
     DeleteFileW(statePathW().c_str());  // 清陈旧阶段状态（stage 会重写）
     if (!writePlanFile(planPathW(), p))
@@ -1104,6 +1159,15 @@ void registerUpdaterEnv() {
     Env::instance().registerString(
         "update.state", [] { return std::string(stName(snap().state)); }, nullptr,
         "更新状态机 IDLE/CHECKING/AVAILABLE/UP_TO_DATE/DOWNLOADING/VERIFYING/READY/INSTALLING/FAILED");
+    // (#3476) 下载进度外发（watcher→UI 同源原子；debug-server 可观测）
+    Env::instance().registerString(
+        "update.dlProgress", [] {
+            uint64_t t = g_dlTotal.load(), g = g_dlGot.load();
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%llu/%llu",
+                     (unsigned long long)g, (unsigned long long)t);
+            return std::string(buf);
+        }, nullptr, "下载进度 got/total 字节（UI 进度条同源）");
     Env::instance().registerBool(
         "update.enabled", [] { return updateEnabled(); }, nullptr,
         "仅安装版(安装程序版/已安装布局)检查更新");
@@ -1238,7 +1302,10 @@ bool extractSha256(const std::string& body, std::string& outHex) {
     return false;
 }
 
-// releases/latest JSON 解析（tag_name + body sha256 + asset 匹配 fcc-setup-<ver>-x64.exe）
+// releases/latest JSON 解析（tag_name + asset 匹配 fcc-setup-<ver>-x64.exe；
+// sha256 优先取 asset.digest「sha256:<hex>」(GitHub 官方提供)，无 digest 的
+// 老 release 回退 body 文本「sha256: <hex>」——body 无 sha256 时 GitHub 链
+// 曾整体解析失败落站点回退，致 assetUrl==fallbackUrl 下载仅单次尝试 #3476）
 bool parseReleaseJson(const std::string& json, ReleaseInfo& out) {
     try {
         nlohmann::json j = nlohmann::json::parse(json);
@@ -1249,19 +1316,35 @@ bool parseReleaseJson(const std::string& json, ReleaseInfo& out) {
         int v[3];
         if (!parseVersion(tag, v)) return false;
         out.version = tag;
-        if (!j.contains("body") || !j["body"].is_string()) return false;
-        if (!extractSha256(j["body"].get<std::string>(), out.sha256)) return false;
         std::string want = std::string("fcc-setup-") + tag + "-x64.exe";
-        if (j.contains("assets") && j["assets"].is_array()) {
-            for (const auto& a : j["assets"]) {
-                if (!a.contains("name") || !a["name"].is_string()) continue;
-                if (a["name"].get<std::string>() != want) continue;
-                if (!a.contains("browser_download_url") ||
-                    !a["browser_download_url"].is_string())
-                    continue;
-                out.assetUrl = a["browser_download_url"].get<std::string>();
-                return true;
+        if (!j.contains("assets") || !j["assets"].is_array()) return false;
+        for (const auto& a : j["assets"]) {
+            if (!a.contains("name") || !a["name"].is_string()) continue;
+            if (a["name"].get<std::string>() != want) continue;
+            if (!a.contains("browser_download_url") ||
+                !a["browser_download_url"].is_string())
+                continue;
+            out.assetUrl = a["browser_download_url"].get<std::string>();
+            // ① asset.digest（GitHub 计算，格式 sha256:<64hex>）
+            if (a.contains("digest") && a["digest"].is_string()) {
+                std::string d = a["digest"].get<std::string>();
+                if (d.size() == 71 && d.rfind("sha256:", 0) == 0) {
+                    bool allHex = true;
+                    for (size_t i = 7; i < d.size(); i++)
+                        if (!isxdigit((unsigned char)d[i])) { allHex = false; break; }
+                    if (allHex) {
+                        out.sha256 = d.substr(7);
+                        for (auto& c : out.sha256)
+                            c = (char)tolower((unsigned char)c);
+                        return true;
+                    }
+                }
             }
+            // ② body 文本回退（老 release 无 digest）
+            if (j.contains("body") && j["body"].is_string() &&
+                extractSha256(j["body"].get<std::string>(), out.sha256))
+                return true;
+            return false;  // 匹配 asset 但无任何 sha256 来源 → 解析失败
         }
         return false;
     } catch (...) {
@@ -1481,18 +1564,45 @@ int runUpdateStage(const std::string& planPathUtf8) {
     std::filesystem::path dest = std::filesystem::path(tempDirW()) /
                                  (L"fcc_update_" + fcc::utf8ToWide(p.ver) +
                                   L".exe");
-    auto prog = [&](uint64_t got, uint64_t total) {
-        stageWriteProgress(statePath, got, total);
+    // (#3476) 主URL停滞看门狗：代理出口慢/不稳时主URL爬行或停滞，60s接收
+    // 超时太迟 → 25s无进展即取消主URL转回退（站点缓存直供快）。仅有回退时启用。
+    const bool hasFallback = !p.fallbackUrl.empty() && p.fallbackUrl != p.url;
+    std::atomic<bool> mainCancel{false}, mainDone{false};
+    std::atomic<uint64_t> lastGot{0};
+    std::atomic<ULONGLONG> lastTick{GetTickCount64()};
+    auto prog = [&](uint64_t gotBytes, uint64_t total) {
+        stageWriteProgress(statePath, gotBytes, total);
+        lastGot.store(gotBytes);
+        lastTick.store(GetTickCount64());
     };
+    std::thread wd;
+    if (hasFallback)
+        wd = std::thread([&] {
+            while (!mainDone.load(std::memory_order_relaxed)) {
+                Sleep(1000);
+                if (GetTickCount64() - lastTick.load() > 25000) {
+                    LOGW("[updater] stage: 主URL停滞25s(got=%llu) — 取消转回退\n",
+                         (unsigned long long)lastGot.load());
+                    mainCancel.store(true);
+                    break;
+                }
+            }
+        });
     bool got = net::downloadToFile(p.url, dest.wstring(), kDownloadTimeoutMs,
-                                   prog);
-    if (!got && !p.fallbackUrl.empty() && p.fallbackUrl != p.url) {
+                                   prog, hasFallback ? &mainCancel : nullptr);
+    mainDone.store(true);
+    if (wd.joinable()) wd.join();
+    if (!got && hasFallback) {
         UPD_LOG("[updater] stage: 主 URL 失败 — 转站点回退下载\n");
+        LOGW("[updater] stage: 主 URL 下载失败 — 转回退 %s\n",
+             p.fallbackUrl.c_str());
         got = net::downloadToFile(p.fallbackUrl, dest.wstring(),
                                   kDownloadTimeoutMs, prog);
     }
     if (!got) {
         UPD_LOG("[updater] stage: 下载失败\n");
+        LOGW("[updater] stage: 下载失败 main=%s fallback=%s\n",
+             p.url.c_str(), p.fallbackUrl.c_str());
         writeStageState(statePath, StageState{"fail", 0, 0});
         DeleteFileW(dest.c_str());
         DeleteFileW((dest.wstring() + L".part").c_str());
@@ -1504,6 +1614,8 @@ int runUpdateStage(const std::string& planPathUtf8) {
     std::string hex;
     if (!sha256FileW(dest.wstring(), hex) || hex != p.sha256) {
         UPD_LOG("[updater] stage: SHA-256 校验失败\n");
+        LOGW("[updater] stage: SHA-256 校验失败 want=%s got=%s\n",
+             p.sha256.c_str(), hex.c_str());
         writeStageState(statePath, StageState{"fail", 0, 0});
         DeleteFileW(dest.c_str());
         return 1;
@@ -1511,8 +1623,38 @@ int runUpdateStage(const std::string& planPathUtf8) {
 
     // ③ 备份配置+程序文件 → 安装阶段（父进程看到 install 即优雅退出让路）
     writeStageState(statePath, StageState{"install", 0, 0});
+    // (#3476) 等父进程退出再备份：备份=installDir 全量复制，父进程存活时持有
+    // exe映像/fpk/配置句柄，等待退出消除共享冲突；有界15s（父进程 INSTALLING
+    // 即退，通常<2s）；OpenProcess失败=父已亡直接进行。
+    if (p.parentPid) {
+        HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, p.parentPid);
+        if (hp) {
+            DWORD wr = WaitForSingleObject(hp, 15000);
+            CloseHandle(hp);
+            LOGI("[updater] stage: 等待父进程退出 %s\n",
+                 wr == WAIT_OBJECT_0 ? "完成" : "超时15s(继续备份)");
+        }
+    }
+#ifndef UPDATER_TESTS
+    // (#3476) 旧备份根迁移清理：backupRoot 由 FanSeeSee\backup 迁至
+    // %LOCALAPPDATA%\fcc\backup（原根在 installDir 内部致自我嵌套）。旧根为
+    // 孤儿垃圾（被取代版本快照），若随 installDir 复制进每个新备份会递归膨胀。
+    {
+        std::filesystem::path legacy = defaultInstallDirW() / L"backup";
+        if (legacy != backupRootW()) {
+            std::error_code ec2;
+            if (std::filesystem::exists(legacy, ec2)) {
+                uint64_t n = std::filesystem::remove_all(legacy, ec2);
+                LOGI("[updater] stage: 旧备份根清理 %ls (%llu项) %s\n",
+                     legacy.c_str(), (unsigned long long)n,
+                     ec2 ? ec2.message().c_str() : "ok");
+            }
+        }
+    }
+#endif
     if (!backupConfigs(std::filesystem::path(p.installDir),
                        std::filesystem::path(p.backupDir))) {
+        LOGW("[updater] stage: 配置备份失败 dir=%ls\n", p.backupDir.c_str());
         writeStageState(statePath, StageState{"fail", 0, 0});
         DeleteFileW(dest.c_str());
         return 1;
@@ -1520,6 +1662,8 @@ int runUpdateStage(const std::string& planPathUtf8) {
     if (!backupPrograms(std::filesystem::path(p.installDir),
                         std::filesystem::path(p.backupDir))) {
         // 程序文件备份失败=无法安全回滚 → 放弃安装(保持旧版原样)
+        LOGW("[updater] stage: 程序文件备份失败 install=%ls backup=%ls\n",
+             p.installDir.c_str(), p.backupDir.c_str());
         writeStageState(statePath, StageState{"fail", 0, 0});
         DeleteFileW(dest.c_str());
         return 1;
@@ -1698,11 +1842,26 @@ void renderAboutUpdateSection() {
     }
     case St::Downloading:
     case St::Verifying: {
-        float ph = fmodf((float)ImGui::GetTime() * 0.5f, 1.0f);
-        ImGui::ProgressBar(ph, ImVec2(-1, 0));
-        ImGui::TextDisabled(
-            "%s", _(s.state == St::Downloading ? "update.downloading"
-                                              : "update.verifying"));
+        // 真实进度（#3476）：DOWNLOADING 恒为确定量——total 已知显示
+        // got/total+百分比；数据未达(total=0)显示空条+「下载中...」，不再
+        // 动画循环（风主令#16949：循环条在真实下载前愚蠢往复）。校验阶段
+        // 无进度数据，保留动画循环条。
+        uint64_t total = g_dlTotal.load();
+        uint64_t got = g_dlGot.load();
+        if (s.state == St::Downloading) {
+            float frac = total > 0 ? (float)got / (float)total : 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            ImGui::ProgressBar(frac, ImVec2(-1, 0));
+            if (total > 0)
+                ImGui::TextDisabled(_("update.downloading_progress"), frac * 100.0f,
+                                    got / 1048576.0, total / 1048576.0);
+            else
+                ImGui::TextDisabled("%s", _("update.downloading"));
+        } else {
+            float ph = fmodf((float)ImGui::GetTime() * 0.5f, 1.0f);
+            ImGui::ProgressBar(ph, ImVec2(-1, 0));
+            ImGui::TextDisabled("%s", _("update.verifying"));
+        }
         // 取消按钮：杀独立下载进程（#13830）
         ImGui::SameLine();
         if (ImGui::Button(_("update.cancel_download"), ImVec2(0, 0)))
