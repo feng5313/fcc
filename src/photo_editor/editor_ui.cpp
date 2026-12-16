@@ -8662,12 +8662,12 @@ static void renderLeftPanel(){
     char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
     const ImGuiStyle& sty=ImGui::GetStyle();
     float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
-    // uisl 行(滑条/下拉)需求(#3473): 面板内容宽=D+滑条最小宽uiPx(150)(紧凑撑宽);
+    // uisl 行(滑条/下拉)需求(#3473): 面板内容宽=D+滑条最小宽uiPx(100)(紧凑撑宽);
     // D=双微调按钮+间距+统一标签列宽(含labelPad), 另加内边距与一条滚动条宽
-    // (与 uisl 行 noteDemand 登记同式, 当帧实测 → 无首帧截断闪烁)
+    // (与 uisl minSliderW 同口径, 当帧实测 → 无首帧截断闪烁)
     float needUisl=2.f*(ImGui::GetFrameHeight()*0.7f)+4.f
                    +2.f*sty.ItemSpacing.x+s_sliderLabelW+8.f
-                   +uiPx(150.f)+sty.WindowPadding.x*2.f+sty.ScrollbarSize;
+                   +uiPx(100.f)+sty.WindowPadding.x*2.f+sty.ScrollbarSize;
     // 按钮行/自然宽链登记的内在需求(uisl::buttonRow → psnap::noteDemand, 取上帧值;
     // 需求只由文字实测得出 → 单帧收敛, 不会逐帧累加)
     pw=std::max(pw,std::max(needUisl,psnap::demandPrev(title)));

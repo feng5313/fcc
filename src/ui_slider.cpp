@@ -41,8 +41,9 @@ static T snapVal(T v, float step) {
 // 再调 CalcItemWidth() 已回退 DC.ItemWidth，调用方设置的宽度将失效 (#2786)。
 // 滑条最小宽(#3473): 非中文长译文使 labelReserve 增大吃掉可用宽, 滑条很短很丑;
 // 以固定最小宽为下限(随字号等比)。面板宽侧经 noteDemand 登记 D+minSliderW 紧凑
-// 撑宽(非翻倍凑"一半"——风主实测"空白太多超出必要"), 行总宽 D+w 不超内容区不截断。
-static float minSliderW() { return uiPx(150.0f); }
+// 撑宽(非翻倍凑"一半"), 行总宽 D+w 不超内容区不截断。150→100: 风主实测工具面板
+// (长译文统一标签列主导)仍太宽空白多, 收窄面板同时保滑条可用(>65不很短)。
+static float minSliderW() { return uiPx(100.0f); }
 
 static float sliderWidth(const Opts &o, float btnW, float labelReserve,
                          float itemWidth) {
