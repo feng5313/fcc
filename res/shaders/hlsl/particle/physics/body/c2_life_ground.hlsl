@@ -691,9 +691,10 @@
                                       -uOceanAlignD.y * cFl * driftFar
                                       / max(uOceanAlignA.z, 1e-6));
                 float nUpY = sqrt(max(1.0 - dot(nB, nB), 0.0));
+                // #3483: 浮力沿反重力轴(buoyHullAccel内修正, 阿基米德方向),
+                // 波面法线nB仅供下方姿态随波(tgtR/tgtP)与near-field倾斜消费
                 float4 bf = buoyHullAccel(uSub, buoyRhoT, vel - vFlow,
-                                          float3(nB.x, nUpY, nB.y), kBuoyG * worldK,
-                                          hullVB.z, dt);
+                                          kBuoyG * worldK, hullVB.z, dt);
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
                     // === #2990 落水波真实物理参数(风主#15218-2/20:25"按真实物理+
@@ -829,6 +830,19 @@
                     p.extra2.x += yawVel * dt;      // 残余转向惯性缓慢衰减
                     yawVel *= max(0.0, 1.0 - 2.5 * dt);
                 }
+                // === #3483 漂浮器物水平随流(水流携带, 叶族#2551同语义) ===
+                // 物理拖拽下限问题: 浮体湿面积拖拽 dXZ=2.4·uSub — 低吃水
+                // (ρ=0.05球/浮桶 uSub≈0)几乎不受水流(0.12/s), 波峰间悬空帧
+                // (uSub=0)更是零拖拽 → 漂浮器物原地滞留(水流向上时应随流
+                // 向图顶漂)。随流伺服5/s(0.2s时间常数, 比叶族8/s慢=重物
+                // 惯性观感): 速度精确追踪水流; 仅漂浮态(extra2.x≥0.5已入水
+                // 哨兵)生效, 空中坠落物不受影响。速度绝对值仍由浮力/阻力
+                // 物理主导, 本伺服=水流拖拽的稳定下限(非叶族钉线式替代)。
+                if(p.extra2.x >= 0.5){
+                    float kFlow = min(1.0, 5.0 * dt);
+                    vel.x += (vFlow.x - vel.x) * kFlow;
+                    vel.z += (vFlow.z - vel.z) * kFlow;
+                }
                 // === #11328 风主令: 3D浮力物体真实边缘碰撞(不淡出) ===
                 // 物体随流漂到水面mask岸带(w<0.6): 取最近水点(BFS场一次
                 // Load精确)方向施加岸壁推回+法向反弹(e=0.35)+切向摩擦 =
@@ -919,6 +933,19 @@
             vel.xz *= max(0.0, 1.0 - 4.0*dt);
             if(type==15u) vel = float3(0.0, 0.0, 0.0);
         } else if(buoyRhoT > 0.0) {
+            // === #3483 水域近场坠落 vs 真陆地落地分流 ===
+            // overWater=false两源: ①屏位在水mask外(真陆地/图外) — 保留#2605
+            // 停驻+强阻尼+躺地渐隐(物理自洽); ②屏位在水mask内但水线@该深度
+            // 跌破屏底(spC.x≤groundY, 近场) — 3D域物体在相机与可见近水之间
+            // 的空中, 底部像素是水非地面, 钉groundY=悬空站在水上方(风主
+            // #16960"下落到图片底部/显示在水面以上")。②应继续下坠出屏:
+            // 低于屏底40px销毁回收(发射器补发, 防无限寿器物坠屏外泄漏配额)。
+            if(wAtC > 0.5){
+                if(pos.y < groundY - 40.0){
+                    life = 0.0;   // 坠出屏回收(统一死亡回收链)
+                    vel = float3(0.0, 0.0, 0.0);
+                }
+            } else {
             // === #2605 3D物体(器物/碎片)陆地落地: 停驻+强阻尼+躺地渐隐 ===
             // (弹跳分支的life-=dt*2.5秒杀违背实体观感; 高坠小弹跳一次,
             //  落定后翻滚衰减, 温和寿命衰减2~3s淡出)
@@ -928,6 +955,7 @@
             else vel.y = 0.0;
             pitchVel *= 0.25; rollVel *= 0.25; yawVel *= 0.25;
             life -= dt * 0.45;
+            }
         } else if(isLight) {
             // 轻粒子(叶/花瓣/蒲公英): 柔和着陆, 不弹跳
             vel = float3(vel.x*0.05, 0.0, vel.z*0.05);

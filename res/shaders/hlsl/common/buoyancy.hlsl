@@ -128,14 +128,21 @@ float4 buoyHullSurf(float2 iuv, float2 offUv, float pxPerM) {
 
 // 船体浮力加速度 (px/s²) + 浸没比 u。
 // u=水下体积分数(棱柱近似 V=u·V_full; 器物以箱/桶形态为主, 收尖体ρ>1自沉),
-// 平衡: a_buoy = gPx·u/ρ 沿波面法线 ⇒ 终态 u=ρ ⇒ 吃水 = ρ×船高(木半浸/瓷全沉)。
+// 平衡: a_buoy = gPx·u/ρ 沿**反重力轴(0,1,0)** ⇒ 终态 u=ρ ⇒ 吃水 = ρ×船高(木半浸/瓷全沉)。
+// #3483 阿基米德方向修正: F_buoy=-ρw·g·V_sub, 方向恒与重力反向共线, **非波面法线**。
+// 旧版沿 nUp=(nB.x,nUpY,nB.y) 施力(兼含两处域错误): ①波面法线斜率分量×低密度
+// 放大(ρ=0.05: aB=20·gPx, 诊断实测持续~2700px/s²水平力)把漂浮器物以~1000px/s
+// 推向相机/近场, 水线随深度跌破屏底 → overWater翻false → 陆地链钉图片底部
+// (风主#16960/#16964 "器物下落到图片底部/2D屏幕重力"根因); ②nB.y是世界z法线
+// 分量, 粒子z轴(大=近)与世界z(+z=远)反号, 直接作粒子z力=方向反。
+// 波面倾斜的物理表达=姿态随波(调用方tgtR/tgtP独立消费nB), 非力方向。
 // gPx **必须与 b3 施加的重力同源** (#2720: gravity=980×worldK, worldK=图片渲染高/1000)
 // — 用固定 kBuoyG 会让平衡吃水 u=ρ×worldK, 放大图片沉水/缩小图片上浮(#2990风主#15218)。
-// hullHpx=船体竖直全高px, dt=帧步长。垂荡线性化 da/ddraft=-gPx/(ρ·H) ⇒
+// hullHpx=船体竖直全高px, dt=帧步长。垂荡线性化 da/ddraft=-gPx/(ρ·H·am) ⇒
 // ω=√(gPx/(ρ·H·am))。**阻尼只作用于竖直分量**(2ζω, ζ=0.9 近临界): 旧固定
 // 4.8u(ρ=0.2时≈1/s ⇒ ζ≈0.07)欠阻尼=落水反复弹跳(风主#15218-2); 而把强阻尼
 // 加到全分量会砍掉水平随流漂移。二次项保留=高速入水冲击(slamming)耗散。
-float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp,
+float4 buoyHullAccel(float uSub, float rho, float3 vRel_px,
                      float gPx, float hullHpx, float dt) {
     if (uSub <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     float am = 1.0 + 0.6 * uSub;   // 附加质量 (m+m_a)a = F_buoy − W + drag
@@ -148,7 +155,7 @@ float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp,
     // 恢复力被 am 抑制(低密度物不会猛地弹出水面)。
     float3 aDrag = -float3(vRel_px.xz * dXZ, vRel_px.y * dY)
                    - vRel_px * vM * (0.012 * uSub * am);
-    float3 a = (nUp * aB + float3(0.0, gPx * (am - 1.0), 0.0) + aDrag) / am;
+    float3 a = (float3(0.0, aB + gPx * (am - 1.0), 0.0) + aDrag) / am;
     return float4(a, uSub);
 }
 
