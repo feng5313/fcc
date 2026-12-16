@@ -8029,10 +8029,8 @@ static void renderLeftTextProps(EditorContext& ctx){
 static void renderLeftLayerCryptoCat(EditorContext& ctx){
     const std::string& fpath = ctx.sourceImagePath;
     const int cst = editorCryptoSelectionState();
-    std::string layHead = _("图层加密");   // 折叠标题带选中加密状态
-    if (cst == 2) layHead += _("（选中图层已锁定）");
-    else if (cst == 3) layHead += _("（选中含未加密与已锁定图层）");
-    else if (cst == 1) layHead += _("（选中图层未加密）");
+    // (#16934) 折叠标题保持短(加密状态改body内单独label, 避免过长撑宽/截断)
+    std::string layHead = _("图层加密");
     if (ImGui::CollapsingHeader((layHead + "##layenc").c_str())) {
     static char s_lpwd[256] = {};
     static char s_lpwd2[256] = {};
@@ -8041,6 +8039,9 @@ static void renderLeftLayerCryptoCat(EditorContext& ctx){
     if (cst == 0) {
         ImGui::TextDisabled("%s",_("选中图层后可加密(独立密钥, 打开需密码查看)"));
     } else {
+        // (#16935/#16936) 加密状态简化为"未加密/已加密"; 混合态(cst==3)不显示label
+        if (cst == 1 || cst == 2)
+            ImGui::TextDisabled("%s", cst == 1 ? _("未加密") : _("已加密"));
         ImGui::InputTextWithHint("##laypwd", _("密码"), s_lpwd, sizeof(s_lpwd),
                                  ImGuiInputTextFlags_Password);
         if (cst == 1 || cst == 3) {

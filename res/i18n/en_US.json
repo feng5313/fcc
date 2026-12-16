@@ -147,9 +147,6 @@
     "只读模式已取消": "Read-only mode disabled",
     "写入失败": "Write failed",
     "图层加密": "Layer encryption",
-    "（选中图层已锁定）": "(Selected layers are locked)",
-    "（选中含未加密与已锁定图层）": "(Selection includes unencrypted and locked layers)",
-    "（选中图层未加密）": "(Selected layers are not encrypted)",
     "（未选中图层）": "(No layer selected)",
     "选中图层后可加密(独立密钥, 打开需密码查看)": "Select layers to encrypt them (separate key; password required to view)",
     "加密选中": "Encrypt selected",
@@ -2404,6 +2401,7 @@
     "偏移 X": "Offset X",
     "偏移 Y": "Offset Y",
     "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Offset: additional layer translation in a larger canvas compositing space (pixels)\nLayers with different offsets can be combined into a larger image; selecting a group row translates all its child layers",
+    "未加密": "Not encrypted",
     "已加密": "Encrypted",
     "输入密码": "Enter password",
     "点击输入密码解锁，方向键可切换其他图片": "Click to enter the password; arrow keys switch to other images"
