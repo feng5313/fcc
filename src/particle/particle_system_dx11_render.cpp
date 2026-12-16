@@ -3869,6 +3869,10 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out, int typeFilter,
     for (int i = 0; i < 4; i++) out.push_back(oceanAlignA_[i]);
     for (int i = 0; i < 4; i++) out.push_back(oceanAlignB_[i]);
     for (int i = 0; i < 4; i++) out.push_back(oceanAlignC_[i]);
+    // #3467诊断: 水mask纹理状态(tex标志/res/dirty) — 定位wmActivePhy失败子条件
+    out.push_back((float)waterMaskTex_);
+    out.push_back((float)waterMaskRes_);
+    out.push_back(waterMaskDirty_ ? 1.0f : 0.0f);
     // Fish emitter块: [nEm] + 每emitter 12f(idx,mode,px,py,pz,sx,sy,sz,
     // view,rate,vfxE,waterFish) — 过滤门与uploadEmitterData waterFish判定
     // 同源(behaviorOf==6含动态鱼类型)

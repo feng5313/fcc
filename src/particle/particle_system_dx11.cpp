@@ -7031,7 +7031,9 @@ void ParticleSystem::flushMaskTextures() {
         }
         waterMaskTex_ = 0;
         waterMaskDirty_ = false;
-    } else if (waterMaskDirty_ && gpu_) {
+        // #3467: !waterMaskTex_纹理缺失即重试创建 — 防CreateTexture2D瞬时失败清dirty后
+        // same=true不再置dirty致tex=0&&dirty=0死锁(纹理永不创建→wmActivePhy=0→叶族反推失效落中央)。
+    } else if ((waterMaskDirty_ || !waterMaskTex_) && gpu_) {
         createMaskTex2DDX(gpu_->waterMaskTexD, gpu_->waterMaskSrv,
                           waterMaskCpu_.data(), waterMaskRes_,
                           DXGI_FORMAT_R8_UNORM, (UINT)waterMaskRes_);
