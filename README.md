@@ -8,9 +8,15 @@ memories back to life.
 
 风吹吹（FCC）将GPU渲染技术用于看图、修图。因此，如果您有一张高性能的显卡，可以充分利用。
 
-Fan See See (FCC) applies game rendering technology to viewing and
+Fan See See (FCC) applies GPU rendering technology to viewing and
 editing photos. So if you have a high-performance graphics card, you can make
 full use of it.
+
+![演示照片 Salzburg056.jpg / Demo photo](./assets/Salzburg056.jpg)
+
+🎬 演示视频（该照片在 FCC 内的显示效果）/ Video demo (the photo above as displayed in FCC):
+
+<video controls muted src="https://github.com/user-attachments/assets/84c8c94b-9560-4437-9c08-badcdb9fd812"></video>
 
 📖 使用说明 / User Instruction：**[中文](./docs/user-instruction.md)** · **[English](./docs/user-instruction-en.md)**
 
