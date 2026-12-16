@@ -105,7 +105,7 @@ RWStructuredBuffer<PhysState> physState : register(u3);
     isFlat=(type<=3u)&&aspectOrFlat>0.1;                                 /* b2:435 */ \
     isLight=(type<=2u||type==6u||type==7u);                              /* b2:436 */ \
     aspect=shapeParam;                                                   /* b2:437 */ \
-    screenScale=max(uCollision.w,uCollision2.x)/1080.0;                  /* b3:13 */ \
+    screenScale=max(uWorldScreen.x,uWorldScreen.y)/1080.0;               /* b3:13 窗口基准(力不随图片AABB缩放) */ \
     flakeFlat=(type==8u&&hvPhys<=3u&&aspectOrFlat>0.1);                  /* b4:11 */
 // isVolWx重算段(§4.3.2纯派生全单元统一; vol单元片段:7原文自声明+赋值, 用CORE版)
 #define PS_RECOMPUTE_IVW isVolWx=((type>=7u&&type<=12u)&&type!=8u&&type!=9u)||type==14u||type==15u;

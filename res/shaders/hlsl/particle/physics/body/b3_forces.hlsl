@@ -10,7 +10,7 @@
 
     // --- 屏幕尺度补偿: 4K屏幕上同样的绝对像素加速度视觉效果小7倍 ---
     // 所有力按1080p基准归一化, 让物理效果在不同分辨率下视觉一致
-    float screenScale = max(uCollision.w, uCollision2.x) / 1080.0;
+    float screenScale = max(uWorldScreen.x, uWorldScreen.y) / 1080.0;
 
     // --- 1. 重力 (统一980 px/s², 负质量自动反向=浮力上升) ---
     accel.y -= gravity;
