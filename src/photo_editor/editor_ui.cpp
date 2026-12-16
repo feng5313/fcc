@@ -3976,6 +3976,7 @@ static const char* getToolName(Tool t){
 // ── 带微调箭头的滑动条 ── 控件本体在 ui_slider.cpp 统一实现(#2679)
 // 文件级函数: 标签在滑动条后面(同行), 所有滑动条使用统一label宽度保证对齐
 static float s_sliderLabelW = 0.f; // 动态计算的统一label宽度
+static float s_leftNeedUisl = 0.f; // (#16937) uisl行内在需求宽(与needUisl同口径), 按钮链自适应布局参照
 
 // 滑条行 (统一实现 uisl): < > 微调按钮 + 滑条 + 右侧标签(列宽按s_sliderLabelW对齐)
 // 步进对齐10幂, 调节值归整为步进倍数; id作PushID键, label为显示文本
@@ -8049,15 +8050,18 @@ static void renderLeftLayerCryptoCat(EditorContext& ctx){
                                      ImGuiInputTextFlags_Password);
             if (ImGui::IsItemHovered()) uiTip("%s",_("两次输入须一致"));
         }
-        // (#3070 F7) 按钮链(加密选中 | 移除图层加密 / 解锁选中)自然宽+SameLine:
-        // 内在需求=各按钮理想宽+间距(取同时同屏最多的组合) → 进 pw 下限不撑宽
-        {
-            const char* const cry[]={_("加密选中"),_("移除图层加密"),_("解锁选中")};
-            float need=0.f;
-            for(const char* c:cry)need+=uisl::btnIdealW(c);
-            psnap::noteDemand(need+2.f*ImGui::GetStyle().ItemSpacing.x
-                        +ImGui::GetStyle().WindowPadding.x*2.f);
-        }
+        // (#16937) 按钮链自适应布局: 收集当前可见按钮理想宽;
+        // 总宽≤面板内在宽(s_leftNeedUisl, 与needUisl同口径)→单行SameLine+登记总需求;
+        // 否则竖排(各占一行, 仅登记最宽单按钮)→展开时面板宽不跳变, 长译文不截断。
+        const char* cryBtns[3]; int cryN = 0; float crySum = 0.f, cryMax = 0.f;
+        if (cst == 1 || cst == 3) cryBtns[cryN++] = _("加密选中");
+        cryBtns[cryN++] = _("移除图层加密");
+        if (cst == 2 || cst == 3) cryBtns[cryN++] = _("解锁选中");
+        for (int i = 0; i < cryN; i++) { float w = uisl::btnIdealW(cryBtns[i]); crySum += w; cryMax = std::max(cryMax, w); }
+        const ImGuiStyle& csty = ImGui::GetStyle();
+        const float cryGap = (cryN - 1) * csty.ItemSpacing.x + csty.WindowPadding.x * 2.f;
+        const bool oneRow = (crySum + cryGap) <= s_leftNeedUisl;
+        psnap::noteDemand(oneRow ? crySum + cryGap : cryMax + csty.WindowPadding.x * 2.f);
         ImGui::BeginDisabled(fpath.empty());
         ImGui::BeginDisabled(editorReadOnlyActive());   // 只读: 加密设定禁用(解锁可看)
         if (cst == 1 || cst == 3) {
@@ -8073,7 +8077,7 @@ static void renderLeftLayerCryptoCat(EditorContext& ctx){
                 } else g_viewer.showToast(_(err.c_str()));
             }
             if (ImGui::IsItemHovered()) uiTip("%s",_("为选中图层新建密钥槽并加密其像素条目\n动画帧图层的序列条目整条加密(所有帧同步锁定)\n保存后生效"));
-            ImGui::SameLine();
+            if (oneRow) ImGui::SameLine();
         }
         if (ImGui::Button(_("移除图层加密"))) {
             std::string err;
@@ -8081,6 +8085,7 @@ static void renderLeftLayerCryptoCat(EditorContext& ctx){
             else g_viewer.showToast(_(err.c_str()));
         }
         if (ImGui::IsItemHovered()) uiTip("%s",_("取消选中图层的密钥槽(锁定层需先解锁)\n不再使用的槽一并回收"));
+        if (oneRow && (cst == 2 || cst == 3)) ImGui::SameLine();
         ImGui::EndDisabled();   // 只读门控
         if (cst == 2 || cst == 3) {   // 解锁=查看性操作, 只读模式同样允许
             if (ImGui::Button(_("解锁选中"))) {
@@ -8670,6 +8675,7 @@ static void renderLeftPanel(){
     float needUisl=2.f*(ImGui::GetFrameHeight()*0.7f)+4.f
                    +2.f*sty.ItemSpacing.x+s_sliderLabelW+8.f
                    +uiPx(100.f)+sty.WindowPadding.x*2.f+sty.ScrollbarSize;
+    s_leftNeedUisl=needUisl;   // (#16937) 暴露给按钮链自适应布局作参照
     // 按钮行/自然宽链登记的内在需求(uisl::buttonRow → psnap::noteDemand, 取上帧值;
     // 需求只由文字实测得出 → 单帧收敛, 不会逐帧累加)
     pw=std::max(pw,std::max(needUisl,psnap::demandPrev(title)));
