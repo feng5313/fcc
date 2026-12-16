@@ -180,7 +180,13 @@
     // 命中目标(出生即摊开, 无钉线/无落水后横漂)。
     // 门控: 海洋模式+水mask激活+非特写+shape≠6(DiskXY固定位置=用户构图意图
     // 不改); 目标带8试无实心水=回退旧出生(零回归)。
-    if((pt==0u||pt==1u||pt==2u||pt==3u) && uOceanAlignA.x > 0.5
+    // #3483 器物扩展(风主#16986: 发射位置=顶部时器物应与落叶同落图底区域,
+    // 参考#3467叶族反推机制): 声明密度的mesh域(beh17/18)同走反推 — 旧出生
+    // z=发射器z(≈0)恒定 → 直落waterline(≈图中央横线, 风主#16986实锤); 现落点
+    // 同带反推z*(重物自由落体模型, 详见下方artL分支)。
+    if(((pt==0u||pt==1u||pt==2u||pt==3u)
+        || (pt >= 17u && uTypeDensityEM(min(ptOrig, 63u)) > 0.0))
+       && uOceanAlignA.x > 0.5
        && uWaterMaskActive > 0.5 && e.viewParams.w < 0.5){
         // 发射位置门: shape6=DiskXY固定位置(UI用户构图意图不改)。
         // ⚠extraParams.x对叶族=rotationSpeed(≈3.x)非模式值 — 模式经
@@ -192,6 +198,10 @@
                                       : lerp(0.0, -1.5708, (tVL - 0.5) * 2.0);
             float ceL = cos(angVL), seL = sin(angVL);
             float ceCL = (abs(ceL) < 0.15) ? ((ceL >= 0.0) ? 0.15 : -0.15) : ceL;
+            // #3483: 器物(beh17/18)渲染/物理恒等视角(VS meshViewAng=0且c2无
+            // Rx旋转) — 反推落点平面y=目标屏y, 不经叶族视角旋转链
+            bool artL = (pt >= 17u);
+            if(artL){ ceL = 1.0; seL = 0.0; ceCL = 1.0; }
                 // 目标v带 = 图底1/4 ∩ 水域span (带空=窄水回退全域span)
                 // 上界0.92: 落点离图底留边(#9971 近底水线随漂移穿出RT底=
                 // 浮叶沉屏+死循环重生跳动, c2重采样0.90同源收紧)
@@ -238,6 +248,17 @@
                     pos.y = max(pos.y, yTL + 24.0);
                 }
                 float tFallL = clamp((pos.y - yTL) / vTermL, 0.3, 30.0);
+                // #3483 器物坠速模型: 重物低阻力近自由落体(实测未达终端即落
+                // 水, 叶族终端模型会高估坠落时间→漂移补偿过量) — tFall=√(2h/g)
+                // (g=980·worldK, uWorldScaleE镜像); 风漂移=½·a·t²等效速度(质量
+                // 归一气动全响应); z不随风(b3风=屏幕xy力, 器物z恒定=精确落
+                // waterline(zTL)=目标水线, 叶族z风漂移模型不适用)
+                if(artL){
+                    float gPxL = 980.0 * max(uWorldScaleE.x, 0.001);
+                    tFallL = clamp(sqrt(2.0 * max(pos.y - yTL, 1.0) / gPxL),
+                                   0.3, 30.0);
+                    vDriftL = 0.5 * wAccL * tFallL;
+                }
                 if(sideL){
                     // 逆风侧: 出生=风的来向侧图外(视野外), 漂移入图命中目标;
                     // 出生深度封顶寿命内可达距离(防半路死图外), 风弱退化图内
@@ -261,11 +282,12 @@
                 }else{
                     pos.x = txL - vDriftL.x * tFallL;
                 }
-                pos.z = zTL - vDriftL.y * tFallL;
-                vel.xz *= 0.15;   // 反推=垂直飘落主导: 水平初速大幅衰减
-                                  // (初速z分量×tFall会把落点冲出目标带)
-                leafZT = zTL;
-                leafRT = true;
+                // #3483: 器物z=目标深度精确(风z漂移不适用, 见上方模型注释);
+                // leafRT/leafZT仅叶族设(器物extra2.y=pitch轨道槽,
+                // cs_emit_post若写leafZT会污染姿态)
+                pos.z = artL ? zTL : (zTL - vDriftL.y * tFallL);
+                vel.xz *= 0.15;
+                if(!artL){ leafZT = zTL; leafRT = true; }
                 break;
             }
         }

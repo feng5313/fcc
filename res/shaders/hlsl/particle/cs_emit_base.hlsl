@@ -86,9 +86,13 @@ cbuffer EmitParams : register(b1)
     // 与cs_physics b1同源CPU上传)
     float4 uTypeSizeScale4[16]; // r69.. float[64]扁平: uTypeSizeScaleEM(i)
     float4 uWorldScaleE;        // #2720 世界尺度(cs_emit镜像): x=k(图片渲染高/1000)
-                                // — 雪雹出生坠速×k(与cs_physics b2同源CPU直传)
+                                 // — 雪雹出生坠速×k(与cs_physics b2同源CPU直传)
+    // #3483 3D物体浮力密度表(cs_emit镜像, 同cs_physics uTypeDensity4单源) —
+    // 器物出生落点反推门控: 声明密度(>0)=待落水刚体(与c2浮力块同判据, 按原始id)
+    float4 uTypeDensity4[16];   // r86.. float[64]扁平: uTypeDensityEM(i)
 }
 float uTypeSizeScaleEM(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
+float uTypeDensityEM(uint i){ return uTypeDensity4[i >> 2][i & 3]; }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {
 //     uint32_t emitterCount; uint32_t maxParticles;             // r0

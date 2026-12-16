@@ -428,10 +428,14 @@ struct alignas(16) EmitParams {
       float uTypeSizeScale[64];      // +1072 #12296 per-type渲染尺寸缩放(同
                                        //      PhysicsParams; cs_emit出生psize乘数,
                                        //      动态mesh域。hlsl float4[16] 扁平)
-      F4 uWorldScaleE;               // +1328 #2720 世界尺度(cs_emit镜像): x=k(图片
-                                       //      渲染高px/1000) y=渲染高px; 雪雹出生坠速×k
+       F4 uWorldScaleE;               // +1328 #2720 世界尺度(cs_emit镜像): x=k(图片
+                                        //      渲染高px/1000) y=渲染高px; 雪雹出生坠速×k
+       float uTypeDensity[64];        // +1344 #3483 3D物体浮力密度表(cs_emit镜像,
+                                        //      同PhysicsParams; 器物出生落点反推门控:
+                                        //      声明密度=待落水刚体。hlsl float4[16]扁平,
+                                        //      按原始类型id)
 };
-static_assert(sizeof(EmitParams) == 1344, "EmitParams=84reg(+worldScale#2720)");
+static_assert(sizeof(EmitParams) == 1600, "EmitParams=100reg(+density#3483)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");

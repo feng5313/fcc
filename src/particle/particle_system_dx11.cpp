@@ -5174,6 +5174,8 @@ void ParticleSystem::emitPass(int totalEmit, int csRange, bool anyFishBio, bool 
         memcpy(ep.uTypeVariantCount, tt.variantCount, sizeof(ep.uTypeVariantCount));
         // #12296 per-type渲染尺寸缩放(动态mesh域出生psize乘数)
         memcpy(ep.uTypeSizeScale, tt.sizeScale, sizeof(ep.uTypeSizeScale));
+        // #3483 3D物体浮力密度表镜像(器物出生落点反推门控, 同cs_physics单源)
+        memcpy(ep.uTypeDensity, tt.density, sizeof(ep.uTypeDensity));
         uploadCb(gpu_->cbEmit, &ep, sizeof(ep));
 
         ctx->CSSetConstantBuffers(1, 1, &gpu_->cbEmit);
