@@ -4306,13 +4306,24 @@ static void frameOceanAlignStep() {
     }
 }
 
+// 海洋帧门 (#3481): 粒子合成段/海洋段共用 — 此门为真时 dx11ocean::frame()
+// 实跑且海洋后水上层无mask直绘接管粒子合成(前置blit跳过)。
+static bool oceanFrameGate(bool doRender, bool contentReady, bool rippleEditorActive,
+                           unsigned dbgSkip, bool uplwDragFreeze) {
+    return doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
+           !(dbgSkip & 16) && !uplwDragFreeze && dx11ocean::shouldRun();
+}
+
 // (#3313 C7b) 粒子overlay合成段 — 原mainImpl 5205..5241 纯搬运提取:
 // 涟漪后/海洋前粒子层blit到sceneTex(鱼群水下观感) + 流光点光resolve。
 // partOX/OY/OW/OH 引用读写(s_overlay*快照+全屏兜底, 海洋段续用);
 // s_particleTex文件级直访。
+// (#3481) oceanRun=真时跳过水上层blit: 海洋折射底部采样sceneTex, 水上漂浮物
+// (树叶/花瓣)入sceneTex会被折射按refrUV采出扭曲重影; 跳过后由海洋后无mask
+// 直绘接管(frameOceanStep), 水上层全图矩形单次绘制。
 static void frameParticleComposeStep(bool contentReady, bool uplwDragFreeze,
-                                     bool doRender, int& partOX, int& partOY,
-                                     int& partOW, int& partOH) {
+                                     bool doRender, bool oceanRun, int& partOX,
+                                     int& partOY, int& partOW, int& partOH) {
     // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
     //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
     //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
@@ -4334,12 +4345,16 @@ static void frameParticleComposeStep(bool contentReady, bool uplwDragFreeze,
          particles::g_particleSystem->lastRenderHadContent())) {
         // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
         // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
-        float map8[8] = {};
-        ID3D11ShaderResourceView* msrv = nullptr;
-        // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
-        // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
-        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
-                                   true, msrv, msrv ? map8 : nullptr);
+        if (!oceanRun) {
+            // (#3481) 非海洋帧: 水上层blit入sceneTex(粒子在此单次绘制);
+            // 海洋帧跳过 — 水上层不入sceneTex(免折射重影), 由海洋后直绘接管
+            float map8[8] = {};
+            ID3D11ShaderResourceView* msrv = nullptr;
+            // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
+            // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
+            dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
+                                       true, msrv, msrv ? map8 : nullptr);
+        }
         // #2420 流光点光resolve: 能量RT(全屏)乘法blend直合成到当前
         // 场景RT — 光照不受ImageArea粒子RT/overlay矩形裁剪, 无scene
         // 快照依赖(当帧dst); 函数内部自判Spark链路在场
@@ -4381,43 +4396,24 @@ static void frameOceanStep(bool doRender, bool contentReady, bool rippleEditorAc
     // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
     // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
     // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
-    if (doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
-        !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
-        !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
-        dx11ocean::shouldRun()) {
+    if (oceanFrameGate(doRender, contentReady, rippleEditorActive, dbgSkip,
+                       uplwDragFreeze)) {
         // (#3443) 静态/节能档: 海洋波相位经 timeSec 冻结呈静帧(同天空, 不做
         // frame()级门控防闪烁); FFT仿真推进由 dx11ocean 内部按动态模式节流。
         g_curStageStr = "ocean";
         dx11ocean::frame();
-        // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
-        // 海洋pass重绘水面mask区域覆盖先行overlay合成 → 在水面mask内再
-        // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
-        // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
-        // map8=图片放置 (与makeImageXform同公式)。
-        // (#2804) 空载帧门控: 同涟漪后blit — RT全透明时跳过水面mask
-        // 内重绘(4K masked blit); 有内容立即恢复(发射帧同帧rtContent)
+        // 海洋帧后水上层无mask直绘 (#3481 重影修复): 海洋折射底部采样sceneTex,
+        // 水上漂浮物(树叶/花瓣)不得入sceneTex(否则被折射按refrUV采出扭曲重影),
+        // 故前置blit已跳过(frameParticleComposeStep), 此处无mask直绘接管 —
+        // 水上层全图矩形单次绘制(水域内外都覆盖, 不再依赖水面mask)。
+        // 直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5, 不在此直绘=无重影);
+        // 非海洋帧不走此路径(单层=全部粒子, 由前置blit绘制)。
+        // (#2804) 空载帧门控: RT全透明时跳过直绘; 有内容立即恢复(发射帧同帧rtContent)
         if (s_particleTex &&
             (!particles::g_particleSystem ||
              particles::g_particleSystem->lastRenderHadContent())) {
-            if (ID3D11ShaderResourceView* wmask =
-                    fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
-                float scX2 = (float)g_dx11.width /
-                             (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
-                float scY2 = (float)g_dx11.height /
-                             (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
-                float rotRad = vacc::rotation() * 3.14159265f / 180.0f;
-                float mapRow8[8] = {
-                    1.0f,
-                    0.0f,
-                    (vacc::screenW() * 0.5f + vacc::offsetX()) * scX2,
-                    (vacc::screenH() * 0.5f + vacc::offsetY()) * scY2,
-                    (std::max)(1.0f, vacc::baseW() * vacc::scale() * scX2),
-                    (std::max)(1.0f, vacc::baseH() * vacc::scale() * scY2),
-                    cosf(rotRad),
-                    sinf(rotRad)};
-                dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                           true, true, wmask, mapRow8);
-            }
+            dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH, true,
+                                       true, nullptr, nullptr);
         }
     }
     if (doRender) gpuprof::mark("ocean");
@@ -7007,7 +7003,12 @@ static int mainImpl(int argc, char** argv) {
             frameOceanAlignStep();
             int partOX = s_overlayX, partOY = s_overlayY;
             int partOW = s_overlayW, partOH = s_overlayH;
-            frameParticleComposeStep(contentReady, uplwDragFreeze, doRender,
+            // (#3481) 海洋帧门: 真→粒子合成段跳过水上层blit(免折射重影),
+            // 海洋段后无mask直绘接管; 与frameOceanStep内门严格同源
+            const bool oceanRun = oceanFrameGate(doRender, contentReady,
+                                                 rippleEditorActive, dbgSkip,
+                                                 uplwDragFreeze);
+            frameParticleComposeStep(contentReady, uplwDragFreeze, doRender, oceanRun,
                                      partOX, partOY, partOW, partOH);
             frameOceanStep(doRender, contentReady, rippleEditorActive, uplwDragFreeze,
                            dbgSkip, partOX, partOY, partOW, partOH);
