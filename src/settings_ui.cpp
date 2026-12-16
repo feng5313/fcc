@@ -1057,6 +1057,7 @@ static std::string decryptLlmApiKey(const std::string &s) { return s; }
     F("capture", "video_quality", videoRecQuality) \
     F("capture", "video_codec", videoRecCodec) \
     F("capture", "include_ui", captureIncludeUI) \
+    F("capture", "include_desktop", captureIncludeDesktop) \
     F("capture", "max_duration", videoRecMaxDuration) \
     F("capture", "audio", videoRecAudio) \
     F("capture", "audio_bitrate", videoRecAudioBitrate) \

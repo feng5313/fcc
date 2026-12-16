@@ -291,6 +291,8 @@ void renderPanel() {
     if (ImGui::Checkbox(_("包含UI"), &g_config.captureIncludeUI)) settingsSave();
     ImGui::SameLine();
     if (ImGui::Checkbox(_("全屏"), &g_config.captureFullscreen)) settingsSave();
+    ImGui::SameLine();
+    if (ImGui::Checkbox(_("包含桌面"), &g_config.captureIncludeDesktop)) settingsSave();
     ImGui::EndDisabled();
 
     // ── 视频(未录制可编辑; 录制中会话参数锁定) ──

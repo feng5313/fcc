@@ -21,6 +21,8 @@
 #include "thumb_gen_cli.h"  // (#13677) writeThumbCache/invalidateThumbFile 磁盘缓存规则
 #include "thumb_guard.h"    // (#15378) 加密fcc禁止GPU采集(缩略图恒占位/排除加密层)
 #include "viewer.h"
+#include <imgui_internal.h>  // #16987 包含UI扩展: ImGuiContext::Windows/ImGuiWindow完整定义
+#include <windows.h>   // #16988 包含桌面: GDI BitBlt屏幕合成
 
 namespace editor { bool isEditorActive(); }  // 编辑器模式判定(photo_editor/editor.cpp)
 
@@ -264,6 +266,53 @@ void toast(const std::string& s) { g_viewer.showToast(s); }
 // 点「不再提示」按类屏蔽(全文哈希随内容漂移=屏蔽失效反复弹)
 void toast(const std::string& s, const char* tipKey) {
     g_viewer.showToast(s, g_config.toastDuration, kToastColDefault, tipKey);
+}
+// #16987: 包含UI时扩展裁剪区域到覆盖所有可见ImGui窗口(图片外UI不被裁掉)
+void expandRectToUI(int& x, int& y, int& w, int& h) {
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
+    if (!ctx) return;
+    int ux = x, uy = y, ur = x + w, ub = y + h;
+    for (ImGuiWindow* win : ctx->Windows) {
+        if (win->Hidden || !win->Active) continue;
+        if (strcmp(win->Name, "##fcc") == 0) continue;  // 全屏宿主窗口(renderer.cpp), 非UI面板
+        int wx = (int)win->Pos.x, wy = (int)win->Pos.y;
+        int ww = (int)win->Size.x, wh = (int)win->Size.y;
+        if (wx < ux) ux = wx;
+        if (wy < uy) uy = wy;
+        if (wx + ww > ur) ur = wx + ww;
+        if (wy + wh > ub) ub = wy + wh;
+    }
+    x = ux; y = uy; w = ur - ux; h = ub - uy;
+}
+
+// #16988: GDI BitBlt截取虚拟桌面(桌面+其他应用+fcc合成画面) → BGRA缓冲
+bool screenCaptureBGRA(std::vector<uint8_t>& buf, int& vw, int& vh) {
+    vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    if (vw <= 0 || vh <= 0) return false;
+    HDC hdcSrc = GetDC(nullptr);
+    if (!hdcSrc) return false;
+    HDC hdcMem = CreateCompatibleDC(hdcSrc);
+    HBITMAP hbm = CreateCompatibleBitmap(hdcSrc, vw, vh);
+    HGDIOBJ oldObj = SelectObject(hdcMem, hbm);
+    BitBlt(hdcMem, 0, 0, vw, vh, hdcSrc, vx, vy, SRCCOPY);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = vw;
+    bi.bmiHeader.biHeight = -vh;  // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    buf.resize((size_t)vw * vh * 4);
+    GetDIBits(hdcMem, hbm, 0, vh, buf.data(), (BITMAPINFO*)&bi, DIB_RGB_COLORS);
+    SelectObject(hdcMem, oldObj);
+    DeleteObject(hbm);
+    DeleteDC(hdcMem);
+    ReleaseDC(nullptr, hdcSrc);
+    // GDI 32bit输出第4字节X=0 → 强制alpha=255(防PNG透明)
+    for (size_t i = 3; i < buf.size(); i += 4) buf[i] = 255;
+    return true;
 }
 
 }  // namespace
@@ -628,38 +677,64 @@ void blendFsOver(uint8_t* dstBgra, const uint8_t* fsPremul, size_t n) {
 static void doScreenshot() {  // 执行体: Present 前完整帧时点(主线程)
     FileWriteGuard guard;
     int w = g_dx11.width, h = g_dx11.height;
-    if (w <= 0 || h <= 0) {
-        dbgPrint("[capture] 截图: FB 尺寸无效 %dx%d\n", w, h);
-        toast(std::string(_("截屏失败")));
-        return;
+
+    // #16988: 包含桌面 → GDI BitBlt屏幕合成(桌面+其他应用+fcc); 否则FB回读
+    int srcW, srcH, originX = 0, originY = 0;
+    const uint8_t* srcPx;
+    if (g_config.captureIncludeDesktop) {
+        if (!screenCaptureBGRA(s_buf, srcW, srcH)) {
+            dbgPrint("[capture] 截图: BitBlt屏幕捕获失败\n");
+            toast(std::string(_("截屏失败")));
+            return;
+        }
+        originX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        originY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        srcPx = s_buf.data();
+    } else {
+        if (w <= 0 || h <= 0) {
+            dbgPrint("[capture] 截图: FB 尺寸无效 %dx%d\n", w, h);
+            toast(std::string(_("截屏失败")));
+            return;
+        }
+        s_buf.resize((size_t)w * h * 4);
+        bool got = g_config.captureIncludeUI
+                       ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI
+                       : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
+        if (!got) {
+            dbgPrint("[capture] 截图: 回读失败/弃帧\n");
+            toast(std::string(_("截屏失败")));
+            return;
+        }
+        srcW = w; srcH = h;
+        srcPx = s_buf.data();
+        // #10886: 勾"全屏"时连同全屏粒子层(FS独立RT, 预乘RGBA) alpha 合成。
+        if (g_config.captureFullscreen) {
+            std::vector<uint8_t> fs;
+            int fw = 0, fh = 0;
+            if (fccFsFrameLatest(fs, fw, fh, -1, -1, 0, 0) && fw == w && fh == h)
+                blendFsOver(s_buf.data(), fs.data(), (size_t)w * h);
+        }
     }
-    s_buf.resize((size_t)w * h * 4);
-    bool got = g_config.captureIncludeUI
-                   ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI
-                   : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
-    if (!got) {
-        dbgPrint("[capture] 截图: 回读失败/弃帧\n");
-        toast(std::string(_("截屏失败")));
-        return;
-    }
-    // #10886: 勾"全屏"时连同全屏粒子层(FS独立RT, 预乘RGBA) alpha 合成。
-    // FS帧由请求入口 captureRequestFsFrame 驱动本帧 FS pass 产出(同帧新鲜);
-    // 无FS帧(发射器未激活)则跳过。
-    if (g_config.captureFullscreen) {
-        std::vector<uint8_t> fs;
-        int fw = 0, fh = 0;
-        if (fccFsFrameLatest(fs, fw, fh, -1, -1, 0, 0) && fw == w && fh == h)
-            blendFsOver(s_buf.data(), fs.data(), (size_t)w * h);
-    }
-    // 裁剪图片区域(全屏=整个FB; 无图回退全屏 FB) → 交换只处理裁剪区
-    const uint8_t* px = s_buf.data();
-    int cw = w, ch = h;
+
+    // 裁剪图片区域(全屏=整个源; 无图回退全屏) → 交换只处理裁剪区
+    const uint8_t* px = srcPx;
+    int cw = srcW, ch = srcH;
     int ax, ay, aw, ah;
     if (!g_config.captureFullscreen && imageArea(ax, ay, aw, ah)) {
-        cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
-        px = s_crop.data();
-        cw = aw;
-        ch = ah;
+        // #16987: 包含UI时扩展裁剪区域覆盖所有可见ImGui窗口
+        if (g_config.captureIncludeUI) expandRectToUI(ax, ay, aw, ah);
+        // BitBlt路径: 屏幕坐标→虚拟桌面缓冲坐标(减原点偏移)
+        int cx = ax - originX, cy = ay - originY;
+        if (cx < 0) { aw += cx; cx = 0; }
+        if (cy < 0) { ah += cy; cy = 0; }
+        if (cx + aw > srcW) aw = srcW - cx;
+        if (cy + ah > srcH) ah = srcH - cy;
+        if (aw >= 2 && ah >= 2) {
+            cropBGRA(srcPx, srcW, cx, cy, aw, ah, s_crop);
+            px = s_crop.data();
+            cw = aw;
+            ch = ah;
+        }
     }
     swapBGRAtoRGBA(const_cast<uint8_t*>(px), (size_t)cw * ch);
 
@@ -815,12 +890,20 @@ void tickRecording() {
             bool cross = a->encoder_cross_adapter &&
                          a->encoder_cross_adapter(s_session) == 1;
             if (a->version >= 2 && a->submit_video_texture && s_outW > 0 &&
-                !cross) {
+                !cross && !g_config.captureIncludeDesktop) {
                 int sx = 0, sy = 0, sw = w, sh = h;
                 if (!g_config.captureFullscreen) {
                     int ax, ay, aw, ah;
                     if (imageArea(ax, ay, aw, ah)) {
                         sx = ax; sy = ay; sw = aw; sh = ah;
+                        // #16987: 包含UI时扩展裁剪区域覆盖所有可见ImGui窗口
+                        if (g_config.captureIncludeUI) {
+                            expandRectToUI(sx, sy, sw, sh);
+                            if (sx < 0) { sw += sx; sx = 0; }
+                            if (sy < 0) { sh += sy; sy = 0; }
+                            if (sx + sw > w) sw = w - sx;
+                            if (sy + sh > h) sh = h - sy;
+                        }
                     }
                 }
                 void* tex = nullptr;
@@ -854,31 +937,56 @@ void tickRecording() {
                 }
                 return;
             }
-            // ── CPU回读路径(插件v1/GPU管线未就绪) ──
-            s_buf.resize((size_t)w * h * 4);
-            bool got = g_config.captureIncludeUI
-                           ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI(#10865)
-                           : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
-            if (got) {
-                // #10886: 全屏录屏连同全屏粒子层(FS独立RT) alpha 合成(全FB域,
-                // 裁剪前); 无FS帧(发射器未激活)跳过
-                if (g_config.captureFullscreen) {
-                    std::vector<uint8_t> fs;
-                    int fw = 0, fh = 0;
-                    if (fccFsFrameLatest(fs, fw, fh, -1, -1, 0, 0) && fw == w &&
-                        fh == h)
-                        blendFsOver(s_buf.data(), fs.data(), (size_t)w * h);
+            // ── CPU回读路径(插件v1/GPU管线未就绪/包含桌面) ──
+            int srcW = 0, srcH = 0, originX = 0, originY = 0;
+            bool ok = false;
+            if (g_config.captureIncludeDesktop) {
+                // #16988: GDI BitBlt屏幕合成(桌面+其他应用+fcc)
+                ok = screenCaptureBGRA(s_buf, srcW, srcH);
+                if (ok) {
+                    originX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    originY = GetSystemMetrics(SM_YVIRTUALSCREEN);
                 }
+            } else {
+                if (w > 0 && h > 0) {
+                    s_buf.resize((size_t)w * h * 4);
+                    ok = g_config.captureIncludeUI
+                            ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI(#10865)
+                            : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
+                    if (ok) {
+                        srcW = w; srcH = h;
+                        // #10886: 全屏录屏连同全屏粒子层(FS独立RT) alpha 合成(裁剪前)
+                        if (g_config.captureFullscreen) {
+                            std::vector<uint8_t> fs;
+                            int fw = 0, fh = 0;
+                            if (fccFsFrameLatest(fs, fw, fh, -1, -1, 0, 0) && fw == w &&
+                                fh == h)
+                                blendFsOver(s_buf.data(), fs.data(), (size_t)w * h);
+                        }
+                    }
+                }
+            }
+            if (ok) {
                 // 裁剪图片区域提交(风主指示: 录图片区域非全屏); 区域随缩放变化,
-                // 尺寸≠锁定值时插件回缩放到开始基准(#10869); 全屏=整个FB
+                // 尺寸≠锁定值时插件回缩放到开始基准(#10869); 全屏=整个源
                 const uint8_t* px = s_buf.data();
-                int cw = w, ch = h;
+                int cw = srcW, ch = srcH;
                 int ax, ay, aw, ah;
                 if (!g_config.captureFullscreen && imageArea(ax, ay, aw, ah)) {
-                    cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
-                    px = s_crop.data();
-                    cw = aw;
-                    ch = ah;
+                    // #16987: 包含UI时扩展裁剪区域覆盖所有可见ImGui窗口
+                    if (g_config.captureIncludeUI) expandRectToUI(ax, ay, aw, ah);
+                    // BitBlt路径: 屏幕坐标→虚拟桌面缓冲坐标(减原点偏移)
+                    int cx = ax - originX, cy = ay - originY;
+                    if (cx < 0) { aw += cx; cx = 0; }
+                    if (cy < 0) { ah += cy; cy = 0; }
+                    if (cx + aw > srcW) aw = srcW - cx;
+                    if (cy + ah > srcH) ah = srcH - cy;
+                    if (aw >= 2 && ah >= 2) {
+                        cropBGRA(s_buf.data(), srcW, cx, cy, aw, ah, s_crop);
+                        px = s_crop.data();
+                        cw = aw;
+                        ch = ah;
+                    }
                 }
                 a->submit_video_frame(s_session, px, cw, ch, now - s_t0);  // BGRA直投
             }

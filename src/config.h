@@ -426,6 +426,7 @@ struct FccConfig {
     int videoRecQuality = 88;           // 1-100(码率由质量推导), 默认88
     int videoRecCodec = 0;              // 0=H.264 1=HEVC 2=WEBM(AV1) (#2978; 均硬件编码器, H264无硬编时系统软编回退)
     bool captureIncludeUI = false;      // 截屏/录屏回读含UI(默认否=只录渲染FB)
+    bool captureIncludeDesktop = false; // 截屏/录屏含桌面及其他应用(GDI BitBlt屏幕合成)
     int videoRecMaxDuration = 30;       // #10865: 最大时长5-600秒(超时自动停止)
     bool videoRecAudio = true;          // 录制音频(本进程loopback, 不可用回退系统)
     int videoRecAudioBitrate = 192;     // 音轨码率 kbps(128/192/256/320; MP4=AAC, WebM=Opus)
