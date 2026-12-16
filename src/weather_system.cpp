@@ -902,7 +902,10 @@ void frameUpdate(float dt) {
     float sunElev = elevNorm * ampD;
     yawElevToDir(sunYaw, sunElev, g_state.sunDir);
 
-    // 月亮: 反相 (+12h), 高度略低; 夜深同步 (幅值 ≥40°)
+    // 月亮: 与太阳同型轨迹反相 (+12h) — 太阳昼弧/月亮夜弧以昼夜区分;
+    // 高度略低 (0.85×), 夜深同步加深 (≥40°)。#3472: 不再叠加天球旋转
+    // (旧 #2793 M=Rᵀ·R0 共轭随 tod 时变 → starYaw/starPitch≠0 时月亮弧线
+    // 被扭曲: 晨昏残留/正午骤降/轨迹混乱; 移除后恒为太阳反相干净弧线)。
     float tm = fmodf(t + 12.0f, 24.0f);
     float moonYaw = ((tm - 12.0f) / 12.0f) * 180.0f + azOffset;
     float elevNormM = sinf(2.0f * 3.14159265f * (tm - 6.0f) / 24.0f);
@@ -912,24 +915,6 @@ void frameUpdate(float dt) {
                  * smoothstepf(0.0f, -0.25f, elevNormM);
     float moonElev = elevNormM * ampM;
     yawElevToDir(moonYaw, moonElev, g_state.moonDir);
-    // #2793 月亮挂球根修 (风主令#13706: 连线/月亮/行星与恒星分属两坐标系):
-    // 旧 Ru·base 与星场 (恒星世界方向=Rᵀ·sd) 互逆 → 拖动时月亮与星场反向
-    // 旋转。新: world = Rᵀ·(R0·base) — Ru=I 时 = base (静止位置不变), 拖动
-    // 时与恒星共轭同转 (R⁻¹·R0 = R0⁻¹·Ru⁻¹·R0, 与星场同一旋转)。
-    // 派生源统一改 → 月盘/月光/月耀斑全消费链一致。
-    if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
-        float R[3][3], R0[3][3];
-        celestialRotMatrix(t, R, R0);
-        float M[3][3];   // M = Rᵀ·R0 (R 正交)
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-                M[i][j] = R[0][i] * R0[0][j] + R[1][i] * R0[1][j] +
-                          R[2][i] * R0[2][j];
-        float b[3] = { g_state.moonDir[0], g_state.moonDir[1],
-                       g_state.moonDir[2] };
-        for (int i = 0; i < 3; i++)
-            g_state.moonDir[i] = M[i][0] * b[0] + M[i][1] * b[1] + M[i][2] * b[2];
-    }
 
     // 昼夜因子 (与 shader skSkyRadiance 同曲线)
     g_state.dayF = smoothstepf(-0.10f, 0.14f, g_state.sunDir[1]);
