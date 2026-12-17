@@ -7012,6 +7012,18 @@ static int mainImpl(int argc, char** argv) {
                                      partOX, partOY, partOW, partOH);
             frameOceanStep(doRender, contentReady, rippleEditorActive, uplwDragFreeze,
                            dbgSkip, partOX, partOY, partOW, partOH);
+            // (#16991诊断) 节能档粒子/海洋合成日志(每2s节流): 门控/overlay/粒子纹理态
+            {
+                static double s_p2LogT = -1e9;
+                const double _p2Now = platformGetTime();
+                if (_p2Now - s_p2LogT >= 2.0) {
+                    s_p2LogT = _p2Now;
+                    LOGI("[partdiag] oceanRun=%d shouldRun=%d overlay=(%d,%d,%d,%d) partTex=%d mode=%d\n",
+                         (int)oceanRun, (int)dx11ocean::shouldRun(),
+                         s_overlayX, s_overlayY, s_overlayW, s_overlayH,
+                         (int)(s_particleTex != 0), dynmode::mode());
+                }
+            }
             // (#3313 C7b) 摆动/挂饰段已纯搬运至本文件上方 frameSwayOrnStep
             // (微风发生器+声浪+拖动惯性→sway/orn参数, dx11sway/dx11orn::frame)
             frameSwayOrnStep(doRender, contentReady, dbgSkip, uplwDragFreeze);
@@ -7281,7 +7293,11 @@ bool captureComposeNV12GPU(int ow, int oh, int sx, int sy, int sw, int sh, bool 
     if (!capNv12Ensure(ow, oh)) return false;
     // 源纹理: 含UI=当前backbuffer(渲染目标); 否则=sceneSrv(渲染FB)
     ID3D11ShaderResourceView* mainSrv = g_dx11.sceneSrv;
-    ID3D11Texture2D* bbTex = nullptr;
+    // #16993: backbuffer的BindFlags不含SRV位(实测无0x8)→直接CreateShaderResourceView失败。
+    // 拷到SRV中间纹理再建SRV(CopyResource兼MSAA resolve); 静态纹理跨帧复用, AddRef平衡cleanup Release。
+    static ID3D11Texture2D* s_uiTmp = nullptr;
+    static ID3D11ShaderResourceView* s_uiTmpSrv = nullptr;
+    static D3D11_TEXTURE2D_DESC s_uiTmpDesc = {};
     if (includeUI) {
         ID3D11RenderTargetView* curRtv = nullptr;
         g_dx11.context->OMGetRenderTargets(1, &curRtv, nullptr);
@@ -7290,21 +7306,33 @@ bool captureComposeNV12GPU(int ow, int oh, int sx, int sy, int sw, int sh, bool 
             curRtv->GetResource(&res);
             curRtv->Release();
             if (res) {
-                bbTex = (ID3D11Texture2D*)res;  // 引用由res持有
-                ID3D11ShaderResourceView* srv = nullptr;
-                if (SUCCEEDED(g_dx11.device->CreateShaderResourceView(res, nullptr, &srv)))
-                    mainSrv = srv;
-                else {
-                    bbTex->Release();
-                    bbTex = nullptr;
+                ID3D11Texture2D* bbTex = (ID3D11Texture2D*)res;
+                D3D11_TEXTURE2D_DESC bbDesc = {};
+                bbTex->GetDesc(&bbDesc);
+                if (!s_uiTmp || s_uiTmpDesc.Format != bbDesc.Format ||
+                    s_uiTmpDesc.Width != bbDesc.Width || s_uiTmpDesc.Height != bbDesc.Height) {
+                    if (s_uiTmpSrv) { s_uiTmpSrv->Release(); s_uiTmpSrv = nullptr; }
+                    if (s_uiTmp) { s_uiTmp->Release(); s_uiTmp = nullptr; }
+                    D3D11_TEXTURE2D_DESC td = bbDesc;
+                    td.SampleDesc.Count = 1;
+                    td.SampleDesc.Quality = 0;
+                    td.MiscFlags = 0;
+                    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    td.CPUAccessFlags = 0;
+                    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_uiTmp)) &&
+                        SUCCEEDED(g_dx11.device->CreateShaderResourceView(s_uiTmp, nullptr, &s_uiTmpSrv)))
+                        s_uiTmpDesc = td;
                 }
+                if (s_uiTmp && s_uiTmpSrv) {
+                    g_dx11.context->CopyResource(s_uiTmp, bbTex);  // backbuffer→中间纹理(兼MSAA resolve)
+                    mainSrv = s_uiTmpSrv;
+                    s_uiTmpSrv->AddRef();  // 平衡cleanup的Release(静态SRV跨帧复用防悬空)
+                }
+                bbTex->Release();
             }
         }
     }
-    if (!mainSrv) {
-        if (bbTex) bbTex->Release();
-        return false;
-    }
+    if (!mainSrv) return false;
     // 信箱fit: 源矩形→输出(宽高比保持, 居中, 外=黑=NV12 Y=16/UV=128)
     float su = 1.0f / (float)g_dx11.width;
     float sv = 1.0f / (float)g_dx11.height;
@@ -7441,7 +7469,6 @@ bool captureComposeNV12GPU(int ow, int oh, int sx, int sy, int sw, int sh, bool 
     if (prevBlend) prevBlend->Release();
     if (prevDs) prevDs->Release();
     if (mainSrv != g_dx11.sceneSrv) mainSrv->Release();
-    if (bbTex) bbTex->Release();
     s_capNv12.tex[idx]->AddRef();
     *outTex = s_capNv12.tex[idx];
     *outSubres = 0;  // 独立纹理恒为0
