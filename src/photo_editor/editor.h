@@ -436,11 +436,11 @@ struct Layer {
     // 且不参与限制范围(不进eraseMask) — 风主令#13998
     std::vector<char> curveOpen;
     bool isVectorLayer = false;               // 矢量图标记: 线框以GPU矢量渲染参与显示合成
-    // (#2878) 矢量笔迹进行中(增量dab直画vectorTex): 显示/合成链直通现有RT
-    // 不按签名重渲(锚点未填, 重渲=清空=笔迹不显示); 收尾editorFinishVectorStroke
-    // 填锚点+清标志→签名变化→ensure幂等全量重渲(与增量数学恒等=零跳变)。
-    // 与像素模式同架构: RT+增量dab直画显示, 唯一区别=收尾转矢量曲线(锚点)
+    // 两种画笔共用实时锚点和显示链。变化中的笔迹独占一张可复写RT，不进静态LRU。
     bool vectorStrokeLive = false;
+    render::TexHandle liveStrokeRT = render::INVALID_TEX;
+    render::TexHandle strokeClipTex = render::INVALID_TEX; // 借用画布选区
+    int strokeChannels = 0xF;
     // GPU矢量内容渲染缓存(画布尺寸RGBA8): 签名变化即重建, 编辑器/看图共用
     uint32_t vectorTexHandle = 0;             // render::TexHandle
     int vectorTexW = 0, vectorTexH = 0;
@@ -1620,12 +1620,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                             int rtW = 0, int rtH = 0, bool fastNearestPress = false,
                             render::TexHandle selTex = render::INVALID_TEX,
                             int cmask = 0xF);
-// (#2878统一链) 桶批次边线dab(与renderVectorCurvesToRT边线同一条采样/放置/
-// 调制链): 像素笔迹收尾变换层兜底烧录用(收尾与实时渲染同图案)
+// GPU与CPU光栅化共用的压力分桶结果。
 struct EdgeDabBatch { std::vector<float> x, y; float radius = 0.f, opacity = 0.f; };
-bool vectorEdgeDabBatches(const std::vector<Layer::CurvePt>& anchors, bool open,
-                          const Layer::VectorStyle& st, int canvasW, int canvasH,
-                          std::vector<EdgeDabBatch>& out, float& chalkSeedOut);
 // (#3389) 矢量光栅化公共链(采样/放置/调制, editor_vector实现)声明见
 // editor_vector_chain.h(ImVec2接口须引imgui, 不进本头)。
 // (#3389) 矢量线框层CPU重光栅化: 纯dab链样式(非SVG/无辉光/毛绒/阴影)按当前

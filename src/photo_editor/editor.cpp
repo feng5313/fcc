@@ -3702,6 +3702,9 @@ static void editorPollDominantColor() {
     if (!ctx.compositeDirty && ctx.canvasW == s_dom.lastCanvasW &&
         ctx.canvasH == s_dom.lastCanvasH && s_dom.valid)
         return;
+    // 主色只采样已提交的笔迹，保留脏标记到收笔，避免起笔时额外光栅化整幅画布。
+    for (const auto& l : ctx.layers)
+        if (l && l->vectorStrokeLive) return;
     if (s_dom.rt == render::INVALID_TEX) {   // 256²RT一次创建, 跨会话复用
         s_dom.rt = B->createStagingTexture(kDomRTW, kDomRTH);
         if (s_dom.rt == render::INVALID_TEX) return;
@@ -11208,12 +11211,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             l->uploadMaskTexture();
             ctx.markSceneDirtyFull();
         }
-        // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
-        // (#2847) 按共用区域口径重渲(区域/系数/内容变化即重建, 清晰渲染)
-        // (#2878) 笔迹进行中(vectorStrokeLive): 跳过签名重建(锚点未填, 重渲=
-        // 清空dispTex=增量笔迹不显示); 显示链直通vectorTex(画布1:1, 像素模式
-        // 同架构), 收尾清标志后正常重建(幂等=零跳变)
-        if (l->isCurveLayer && l->isVectorLayer && !l->vectorStrokeLive) {
+        // 进行中的画笔承载层与已提交曲线按同一可见区域和光栅密度显示。
+        if (l->isCurveLayer && l->isVectorLayer) {
             VectorDisplayRegion reg;
             if (!vectorRegionFor(*l, reg)) continue;
             uint64_t before = l->vectorDispSig;
@@ -11384,7 +11383,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
             // (#15112 stratum) 未偏离基线且分层像素就绪且新鲜: PDFium 像素按画布 1:1
-            // 上屏替代矢量 RT(与整页渲染同源); 笔迹进行中恒走 vectorTex 直通;
+            // 上屏替代矢量 RT(与整页渲染同源); 笔迹进行中恒走矢量显示链;
             // 不新鲜(在途/释放/偏离后回退)走数据渲染过渡
             if (!l->vectorStrokeLive && !layerStratumReplaced(*l) &&
                 layerStratumFresh(*l) &&
@@ -11398,14 +11397,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
                                               stMvp, l->opacity, 0, 0, 0, false);
                 continue;
             }
-            // (#2878) 进行中笔迹: 增量dab直画vectorTexHandle(画布1:1)直通显示
-            // (像素模式同架构); 非进行中: 显示口径dispTex优先, 回退保存口径RT
-            if (l->vectorStrokeLive)
-                vecTex = l->vectorTexHandle;
-            else {
-                vecTex = l->vectorDispTexHandle;   // (#2847) 共用区域口径显示RT(上文已确保)
-                if (!vecTex) vecTex = l->vectorTexHandle;
-            }
+            vecTex = l->vectorDispTexHandle;
+            if (!vecTex) vecTex = l->vectorTexHandle;
             if (!vecTex) continue;
             VectorDisplayRegion reg;
             vecRegionQuad = vectorRegionFor(*l, reg) &&
@@ -11417,8 +11410,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             // 上屏函数drawVectorLayerQuad(看图/WARP/退出交接同一实现: quad
             // MVP数学+premul域插值采样); 显示比=vecEdScale浮点(与看图
             // showScale同式同值); 整层口径含层自身旋转/缩放
-            // (#3404) 曲线RT密度≥2×: 恒线性(下采样=AA, 1:1=原值无损);
-            // 笔迹进行中1×直通纹理同受益(线性1:1=原值)
+            // 曲线显示RT恒线性下采样。
             render::g_backend->setNearestFilter(false);
             editor::drawVectorLayerQuad(
                 (render::TexHandle)vecTex, ctx.canvasW, ctx.canvasH,

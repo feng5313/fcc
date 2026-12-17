@@ -1219,19 +1219,12 @@ public:
         
         ID3D11RenderTargetView* rtv = getOrCreateRTV(tex);
         if (!rtv) return false;
-        // 保存当前RT和viewport
-        ID3D11RenderTargetView* prevRTV = nullptr;
-        ID3D11DepthStencilView* prevDSV = nullptr;
-        g_dx11.context->OMGetRenderTargets(1, &prevRTV, &prevDSV);
-        m_savedRTV = prevRTV;
-        m_savedDSV = prevDSV;
-        // 保存当前viewport
-        UINT numVp = 1;
-        g_dx11.context->RSGetViewports(&numVp, &m_savedViewport);
-        m_hasSavedViewport = (numVp > 0);
+        // 图层合成可能嵌套矢量光栅化，每层独立保存父目标和视口。
+        auto& parent = m_paintTargets.emplace_back();
+        g_dx11.context->OMGetRenderTargets(1, &parent.rtv, &parent.dsv);
+        g_dx11.context->RSGetViewports(&parent.viewportCount, &parent.viewport);
         // 设置画笔RT
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
-        m_paintTexId = tex;
         // 视口必须对齐RT纹理尺寸: 调用方MVP按fboW/fboH=RT尺寸构建,
         // viewport若继承backbuffer(尺寸≠RT), 光栅化只覆盖RT左下角
         // backbuffer大小区域 — 编辑器进入blit显示档到画布纹理
@@ -1254,19 +1247,15 @@ public:
     }
 
     void endPaintTarget() override {
-        // 恢复后台缓冲
-        ID3D11RenderTargetView* rtv = m_savedRTV;
-        g_dx11.context->OMSetRenderTargets(1, &rtv, m_savedDSV);
-        if (m_savedRTV) { m_savedRTV->Release(); m_savedRTV = nullptr; }
-        if (m_savedDSV) { m_savedDSV->Release(); m_savedDSV = nullptr; }
-        // 恢复viewport
-        if (m_hasSavedViewport) {
-            g_dx11.context->RSSetViewports(1, &m_savedViewport);
-            m_hasSavedViewport = false;
-        }
+        if (m_paintTargets.empty()) return;
+        auto& parent = m_paintTargets.back();
+        g_dx11.context->OMSetRenderTargets(1, &parent.rtv, parent.dsv);
+        g_dx11.context->RSSetViewports(parent.viewportCount ? 1 : 0, &parent.viewport);
+        SAFE_RELEASE(parent.rtv);
+        SAFE_RELEASE(parent.dsv);
+        m_paintTargets.pop_back();
         // 恢复默认rasterizer (按当前scissor状态选变体)
         applyRasterState(g_dx11.context);
-        m_paintTexId = 0;
     }
 
     void paintDabs(const float* dabX, const float* dabY, int dabCount,
@@ -2854,7 +2843,7 @@ public:
     // 纹理禁止)。mvp=层像素uv→画布uv(同applyEraseClipPass的buildLocalEraseMVP)。
     bool pasteApplyPass(TexHandle dstRT, TexHandle snapTex,
                         TexHandle srcRT, const Mat4& mvp,
-                        int channelMask = 0xF) override {
+                        int channelMask = 0xF, bool alphaPrepared = false) override {
         if ((channelMask & 0xF) == 0) return false;
         if (!m_pasteApplyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2869,6 +2858,7 @@ public:
         struct PasteApplyCB { float ctrl[4]; float mvp[16]; };
         PasteApplyCB cb = {};
         cb.ctrl[0] = (float)(channelMask & 0xF);
+        cb.ctrl[1] = alphaPrepared ? 1.f : 0.f;
         memcpy(cb.mvp, mvp, 64);
         if (!writeCB(&m_pasteApplyCB, sizeof(cb), &cb)) return false;
         if (!beginPaintTarget(dstRT)) return false;
@@ -3008,19 +2998,21 @@ public:
         auto bit = g_dx11Textures.find(baseTex);
         auto fit = g_dx11Textures.find(filteredTex);
         auto mit = g_dx11Textures.find(maskTex);
+        const bool stroke = baseTex == INVALID_TEX;
         if (dit == g_dx11Textures.end() || !dit->second.tex ||
-            bit == g_dx11Textures.end() || !bit->second.srv ||
+            (!stroke && (bit == g_dx11Textures.end() || !bit->second.srv)) ||
             fit == g_dx11Textures.end() || !fit->second.srv ||
             mit == g_dx11Textures.end() || !mit->second.srv) return false;
         struct MaskBlendCB { float p0[4]; float m[16]; };
         MaskBlendCB cb = {};
         cb.p0[0] = mvp ? 1.f : 0.f;
         cb.p0[1] = (float)maskChannelOf(maskTex);
+        cb.p0[2] = stroke ? 1.f : 0.f;
         if (mvp) memcpy(cb.m, mvp, sizeof(cb.m));
         else { cb.m[0] = cb.m[5] = cb.m[10] = cb.m[15] = 1.f; }
         if (!writeCB(&m_maskBlendCB, sizeof(cb), &cb)) return false;
         if (!beginPaintTarget(dstRT)) return false;
-        drawEditorPassQuad3(m_maskBlendPS, m_maskBlendCB, bit->second.srv,
+        drawEditorPassQuad3(m_maskBlendPS, m_maskBlendCB, stroke ? nullptr : bit->second.srv,
                             fit->second.srv, mit->second.srv, nullptr);   // Replace直写
         endPaintTarget();
         return true;
@@ -3732,11 +3724,13 @@ private:
     ID3D11PixelShader* m_premulPS = nullptr;   // (#2735) 快照预乘化pass
     ID3D11Buffer* m_warpCB = nullptr;
     ID3D11Buffer* m_premulCB = nullptr;   // (#2735) 快照预乘化pass CB
-    ID3D11RenderTargetView* m_savedRTV = nullptr;
-    ID3D11DepthStencilView* m_savedDSV = nullptr;
-    D3D11_VIEWPORT m_savedViewport = {};
-    bool m_hasSavedViewport = false;
-    TexHandle m_paintTexId = 0;
+    struct PaintTargetState {
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11DepthStencilView* dsv = nullptr;
+        D3D11_VIEWPORT viewport = {};
+        UINT viewportCount = 1;
+    };
+    std::vector<PaintTargetState> m_paintTargets;
     std::unordered_map<TexHandle, ID3D11RenderTargetView*> g_brushRTVs;
     // (#3191) polygonCoveragePass CS路径的R32F覆盖RT UAV缓存(destroyTexture清理)
     std::unordered_map<TexHandle, ID3D11UnorderedAccessView*> g_polyUAVs;

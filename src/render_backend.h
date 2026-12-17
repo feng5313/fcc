@@ -303,10 +303,12 @@ public:
   // dst层RT快照snapTex由调用方copyTexture提供(读写同纹理禁止)。
   // mvp=层像素uv→画布uv(与applyEraseClipPass的mvp同构造, 见
   // editor_paint.cpp buildLocalEraseMVP)。返回false=shader未就绪(调用方重试)。
+  // alphaPrepared: 画笔已在采样前处理亮度转A/强制不透明，只需恢复未勾选的RGB。
   virtual bool pasteApplyPass(TexHandle dstRT, TexHandle snapTex,
                               TexHandle srcRT, const Mat4 &mvp,
-                              int channelMask = 0xF) {
+                              int channelMask = 0xF, bool alphaPrepared = false) {
     (void)dstRT; (void)snapTex; (void)srcRT; (void)mvp; (void)channelMask;
+    (void)alphaPrepared;
     return false;
   }
 
@@ -512,6 +514,7 @@ public:
 
   // ⑤ (#2749) 调色范围合成pass: dst = lerp(base, filtered, mask强度)。
   // base=调色前基线(层空间), filtered=调光调色/滤镜/美颜管线结果(层空间),
+  // base=INVALID_TEX 时裁剪预乘笔迹：透明底，选区按画布像素点采样。
   // mask=画布空间单通道蒙版RT(线框/蒙版图层并集; createMaskTexture产物或RGBA-A)。
   // mvp=dst(层像素)uv→画布uv采样矩阵(null=按dst uv直通采样, 画布对齐层时)。
   // dst必须与base/filtered为不同纹理(读写无竞争)。返回false=GPU不可用(已kick后台编译)。

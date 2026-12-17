@@ -260,8 +260,7 @@ static void sampleCurvePx(const std::vector<Layer::CurvePt>& pts, bool isRect, b
     if (out.size() < 2) out.clear();
 }
 
-// (#2878统一链) 曲线采样+采样点压力回查(renderVectorCurvesToRT边线与
-// vectorEdgeDabBatches同一条链): 采样点压力=最近锚点压力(样条过锚点,
+// 曲线采样+采样点压力回查: 采样点压力=最近锚点压力(样条过锚点,
 // 容差内最近锚点≈真实参数位置)。fastNearestPress=滑窗O(N+M)实时链专用,
 // false=全量扫描(显示/保存口径), 两者结果一致。
 // (#14713) 非喷枪(shape!=2): 采样点压力=锚点压力**沿弧参数线性插值** —
@@ -489,8 +488,7 @@ void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<float>& px
 
 // (#2878统一链) dab分桶+桶级调制(喷枪桶压力=叠加量→alpha×clamp(p,1,8.3);
 // 其他形状=压感硬度线性插值: 半径×pow(p,0.75(1-h))+alpha×pow(p,h)):
-// renderVectorCurvesToRT边线(paintEdgeDabs)与像素收尾变换层烧录
-// (vectorEdgeDabBatches)共用同一条调制链 — 两模式透明度/粗细逐位一致。
+// GPU和CPU光栅化共用。
 void bucketEdgeDabs(const std::vector<float>& dabX, const std::vector<float>& dabY,
                     const std::vector<float>& dabP, const Layer::VectorStyle& st,
                     float baseRadius, float opa,
@@ -569,8 +567,7 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
     // (#3404) AA渐变带下限: smoothFade渐变带=radius*(1-hardness), 高硬度
     // (hardness≈1)笔迹1px硬边=100%显示锯齿根因。显示RT渲染链保证渐变带
     // ≥min(2px, 半径/2)画布域(屏幕域2px×show; 数学与渲染密度ss无关, ss
-    // 放大半径同时等比放大渐变带)。仅软化显示: 保存像素/实时笔刷/CPU烘焙
-    // (rasterizeVectorLayerCPU)语义不动。
+    // 放大半径同时等比放大渐变带)。
     float hEff = st.hardness;
     const float radiusCanvas = std::max(st.size, 0.f) * 0.5f;
     if (radiusCanvas > 1e-3f) {
@@ -1243,8 +1240,6 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         // 直线#14572); 停留叠加浓度=锚点压力>1(采样点取最近锚点压力+
         // computeEdgeDabs段内线性插值)。
         // pxP=采样点压力(与px一一对应, 段内dab线性插值)。
-        // (#2878统一链) 采样+压力回查提取为sampleCurveWithPress(与
-        // vectorEdgeDabBatches收尾烧录同一条链)。
         static std::vector<float> pxP;
         sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                              originX, originY, fastNearestPress, st.shape, px, pxP);
@@ -1601,37 +1596,10 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     return cleared;
 }
 
-// (#2878统一链) 组序列(归一化锚点+压力)→样条采样+computeEdgeDabs+
-// bucketEdgeDabs分桶调制→桶批次dab列表(画布坐标): 与renderVector
-// CurvesToRT边线渲染同一条链(采样/放置/停留展开/调制逐位一致)。
-// editorFinishPixelStroke变换层兜底逐桶喂paintDabsToLayer(canvas
-// ToLayerLocal层变换落笔)=收尾烧录与实时渲染同图案。scale=1口径
-// (editorRenderLiveGrp实时渲染同参); chalkSeedOut=粉笔笔画种子(首
-// 锚点归一化哈希, 与链内同式, 仅shape==3生效)。
-bool vectorEdgeDabBatches(const std::vector<Layer::CurvePt>& anchors, bool open,
-                          const Layer::VectorStyle& st, int canvasW, int canvasH,
-                          std::vector<EdgeDabBatch>& out, float& chalkSeedOut) {
-    out.clear();
-    chalkSeedOut = -1.f;
-    if (anchors.size() < 2 || canvasW <= 0 || canvasH <= 0) return false;
-    if (st.size <= 0.01f || st.hardness <= 0.01f || st.opacity <= 0.01f) return false;
-    // 采样+压力回查(滑窗路径, 与实时渲染同口径)
-    static std::vector<ImVec2> px;
-    static std::vector<float> pxP;
-    sampleCurveWithPress(anchors, false, open, canvasW, canvasH, 1.f, 0.f, 0.f,
-                         true, st.shape, px, pxP);
-    if (px.empty()) return false;
-    static std::vector<float> dabX, dabY, dabP;
-    float dabOpacity = st.opacity;
-    computeEdgeDabs(px, pxP, st, open, 1.f, dabX, dabY, dabP, dabOpacity);
-    if (dabX.empty()) return false;
-    chalkSeedOut = editor::vectorStrokeSeed(anchors[0].x, anchors[0].y);
-    bucketEdgeDabs(dabX, dabY, dabP, st, std::max(st.size, 0.f) * 0.5f,
-                   st.opacity, out);
-    return !out.empty();
-}
-
 void releaseLayerVectorTexture(Layer& l) {
+    if (l.liveStrokeRT && render::g_backend)
+        render::g_backend->destroyTexture(l.liveStrokeRT);
+    l.liveStrokeRT = render::INVALID_TEX;
     if (l.vectorTexHandle && render::g_backend)
         render::g_backend->destroyTexture((render::TexHandle)l.vectorTexHandle);
     l.vectorTexHandle = 0;
@@ -1838,7 +1806,7 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
                                 canvasW, canvasH, fboW, fboH, showScale,
                                 viewRot, viewOffX, viewOffY);
     } else {
-        // 整层口径(非对齐层/进行中笔迹vectorTex画布1:1): 层自身几何含旋转/缩放
+        // 整层口径: 层自身几何含旋转/缩放
         buildCanvasLayerShowMVP(mvp, layerW, layerH, layerOffX, layerOffY,
                                 layerRot, layerSX, layerSY,
                                 canvasW, canvasH, fboW, fboH, showScale,
@@ -1873,7 +1841,7 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
 // LRU: 每帧显示中的层touch=不被淘汰; 被淘汰层下次请求按sig幂等重渲(无害)。
 struct SharedVecRTSlot { uint32_t tex = 0; int W = 0; int H = 0;
                          uint64_t sig = 0; uint64_t use = 0;
-                         bool aa = false; };   // (#3389AA) 本RT是否过AA链
+                         bool retryAA = false; };
 static std::vector<SharedVecRTSlot> s_sharedVecRT;
 static uint64_t s_sharedVecClock = 0, s_sharedVecFp = 0;
 static int s_sharedVecCW = 0, s_sharedVecCH = 0;
@@ -2034,16 +2002,11 @@ void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH) {
     s_sharedVecCW = canvasW; s_sharedVecCH = canvasH;
 }
 
-// (#2878) 共享缓存版ensure: sig含内容+区域(调用方混入), 命中touch返回,
-// 未命中建RT→renderVectorCurvesToRT→登记→LRU淘汰超限
-// (#3389AA) supersample链中间RT复用(尺寸跟踪, 渲染RT/水平中间/直渲兜底,
-// 无churn): 与ensureCoverageRT同款复用模式 — 每次重建零分配
+// 超采样与水平滤波中间RT按尺寸复用。
 static render::TexHandle s_vecSsRT = render::INVALID_TEX;
 static int s_vecSsW = 0, s_vecSsH = 0;
 static render::TexHandle s_vecSsMid = render::INVALID_TEX;
 static int s_vecSsMidW = 0, s_vecSsMidH = 0;
-static render::TexHandle s_vecSsDirect = render::INVALID_TEX;   // 直渲兜底(不入缓存)
-static int s_vecSsDirW = 0, s_vecSsDirH = 0;
 static render::TexHandle ensureVecSsRT(render::TexHandle* slot, int* sw, int* sh,
                                        int w, int h) {
     auto* B = render::g_backend;
@@ -2055,76 +2018,80 @@ static render::TexHandle ensureVecSsRT(render::TexHandle* slot, int* sw, int* sh
     return *slot;
 }
 
-uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
-                                     const VectorCurveData& data,
-                                     const VectorDisplayRegion& region) {
+// 实时笔迹、静态矢量显示和像素笔迹烧录共用光栅化与预乘域下采样。
+enum class RasterResult { Failed, Direct, AA, RetryAA };
+static RasterResult renderVectorDisplay(int canvasW, int canvasH, const VectorCurveData& data,
+                                        const VectorDisplayRegion& region, render::TexHandle dst,
+                                        const Layer* stroke = nullptr) {
     auto* B = render::g_backend;
-    if (!B || canvasW <= 0 || canvasH <= 0 || contentSig == 0) return 0;
     const int W = region.W, H = region.H;
-    if (W <= 0 || H <= 0) return 0;
+    if (!B || !dst || W <= 0 || H <= 0) return RasterResult::Failed;
+    const auto clip = stroke ? stroke->strokeClipTex : render::INVALID_TEX;
+    auto out = dst;
+    if (clip) {
+        static render::TexHandle unmasked = render::INVALID_TEX;
+        static int mw = 0, mh = 0;
+        out = ensureVecSsRT(&unmasked, &mw, &mh, W, H);
+        if (!out) return RasterResult::Failed;
+    }
+    auto draw = [&](render::TexHandle rt, float k, int w, int h) {
+        return rt && renderVectorCurvesToRT(canvasW, canvasH, data, rt,
+            region.rasterScale * k, region.x0, region.y0, w, h,
+            stroke != nullptr, render::INVALID_TEX, stroke ? stroke->strokeChannels : 0xF);
+    };
+    constexpr double budget = 26214400.0;
+    const float k = (float)std::clamp(std::min(std::sqrt(budget / ((double)W * H)),
+                                               16384.0 / std::max(W, H)), 1.0, 2.0);
+    const int W2 = (int)std::lround(W * (double)k), H2 = (int)std::lround(H * (double)k);
+    RasterResult result = RasterResult::Direct;
+    if (k > 1.01f && W2 > W && H2 > H) {
+        result = RasterResult::RetryAA;
+        auto ss = ensureVecSsRT(&s_vecSsRT, &s_vecSsW, &s_vecSsH, W2, H2);
+        if (draw(ss, k, W2, H2)) {
+            auto mid = ensureVecSsRT(&s_vecSsMid, &s_vecSsMidW, &s_vecSsMidH, W, H2);
+            if (mid && B->applyResizePass(ss, mid, W2, W, 0, false, false) &&
+                       B->applyResizePass(mid, out, H2, H, 1, false, false))
+                result = RasterResult::AA;
+        }
+    }
+    if (result != RasterResult::AA && !draw(out, 1.f, W, H)) return RasterResult::Failed;
+    if (clip) {
+        // 滤波后按画布坐标裁剪一次，避免子区域拉伸选区、滤波越界和重复乘透明度。
+        render::Mat4 m;
+        render::mat4Identity(m);
+        m[0] = (region.x1 - region.x0) / canvasW;
+        m[5] = -(region.y1 - region.y0) / canvasH;
+        m[12] = (region.x0 + region.x1) / canvasW - 1.f;
+        m[13] = (region.y0 + region.y1) / canvasH - 1.f;
+        if (!B->adjustMaskBlendPass(dst, render::INVALID_TEX, out, clip, &m))
+            return RasterResult::Failed;
+    }
+    return result;
+}
+
+static const SharedVecRTSlot* ensureSharedVectorSlot(uint64_t contentSig, int canvasW, int canvasH,
+                                                     const VectorCurveData& data,
+                                                     const VectorDisplayRegion& region) {
+    auto* B = render::g_backend;
+    if (!B || canvasW <= 0 || canvasH <= 0 || contentSig == 0) return nullptr;
+    const int W = region.W, H = region.H;
+    if (W <= 0 || H <= 0) return nullptr;
     for (auto& e : s_sharedVecRT)
         if (e.sig == contentSig) {
-            e.use = ++s_sharedVecClock;
-            return e.tex;   // 命中: 同内容同区域=同一RT(跨模式共享; 仅AA版入缓存)
-        }
-    // 未命中: 先建新RT并成功光栅化才动缓存(分配/光栅化失败保旧态)
-    render::TexHandle fresh = B->createStagingTexture(W, H);
-    if (fresh == render::INVALID_TEX) return 0;
-    // (#3389风主令·AA) 矢量显示RT超采样渲染→Lanczos3两轴下采样→1:1显示RT:
-    // dab链边线hardness1=smoothFade(m,r,r)阶跃(RT texel 1:1直出=锯齿根因),
-    // polygonCoverage解析AA已在; 超采样从像素密度根治(渲染数学零改动, 像素
-    // 笔迹链零影响); premul域端到端(resize premulIn=false直滤波, 输出premul
-    // 与上屏premulSample=2同口径)。缩比≤2=Lanczos单pass正确低通(fs展宽核)
-    // +抗振铃钳制(负瓣过冲无)。k=min(2, 渲染预算26M/W*H)(超预算自适应降档)。
-    // resize未就绪(启动后台编译窗口)返回0: 本层本帧缺席, 毫秒级就绪后正常
-    // (无缓存污染: sig键恒定, AA版成功即缓存)。
-    bool rasterOk = false;
-    bool aaCapable = true;   // 预算内AA可行(超大RT降档k=1=预算性不可用→直渲入缓存)
-    {
-        constexpr double kVecSsBudget = 26214400.0;   // 渲染RT像素预算(同region口径)
-        float k = (float)std::min(2.0, std::sqrt(kVecSsBudget /
-                                                 ((double)W * (double)H)));
-        if (k < 1.f) k = 1.f;
-        int W2 = (int)std::lround(W * (double)k), H2 = (int)std::lround(H * (double)k);
-        if (W2 < W) W2 = W;
-        if (H2 < H) H2 = H;
-        aaCapable = (k > 1.01f && W2 > W && H2 > H);
-        if (aaCapable) {
-            render::TexHandle ssRT = ensureVecSsRT(&s_vecSsRT, &s_vecSsW, &s_vecSsH, W2, H2);
-            bool renderOk = ssRT != render::INVALID_TEX &&
-                renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)ssRT,
-                                        region.rasterScale * k, region.x0, region.y0,
-                                       W2, H2);
-            if (renderOk) {
-                render::TexHandle midRT = ensureVecSsRT(&s_vecSsMid, &s_vecSsMidW,
-                                                        &s_vecSsMidH, W, H2);
-                bool r1 = midRT != render::INVALID_TEX &&
-                    B->applyResizePass(ssRT, midRT, W2, W, 0, false, false);
-                bool r2 = r1 && B->applyResizePass(midRT, fresh, H2, H, 1, false, false);
-                rasterOk = r2;   // AA链成功
+            if (e.retryAA) {
+                const auto result = renderVectorDisplay(canvasW, canvasH, data, region, e.tex);
+                if (result == RasterResult::Failed) return nullptr;
+                e.retryAA = result == RasterResult::RetryAA;
             }
+            e.use = ++s_sharedVecClock;
+            return &e;
         }
-    }
-    if (!rasterOk && aaCapable) {
-        // 此处重试全链(shader后台编译窗口百ms级后AA成功入缓存; 若兜底入缓存
-        // =同sig命中永不重试恒无AA死锁)。temp复用零churn; 兜底期每帧1x重渲
-        // =视口级成本(启动窗口可承受)。
-        render::TexHandle tmp = ensureVecSsRT(&s_vecSsDirect, &s_vecSsDirW,
-                                              &s_vecSsDirH, W, H);
-        B->destroyTexture(fresh);   // fresh弃用(AA成功路径独占; 兜底走tmp)
-        if (tmp == render::INVALID_TEX) return 0;
-        if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)tmp,
-                                    region.rasterScale, region.x0, region.y0, W, H))
-            return 0;
-        return (uint32_t)tmp;   // 不入缓存: 下帧重试AA链直至成功
-    }
-    if (!rasterOk) {
-        // 预算性AA不可用(超大RT降档): 直渲入缓存(同旧口径, sig稳定命中零重渲)
-        if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
-                                    region.rasterScale, region.x0, region.y0, W, H)) {
-            B->destroyTexture(fresh);
-            return 0;
-        }
+    auto fresh = B->createStagingTexture(W, H);
+    if (!fresh) return nullptr;
+    const auto result = renderVectorDisplay(canvasW, canvasH, data, region, fresh);
+    if (result == RasterResult::Failed) {
+        B->destroyTexture(fresh);
+        return nullptr;
     }
     // (#15136) LRU上限 6→24: 当前页 11 矢量层>6 = 每帧 ensure 逐层驱逐重建
     // (LRU抖动=每帧全部矢量RT重光栅化, test3.pdf 实测 63ms/帧/13fps 根因);
@@ -2144,8 +2111,15 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
         s_sharedVecRT.erase(s_sharedVecRT.begin() + (long)victim);
     }
     s_sharedVecRT.push_back(SharedVecRTSlot{(uint32_t)fresh, W, H, contentSig,
-                                            ++s_sharedVecClock, rasterOk});
-    return (uint32_t)fresh;
+                                            ++s_sharedVecClock, result == RasterResult::RetryAA});
+    return &s_sharedVecRT.back();
+}
+
+uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
+                                     const VectorCurveData& data,
+                                     const VectorDisplayRegion& region) {
+    const auto* slot = ensureSharedVectorSlot(contentSig, canvasW, canvasH, data, region);
+    return slot ? slot->tex : 0;
 }
 
 // (#2878) 区域混入共享键(编辑/看图/WARP三链同式调用): rasterScale+x0/y0+W/H
@@ -2212,7 +2186,21 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
     uint64_t sig = vectorCurveDataSignature(data);
     sig ^= regionMixKey(region);   // 区域/系数入键(与看图侧同式)
     if (sig == 0) sig = 1;
-    uint32_t tex = ensureVectorDisplayRTShared(sig, canvasW, canvasH, data, region);
+    uint32_t tex = 0;
+    if (l.vectorStrokeLive) {
+        sig = hashBits(hashBits(sig, l.strokeClipTex), (uint32_t)l.strokeChannels);
+        if (!sig) sig = 1;
+        if (l.liveStrokeRT && sig == l.vectorDispSig) return l.liveStrokeRT;
+        tex = ensureVecSsRT(&l.liveStrokeRT, &l.vectorDispTexW, &l.vectorDispTexH,
+                            region.W, region.H);
+        auto result = renderVectorDisplay(canvasW, canvasH, data, region, tex, &l);
+        if (result == RasterResult::Failed) tex = 0;
+        if (result == RasterResult::RetryAA) sig = 0;
+    } else if (const auto* slot = ensureSharedVectorSlot(sig, canvasW, canvasH, data, region)) {
+        tex = slot->tex;
+        // 临时直渲不登记最终签名，AA 就绪时触发场景重画。
+        if (slot->retryAA) sig = 0;
+    }
     // 弱引用登记(显示quad判断/锚点hover回读用; 不销毁)
     l.vectorDispTexHandle = tex;
     l.vectorDispTexW = tex ? region.W : 0;
@@ -3881,10 +3869,9 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
     auto* B = render::g_backend;
     if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
-    // (#2878) 笔迹进行中: 锚点未填(签名≠内容), 重渲=清空增量dab笔迹 →
-    // 直通现有RT(合成/保存链消费增量内容; 收尾清标志后走正常幂等重渲)
-    if (l.vectorStrokeLive) return l.vectorTexHandle;
     uint64_t sig = layerVectorSignature(l);
+    if (l.vectorStrokeLive)
+        sig = hashBits(hashBits(sig, l.strokeClipTex), (uint32_t)l.strokeChannels);
     if (sig == 0) return 0;
     render::TexHandle rt = (render::TexHandle)l.vectorTexHandle;
     bool needCreate = (rt == render::INVALID_TEX || l.vectorTexW != canvasW ||
@@ -3905,7 +3892,13 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
         l.vectorSig = sig;
         return (uint32_t)rt;
     }
-    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt)) return 0;
+    if (l.vectorStrokeLive) {
+        // 合成等画布尺寸调用方不能使用放大后的视口子区域。
+        VectorDisplayRegion full{0.f, 0.f, (float)canvasW, (float)canvasH, 1.f, canvasW, canvasH};
+        auto result = renderVectorDisplay(canvasW, canvasH, data, full, rt, &l);
+        if (result == RasterResult::Failed) return 0;
+        if (result == RasterResult::RetryAA) sig = 0;
+    } else if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt)) return 0;
     l.vectorSig = sig;
     return (uint32_t)rt;
 }
