@@ -801,9 +801,10 @@ void startRecording() {
         return;
     }
     // 锁定 = 开始时图片区域尺寸(此后缩放改变裁剪尺寸→插件缩放回此基准, #10869);
-    // 全屏=整个FB; 无图回退全屏 FB
+    // 全屏=整个FB; 无图回退全屏 FB。#16999: 包含UI时按扩展区域(图片+UI面板)计算锁定分辨率
     int ax0, ay0, aw0, ah0;
     if (!g_config.captureFullscreen && imageArea(ax0, ay0, aw0, ah0)) {
+        if (g_config.captureIncludeUI) expandRectToUI(ax0, ay0, aw0, ah0);
         s_lockedW = aw0;
         s_lockedH = ah0;
     } else { s_lockedW = w; s_lockedH = h; }
