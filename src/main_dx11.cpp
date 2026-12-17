@@ -5908,6 +5908,10 @@ static void multiInstanceVsyncStep() {
 // mainImplStartup; 此处仅保留跨段变量展开(名字与原局部变量一致, 后续代码零改动)。
 // (#3313) 粒子域 statics+帧核心/收尾/kick/pump 函数化已提升至本文件上方文件级。
 static int mainImpl(int argc, char** argv) {
+    // (#3491) 最早期同步建D3D设备暖驱动: Intel集显首次CreateDevice在fcc进程内慢(~2s,驱动初始化),
+    // 且落在视频首帧关键路径(无此行时4k.mp4首帧~2.6s)。提前建设备后mpv自建设备即快(~11ms),
+    // 视频首帧降至~0.77s(硬解d3d11va,30fps平滑), 接近QQ影音1s。
+    dx11CreateDeviceSync();
     MainStartupState st;
     mainImplStartup(argc, argv, st);
     std::string pathArg = st.pathArg;
