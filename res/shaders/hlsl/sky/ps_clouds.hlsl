@@ -253,9 +253,9 @@ float4 trailField(float3 dir) {
     if (domW <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
     float2 tuvD = (cRay + float2(trailOffX, trailOffY) + 40960.0) * (1.0 / 81920.0);
     float2 efD = smoothstep(0.0, 0.03, tuvD) * (1.0 - smoothstep(0.97, 1.0, tuvD));
-    // 只重建驱散幅，生成幅和年龄保持原采样。
+    // 生成和驱散与实时合成共用平滑剖面，年龄仍用于判定先后。
     float4 tr = trailDisT.SampleLevel(sampTrail, tuvD, 0);
-    tr.g = skTrailBs(trailDisT, sampTrail, tuvD).g;
+    tr.rg = skTrailBs(trailDisT, sampTrail, tuvD);
     return tr * (efD.x * efD.y) * domW;
 }
 

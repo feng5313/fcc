@@ -51,14 +51,49 @@ float tNoise(float2 p) {
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
+static const float kTrailRes = 2048.0;
+static const float kTexelM = 81920.0 / kTrailRes;
+
+// Superbee 限制斜率：极值处归零，避免反复平流抹平细云带或产生过冲。
+float4 trailSlope(float4 l, float4 r) {
+    float4 a = abs(l), b = abs(r);
+    return (l * r > 0.0) ? sign(l) * min(2.0 * min(a, b), max(a, b)) : 0.0;
+}
+
+float4 trailAdvect1D(float4 a, float4 b, float4 c, float4 d, float f) {
+    float4 delta = c - b;
+    float4 slopeDiff = trailSlope(b - a, delta) - trailSlope(delta, d - c);
+    return lerp(b, c, f) + 0.5 * f * (1.0 - f) * slopeDiff;
+}
+
+// 生成幅按两个轴依次平流；年龄只由有云的源纹素贡献。
+float2 advectGenerated(float2 uv, float2 back) {
+    float2 f = frac(back);
+    float2 center = uv + (floor(back) + 0.5) / kTrailRes;
+    // Gather 的分量顺序为左下、右下、右上、左上。
+    float4 tl = srcT.GatherRed(sampTrail, center, int2(-1, -1));
+    float4 tr = srcT.GatherRed(sampTrail, center, int2( 1, -1));
+    float4 bl = srcT.GatherRed(sampTrail, center, int2(-1,  1));
+    float4 br = srcT.GatherRed(sampTrail, center, int2( 1,  1));
+    float4 b = float4(tl.zy, bl.zy);
+    float4 c = float4(tr.wx, br.wx);
+    float4 rows = trailAdvect1D(float4(tl.wx, bl.wx), b, c, float4(tr.zy, br.zy), f.x);
+    float amp = trailAdvect1D(rows.xxxx, rows.yyyy, rows.zzzz, rows.wwww, f.y).x;
+    float4 ages = srcT.GatherBlue(sampTrail, center);
+    float4 weights = float4(b.z, c.z, c.y, b.y) * float4(1.0 - f.x, f.x, f.x, 1.0 - f.x)
+                   * float4(f.y, f.y, 1.0 - f.y, 1.0 - f.y);
+    return float2(amp, dot(weights, ages) / max(dot(weights, 1.0), 1e-7));
+}
+
 float4 main(PS_IN i) : SV_Target {
-    static const float kTexelM = 81920.0 / 2048.0;
     static const float kFormS = 1.0;          // (保留: G 残尾门控)
     static const float kLifeS = 10.0;         // G 硬归零时限 (秒)
     float2 xz = i.uv * 81920.0 - 40960.0;     // 本 texel 世界坐标
     // ① 风平流回采: R=生成幅 G=驱散幅 B=生成年龄 A=驱散年龄
     float2 base = i.uv - r2.xy;
     float4 s0 = srcT.Sample(sampTrail, base);
+    [branch] if (s0.r > 0.0 && any(r2.xy != 0.0))
+        s0.rb = advectGenerated(i.uv, -r2.xy * kTrailRes);
     float2 age = s0.ba + r2.w;                // 自身年龄逐帧步进
     float2 v = s0.rg;
     // ② (十五轮已删: 波前输运/成形窗) — stamp 直接按目标半径加粗 (CPU 端
@@ -115,6 +150,11 @@ float4 main(PS_IN i) : SV_Target {
         float4 s = splats[m];
         if (s.z <= 0.0) continue;
         float4 ax = splatsAx[m];                 // xy=径向单位, z=外向半轴, w=内向半轴
+        // 生成核从中心到外缘至少覆盖两个纹素，保证斜线各方向都有过渡样本。
+        if (s.w > 0.0) {
+            s.z = max(s.z, 2.0 * kTexelM);
+            ax.zw = max(ax.zw, 2.0 * kTexelM);
+        }
         float2 d = xz - s.xy;
         float du = dot(d, ax.xy);                     // 径向分量 ( outward + )
         float dv = dot(d, float2(-ax.xy.y, ax.xy.x)); // 方位向分量
