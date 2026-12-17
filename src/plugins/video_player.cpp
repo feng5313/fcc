@@ -1172,7 +1172,6 @@ static LRESULT CALLBACK vpWidWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-
 // ── wid事件泵域(refine3项19 Z2纯搬运拆分): #2665 wid嵌入模式无rc无渲染,
 // 渲染线程退化为事件泵(装载看门狗+processMpvEvents消费); 全路径return true ──
 bool VideoPlayer::renderThreadWidPump() {
@@ -1182,13 +1181,7 @@ bool VideoPlayer::renderThreadWidPump() {
     // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
     widApplyPending();
     if (!m_widEmbed) { waitRtWake(1); return true; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
-    // (#3491) 软件首帧升级gpu: 宿主D3D设备就绪(mpv gpu vo自建设备为进程内第二+设备创建快)
-    // 即切gpu硬解, 软件首帧已早出图(~0.5s)压掉Intel D3D11CreateDevice~2.7s对首帧的阻塞
-    if (m_widSoftFirst) {
-        void* dev = nullptr;
-        fccPluginGetDx11Device(&dev, nullptr);
-        if (dev) widUpgradeToGpu();
-    }
+    // (#3491直通) vo=gpu直启,无软首帧/宿主设备门控; mpv自建设备自呈现,泵线程纯事件消费
     // (#2665) 装载看门狗: loadfile后10s无FILE_LOADED=vo初始化死锁
     // (Intel进程内wid d3d11实测60s零装载), 回退GL管线免永久黑屏
     if (m_fileLoaded) {
@@ -3281,7 +3274,39 @@ void VideoPlayer::widSyncWindow() {
     fccPluginGetVideoRect(&rx, &ry, &rw, &rh);
     // 主窗最小化/隐藏/无有效矩形(音频): vid挪屏外(同级窗无owner连带, 主窗不受影响)
     if (IsIconic(main) || !IsWindowVisible(main) || rw < 2 || rh < 2) {
+        // (#3491直通) 启动期场景rect无效(洞未挖出,需宿主设备~2.7s): vid若挪屏外则mpv
+        // gpu vo首帧不可见。mpv已就绪(m_firstFrameReady=RECONFIG:vo建设备+首帧解码配置
+        // 完成)且主窗可见时,按aspect在主窗内自算rect置顶(insertAfter=NULL=HWND_TOP),让
+        // 首帧早于场景洞上屏;场景就绪(rect有效)回正常路径沉主窗下方。音频/未就绪仍挪屏外。
+        if (!IsIconic(main) && IsWindowVisible(main) && m_widEmbed &&
+            m_firstFrameReady && m_frameW > 0 && m_frameH > 0) {
+            RECT mc{};
+            if (GetClientRect(main, &mc) && mc.right > 1 && mc.bottom > 1) {
+                float ar = (float)m_frameW / (float)m_frameH;
+                int mw = mc.right, mh = mc.bottom;
+                int fw = mw, fh = (int)((float)mw / ar + 0.5f);
+                if (fh > mh) { fh = mh; fw = (int)((float)mh * ar + 0.5f); }
+                POINT pt = { (mw - fw) / 2, (mh - fh) / 2 };
+                ClientToScreen(main, &pt);
+                // 去抖: aspect rect稳定,仅变化时投递(首投带FRAMECHANGED踢DWM合成)
+                if (m_widRectLast[0] != pt.x || m_widRectLast[1] != pt.y ||
+                    m_widRectLast[2] != fw || m_widRectLast[3] != fh) {
+                    WidSyncCmd c;
+                    c.op = 0;
+                    c.x = pt.x; c.y = pt.y; c.w = fw; c.h = fh;
+                    c.swpFlags = SWP_FRAMECHANGED;
+                    c.insertAfter = nullptr;   // HWND_TOP: vid置顶主窗之上,启动期透出
+                    vpWidPostCmd(c);
+                    m_widRectLast[0] = pt.x; m_widRectLast[1] = pt.y;
+                    m_widRectLast[2] = fw; m_widRectLast[3] = fh;
+                    videoGpuLog("[视频] #3491直通 启动期vid置顶 aspect rect=(%d,%d %dx%d)\n",
+                                pt.x, pt.y, fw, fh);
+                }
+                return;
+            }
+        }
         if (m_widRectLast[0] != -32767) {
+            videoGpuLog("[视频] #3491 widSyncWindow挪屏外op=1\n");
             WidSyncCmd c;   // #3423: 挪屏外投递vid线程(异步, 零跨线SendMessage)
             c.op = 1;
             vpWidPostCmd(c);
@@ -3436,28 +3461,6 @@ void VideoPlayer::widApplyPending() {
                 (long long)wid, path.empty() ? "" : " +保位置重载");
 }
 
-// (#3491) 软件首帧升级gpu硬解 — vo=csw软渲染首帧早出图(~0.5s)后, 宿主D3D设备就绪
-// (mpv gpu vo自建设备为进程内第二+设备创建快)即切gpu硬解保播放流畅。一次性(m_widSoftFirst清)。
-// loadFile hotReload保位置重建vo呈现链(冻旧帧~340ms无缝续播, 同widApplyPending机制)。
-void VideoPlayer::widUpgradeToGpu() {
-    if (!m_widSoftFirst || !m_mpv) return;
-    m_widSoftFirst = false;
-    if (mpv_set_property_string(m_mpv, "vo", "gpu") < 0) {
-        videoGpuLog("[视频] #3491 wid升级gpu: vo=gpu被拒(保持csw软渲染)\n");
-        return;
-    }
-    mpv_set_option_string(m_mpv, "gpu-api", "d3d11");
-    mpv_set_property_string(m_mpv, "hwdec", "d3d11va");
-    m_rcCreateInRenderThread.store(false, std::memory_order_release);
-    const std::string path = m_currentPath;
-    if (!path.empty()) {
-        m_hasPendingLoad = false;
-        loadFile(path, m_position, m_paused, /*hotReload=*/true);
-    }
-    videoGpuLog("[视频] #3491 wid软件首帧升级gpu: vo=gpu/d3d11 hwdec=d3d11va%s\n",
-                path.empty() ? "" : " +保位置重载");
-}
-
 // (#2665) wid模式每秒诊断 — 视频由mpv独立呈现, 宿主侧无帧事件可统计,
 // 以time-pos前进速率+estimated-vf-fps(vo实际输出帧率)判定流畅性。
 void VideoPlayer::widDiagTick() {
@@ -3526,10 +3529,9 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         // vo=libmpv(上方默认值)且宿主不建rc → 无输出黑屏死路(首航"视频不显示"候选)
         int64_t widOpt = vh ? (int64_t)(intptr_t)vh : 0;
         const int widRet = widOpt ? mpv_set_option(m_mpv, "wid", MPV_FORMAT_INT64, &widOpt) : -1;
-        // (#3491) 软件首帧: vid窗启动出图瓶颈=D3D11CreateDevice(Intel实测~2.7s,
-        // mpv gpu vo自建设备同样付此成本)串行挡住首帧。先vo=csw软渲染(mpv_initialize
-        // 免建D3D设备,首帧软件直呈vid窗~0.5s),宿主设备就绪后widUpgradeToGpu切gpu硬解。
-        const int voRet = widRet >= 0 ? mpv_set_option_string(m_mpv, "vo", "csw") : -1;
+        // (#3491直通) vo=gpu直启: mpv_initialize即建D3D设备+硬解d3d11va,免csw(坏,
+        // "csw not found"零输出)+免widUpgradeToGpu宿主设备门控。mpv自建设备独立宿主。
+        const int voRet = widRet >= 0 ? mpv_set_option_string(m_mpv, "vo", "gpu") : -1;
         if (widRet >= 0 && voRet >= 0) {
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1
             // 切mpv内部GL呈现(win/WGL context)对照实验定位
@@ -3548,10 +3550,11 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
                             "绕开flip通道污染) ret=%d\n", gcRet);
             }
             s_widFlipTainted = true;   // 本wid退役后, 后续wid进入恒copy
-            // (#3491) 软件首帧: d3d11路径hwdec=no软解(mpv免建D3D设备,首帧快出),
-            // 宿主设备就绪后widUpgradeToGpu切d3d11va硬解; glApi逃生门保持硬解不变
-            mpv_set_option_string(m_mpv, "hwdec", glApi ? "d3d11va-copy" : "no");
-            m_widSoftFirst = !glApi;   // (#3491) 待宿主设备就绪升级gpu硬解
+            // (#3491直通) d3d11路径硬解d3d11va(vo=gpu直启即建设备); glApi逃生门d3d11va-copy
+            // (#3491) FCC_WID_HWDEC逃生门: 覆盖hwdec(=no→mpv零D3D11设备, 首帧=GL init+软解,
+            // 绕开fcc进程内每个CreateDevice慢~2s的瓶颈; 配FCC_WID_GL=1用)
+            const char* hwdecOv = fcc::envGet("FCC_WID_HWDEC");
+            mpv_set_option_string(m_mpv, "hwdec", hwdecOv ? hwdecOv : (glApi ? "d3d11va-copy" : "d3d11va"));
             mpv_set_option_string(m_mpv, "keepaspect", "yes");
             // (#2665) wid诊断: 订阅verbose级mpv日志(事件桥processMpvEvents消费,
             // 定位vo init死锁卡点; FCC_MPV_MSG同步开终端)
