@@ -6099,12 +6099,27 @@ static int mainImpl(int argc, char** argv) {
         g_bootWarmupAllow = true;
         bootMark("媒体先行守卫通过(#2431音乐/视频)");
     }
-    if (g_bootWarmupGate) SetEvent(g_bootWarmupGate);  // 无early-kick=空操作
     // (#3423/#3452/#3494) 视频直通提前起播: 直通模式 vid 窗独立渲染(mpv 自建 GL/D3D
-    // 设备), 守卫通过即发起装载 — 不等字体/ImGui(省 ~150ms), 不排在宿主设备创建之后
-    // (xin 实测 ~2s)。失败/未命中=返回 false, showImage 常规路径照常兜底。
-    if (firstIsVideo && !firstImageSource.empty())
+    // 设备), 守卫评估后由主线程直接装载起播 — 不等字体/ImGui(省 ~150ms), 不排在
+    // 宿主设备创建之后。必须早于预热 gate 放行: 预热线程的 loadFile(paused) 会与
+    // 本装载竞态(旧实现 tryPromote 命中其刚登记路径的活跃槽, 装载远未完成);
+    // 放行后预热线程见 s_bootEarlyLoaded 让位。失败=showImage 常规路径照常兜底。
+    // 同进程两个 D3D11CreateDevice(宿主异步 + mpv vo/d3d11)重叠时 Intel 驱动串行化:
+    // xin 实测两者同时拖到 ~620ms(单独 ~150ms / 宿主建好后 mpv 仅 14ms) → 发起装载前
+    // 有界等待宿主设备就绪(≤300ms, 泵消息保持窗口响应), 让 mpv 设备创建排在宿主之后。
+    if (firstIsVideo && !firstImageSource.empty()) {
+        for (int w = 0; w < 15 && !dx11DeviceCreated(); ++w) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) break;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
         earlyPromoteBootVideo(firstImageSource);
+    }
+    if (g_bootWarmupGate) SetEvent(g_bootWarmupGate);  // 无early-kick=空操作
 
     const int iconPx = dpii(32);
     HICON hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101), IMAGE_ICON,

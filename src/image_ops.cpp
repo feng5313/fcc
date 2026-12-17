@@ -342,9 +342,10 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
 // 装载+promote 实测比 active 槽直装慢 ~850ms; 冷加载完成后置 false(见
 // tryCompletePendingVideo 冷加载成功分支), 之后切换恢复预读+promote 机制。
 static bool s_pendingFirst = true;
-// (#3494) 启动期(dx11Init前)已对首个视频直接冷加载起播: 阻止媒体先行预热线程的 loadFile(paused)
-// 覆盖已播放的活跃槽, 并让 showImage 媒体段对同文件跳过 promote/pending(防重复装载)。
-static std::atomic<bool> s_bootColdLoaded{false};
+// (#3494) 启动期(预热 gate 放行前)主线程已对首个视频直接装载起播(earlyPromoteBootVideo):
+// 预热线程见此标志静默让位(其 paused 装载会覆盖已播放的活跃槽), showImage 媒体段对
+// 同文件跳过保存位置/暂停/promote(视频已在播, 再走切换流程=暂停+续播跳帧)。
+static std::atomic<bool> s_bootEarlyLoaded{false};
 
 static void prefetchNeighborMedia(int preferDir) {
     auto& v = g_viewer;
@@ -848,11 +849,11 @@ void showImage(int idx) {
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
     // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
     //       保存末尾位置会导致切回时立即 EOF 无法播放）
-    // (#3494) 启动期冷加载同一视频已起播(earlyPromoteBootVideo): 不是切换旧媒体,
-    // 禁止保存位置/暂停 — 否则首帧上屏后被停在原地
-    const bool bootColdSameVideo =
-        s_bootColdLoaded.load() && v.isVideo && v.currentSource == newSource;
-    if (!bootColdSameVideo &&
+    // (#3494) 启动期提前装载的同一视频已在播(earlyPromoteBootVideo): 不是切换旧媒体,
+    // 禁止保存位置/暂停 — 否则首帧上屏后被停在原地/续播跳帧
+    const bool bootEarlySameVideo =
+        s_bootEarlyLoaded.load() && v.isVideo && v.currentSource == newSource;
+    if (!bootEarlySameVideo &&
         (v.isVideo || v.isMusic) && media::available() && !v.currentSource.empty()) {
         // 异步预读尚未晋升时 player 仍是上一文件，禁止把旧状态写到新 currentSource
         if (!v.pendingVideoInit) {
@@ -1334,15 +1335,15 @@ void showImage(int idx) {
 
         // UI 线程禁止 cold loadFile：Ready 则秒切，否则只排队异步预读
         // 切换视频恒自动播放：startPaused 固定 false（不继承旧暂停态）
-        // (#3494) 启动期(dx11Init前)已对同文件直接冷加载起播(earlyPromoteBootVideo): 跳过
-        // promote/pending(预热 Ready 槽已空, 再排队会触发冷加载兜底重复装载), 仅同步立体模式
-        const bool bootCold = s_bootColdLoaded.load() && v.currentSource == newSource &&
-                              v.isVideo && !v.pendingVideoInit;
+        // (#3494) 启动期已对同文件提前装载起播(earlyPromoteBootVideo): 跳过
+        // promote/pending(同文件已在播, 再 promote=暂停+续播跳帧; 再排队=重复装载), 仅同步立体模式
+        const bool bootEarly = s_bootEarlyLoaded.load() && v.currentSource == newSource &&
+                               v.isVideo && !v.pendingVideoInit;
         double _tPromoteStart = platformGetTime();
-        bool promoted = bootCold ? true : media::tryPromote(newSource, startTime, /*startPaused=*/false);
+        bool promoted = bootEarly ? true : media::tryPromote(newSource, startTime, /*startPaused=*/false);
         double _tPromoteEnd = platformGetTime();
-        LOGD("[showImage] tryPromote: %.1fms promoted=%d bootCold=%d\n",
-                 (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted, (int)bootCold);
+        LOGD("[showImage] tryPromote: %.1fms promoted=%d bootEarly=%d\n",
+                 (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted, (int)bootEarly);
         if (!promoted) {
             // (#2608) 冷启动首视频不入预读队列(s_pendingFirst 期) — 预读槽
             // 装载+promote 比 active 直装慢 ~850ms; 50ms 后由
@@ -1358,7 +1359,7 @@ void showImage(int idx) {
         } else {
             v.pendingVideoInit = false;
             v.pendingVideoPath.clear();
-            LOGI("[显示图片] 媒体%s: %s\n", bootCold ? "启动期提前装载已生效" : "秒切(promote)",
+            LOGI("[显示图片] 媒体%s: %s\n", bootEarly ? "启动期提前装载已生效" : "秒切(promote)",
                  newSource.c_str());
             // promote 的预读槽是独立 VideoPlayer 实例（其立体模式为默认0）,
             // 必须重新同步该视频的 overlay 模式（pending vf → FILE_LOADED reapply 或即时 set vf）
@@ -2381,17 +2382,17 @@ void bootMediaWarmup(const std::string& path, double startTime) {
         if (s_bootWarmupAllow && !*s_bootWarmupAllow) return;  // 守卫拒绝 — 静默退出
     }
 #endif
-    // (#3494) 主线程已在 dx11Init 前对该视频直接冷加载起播: 预热的 paused 装载会覆盖已播放的
-    // 活跃槽(视频变暂停黑屏), 故跳过预热; 已越过此检查的竞态由下方 loadFile 后兜底恢复播放。
-    if (s_bootColdLoaded.load()) {
-        LOGI("[视频] #2431 媒体先行: 预热跳过(启动期已提前冷加载): %s\n", path.c_str());
+    // (#3494) 首个视频已由主线程在 gate 放行前直接装载起播(earlyPromoteBootVideo): 预热的 paused
+    // 装载会覆盖已播放的活跃槽(视频变暂停黑屏), 故让位; 兜底由下方 loadFile 后恢复播放。
+    if (s_bootEarlyLoaded.load()) {
+        LOGI("[视频] #2431 媒体先行: 预热跳过(启动期已提前装载): %s\n", path.c_str());
         return;
     }
     if (!media::init(true)) return;          // 幂等(与主循环两阶段init任意先到)
     LOGI("[视频] #2431 媒体先行: 开始预热(与NV设备创建并行): %s\n",
              path.c_str());
     media::loadFile(path, startTime, /*startPaused=*/true);
-    if (s_bootColdLoaded.load()) media::setPaused(false);   // (#3494) 竞态兜底: 冷加载已起播
+    if (s_bootEarlyLoaded.load()) media::setPaused(false);   // (#3494) 竞态兜底: 提前装载已起播
     // 代劳挂起补发轮询(语义同 tryCompletePendingVideo 入口段)
     for (int i = 0; i < 500; ++i) {
         if (g_fccExiting.load()) return;
@@ -2408,11 +2409,12 @@ void bootMediaWarmup(const std::string& path, double startTime) {
              path.c_str());
 }
 
-// (#3423/#3452) 启动期视频提前起播 — 语义见 image_ops.h 声明处注释。
-// 与 showImage 媒体段同款链(media::init 幂等 + tryPromote 秒切), 但调用
-// 点在 dx11Init(主线程等设备段)之前: 设备创建(慢)与视频上屏解耦。
-// tryPromote 仅命中 Ready 活跃槽(媒体先行预热产物); 未命中返回 false,
-// 不冷加载不排队 — 主流程 showImage 照常兜底, 零干扰。
+// (#3423/#3452/#3494) 启动期视频提前起播 — 语义见 image_ops.h 声明处注释。
+// 与 showImage 媒体段同款链(media::init 幂等), 调用点在 dx11Init(主线程等设备段)
+// 之前且在预热 gate 放行之前: 主线程直接 loadFile 起播(确定性), mpv 装载/vo 初始化
+// 与随后的宿主设备创建并行; 预热线程见 s_bootEarlyLoaded 让位, 不再与之竞态
+// (旧实现 tryPromote 会命中预热 loadFile(paused) 刚登记路径的活跃槽 — 装载远未完成,
+// showImage 随后又对同文件保存位置/暂停/续播)。失败返回 false, showImage 照常兜底。
 bool earlyPromoteBootVideo(const std::string& path) {
     if (path.empty()) return false;
     auto& v = g_viewer;
@@ -2443,43 +2445,23 @@ bool earlyPromoteBootVideo(const std::string& path) {
         LOGI("[显示图片] #3423 媒体播放器已初始化（启动期提前, 主线程同步）\n");
     }
     double t0 = platformGetTime();
-    // (#3423) tryPromote 仅命中 Ready 活跃槽(媒体先行预热 loadFile(paused) 完成产物)。
-    // (#3494) 预热含 mpv 自建 D3D11 设备(xin: 受 AppCompat shim 拖慢 ~1.3s), 短窗内
-    // 通常未就绪 → 直接冷加载起播(主线程零 GL, 提交 ~10-30ms), 让 mpv 装载/vo 初始化与
-    // 主线程随后的 dx11Init 等待宿主设备并行; 预热线程的 paused 装载由 s_bootColdLoaded 拦截。
-    // xin 实测短窗恒落空, 0.2s→60ms 免白等(每 20ms 一拍)。
-    bool promoted = false;
-    bool cold = false;
-    for (int i = 0; i < 3; ++i) {
-        if (g_fccExiting.load()) return false;
-        promoted = media::tryPromote(path, /*startTime=*/-1.0, /*startPaused=*/false);
-        if (promoted) break;
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) return false;
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    if (!promoted) {
-        promoted = media::loadFile(path, /*startTime=*/-1.0, /*startPaused=*/false);
-        cold = promoted;
-        if (promoted) s_bootColdLoaded.store(true);
-    }
-    LOGI("[显示图片] #3423 启动期提前装载: %.1fms promoted=%d cold=%d\n",
-              (platformGetTime() - t0) * 1000, (int)promoted, (int)cold);
-    if (promoted) {
-        media::setStereoMode(g_overlay.vrStereoModeFor(path));
-        v.pendingVideoInit = false;
-        v.pendingVideoPath.clear();
-        v.currentSource = path;
-        v.isVideo = true;
-        v.isAnimatedGif = false;
-        v.isMusic = false;
-        v.needsUpdate = true;
-    }
-    return promoted;
+    // (#3494) 直接装载起播(主线程只提交 loadfile, ~10-30ms); 启动期不存在可晋升的
+    // Ready 预读槽, 不做 tryPromote 短窗等待。
+    const bool loaded =
+        media::loadFile(path, /*startTime=*/-1.0, /*startPaused=*/false);
+    if (loaded) s_bootEarlyLoaded.store(true);
+    LOGI("[显示图片] #3423 启动期提前装载: %.1fms ok=%d\n",
+              (platformGetTime() - t0) * 1000, (int)loaded);
+    if (!loaded) return false;
+    media::setStereoMode(g_overlay.vrStereoModeFor(path));
+    v.pendingVideoInit = false;
+    v.pendingVideoPath.clear();
+    v.currentSource = path;
+    v.isVideo = true;
+    v.isAnimatedGif = false;
+    v.isMusic = false;
+    v.needsUpdate = true;
+    return true;
 }
 
 void tryCompletePendingVideo() {

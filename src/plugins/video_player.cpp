@@ -3535,11 +3535,13 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         if (widRet >= 0 && voRet >= 0) {
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1
             // 切mpv内部GL呈现(win/WGL context)对照实验定位
-            // (#3494) Intel集显wid默认GL呈现: fcc.exe映像名触发Windows AppHelp兼容
-            // 路径, 进程内首个D3D11设备创建0.8~2.2s(宿主/mpv自建均被卡, 首帧>2.4s);
-            // GL上下文~50ms + DXVA2(D3D9)拷贝硬解~0.75s → 首帧~1.2s。
-            // FCC_WID_GL=0 强制d3d11, 其他值任意GPU强制GL。
-            bool glApi = vpIsIntelGpu();
+            // (#3494) 默认 d3d11(零拷贝 d3d11va, wid 内容可经 DComp 变换直通=滚轮缩放
+            // 平滑)。曾因 fcc.exe 映像名触发 Windows AppHelp 兼容路径(进程内首个
+            // D3D11CreateDevice 0.8~2.5s)把 Intel 集显默认切 GL, 但 GL wid 为普通子窗口
+            // (初始 1x1, 缩放靠改窗矩形, 滚轮缩放严重抖动)且首帧不早; 根治为可执行
+            // 文件改名 FanSeeSee.exe(xin 实测设备创建 2136ms→70ms, 可见首帧 ~0.47s)。
+            // FCC_WID_GL=1 强制 GL(任意 GPU), =0 强制 d3d11。
+            bool glApi = false;
             if (const char* e = fcc::envGet("FCC_WID_GL")) glApi = (*e != '0');
             // (#2665根修) 进程内第二次wid起恒用d3d11_copy呈现(blt模型): 风主实测
             // "第一次切换成功,第二次直通画面不再显示" + V3/V4帧序列冻结 = DWM对同
