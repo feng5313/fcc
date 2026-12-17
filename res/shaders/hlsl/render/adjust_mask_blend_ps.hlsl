@@ -4,7 +4,7 @@
 // mvp非空: dst(层像素)uv经矩阵映射画布uv采样蒙版(已变换图层对齐画布范围);
 // 映射出画布[0,1]外的像素强度=0(保持基线)。Replace直写(无blend)。
 cbuffer MaskBlendCB : register(b0) {
-    float4 mbCtrl;      // hasMvp(0/1), maskChannel(0=r 1=a), pad, pad
+    float4 mbCtrl;      // hasMvp(0/1), maskChannel(0=r 1=a), stroke, pad
     float4x4 mbMvp;     // 列主序(与render::Mat4内存布局一致)
 };
 Texture2D baseTex : register(t0);
@@ -14,7 +14,8 @@ SamplerState mbSamp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
 float4 main(PS_IN i) : SV_Target {
-    float4 b = baseTex.Sample(mbSamp, i.uv);
+    bool stroke = mbCtrl.z > 0.5;
+    float4 b = stroke ? 0.0 : baseTex.Sample(mbSamp, i.uv);
     float4 f = filteredTex.Sample(mbSamp, i.uv);
     float2 cuv = i.uv;
     if (mbCtrl.x > 0.5) {
@@ -24,7 +25,16 @@ float4 main(PS_IN i) : SV_Target {
     }
     float m = 0.0;
     if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
-        float4 c = maskTex.Sample(mbSamp, cuv);
+        // 同一画布像素内的笔迹子采样使用相同选区强度，不向选区外插值。
+        float4 c;
+        if (stroke) {
+            uint w, h;
+            maskTex.GetDimensions(w, h);
+            uint2 px = min(uint2(cuv * float2(w, h)), uint2(w - 1, h - 1));
+            c = maskTex.Load(int3(px, 0));
+        } else {
+            c = maskTex.Sample(mbSamp, cuv);
+        }
         m = mbCtrl.y > 0.5 ? c.a : c.r;
     }
     return lerp(b, f, saturate(m));

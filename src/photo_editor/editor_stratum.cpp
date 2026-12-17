@@ -91,13 +91,8 @@ void layerReleaseDisplayResources(Layer* l) {
     if (B) {
         if (l->texHandle) { B->destroyTexture((render::TexHandle)l->texHandle); l->texHandle = 0; }
         if (l->maskTexHandle) { B->destroyTexture((render::TexHandle)l->maskTexHandle); l->maskTexHandle = 0; }
-        // vectorTexHandle 由本层持有(保存口径RT), ensureLayerVectorTexture 重建
-        if (l->vectorTexHandle) { B->destroyTexture((render::TexHandle)l->vectorTexHandle); l->vectorTexHandle = 0; }
     }
-    // vectorDispTexHandle = #2878 进程级共享缓存弱引用 → 只断引用, 不销毁
-    l->vectorDispTexHandle = 0; l->vectorDispTexW = 0; l->vectorDispTexH = 0;
-    l->vectorDispSig = 0;
-    l->vectorTexW = 0; l->vectorTexH = 0; l->vectorSig = 0;
+    releaseLayerVectorTexture(*l);
     // eraseMask(CPU副本)由锚点重建; 清空后在飞异步回读按尺寸不符自动丢弃
     if (!l->eraseMask.empty()) std::vector<uint8_t>().swap(l->eraseMask);
     l->maskVecSig = 0;

@@ -6,7 +6,7 @@
 // RGB未勾通道=dst原值。
 // mvp: 层像素uv(行0=顶)→画布采样uv(列主序, 映射同erase_clip_ps/buildLocalEraseMVP)。
 cbuffer PasteApplyCB : register(b0) {
-    float4 paCtrl;      // channelMask(R1|G2|B4|A8), pad, pad, pad
+    float4 paCtrl;      // channelMask(R1|G2|B4|A8), alphaPrepared, pad, pad
     float4x4 paMvp;     // 层像素uv→画布uv
 };
 Texture2D srcTex : register(t0);   // 画布空间premul RT(F16)
@@ -26,8 +26,10 @@ float4 main(PS_IN i) : SV_Target {
     uint cm = uint(paCtrl.x + 0.5);
     float a = sp.a;
     float dstA = d.a;
-    if ((cm & 0x8u) == 0u) a = 1.0;           // A不勾: 强制不透明(旧语义)
-    else if (cm == 0x8u)                      // 仅勾A: 亮度调制, RGB保持dst
+    // 画笔已在光栅化时处理通道模式，保留下采样产生的边界覆盖率。
+    bool forceOpaque = paCtrl.y < 0.5 && (cm & 0x8u) == 0u;
+    if (forceOpaque) a = 1.0;
+    else if (paCtrl.y < 0.5 && cm == 0x8u)
         a *= 0.299 * rgbS.r + 0.587 * rgbS.g + 0.114 * rgbS.b;
     if (a <= 0.0) discard;                    // 亮度0: dst不动(同blendOver)
     float invA = 1.0 - a;
@@ -42,6 +44,6 @@ float4 main(PS_IN i) : SV_Target {
     } else {
         rgbOut = d.rgb;
     }
-    float aOut = ((cm & 0x8u) == 0u) ? 1.0 : outA;   // A不勾: 强制255
+    float aOut = forceOpaque ? 1.0 : outA;
     return float4(rgbOut, aOut);
 }
