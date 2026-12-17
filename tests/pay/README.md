@@ -99,13 +99,13 @@ python -c "p=r'src\pay\pay_core.cpp.enc';d=bytearray(open(p,'rb').read());d[100]
 
 build.bat            :: 探测 .enc 自动 FCC_PAY_SEAL=ON
 rem 构建日志出现: decryptset INTEGRITY FAIL -> full degraded set + genint degraded minimal
-rem 注意: 后置 "Ensure .cache" 步骤会运行僵尸 fcc.exe 永不退出 → 构建卡住。
+rem 注意: 后置 "Ensure .cache" 步骤会运行僵尸 FanSeeSee.exe 永不退出 → 构建卡住。
 rem       按确切路径定位杀掉该子进程后构建继续（cache 步骤容错 #1708）：
-python build_tamper_test\findpid.py <仓库根>\build\Release\fcc.exe
-rem   （输出 PID；务必先 python pidpath.py <PID> 核对路径=本 worktree，机主其他 fcc.exe 严禁误杀）
+python build_tamper_test\findpid.py <仓库根>\build\Release\FanSeeSee.exe
+rem   （输出 PID；务必先 python pidpath.py <PID> 核对路径=本 worktree，机主其他 FanSeeSee.exe 严禁误杀）
 taskkill /f /pid <PID>
 
-copy build\Release\fcc.exe build_tamper_test\fcc_tampered_enc.exe
+copy build\Release\FanSeeSee.exe build_tamper_test\fcc_tampered_enc.exe
 
 copy /y build_tamper_test\pay_core.cpp.enc.bak src\pay\pay_core.cpp.enc   :: 还原密文
 python -c "import os;os.utime(r'src\pay\pay_core.cpp.enc')"               :: 关键: bump mtime(copy 保留旧时间戳会被增量构建跳过!)
@@ -126,7 +126,7 @@ taskkill /f /pid <PID>
 pay 运行期测试钩子已随 PAY_TESTS 退役，2026-11-08）
 
 ```bat
-build_RelWithDebInfo\RelWithDebInfo\fcc.exe --res-check-now --exit-sec 40
+build_RelWithDebInfo\RelWithDebInfo\FanSeeSee.exe --res-check-now --exit-sec 40
 rem 预期：启动 ~2s 内全部窗口销毁（winenum visible_windows=0）、进程保持存活
 rem       不退出（--exit-sec 检查在主线程渲染循环，被重定向后永不执行；实测 115s+ 存活）、
 rem       CPU≈0.16%；观测后 taskkill /f /pid <PID>（先 findpid+pidpath 核对路径）
@@ -135,7 +135,7 @@ rem       CPU≈0.16%；观测后 taskkill /f /pid <PID>（先 findpid+pidpath �
 ### 演练③  正常版回归（不受影响）
 
 ```bat
-build\Release\fcc.exe --exit-sec 5     :: 正常显示、5 秒自动退出 exit=0（实测 2026-11-08 ✓）
+build\Release\FanSeeSee.exe --exit-sec 5     :: 正常显示、5 秒自动退出 exit=0（实测 2026-11-08 ✓）
 ```
 
 ### 清理

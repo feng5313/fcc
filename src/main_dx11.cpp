@@ -87,6 +87,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "debug_server.h"   // --debug-server HTTP调试服务 + --host客户端
 #include "llm/llm_agent.h"  // AI助手agent(worker线程; 退出时shutdown join)
 #include "main_dispatch.h"  // 主线程任务分发(fbx等rpc域的主线程路由)
+#include "app_names.h"      // #3494: 主程序映像名(多开计数)
 #include "thumb_gen_cli.h"  // --gen-thumb 无头缩略图生成(资源管理器Shell扩展后端)
 
 #ifdef _WIN32
@@ -1429,8 +1430,8 @@ void fccRunPumpTick(double curTime) {
 // LoadLibrary)则本函数永久死锁(xin UHD620 首帧>2s 必触发, 实测 RIP 停在
 // ntdll RtlWaitOnAddress, UI 永不显示)。现改为零挂起两段式: 先仅
 // GetThreadContext 采样 RIP 到静态数组(无 malloc 无锁), 结束后统一符号化
-// +打印(锁安全窗口)。运行中线程的 RIP 为瞬时近似值, 诊断足够。fcc.exe 内
-// 偏移可用 build\Release\fcc.map 事后符号化。force=true(#2654诊断): 无视
+// +打印(锁安全窗口)。运行中线程的 RIP 为瞬时近似值, 诊断足够。主程序内
+// 偏移可用 build\Release\FanSeeSee.map 事后符号化。force=true(#2654诊断): 无视
 // 冷却每次抓拍, 主线程也入列。
 // (#3313) extern化: 帧头卡顿诊断段(main_frame_pre.cpp)调用
 void dumpStallThreadSnapshot(double dtMs, bool force) {
@@ -4769,7 +4770,7 @@ static void frameParticleFxOffStep() {
 // 漂移诊断(300帧质心/均速/散布)。s_mcDone/s_fs*/s_fd* statics内化。
 static void frameParticleDiagHooksStep(bool contentReady) {
     // ===== FCC_MESH_CUT_TEST GPU mesh任意切割模块自测(#2605#12343) =====
-    // 用法: set FCC_MESH_CUT_TEST=1 & fcc.exe --log --no-exit --exit-sec 10
+    // 用法: set FCC_MESH_CUT_TEST=1 & FanSeeSee.exe --log --no-exit --exit-sec 10
     // (无需图片; 设备就绪即跑: 正确性A/B + 5000面单刀0.03ms基准)
     {
         static bool s_mcDone = false;
@@ -4789,7 +4790,7 @@ static void frameParticleDiagHooksStep(bool contentReady) {
     //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
     //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
     //   4=fsv7锦鲤群×26+fsv8×60 双群+水波+mask (用户多slot叠加场景)
-    // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
+    // 用法: set FCC_FISHSCENE=1 & FanSeeSee.exe 图.jpg --log --no-exit --exit-sec 20
     {
         static int s_fsMode = -2;  // -2=env未读, -1=未设置, >0=场景号
         static bool s_fsDone = false;
@@ -5847,7 +5848,7 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
 // (#16649 风主令) 多开自动垂直同步: 双开/多开时前台高帧率(如500fps)饿死后台
 // (15fps)完全不合理。检测fcc多开(≥2查看器实例), 多开则运行时切垂直同步模式
 // (不持久化, 双开均锁刷新率均衡GPU), 只剩单开恢复用户配置FPS模式。画质不受
-// 影响(只受特效级别控制)。计数仅含有可见主窗口的fcc.exe进程(查看器实例),
+// 影响(只受特效级别控制)。计数仅含有可见主窗口的FanSeeSee.exe进程(查看器实例),
 // 排除headless gen/warmup子进程(本exe --gen-shader-cache派生, 无窗口)防误判多开。
 struct FccPidCtx { std::set<DWORD> fccPids; std::set<DWORD> viewerPids; };
 static BOOL CALLBACK fccViewerWindowEnumProc(HWND h, LPARAM lp) {
@@ -5867,7 +5868,7 @@ static int fccCountViewerInstances() {
         pe.dwSize = sizeof(pe);
         if (Process32FirstW(snap, &pe)) {
             do {
-                if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0)
+                if (_wcsicmp(pe.szExeFile, appname::kMainExeW) == 0)
                     ctx.fccPids.insert(pe.th32ProcessID);
             } while (Process32NextW(snap, &pe));
         }

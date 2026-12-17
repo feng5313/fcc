@@ -332,7 +332,7 @@ def main():
     # 包内 = 完整 setup EXE 原样副本: 其 Authenticode(覆盖 stub+追加 payload)
     # 完好有效。激活 = stub 启动: 剥离 AppX 注入参数后解压 e+z 到 TEMP 启动
     # 安装向导并等待。win32App 语义无 PLM 限时/无虚拟化, stub 中转安全。
-    # (不能放 e+z 拼接的 fcc.exe: AppxSip 签包时解析内嵌 Authenticode, 拼接
+    # (不能放 e+z 拼接的 FanSeeSee.exe: AppxSip 签包时解析内嵌 Authenticode, 拼接
     # 损坏嵌套签名结构 -> signtool 0x800700C1, 实测二分确认)
     if os.path.isdir(pkg_dir):
         shutil.rmtree(pkg_dir)

@@ -28,4 +28,8 @@ void autostartClearAll();
 /// 子串匹配, HKCU+HKLM尽力), 清除自启动项。返回 true=已清除。
 bool autostartClearIfReferences(const std::wstring& targetPathW);
 
+/// (#3494) 启动期迁移: HKCU Run "fcc"/"fcc_desktop_wallpaper" 与 HKLM Run "fcc"(尽力)
+/// 引用同目录旧主程序名 fcc.exe 时改写为当前主程序路径(参数保留)。返回改写条数。
+int autostartMigrateLegacyExePaths();
+
 #endif // _WIN32

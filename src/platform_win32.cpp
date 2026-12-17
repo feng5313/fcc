@@ -2,6 +2,7 @@
 // fcc — Windows 平台层实现
 // ============================================================================
 #include "crt_safe.h"
+#include "app_names.h"  // #3494: 主程序映像名(单实例匹配)
 #include "platform_win32.h"
 #include "input_core.h"  // (#3049) 统一事件系统: 鼠标键电平单一真值(忙碌判定同源)
 
@@ -216,7 +217,7 @@ const char* fccWineVersion() {
 // killResident=true = 严格单实例（未勾选"允许多开"）— 驻留实例一并终止,
 //        保留新的关闭老的; 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
 // 注意：仅当目标进程与本进程的 exe 完整路径相同时才视为"同一实例"。
-//       不同路径（例如 D:\work\fcc\build\debug\fcc.exe 与发布版安装路径）互不影响。
+//       不同路径（例如 D:\work\fcc\build\debug\FanSeeSee.exe 与发布版安装路径）互不影响。
 // ============================================================================
 static bool getProcessFullPath(HANDLE hProc, wchar_t* buf, DWORD bufCnt) {
     // QueryFullProcessImageNameW: Vista+, kernel32 (PROCESS_QUERY_LIMITED_INFORMATION)
@@ -241,7 +242,9 @@ void killExistingInstance(bool killResident) {
         pe.dwSize = sizeof(pe);
         if (Process32FirstW(snap, &pe)) {
             do {
-                if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0 && pe.th32ProcessID != myPid) {
+                // (#3494) 主程序映像名 FanSeeSee.exe(改名见 app_names.h); 同目录的命令行代理
+                // fcc.exe 不参与单实例(它是本进程的父进程)。
+                if (_wcsicmp(pe.szExeFile, appname::kMainExeW) == 0 && pe.th32ProcessID != myPid) {
                     // 仅当目标进程 exe 完整路径与本进程相同才视为"同一实例"
                     // 不同路径（开发版 vs 发布版，不同构建目录）互不干扰
                     wchar_t theirPath[MAX_PATH] = {};
@@ -457,7 +460,7 @@ bool glStormActive() {
 }
 
 // ============================================================================
-// 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使速退关闭(驻留)也终止）
+// 音乐模式单实例：终止其他音乐模式的 FanSeeSee.exe 进程（即使速退关闭(驻留)也终止）
 // 注意：同样要求 exe 完整路径相同，避免开发版/发布版相互干扰
 // ============================================================================
 void killMusicInstances() {

@@ -878,7 +878,9 @@ static std::wstring installDirW(const std::string& customDir = {}) {
     return std::wstring(wt) + L"FanSeeSee";
 }
 
-// 定向杀安装目录内的 fcc.exe(完整路径匹配)
+// 定向杀安装目录内的主程序(完整路径匹配)。
+// (#3494) 映像名匹配 FanSeeSee.exe(新主程序) + fcc.exe(旧版主程序 / 新命令行代理):
+// 代理是主程序的父进程(Job Object 连带), 升级安装时一并终止, 防旧版占用目标文件。
 static void killOldInDir(const std::wstring& dir) {
     DWORD myPid = GetCurrentProcessId();
     std::wstring want = dir;
@@ -892,7 +894,9 @@ static void killOldInDir(const std::wstring& dir) {
         bool found = false;
         if (Process32FirstW(snap, &pe)) {
             do {
-                if (_wcsicmp(pe.szExeFile, L"fcc.exe") != 0 || pe.th32ProcessID == myPid)
+                if ((_wcsicmp(pe.szExeFile, appname::kMainExeW) != 0 &&
+                     _wcsicmp(pe.szExeFile, appname::kLegacyMainExeW) != 0) ||
+                    pe.th32ProcessID == myPid)
                     continue;
                 HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION |
                                            PROCESS_TERMINATE | SYNCHRONIZE,
@@ -1039,12 +1043,12 @@ static void setProg(InstallState& st, float p, const char* step,
 // (#2219) gen 子进程 GENPROG stage → 本地化详情文案(n/m 可选计数后缀)
 static std::string genStageDetail(const char* stage, int n, int m);
 
-// 运行安装目录 fcc.exe <params>, 返回退出码(-1=启动失败)
+// 运行安装目录 FanSeeSee.exe <params>, 返回退出码(-1=启动失败)
 static int runFccExe(const std::wstring& dir, const std::wstring& params) {
     return runFccExeLogged(dir, params, nullptr);
 }
 
-// fcc.exe 为 GUI子系统程序, 安装器 CreateProcess 不传 std 句柄时其
+// 主程序为 GUI子系统程序, 安装器 CreateProcess 不传 std 句柄时其
 // stdout/stderr(含 [gl_shader_cache] compile error 详细日志)会丢弃;
 // 退出码被忽略则坏 shader 静默安装。
 // logPath 非空: 重定向子进程 stdout/stderr 到该文件供事后诊断。
@@ -1063,7 +1067,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         watch = nullptr;
         timing = nullptr;
     }
-    std::wstring exe = dir + L"\\fcc.exe";
+    std::wstring exe = dir + L"\\" + appname::kMainExeW;
     std::wstring cmd = L"\"" + exe + L"\" " + params;
     STARTUPINFOW si{}; si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
@@ -1707,7 +1711,7 @@ static std::string genStageDetail(const char* stage, int n, int m) {
 
 // 提取单个尾文件到目录
 // ".lz" 条目 = LZMS 压缩 blob(见 self_installer.cpp 头部注释), 解压后按
-// 去后缀真名落盘(如 fcc.map.lz → fcc.map)
+// 去后缀真名落盘(如 FanSeeSee.map.lz → FanSeeSee.map)
 // (#2361) 落盘统一走 robustWrite: 被占用(FccThumb.dll 被 explorer/dllhost
 // 加载)时改名腾位兜底, 重试间 lz 重解压幂等。
 static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
@@ -2182,7 +2186,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
              weights.phaseMs[PH_CACHE], weights.phaseMs[PH_ASSOC],
              weights.phaseMs[PH_SHORTCUT]);
 
-    // 0. 定向杀旧实例(仅安装目录内 — 禁止乱杀其他目录的 fcc.exe)
+    // 0. 定向杀旧实例(仅安装目录内 — 禁止乱杀其他目录的主程序)
     killOldInDir(dirW);
     // (#2361) 清扫历史改名腾位残留(.fccold — 上次安装时被占用旧件)
     sweepFccold(dir);
@@ -2197,7 +2201,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         return;
     }
 
-    // 2. 提取: 基础 exe → fcc.exe(无尾部 → 安装后为已安装版); 其余按表
+    // 2. 提取: 基础 exe → FanSeeSee.exe(无尾部 → 安装后为已安装版); 其余按表
     //    (#2424) 子进度按实测权重(未知文件按字节×统一比率), 详情显示
     //    正在处理的文件相对路径; 每文件计时入耗时记录(文件级)。
     setProg(st, plan.b[PH_EXTRACT], kStepExtract);
@@ -2221,9 +2225,10 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         }
     }
     const uint64_t exeSz = s.baseExeSize;
-    const bool exeKnown = weights.extractMs.count("fcc.exe") > 0;
+    const std::string exeDiskName(appname::kMainExeA);   // #3494 基础 exe 落盘名
+    const bool exeKnown = weights.extractMs.count(exeDiskName) > 0;
     if (exeKnown) {
-        wKnownMs += weights.extractMs["fcc.exe"];
+        wKnownMs += weights.extractMs[exeDiskName];
         wKnownB += exeSz;
     } else {
         wUnknownB += exeSz;
@@ -2235,7 +2240,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                             : 1.0;
         alpha = defTot / (double)(wKnownB + wUnknownB + 1);
     }
-    double wTotal = exeKnown ? weights.extractMs["fcc.exe"]
+    double wTotal = exeKnown ? weights.extractMs[exeDiskName]
                              : alpha * (double)exeSz;
     for (const auto* e : inst) {
         std::string dn = entryDiskName(e->name);
@@ -2270,19 +2275,19 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         };
         DWORD werr = 0;
         double tf0 = nowSec();
-        if (!robustWrite(dir / "fcc.exe", false, writeExe, &werr)) {
+        if (!robustWrite(dir / appname::kMainExeW, false, writeExe, &werr)) {
             std::lock_guard<std::mutex> lk(st.mtx);
             char tail[40];
             snprintf(tail, sizeof(tail), " (err=%lu)", werr);
-            st.error = std::string(_("错误: 无法写入 fcc.exe (目标可能被占用)")) + tail;
+            st.error = std::string(_("错误: 无法写入主程序 FanSeeSee.exe (目标可能被占用)")) + tail;
             st.done = true; st.ok = false; return;
         }
-        timing.extractFile("fcc.exe", s.baseExeSize, (nowSec() - tf0) * 1000.0);
-        wDone += exeKnown ? weights.extractMs["fcc.exe"] : alpha * (double)exeSz;
+        timing.extractFile(exeDiskName.c_str(), s.baseExeSize, (nowSec() - tf0) * 1000.0);
+        wDone += exeKnown ? weights.extractMs[exeDiskName] : alpha * (double)exeSz;
         ++filesDone;
         char d[128];
-        snprintf(d, sizeof(d), "%s %d/%d · fcc.exe", _("已提取"), filesDone,
-                 totalFiles);
+        snprintf(d, sizeof(d), "%s %d/%d · %s", _("已提取"), filesDone,
+                 totalFiles, appname::kMainExeA);
         setProg(st, plan.b[PH_EXTRACT] + exSpan * (float)(wDone / wTotal),
                 kStepExtract, (float)(wDone / wTotal), d);
     }
@@ -2404,6 +2409,19 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // 宿主 plugins/*.dll 自动加载会复活陈旧插件)。需要者经
     // -DFCC_BUILD_DLSS_PLUGIN=ON 自行构建放置(升级安装会再清一次)。
     fs::remove(dir / "plugins" / "fcc_dlss_plugin.dll", ec);
+
+    // (#3494) 改名迁移: 主程序 fcc.exe→FanSeeSee.exe, 代理 fcc_cli.exe→fcc.exe。
+    // 旧版安装目录里的旧代理/旧主程序符号表(新主程序符号表为 FanSeeSee.map)已无
+    // 用处, 覆盖安装后不留垃圾; 被占用删不掉的下次安装再清(幂等)。
+    for (const wchar_t* legacy : {appname::kLegacyCliExeW, L"fcc_cli.map", L"fcc.map"}) {
+        std::error_code lec;
+        fs::path p = dir / legacy;
+        if (fs::exists(p, lec)) {
+            fs::remove(p, lec);
+            if (lec) LOGW("[selfinst] 旧版产物清理失败(占用?): %ls\n", legacy);
+            else     LOGI("[selfinst] 已清理改名前旧产物: %ls\n", legacy);
+        }
+    }
 
     if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
         LOGW("[selfinst] fpk 映射表生成失败\n");
@@ -2763,11 +2781,11 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         double tSc0 = nowSec();
         setProg(st, plan.b[PH_SHORTCUT], kStepShortcut, -1,
                 _("正在创建快捷方式与卸载信息..."));
-        // 图标: 优先安装目录 fcc.ico, 不存在则用 fcc.exe
+        // 图标: 优先安装目录 fcc.ico, 不存在则用主程序
         std::wstring ico = dirW + L"\\fcc.ico";
         if (GetFileAttributesW(ico.c_str()) == INVALID_FILE_ATTRIBUTES)
-            ico = dirW + L"\\fcc.exe";
-        std::wstring exe = dirW + L"\\fcc.exe";
+            ico = dirW + L"\\" + appname::kMainExeW;
+        std::wstring exe = dirW + L"\\" + appname::kMainExeW;
         bool isZh = I18n::instance().currentLanguageCode() == "zh_CN";
         const wchar_t* appName = isZh ? L"\u98ce\u5439\u5439" : L"Fan See See";
         // 桌面快捷方式

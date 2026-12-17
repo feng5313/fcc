@@ -1,6 +1,6 @@
 # 风吹吹（FCC）使用说明
 
-- 软件名称：**风吹吹**（英文 Fan See See，程序文件名为 `fcc.exe`）
+- 软件名称：**风吹吹**（英文 Fan See See，程序文件名为 `FanSeeSee.exe`，命令行代理为 `fcc.exe`）
 - 软件功能：在你珍藏的风景照片里加一些风，让鲜活的记忆重新呈现。
 
 English guide: [User Instruction](./user-instruction-en.md)

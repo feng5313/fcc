@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "updater.h"
+#include "app_names.h"  // #3494: 主程序产物名
 #include "fcc_version.h"
 #include "log.h"
 #include "worker_pool.h"   // #3115 命名线程生命周期（wake=requestCancel，退出屏障有界join）
@@ -984,7 +985,7 @@ bool spawnDownload(const ReleaseInfo& ri) {
 
     std::error_code ec;
     std::filesystem::path stage = stageExeW();
-    std::filesystem::path self = exeDirW() / L"fcc.exe";
+    std::filesystem::path self = exeDirW() / appname::kMainExeW;   // (#3494) 主程序产物名
     if (!CopyFileW(self.c_str(), stage.c_str(), FALSE))
         return failCheck("stage_copy_failed");
 
@@ -1715,10 +1716,10 @@ int runUpdateStage(const std::string& planPathUtf8) {
         return 1;
     }
 
-    // ⑥ 校验安装目录 fcc.exe 新版本号（读失败即回滚）
+    // ⑥ 校验安装目录主程序 FanSeeSee.exe 新版本号（读失败即回滚）
     std::string gotVer;
     std::filesystem::path newExe =
-        std::filesystem::path(p.installDir) / L"fcc.exe";
+        std::filesystem::path(p.installDir) / appname::kMainExeW;   // (#3494)
     if (!readExeVersionW(newExe.wstring(), gotVer) || gotVer != p.ver) {
         rollbackConfigs(std::filesystem::path(p.backupDir),
                         std::filesystem::path(p.installDir));
@@ -1732,7 +1733,7 @@ int runUpdateStage(const std::string& planPathUtf8) {
         return 1;
     }
 
-    // ⑦ 成功 → 重启自身（新 fcc.exe + 原命令行去调试参数）
+    // ⑦ 成功 → 重启自身（新主程序 FanSeeSee.exe + 原命令行去调试参数）
     // (#2925) 更新完成重启=用户主动语义(点了下载并安装) → --foreground
     // 前台激活(裸CreateProcess重启不抢焦点违背用户预期)
     writePayUpdSz(L"result", std::string("ok ") + p.ver);

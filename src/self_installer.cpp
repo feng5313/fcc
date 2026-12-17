@@ -37,6 +37,7 @@
 #include <nlohmann/json.hpp>  // (#2220) 无显卡机器安装后写默认特效级别=无(合并fcc.json)
 
 #include "self_installer.h"
+#include "app_names.h"      // #3494: 主程序/代理产物名(打包白名单/临时副本/驱动缓存清理)
 #include "gen_seg_drive.h"  // (#2539) GenSegDrive 编译段文件级耗时进度驱动
 #include "setup_zip.h"
 #include "str_convert.h"
@@ -387,7 +388,7 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out) {
 //       副本 res/import/ 与 fcc.json; 仅排除缓存 .cache/.wallpaper/
 //       .fcc_cache 与运行期生成物 language.json 等)
 //     - 开发树: 白名单(plugins/*.dll、lua/*.lua、
-//       *.fpk、fcc_cli.exe/fcc.ico/uninstall.exe/LICENSE; 无 res.fpk 时打包项目 res/)
+//       *.fpk、fcc.exe(命令行代理)/fcc.ico/uninstall.exe/LICENSE; 无 res.fpk 时打包项目 res/)
 // 同名文件: 尾部优先(自身内容自洽), 磁盘版本仅在尾部缺失时补充。
 // ============================================================================
 
@@ -586,7 +587,12 @@ std::string makeInstaller(const std::string& targetPath,
                        name == "uninstall_manifest.txt" ||
                        name == ".fcc.json" || name == ".icc.json" ||
                        name == "libmpv-2.dll.new" ||     // 下载临时/中断
-                       name == "libmpv-2.dll.new.part";  // 残留分块(42MB 级)
+                       name == "libmpv-2.dll.new.part" ||  // 残留分块(42MB 级)
+                       // (#3494) 改名前旧产物(旧版安装目录重打包场景): 旧代理及其 map、
+                       // 旧主程序符号表(新主程序 map 为 FanSeeSee.map; 新代理 fcc.exe 的
+                       // map 不随安装分发)。安装时由迁移步骤清理。
+                       name == "fcc_cli.exe" || name == "fcc_cli.map" ||
+                       name == "fcc.map";
             };
             std::function<void(const fs::path&, const std::string&)> sweep =
                 [&](const fs::path& dir, const std::string& prefix) {
@@ -610,8 +616,9 @@ std::string makeInstaller(const std::string& targetPath,
                         }
                         if (!entry.is_regular_file(ec2)) continue;
                         if (isExcludedName(fname)) continue;
-                        // 构建期 stamp(增量标记, 非安装产物)
-                        if (fname == "fcc.exe.stamp") continue;
+                        // 构建期 stamp(增量标记, 非安装产物; 旧名 fcc.exe.stamp 一并排除)
+                        if (fname == "FanSeeSee.exe.stamp" || fname == "fcc.exe.stamp")
+                            continue;
                         std::error_code eqec;
                         if (fs::equivalent(entry.path(), selfExe, eqec))
                             continue;
@@ -623,17 +630,17 @@ std::string makeInstaller(const std::string& targetPath,
             sweep(exeDir, "");
         } else {
             // 开发树白名单
-            // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE / README.md
-            // (存在才收; LICENSE=用户协议页数据源, README/许可清单=关于页
-            // 第三方许可按钮与随安装文档)
-            // map.hash: fcc.map 指纹 — 打包进安装包, 崩溃报告
+            // fcc.exe(命令行代理, #3494 原名 fcc_cli.exe) / fcc.ico / uninstall.exe /
+            // LICENSE / README.md (存在才收; LICENSE=用户协议页数据源, README/许可清单=
+            // 关于页第三方许可按钮与随安装文档)
+            // map.hash: FanSeeSee.map 指纹 — 打包进安装包, 崩溃报告
             // 读取它记录 map_hash 行供符号化端校验
-            // fcc.map: Release 链接器符号表(存在才收, 下方统一转 LZMS
-            // 压缩条目 fcc.map.lz)
+            // FanSeeSee.map: Release 链接器符号表(存在才收, 下方统一转 LZMS
+            // 压缩条目 FanSeeSee.map.lz)
             // FccThumb.dll: 资源管理器缩略图 Shell 扩展
-            for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe",
+            for (const char* f : {appname::kCliExeA, "fcc.ico", "uninstall.exe",
                                   "LICENSE", "README.md", "map.hash",
-                                  "FccThumb.dll", "fcc.map"}) {
+                                  "FccThumb.dll", "FanSeeSee.map"}) {
                 fs::path p = exeDir / f;
                 if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
                     disk.push_back({f, p});
@@ -954,13 +961,14 @@ std::string makeInstaller(const std::string& targetPath,
             }
             // 扩展包不纳入安装器 — 安装包不带extensions目录
         }
-        // fcc.map → LZMS 压缩条目 "fcc.map.lz"（#9662: map 本体压缩进包,
+        // FanSeeSee.map → LZMS 压缩条目 "FanSeeSee.map.lz"（#9662: map 本体压缩进包,
         // 安装时解压还原; 27MB → ~2.3MB。map.hash 校验的是解压后内容,
-        // 语义不变）。压缩失败=硬错误: 静默缺 map 会让安装版崩溃报告
-        // 退化为裸地址。开发树(白名单)与已安装布局(全量)在此统一处理;
-        // 尾部条目(重打包场景)已是压缩形态, 原样透传。
+        // 语义不变; #3494 map 名随主程序改名, 旧版安装目录里的 fcc.map 为旧主程序
+        // 符号表, 已由 isExcludedName 排除不再打包）。压缩失败=硬错误: 静默缺 map
+        // 会让安装版崩溃报告退化为裸地址。开发树(白名单)与已安装布局(全量)在此
+        // 统一处理; 尾部条目(重打包场景)已是压缩形态, 原样透传。
         for (auto& [name, path] : disk) {
-            if (name != "fcc.map") continue;
+            if (name != "FanSeeSee.map") continue;
             std::error_code cec;
             uint64_t msz = fs::file_size(path, cec);
             std::vector<uint8_t> raw;
@@ -976,11 +984,11 @@ std::string makeInstaller(const std::string& targetPath,
             std::vector<uint8_t> comp;
             if (!readOk || !lzCompressBlob(raw.data(), raw.size(), comp))
                 return packErr(cliCtx,
-                               "错误: fcc.map 读取/压缩失败(崩溃符号表无法打包)\n",
-                               "ERROR: fcc.map read/compress failed - crash "
+                               "错误: FanSeeSee.map 读取/压缩失败(崩溃符号表无法打包)\n",
+                               "ERROR: FanSeeSee.map read/compress failed - crash "
                                "symbols not packed\n");
             PackItem it;
-            it.name = "fcc.map.lz";
+            it.name = "FanSeeSee.map.lz";
             it.memData = std::move(comp);
             items.push_back(std::move(it));
             name.clear();  // 已转压缩条目, 跳过普通落盘
@@ -1594,14 +1602,15 @@ bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit) {
     const wchar_t* base = wself;
     for (const wchar_t* p = wself; *p; p++)
         if (*p == L'\\' || *p == L'/') base = p + 1;
-    if (_wcsicmp(base, L"fcc.exe") == 0) return false;
+    if (_wcsicmp(base, appname::kMainExeW) == 0) return false;
     if (!selfHasInstallerTrailer()) return false;
 
     wchar_t wtmp[MAX_PATH];
     DWORD tn = GetTempPathW(MAX_PATH, wtmp);
     if (tn == 0 || tn >= MAX_PATH) return false;
     fs::path dstDir = fs::path(wtmp) / L"fcc_setup_run";
-    fs::path dst = dstDir / L"fcc.exe";
+    // (#3494) 临时副本沿用主程序产物名 FanSeeSee.exe(避免 fcc.exe 映像名触发 AppHelp)
+    fs::path dst = dstDir / appname::kMainExeW;
     std::error_code ec;
     fs::create_directories(dstDir, ec);
     uint64_t srcSz = 0;
@@ -1768,7 +1777,9 @@ int cleanGpuDriverCache() {
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return 0;
     std::filesystem::path root(std::wstring(base, n));
-    // 目标映像名: 本进程 basename(安装包任意名) + 安装目标 fcc.exe
+    // 目标映像名: 本进程 basename(安装包任意名) + 安装目标 FanSeeSee.exe + 旧名 fcc.exe
+    // (#3494: 旧版主程序以 fcc.exe 名义持有的驱动缓存条目, 覆盖安装时一并清理;
+    // 新代理 fcc.exe 不用 D3D, 清其名下条目无副作用)
     char selfName[MAX_PATH] = {};
     {
         wchar_t modw[MAX_PATH] = {};
@@ -1780,15 +1791,19 @@ int cleanGpuDriverCache() {
             (void)m;
         }
     }
-    const char* names[2] = {"fcc.exe",
-                            selfName[0] ? selfName : "fcc.exe"};
-    const int nameCnt = (selfName[0] && _stricmp(selfName, "fcc.exe") != 0) ? 2 : 1;
+    std::vector<const char*> names;
+    names.push_back(appname::kMainExeA);
+    names.push_back(appname::kLegacyMainExeA);
+    if (selfName[0] && _stricmp(selfName, appname::kMainExeA) != 0 &&
+        _stricmp(selfName, appname::kLegacyMainExeA) != 0)
+        names.push_back(selfName);
+    const int nameCnt = (int)names.size();
     const std::filesystem::path targets[] = {root / L"NVIDIA\\DXCache",
                                              root / L"NVIDIA\\GLCache",
                                              root / L"AMD\\DxCache"};
     int totalDel = 0;
     for (const std::filesystem::path& dir : targets)
-        totalDel += cleanGpuDriverCacheOneDir(dir.native(), names, nameCnt);
+        totalDel += cleanGpuDriverCacheOneDir(dir.native(), names.data(), nameCnt);
     dbgPrint("[inst] GPU驱动缓存清理完成(per-app精准): deleted=%d\n", totalDel);
     return totalDel;
 }

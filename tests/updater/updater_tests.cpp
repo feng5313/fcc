@@ -431,21 +431,21 @@ static void testBackupRollback() {
     // 场景5(#3296/refine3 项7)：程序文件备份/回滚——半安装状态恢复旧版
     std::filesystem::remove_all(inst, ec);
     std::filesystem::create_directories(inst / L"bin", ec);
-    writeFileBytes(inst / "fcc.exe", "old-exe");
+    writeFileBytes(inst / "FanSeeSee.exe", "old-exe");
     writeFileBytes(inst / L"bin" / "codec.dll", "old-dll");
     writeFileBytes(inst / "fcc.json", "{\"cfg\":1}");
     auto bak5 = bakRoot / "5.0.0";
     CHECK(upd::backupProgramsForTest(wideToUtf8Str(inst.wstring()).c_str(),
                                      wideToUtf8Str(bak5.wstring()).c_str()));
-    CHECK(std::filesystem::exists(bak5 / L"program" / "fcc.exe", ec));
+    CHECK(std::filesystem::exists(bak5 / L"program" / "FanSeeSee.exe", ec));
     CHECK(std::filesystem::exists(bak5 / L"program" / L"bin" / "codec.dll", ec));
     // 模拟半安装: 新版覆盖同名 + 新增文件 + 删除旧文件
-    writeFileBytes(inst / "fcc.exe", "new-exe-v2");
+    writeFileBytes(inst / "FanSeeSee.exe", "new-exe-v2");
     writeFileBytes(inst / "newplugin.dll", "brand-new");
     std::filesystem::remove(inst / L"bin" / "codec.dll", ec);
     CHECK(upd::rollbackProgramsForTest(wideToUtf8Str(bak5.wstring()).c_str(),
                                        wideToUtf8Str(inst.wstring()).c_str()));
-    CHECK(readFileStr(inst / "fcc.exe", s) && s == "old-exe");      // 同名覆盖恢复
+    CHECK(readFileStr(inst / "FanSeeSee.exe", s) && s == "old-exe");      // 同名覆盖恢复
     CHECK(readFileStr(inst / L"bin" / "codec.dll", s) && s == "old-dll");  // 误删恢复
     CHECK(!std::filesystem::exists(inst / "newplugin.dll", ec));    // 新版新增已清
     CHECK(readFileStr(inst / "fcc.json", s) && s == "{\"cfg\":1}"); // 无关文件保留
@@ -456,23 +456,23 @@ static void testBackupRollback() {
         wideToUtf8Str(inst.wstring()).c_str()));
 
     // 场景7：备份残留清理幂等 — 二次备份清掉旧 program 重备
-    writeFileBytes(inst / "fcc.exe", "old-exe-v3");
+    writeFileBytes(inst / "FanSeeSee.exe", "old-exe-v3");
     CHECK(upd::backupProgramsForTest(wideToUtf8Str(inst.wstring()).c_str(),
                                      wideToUtf8Str(bak5.wstring()).c_str()));
-    CHECK(readFileStr(bak5 / L"program" / "fcc.exe", s) && s == "old-exe-v3");
+    CHECK(readFileStr(bak5 / L"program" / "FanSeeSee.exe", s) && s == "old-exe-v3");
     // 场景8(#3476)：真实布局——installDir 含 legacy 嵌套 backup 垃圾 + 深路径，
     // copyTreeRecursive 须完整复制任意深度条目（win10 备份失败回归防护）
     std::filesystem::remove_all(inst, ec);
     std::filesystem::remove_all(bakRoot / "8.0.0", ec);
     std::filesystem::create_directories(inst, ec);
-    writeFileBytes(inst / "fcc.exe", "real-exe");
-    writeFileBytes(inst / L"backup" / "0.50.800" / "program" / "fcc.exe", "legacy-nested");
+    writeFileBytes(inst / "FanSeeSee.exe", "real-exe");
+    writeFileBytes(inst / L"backup" / "0.50.800" / "program" / "FanSeeSee.exe", "legacy-nested");
     writeFileBytes(inst / L".cache" / "shader_cache" / L"a" / L"b" / L"c.bin", "deep");
     auto bak8 = bakRoot / "8.0.0";
     CHECK(upd::backupProgramsForTest(wideToUtf8Str(inst.wstring()).c_str(),
                                      wideToUtf8Str(bak8.wstring()).c_str()));
-    CHECK(readFileStr(bak8 / L"program" / "fcc.exe", s) && s == "real-exe");
-    CHECK(readFileStr(bak8 / L"program" / L"backup" / "0.50.800" / "program" / "fcc.exe", s)
+    CHECK(readFileStr(bak8 / L"program" / "FanSeeSee.exe", s) && s == "real-exe");
+    CHECK(readFileStr(bak8 / L"program" / L"backup" / "0.50.800" / "program" / "FanSeeSee.exe", s)
           && s == "legacy-nested");
     CHECK(readFileStr(bak8 / L"program" / L".cache" / "shader_cache" / L"a" / L"b" / "c.bin", s)
           && s == "deep");

@@ -21,8 +21,8 @@ NVIDIA 许可**禁止再分发** dlss.dll, 需自备:
 
 放置位置(任一, 探测顺序):
 
-- `fcc.exe` 同目录的 `dlss.dll`
-- `fcc.exe 同目录\plugins\dlss.dll`
+- `FanSeeSee.exe` 同目录的 `dlss.dll`
+- `FanSeeSee.exe 同目录\plugins\dlss.dll`
 
 ## AppID 签名(必需)
 
@@ -52,7 +52,7 @@ curl -X POST http://127.0.0.1:8620/rpc/dlss/on      # 重新启用
 ```
 
 `status` 返回示例(无 dll 机器):
-`{"active":false,"status":"未找到 dlss.dll — 放到 fcc.exe 目录或 plugins 目录 (来源: 支持 DLSS 的游戏目录 / NVIDIA NGX SDK)","sharpness":0.00}`
+`{"active":false,"status":"未找到 dlss.dll — 放到 FanSeeSee.exe 目录或 plugins 目录 (来源: 支持 DLSS 的游戏目录 / NVIDIA NGX SDK)","sharpness":0.00}`
 
 ## 故障排查
 

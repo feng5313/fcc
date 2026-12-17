@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "crash_report.h"
+#include "app_names.h"  // #3494: 主程序映像名(符号化默认模块名)
 #include "config.h"
 #include "fcc_version.h"
 #include "log.h"
@@ -77,7 +78,7 @@ const int kKeepMaps = 25;
 std::wstring g_crashDirW;   // exe 目录\crash（开发版/安装版各自独立）
 std::wstring g_tokenPathW;  // %LOCALAPPDATA%\fcc\gh.token
 std::wstring g_exeDirW;
-std::string g_exeBaseName;  // "fcc.exe"（小写，帧归属判定）
+std::string g_exeBaseName;  // 主程序映像名小写(如 "fanseesee.exe", 帧归属判定; 取自 GetModuleFileName)
 
 #ifdef CRASH_TESTS
 std::wstring g_testCrashDir, g_testExeDir;
@@ -253,12 +254,12 @@ void hex16Of(const uint8_t digest[32], char out[17]) {
 }
 
 // exe 旁 map.hash（构建期 scripts/gen_map_hash.cmake 生成的
-// fcc.map SHA-256 前 8 字节 hex16，随安装包分发；map 本体由安装器以
-// fcc.map.lz(LZMS 压缩)携带，安装时解压还原到 exe 旁 → 安装版崩溃报告
+// FanSeeSee.map SHA-256 前 8 字节 hex16，随安装包分发；map 本体由安装器以
+// FanSeeSee.map.lz(LZMS 压缩)携带，安装时解压还原到 exe 旁 → 安装版崩溃报告
 // 可直接符号化为可读调用栈）。
 // install 时在正常上下文预读到静态快照，filter 免文件 IO；报告 map_hash
 // 行让符号化端（app 内 symbolizeText / scripts/crash_to_callstack.py）
-// 确定所用 fcc.map 与崩溃实例是同一次链接产物。解析容错：只接受
+// 确定所用 FanSeeSee.map 与崩溃实例是同一次链接产物。解析容错：只接受
 // hex 字符，取前 16 个；缺失/垃圾内容 → 空串（报告 map_hash 行为空）。
 char g_mapHash[17] = {};
 
@@ -594,7 +595,7 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
     ri.virtTotalMb = ms.ullTotalVirtual >> 20;
     ri.fileHash16 = hash16;
     ri.fileRaw = raw;
-    ri.mapHash = g_mapHash;   // map 指纹（空=崩溃实例无 fcc.map）
+    ri.mapHash = g_mapHash;   // map 指纹（空=崩溃实例无 FanSeeSee.map）
     ri.frames = g_frIn;
     ri.frameCount = frCount;
     size_t len = buildReportText(g_reportBuf, sizeof(g_reportBuf), ri);
@@ -1155,7 +1156,7 @@ bool splitSymOffset(const std::string& sym, std::string& name,
 // 零 CRT/零堆，崩溃上下文不能解析 27MB map），符号化结果过去只在弹窗/issue
 // 提交体可见 — 现同步写回 txt 本体。
 // #10520（风主）：只处理最后一条（mtime 最新）报告，其余不处理 — 多条逐份
-// 符号化（每份 = 27MB fcc.map 读盘 + SHA256 + 解析）与启动设备创建并发争
+// 符号化（每份 = 27MB FanSeeSee.map 读盘 + SHA256 + 解析）与启动设备创建并发争
 // 磁盘 IO，实测把出图拖到 2s。
 // 只处理无既有标注的文件（幂等）；符号化有真实命中（含 " -> " 标注行）才
 // 写回 — 指纹失配/无自有帧的报告保持原样（宁缺毋错，note 只进弹窗不进
@@ -1338,7 +1339,7 @@ static void collectReferencedMapHashes(const std::wstring& dir,
     FindClose(h);
 }
 
-// #3108 首启归档：把 exe 旁 fcc.map 按指纹拷入 crash\maps — 安装实例
+// #3108 首启归档：把 exe 旁 FanSeeSee.map 按指纹拷入 crash\maps — 安装实例
 // 无构建期归档（gen_map_hash.cmake 只跑构建目录），崩溃后重装换代
 // map.hash、构建目录归档也被 prune 冲刷（实测 b81fe74a 两处皆空），
 // 历史崩溃永失符号化。安装→首启归档→后续任何崩溃报告的指纹必有本
@@ -1356,7 +1357,7 @@ static void archiveCurrentMap() {
     for (const char* p = hash; *p; p++)
         arch += (wchar_t)(unsigned char)*p;
     arch += L".map";
-    const std::wstring src = exeDirW() + L"\\fcc.map";
+    const std::wstring src = exeDirW() + L"\\FanSeeSee.map";
     WIN32_FILE_ATTRIBUTE_DATA af{}, am{};
     if (GetFileAttributesExW(arch.c_str(), GetFileExInfoStandard, &af) &&
         GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &am) &&
@@ -1683,7 +1684,7 @@ void testCrashNow(const char* pointName) {
     EXCEPTION_RECORD rec = {};
     rec.ExceptionCode = EXCEPTION_INT_DIVIDE_BY_ZERO;
     rec.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
-    // 异常地址取本函数（模块内）→ 报告 exc_module 解析为 fcc.exe+RVA
+    // 异常地址取本函数（模块内）→ 报告 exc_module 解析为主程序+RVA
     rec.ExceptionAddress = (PVOID)(uintptr_t)&testCrashNow;
     EXCEPTION_POINTERS ep = { &rec, nullptr };
     writeCrashReport(&ep);
@@ -1745,7 +1746,7 @@ uint32_t testCrashRotateSeq() {
 // 符号化：exe 模块帧附 " -> 可读名+0xoff"（demangleMsvc 反修饰），并标注
 // exc_module 行、追加一键调用链与未符号化原因 note 行。
 // map 缺失/未命中保持原样=容错。报告携带 map_hash(exe 旁 map.hash 的指纹)
-// 时校验当前 fcc.map — 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
+// 时校验当前 FanSeeSee.map — 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
 // #9707: 由匿名命名空间移至 crashrep 作用域导出(看门狗报告复用);
 // 依赖的内部 helper 经未命名空间 using-directive 仍可见。
 std::string symbolizeText(const std::string& raw, const std::string& expectMapHash) {
@@ -1753,18 +1754,18 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
 #ifdef CRASH_TESTS
         !g_testExeBase.empty() ? g_testExeBase :
 #endif
-        (!g_exeBaseName.empty() ? g_exeBaseName : std::string("fcc.exe"));
+        (!g_exeBaseName.empty() ? g_exeBaseName : std::string(appname::kMainExeA));
     std::vector<MapSym> syms;
     bool haveSyms = false;
     std::string note;   // 来源/未符号化说明行（随预览/提交体可见）
     {
         std::string mapText;
-        if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
-            note = "note: fcc.map not found next to exe - callstack shown as raw module+rva\n";
+        if (!readFileAllW(exeDirW() + L"\\FanSeeSee.map", mapText, 32u * 1024 * 1024))
+            note = "note: FanSeeSee.map not found next to exe - callstack shown as raw module+rva\n";
         else if (mapText.size() >= 32u * 1024 * 1024)
-            note = "note: fcc.map too large - callstack shown as raw module+rva\n";
+            note = "note: FanSeeSee.map too large - callstack shown as raw module+rva\n";
         else {
-            // 指纹匹配当前 fcc.map → 直接用；不符（开发目录并行构建高频
+            // 指纹匹配当前 FanSeeSee.map → 直接用；不符（开发目录并行构建高频
             // 重链，崩溃到下次启动间常隔一次重链）→ 取构建期归档的崩溃
             // 构建专属 map（gen_map_hash.cmake 落 crash\maps\<hash>.map，
             // 内容指纹复核）精确符号化；归档缺失才宁缺毋错（#1923）
@@ -1798,9 +1799,9 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
                         }
                     }
                     if (!useCurrent) {
-                        LOGW("[crash] fcc.map 指纹与报告不符且无归档 map，"
+                        LOGW("[crash] FanSeeSee.map 指纹与报告不符且无归档 map，"
                              "跳过符号化\n");
-                        note = "note: fcc.map fingerprint != report map_hash "
+                        note = "note: FanSeeSee.map fingerprint != report map_hash "
                                "(exe rebuilt after crash?) - callstack NOT "
                                "symbolized\n";
                     }
@@ -1809,7 +1810,7 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
             if (useCurrent) {
                 haveSyms = parseMapSymbols(mapText, syms);
                 if (!haveSyms)
-                    note = "note: fcc.map parse failed - callstack shown as raw module+rva\n";
+                    note = "note: FanSeeSee.map parse failed - callstack shown as raw module+rva\n";
             }
         }
     }
@@ -1979,7 +1980,7 @@ void startup() {
     resolveDirsReal();
 
     // #2233: 崩溃报告加载/符号化/归档移后台线程 — 磁盘每个报告符号化
-    // ~370ms(27MB fcc.map 解析), 主线程同步跑 N 个直接拖慢启动出图
+    // ~370ms(27MB FanSeeSee.map 解析), 主线程同步跑 N 个直接拖慢启动出图
     // (实测10个报告≈3.4s)。后台完成后才弹崩溃窗(渐进, 不挡出图);
     // 内部顺序保持 符号化→写回, 状态经 g_stMx 锁,
     // 写回幂等(#2236)。g_config 已由 settingsInit 先行加载(读安全)。

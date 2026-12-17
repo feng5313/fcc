@@ -277,7 +277,7 @@ void Env::initBuiltins() {
                 "主循环帧号");
     // (#2354) 安装态/窗口诊断 — 远程判读"窗口是否存在且可见"
     registerBool("app.installerMode", [] { return selfinst::g_installerMode; },
-                 nullptr, "安装器模式(1=fcc.exe安装会话, exeDir=%TEMP%\\fcc_setup_run)");
+                 nullptr, "安装器模式(1=主程序安装会话, exeDir=%TEMP%\\fcc_setup_run)");
     registerBool("win.visible", [] { return g_hwnd && IsWindowVisible(g_hwnd); },
                  nullptr, "主窗口可见(0=deferShow未触发/UPLW从未成功/已隐藏)");
     registerInt("app.debugServerPort", [this]() { return (long long)debugServerPort; },

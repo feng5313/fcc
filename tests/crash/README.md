@@ -37,7 +37,7 @@ build_pay_tests\crash_tests.exe
 | parse issue url | 201 body 完整/空 url/缺键/非字符串/非 JSON/401 形态 body |
 | submit flow | 注入 http 钩子：201→OK（提交成功提示，无奖励判定；fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
 | retention | 14 份→保留最新 10 份（字典序=时间序）；wd_ 卡死报告与崩溃报告分家族各保留 10 份（#2198：wd_ 字典序靠后曾把真实崩溃报告挤出删除）；crash\maps\ 归档 map 保留：未引用的按 mtime 留最新 kKeepMaps=25 份（#3108: 5→25，名字=指纹不可字典序），**现存报告 map_hash 引用的指纹永不裁**（#2230：报告在→其构建 map 必在，符号化归档回退永不落空；此前纯 mtime 留 5 在并行高频重链下冲光致留存报告永远失配） |
-| symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹**且无归档**→跳过符号化+note 行（宁缺毋错）/ 错误指纹**有归档**（crash\maps\<hash>.map，#2198 构建期 gen_map_hash.cmake 按指纹留存，并行构建重链场景）→归档 map 精确符号化+note 行 / 无 map_hash 行→兼容照常；无 map→note 行说明 |
+| symbolize e2e | exe 目录注入 fixture FanSeeSee.map → 提交体 FanSeeSee.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹**且无归档**→跳过符号化+note 行（宁缺毋错）/ 错误指纹**有归档**（crash\maps\<hash>.map，#2198 构建期 gen_map_hash.cmake 按指纹留存，并行构建重链场景）→归档 map 精确符号化+note 行 / 无 map_hash 行→兼容照常；无 map→note 行说明 |
 | large map | ~2.5MB（3.5 万符号）map 正常读取与符号化 — readFileAllW 曾有 1MB 上限挡住 27MB 真实 fcc.map 的回归防线 |
 | write-back (#2236) | 启动符号化写回 txt 本体：指纹匹配报告（exe 旁配套 fcc.map，安装器保证配套 #9662）→ 文件获得帧/exc_module `-> demangled+0xoff` 标注 + call chain；**报告机械帧（writeCrashReport/crashFilter）整行剔除**（风主#10511：只保留有用的 callstack；采集侧 attributeFrames 按地址区间+符号化端判定双保险，call chain 同步过滤 #2198）；幂等（重跑启动文件逐字节不变）；写回后文件仍可加载为 pending 且**提交栈指纹=原始 mod+rva 栈指纹**（DUP 判定不受写回影响）；指纹失配无归档/无自有帧 → 文件原样（宁缺毋错，note 只进弹窗） |
 | token file | save→exists；落盘为 DPAPI 密文（不含明文）；过短 token 拒绝 |
@@ -52,12 +52,12 @@ build_pay_tests\crash_tests.exe
   （5min）：交付形态编译，人工/debug-server 截屏与 Env（crash.*）验证
   （P3/P5 同款验收）。奖励/加星机制已按事务#2288 移除（提交成功即 Ok）。
 
-## 演练端到端（真实 fcc.exe，验收用）
+## 演练端到端（真实 FanSeeSee.exe，验收用）
 
 ```bat
 rem ① 人为崩溃：5s 后除零 → 报告落盘（pending.flag 首行报告名+exe=归属行）
 set FCC_CRASH_TEST=1
-build_RelWithDebInfo\RelWithDebInfo\fcc.exe --exit-sec 30
+build_RelWithDebInfo\RelWithDebInfo\FanSeeSee.exe --exit-sec 30
 rem 预期：进程异常退出（C0000094）；exe 目录 crash 子目录出现
 rem       <yyyyMMdd_HHmmss>_C0000094.txt 与 pending.flag
 rem       （#1923 起报告落 exe\crash，开发版/安装版各自独立）
@@ -66,7 +66,7 @@ rem ② 下次启动（同一路径的 exe）：独立崩溃报告窗口自动�
 rem   自动提交（3s）。归属其他实例（flag 内 exe= 指向别的目录）时不弹窗。
 set FCC_CRASH_TEST=
 set FCC_CRASH_MOCK_ISSUE=1
-build_RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --exit-sec 30
+build_RelWithDebInfo\RelWithDebInfo\FanSeeSee.exe --debug-server --exit-sec 30
 curl http://127.0.0.1:8620/env?prefix=crash.
 rem 预期：crash.winOpen=true；crash.submitState=OK（提交成功提示；奖励机制已删）
 ```

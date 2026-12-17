@@ -415,7 +415,7 @@ static void t5_session_container() {
 
 // ============================================================================
 // --make-fixture in.fcc out.fcc password — 把明文.fcc产成FCE1(slot0)全加密档
-// (E2E冒烟输入: fcc.exe打开此档须弹密码框; security.bin头低KDF档位秒级)
+// (E2E冒烟输入: FanSeeSee.exe打开此档须弹密码框; security.bin头低KDF档位秒级)
 // ============================================================================
 static std::vector<uint8_t> readFileAll(const std::string& path) {
     std::ifstream f(path.c_str(), std::ios::binary);

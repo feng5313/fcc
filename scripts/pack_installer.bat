@@ -5,7 +5,7 @@ rem     payload ZIP as-is, so signing BEFORE packing gives each extracted
 rem     exe/dll a valid Authenticode signature (owner rule: every shipped
 rem     executable is signed; SmartScreen shows "unknown publisher" for
 rem     unsigned payloads).
-rem  2. FCC_SIGN_INNER_CMD hook: fcc.exe --installer signs the base exe image
+rem  2. FCC_SIGN_INNER_CMD hook: FanSeeSee.exe --installer signs the base exe image
 rem     (ZIP entry "e") right before embedding - after the hook the image is
 rem     never modified again except by the trailer append, which happens on
 rem     the INSTALLED copy only, so the "e" entry itself carries a valid
@@ -24,13 +24,14 @@ if "%OUT%"=="" (
     echo ERROR: pack_installer.bat requires staging and output args
     endlocal & exit /b 1
 )
-if not exist "%STAGING%\fcc.exe" (
-    echo ERROR: staging fcc.exe not found: %STAGING%
+if not exist "%STAGING%\FanSeeSee.exe" (
+    echo ERROR: staging FanSeeSee.exe not found: %STAGING%
     endlocal & exit /b 1
 )
 
 echo === Pre-signing installer payload ===
-call :sign_one "%STAGING%\fcc_cli.exe" || (endlocal & exit /b 1)
+rem (#3494) Main exe = FanSeeSee.exe (was fcc.exe), cli proxy = fcc.exe (was fcc_cli.exe)
+call :sign_one "%STAGING%\fcc.exe" || (endlocal & exit /b 1)
 call :sign_one "%STAGING%\FccThumb.dll" || (endlocal & exit /b 1)
 call :sign_one "%STAGING%\uninstall.exe" || (endlocal & exit /b 1)
 for %%D in ("%STAGING%\plugins\*.dll") do (
@@ -52,11 +53,11 @@ goto :after_inner_sign
 :inner_sign
 set "FCC_SIGN_INNER_CMD=%SF%"
 :after_inner_sign
-"%STAGING%\fcc.exe" --installer "%OUT%"
+"%STAGING%\FanSeeSee.exe" --installer "%OUT%"
 set "RC=%errorlevel%"
 set "FCC_SIGN_INNER_CMD="
 if not "%RC%"=="0" (
-    echo ERROR: fcc.exe --installer failed with %RC%
+    echo ERROR: FanSeeSee.exe --installer failed with %RC%
     endlocal & exit /b %RC%
 )
 endlocal & exit /b 0

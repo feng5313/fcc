@@ -4,7 +4,7 @@
 // FccThumb.dll: IThumbnailProvider COM 组件。轻量设计（运行于 explorer 进程）:
 //   1. 读 <dir>\.fcc_cache\<完整文件名>.jpg|.avif（mtime >= 源文件，与 fcc 应用
 //      内缩略图缓存同规则）→ WIC 解码 → 缩放 → HBITMAP
-//   2. 缓存 miss/过期 → 派生 <dll目录>\fcc.exe --gen-thumb（无头生成,
+//   2. 缓存 miss/过期 → 派生 <dll目录>\FanSeeSee.exe --gen-thumb（无头生成,
 //      写回 .fcc_cache）→ ★完全非阻塞: 不等待生成进程, 立即返回无图;
 //      gen 写完缓存后 touchSourceFile+SHChangeNotify → Explorer 自动失效重取
 //      并发限流: 命名信号量 Local\FccThumbGenSem (2 并发), 零等待取槽,
@@ -46,6 +46,7 @@
 #include <mutex>    // (#3355) 缩略图生成请求队列同步
 
 #include <cstring>
+#include "../app_names.h"  // #3494: 主程序产物名(零依赖 constexpr)
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
@@ -347,20 +348,22 @@ done:
 }
 
 static std::wstring dllDirW();  // 前向声明(fccIconHBITMAP/trySpawnGen 使用, 定义见派生段)
+static std::wstring mainExeInDllDir();  // (#3494) 前向声明(同上)
 
 // ============================================================================
 // (#3355) fcc 图标占位位图 — 缓存 miss 时立即返回（非阻塞占位图）
-// 从 <dll目录>\fcc.exe 提取应用图标 → 缩放为 cx×cx 32bpp top-down HBITMAP。
+// 从 <dll目录>\FanSeeSee.exe 提取应用图标 → 缩放为 cx×cx 32bpp top-down HBITMAP。
 // 图标句柄进程级缓存(DLL 常驻 explorer, 仅提取一次); 不透明纯白底(GetThumbnail/
 // Extract 按 RGB 解释忽略 alpha, 透明底会显黑)。提取失败返回 nullptr(不出图, E_FAIL)。
 // ============================================================================
 static HBITMAP fccIconHBITMAP(int cx) {
     static HICON s_icon = nullptr;  // 进程级缓存(null=未提取)
     if (!s_icon) {
-        std::wstring exe = dllDirW() + L"\\fcc.exe";
+        std::wstring exe = mainExeInDllDir();
         HICON hIconLarge = nullptr;
         HICON hIconSmall = nullptr;
-        UINT nIcons = ExtractIconExW(exe.c_str(), 0, &hIconLarge, &hIconSmall, 1);
+        UINT nIcons = exe.empty() ? 0
+                                 : ExtractIconExW(exe.c_str(), 0, &hIconLarge, &hIconSmall, 1);
         if (nIcons > 0 && hIconLarge) s_icon = hIconLarge;  // 大图标句柄进程级缓存
         if (hIconSmall) DestroyIcon(hIconSmall);            // 小图标不用, 即释
     }
@@ -406,6 +409,18 @@ static std::wstring dllDirW() {
     return (p != std::wstring::npos) ? s.substr(0, p) : L"";
 }
 
+// (#3494) DLL 同目录的主程序: 优先 FanSeeSee.exe; 仅旧版布局(改名前, 无
+// FanSeeSee.exe)回退 fcc.exe — 覆盖安装窗口期 explorer 内可能仍是旧版 DLL,
+// 升级后 fcc.exe 是命令行代理(CONSOLE 子系统), 不能拿它派生 --gen-thumb。
+static std::wstring mainExeInDllDir() {
+    std::wstring dir = dllDirW();
+    if (dir.empty()) return L"";
+    std::wstring exe = dir + L"\\" + appname::kMainExeW;
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES)
+        exe = dir + L"\\" + appname::kLegacyMainExeW;
+    return exe;
+}
+
 // (#3355 自动排队) 缩略图生成请求队列: 缓存 miss 请求入队(去重), 槽位释放时
 // 自动 drain — 并发生成进程恒 ≤ kMaxConcurrentGen(信号量限流), 请求绝不丢弃。
 // 全部操作发生在 explorer DLL 进程内(单进程), std::mutex 同步即可; 队列仅在
@@ -419,7 +434,8 @@ static void drainThumbQueue();  // 前向声明(清理线程调用)
 // 尝试为 srcPath 派生生成进程(零等待取槽)。true=已派生; false=无槽位(调用方
 // 保留队列, 清理线程稍后 drain)或派生失败。
 static bool trySpawnGen(const std::wstring& srcPath) {
-    std::wstring exe = dllDirW() + L"\\fcc.exe";
+    std::wstring exe = mainExeInDllDir();
+    if (exe.empty()) return false;
     DWORD attr = GetFileAttributesW(exe.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
 

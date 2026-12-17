@@ -1,6 +1,6 @@
 # FCC (Fan See See) User Guide
 
-- Software name: **FCC** (Chinese name 风吹吹, "Fan See See"; the program file is `fcc.exe`)
+- Software name: **FCC** (Chinese name 风吹吹, "Fan See See"; the program file is `FanSeeSee.exe`, command-line proxy `fcc.exe`)
 - What it does: add a touch of wind to your cherished landscape photos and bring those vivid memories back to life.
 
 Chinese guide: [使用说明](./user-instruction.md)

@@ -56,7 +56,7 @@ mpv 插件须保持零 nlohmann 依赖——迁移逻辑集中 compat.cpp 依赖
 ## 未覆盖（设计取舍，说明）
 
 - `parseFcp/loadFcp`/编辑器全量加载（依赖 avif/webp 解码器与 ImGui，属集成层）—
-  真实 fcc.exe 冒烟（`--exit-sec 5`）+ debug-server 覆盖；只读保护写路径守卫
+  真实 FanSeeSee.exe 冒烟（`--exit-sec 5`）+ debug-server 覆盖；只读保护写路径守卫
   （writeFcpMetadata/editorSave*）为单点 `if (compat::fcpReadOnly(...))` 调用
   本测试覆盖的纯函数。
 - lua_plugin 宿主跳过行为（加载循环 UI 集成）— 交付形态编译，日志断言由

@@ -468,13 +468,13 @@ if "%BUILD_INSTALLER%"=="1" (
     for %%F in (fcc-setup-*-x64.exe) do call :sign_step "%%~fF"
     if errorlevel 1 exit /b 1
     dir /b fcc-setup-*-x64.exe 2>nul
-    rem #8849/#9662: fcc.map ships compressed inside the installer
-    rem (fcc.map.lz, LZMS ~8% of raw) and is decompressed at install time;
+    rem #8849/#9662: FanSeeSee.map ships compressed inside the installer
+    rem (.lz, LZMS ~8% of raw) and is decompressed at install time;
     rem the build-tree copy stays reachable for offline symbolization too.
-    if exist "Release\fcc.map" (
-        echo MAP OK - %CD%\Release\fcc.map
+    if exist "Release\FanSeeSee.map" (
+        echo MAP OK - %CD%\Release\FanSeeSee.map
     ) else (
-        echo WARNING: fcc.map missing - crash reports cannot be symbolized
+        echo WARNING: FanSeeSee.map missing - crash reports cannot be symbolized
     )
     rem #2523: wrap the signed setup EXE in an official MSIX package
     if "%BUILD_MSIX%"=="1" (
@@ -553,7 +553,7 @@ rem the content-addressed shader cache across upgrades, so a second pass
 rem after a SUCCESSFUL installer gen is pure duplicate work. The installer
 rem writes %TEMP%\fcc_installer\last_gen_ok (1=complete); only interrupted
 rem installs (stamp 0/missing) take this fallback pass.
-if not exist "%LOCALAPPDATA%\FanSeeSee\fcc.exe" goto :install_prewarm_done
+if not exist "%LOCALAPPDATA%\FanSeeSee\FanSeeSee.exe" goto :install_prewarm_done
 set "GEN_OK="
 set "GEN_VER="
 if exist "%TEMP%\fcc_installer\last_gen_ok" (
@@ -583,16 +583,16 @@ rem #2210: the installer /S finalization (installThread step 3 also runs gen)
 rem can race this gen on the shader_cache single-instance lock and exit
 rem non-zero = spurious WARNING; the lock window is the few seconds of
 rem installer finalization, covered by backoff retries (1s+3s+6s); if the
-rem user is running the installed fcc.exe the lock is held forever, so
+rem user is running the installed FanSeeSee.exe the lock is held forever, so
 rem tolerate the final failure (runtime compiles on demand, #1708 design;
 rem NOTE, not a WARNING).
-"%LOCALAPPDATA%\FanSeeSee\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
+"%LOCALAPPDATA%\FanSeeSee\FanSeeSee.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
 if errorlevel 1 (
     ping -n 2 127.0.0.1 >nul
-    "%LOCALAPPDATA%\FanSeeSee\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
+    "%LOCALAPPDATA%\FanSeeSee\FanSeeSee.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
     if errorlevel 1 (
         ping -n 4 127.0.0.1 >nul
-        "%LOCALAPPDATA%\FanSeeSee\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
+        "%LOCALAPPDATA%\FanSeeSee\FanSeeSee.exe" --gen-shader-cache "%LOCALAPPDATA%\FanSeeSee\.cache\shader_cache"
         if errorlevel 1 (
             echo NOTE: install-phase gen skipped - cache locked, runtime compiles on demand
             goto :install_prewarm_done
@@ -794,20 +794,20 @@ exit /b %errorlevel%
 
 rem #1764: the explicit "Ensure local shader cache" step was removed - it is
 rem now covered incrementally by the fcc_runtime_cache ALL target inside the
-rem build (runs only when fcc.exe or res/shaders change, see CMakeLists.txt).
+rem build (runs only when FanSeeSee.exe or res/shaders change, see CMakeLists.txt).
 echo.
-if exist "%BUILD_CONFIG%\fcc.exe" (
-    echo BUILD OK - %CD%\%BUILD_CONFIG%\fcc.exe [%BUILD_CONFIG%]
-    rem #8849: Release must emit fcc.map next to fcc.exe - linker /MAP is set
+if exist "%BUILD_CONFIG%\FanSeeSee.exe" (
+    echo BUILD OK - %CD%\%BUILD_CONFIG%\FanSeeSee.exe [%BUILD_CONFIG%]
+    rem #8849: Release must emit FanSeeSee.map next to FanSeeSee.exe - linker /MAP is set
     rem for Release in CMakeLists.txt (#1637); crash reports (crashrep) and
     rem scripts/crash_to_callstack.py symbolize stack RVAs through this map.
-    rem #9662: install packs it compressed (fcc.map.lz) + decompresses on
+    rem #9662: install packs it compressed (.lz) + decompresses on
     rem install - installed copies can symbolize their own crash reports.
     if /I "%BUILD_CONFIG%"=="Release" (
-        if exist "%BUILD_CONFIG%\fcc.map" (
-            echo MAP OK - %CD%\%BUILD_CONFIG%\fcc.map
+        if exist "%BUILD_CONFIG%\FanSeeSee.map" (
+            echo MAP OK - %CD%\%BUILD_CONFIG%\FanSeeSee.map
         ) else (
-            echo WARNING: fcc.map missing - crash reports cannot be symbolized
+            echo WARNING: FanSeeSee.map missing - crash reports cannot be symbolized
         )
     )
 ) else (

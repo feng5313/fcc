@@ -1506,7 +1506,7 @@ std::string factoryImagePath() {
     //    (vfs 读取 fpk 包内原图幂等提取一次) — 用户编辑出厂图特效的
     //    sidecar 只写临时目录, 不再写 {exe}/res/.fcc_cache 污染
     //    exe 所在(多为下载/桌面)目录。原条件 selfinst::g_installerMode
-    //    仅覆盖安装程序版自身; 安装后的 fcc.exe(无尾部, installerMode=
+    //    仅覆盖安装程序版自身; 安装后的主程序(无尾部, installerMode=
     //    false)同样只能从包内取 → 无参启动 WARP 首图先行(prepareAsyncKick
     //    需磁盘路径)同样依赖本地化 → 条件放宽到"包内可取即提取"。
     //    dev(有项目 res, 分支2已返回)与无包场景(vfsRead 失败回退 beside)

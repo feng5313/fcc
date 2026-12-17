@@ -30,7 +30,7 @@ build_pay_tests\viewer_geom\viewer_geom_tests.exe
 
 ## 试点域冒烟清单（cursor_cross → /world/ui/cross）
 
-`build\Release\fcc.exe --debug-server --exit-sec 5` 后：
+`build\Release\FanSeeSee.exe --debug-server --exit-sec 5` 后：
 1. `POST /rpc/cursor/show {"line_w":3}` → ok:true，画面出现十字（前景层）；
    `POST /rpc/cursor/set {"x":100,"y":120}` → 移动到图片像素(100,120)。
 2. `POST /rpc/node/find {"path":"/world/ui/cross"}` → 返回 id/className=CursorCross。

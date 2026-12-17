@@ -8,6 +8,7 @@
 #ifdef _WIN32
 
 #include "autostart.h"
+#include "app_names.h"   // #3494: 旧主程序名(Run 值迁移)
 #include "str_convert.h"
 #include "log.h"
 
@@ -158,6 +159,58 @@ bool autostartClearIfReferences(const std::wstring& targetPathW) {
     std::wstring hklm = readRunData(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY | KEY_READ);
     if (containsCI(hklm, targetPathW)) { writeRunValue(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, false, nullptr); cleared = true; }
     return cleared;
+}
+
+// (#3494) Run 值引用旧主程序名 fcc.exe(与本进程同目录)时改写为当前主程序路径(参数保留)。
+// 改名覆盖安装后旧值指向 .../fcc.exe = 现命令行代理(CONSOLE 子系统: 登录自启会常驻
+// 黑窗并经代理拉起主程序), 必须迁移。HKLM 需管理员, 失败静默(下次提权写时自然修正)。
+static int migrateRunValueLegacyExe(HKEY root, DWORD access, const wchar_t* valueName) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      access, KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        return 0;
+    int n = 0;
+    wchar_t buf[1024] = {};
+    DWORD bufBytes = sizeof(buf);
+    DWORD type = 0;
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type,
+                         reinterpret_cast<BYTE*>(buf), &bufBytes) == ERROR_SUCCESS &&
+        type == REG_SZ) {
+        size_t len = bufBytes / sizeof(wchar_t);
+        while (len > 0 && buf[len - 1] == 0) len--;
+        std::wstring data(buf, len);
+        wchar_t self[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        std::wstring dir(self);
+        size_t p = dir.find_last_of(L'\\');
+        if (p != std::wstring::npos) dir.resize(p);
+        std::wstring legacy = L"\"" + dir + L"\\" + appname::kLegacyMainExeW + L"\"";
+        auto eqCI = [](const std::wstring& a, const std::wstring& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); i++)
+                if (towlower(a[i]) != towlower(b[i])) return false;
+            return true;
+        };
+        if (!eqCI(self, dir + L"\\" + appname::kLegacyMainExeW) &&   // 本进程即旧名(异常布局)→不动
+            data.size() >= legacy.size() && eqCI(data.substr(0, legacy.size()), legacy)) {
+            std::wstring nw = L"\"" + std::wstring(self) + L"\"" + data.substr(legacy.size());
+            if (RegSetValueExW(hKey, valueName, 0, REG_SZ,
+                               reinterpret_cast<const BYTE*>(nw.c_str()),
+                               (DWORD)(nw.size() + 1) * sizeof(wchar_t)) == ERROR_SUCCESS) {
+                n++;
+                LOGI("[autostart] Run 值 %ls 已迁移旧主程序名→当前主程序路径\n", valueName);
+            }
+        }
+    }
+    RegCloseKey(hKey);
+    return n;
+}
+
+int autostartMigrateLegacyExePaths() {
+    int n = migrateRunValueLegacyExe(HKEY_CURRENT_USER, 0, kRunValueName);
+    n += migrateRunValueLegacyExe(HKEY_CURRENT_USER, 0, L"fcc_desktop_wallpaper");
+    n += migrateRunValueLegacyExe(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, kRunValueName);  // 尽力
+    return n;
 }
 
 #endif // _WIN32

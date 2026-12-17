@@ -1,10 +1,11 @@
-// 安装包外壳: [本 exe][ZIP 条目 e=基础 fcc.exe, z=内层尾部]。
-// 解压到 %TEMP%\fcc_setup_run\fcc.exe 后原命令行启动。查看器逻辑在内层。
-#define WIN32_LEAN_AND_MEAN
+// 安装包外壳: [本 exe][ZIP 条目 e=基础主程序 FanSeeSee.exe, z=内层尾部]。
+// 解压到 %TEMP%\fcc_setup_run\FanSeeSee.exe 后原命令行启动。查看器逻辑在内层。
+// (#3494) 主程序产物名 FanSeeSee.exe(原 fcc.exe), 命令行代理 fcc.exe(原 fcc_cli.exe)。
 #include <windows.h>
 #include <winreg.h>      // RegCreateKeyExW (#2624: 记录 MSIX FamilyName)
 #include <winver.h>     // GetFileVersionInfoExW (#2523: 引导器版本对比)
 #include <appmodel.h>   // GetCurrentPackageId (#2523: MSIX 激活环境检测)
+#include "app_names.h"  // #3494: 主程序产物名(零依赖 constexpr)
 
 #define MINIZ_NO_ARCHIVE_APIS
 #define MINIZ_NO_STDIO
@@ -245,7 +246,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     }
 #ifdef FCC_SELF_SEAL
     // #2413(风主令): 安装/分享程序外壳自校验 — 校验 stub 自身 PE 代码段
-    // MD5 封印(只哈希 stub 段, 恒定 ≤1ms); 解压出的 fcc.exe 启动时再校验
+    // MD5 封印(只哈希 stub 段, 恒定 ≤1ms); 解压出的主程序启动时再校验
     // 自身封印 + 尾部 CRC(内层链)。兼容 Authenticode 前签/后签(#2362)。
     {
         const char* why = nullptr;
@@ -292,10 +293,10 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
     // #2523: MSIX 包入口 = 引导器 — 装完即程序入口。仅 AppX 激活环境
     // 生效(普通双击 setup 始终弹安装向导, 保留重装/修复语义): 已安装且
-    // 版本 >= 本包 → 直接启动已装 fcc.exe(参数与退出码透传); 未装/旧版
+    // 版本 >= 本包 → 直接启动已装主程序 FanSeeSee.exe(参数与退出码透传); 未装/旧版
     // → 落入下方安装向导流程。
     // #2592: /S|-S 显式安装意图必须绕过本捷径走真实安装流程 — 只改资源
-    // 时版本号不变(install.bat msix silent 正是此场景), 而已装 fcc.exe 的
+    // 时版本号不变(install.bat msix silent 正是此场景), 而已装主程序的
     // 安装尾部已剥离(isInstallerMode false), 拿 /S 启动它只会 rc=1 报错,
     // 新包内容永远装不上。Start 菜单启动不带 /S, 捷径行为不变。
     {
@@ -303,7 +304,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             wchar_t lap[MAX_PATH];
             DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lap, MAX_PATH);
             if (ln > 0 && ln < MAX_PATH) {
-                std::wstring installed = std::wstring(lap, ln) + L"\\FanSeeSee\\fcc.exe";
+                std::wstring installed = std::wstring(lap, ln) + L"\\FanSeeSee\\" + appname::kMainExeW;
                 uint32_t mine[4] = {0, 0, 0, 0}, cur[4] = {0, 0, 0, 0};
                 wchar_t selfPath[MAX_PATH * 4];
                 DWORD sn = GetModuleFileNameW(nullptr, selfPath, MAX_PATH * 4);
@@ -343,8 +344,9 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     }
     std::wstring dir = std::wstring(tmp) + L"fcc_setup_run";
     CreateDirectoryW(dir.c_str(), nullptr);
-    std::wstring dst = dir + L"\\fcc.exe";
-    std::wstring part = dir + L"\\fcc.exe.writing";
+    // (#3494) 临时副本用主程序产物名(避免 fcc.exe 映像名触发 AppHelp 拖慢设备创建)
+    std::wstring dst = dir + L"\\" + appname::kMainExeW;
+    std::wstring part = dst + L".writing";
 
     bool reuse = false;
     if (!fileCrc(dst, image.size(), crc, &reuse)) {

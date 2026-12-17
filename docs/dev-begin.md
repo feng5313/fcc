@@ -10,14 +10,14 @@
 install.bat              :: 主分支：编译+打包+静默安装到 %LOCALAPPDATA%\fcc
 build.bat                :: 非主分支：仅编译（默认 Release）
 build.bat RelWithDebInfo :: 调试推荐（优化+PDB）
-build\Release\fcc.exe <图片或目录>   :: 运行
+build\Release\FanSeeSee.exe <图片或目录>   :: 运行
 ```
 
 - ⚠️ **禁止直接调用 cmake**，必须走 build.bat / install.bat
 - **改 Shader（res/shaders/）和 Lua（lua/）无需编译**，运行期热加载
 - 首次构建自动初始化 submodule + 预构建第三方库，耗时几分钟正常
 - 首次构建自动下载汇编器 nasm/yasm（`scripts/fetch_nasm.bat`，锁定版本 SHA256 校验，存 `build_tools/`）；libaom 还需要 perl（`rtcd.pl` 生成 RTCD 源），`build.bat` 自动把 Git 自带 perl（`<git>\usr\bin`）加入 PATH；机器 PATH 无 perl 且无 Git 时自行安装
-- **产物目录**：Release → `build\Release\fcc.exe`；RelWithDebInfo → `build_RelWithDebInfo\RelWithDebInfo\fcc.exe`（独立目录，不是 `build\RelWithDebInfo`）
+- **产物目录**：Release → `build\Release\FanSeeSee.exe`；RelWithDebInfo → `build_RelWithDebInfo\RelWithDebInfo\FanSeeSee.exe`（独立目录，不是 `build\RelWithDebInfo`）
 - **PCH**：`target_precompile_headers(fcc PCH src/fcc_pch.h)`（windows.h/d3d11.h/dxgi.h/wrl/imgui.h/json.hpp + 常用 std），`cmake_minimum_required` 须 ≥3.16。新 `.cpp` 自动吃到 PCH，头里已有的同名 include 冗余无害；miniz 等 C 源已按语言排除
 - **警告级别**：主目标 `/W3`；第三方与插件目标由 `fcc_pin_warning_level()` 从继承链剔除 `/Wn` 后钉回 `/W1`（避免 D9025）。**新增/改动代码必须零警告**；存量警告按类别待修（见 `docs/refine1.md` §9 G-5），不得用 `/wd` 大面积静默
 - **UNITY_BUILD 默认 OFF**（开关 `FCC_UNITY_BUILD` / `FCC_UNITY_BUILD_FCC`）：实测开启会跨 TU 重定义（第三方 683 error、fcc 侧 265，见 refine1 §9 G-8）；开启前置＝先完成符号/宏隔离改造，逐文件用 `SKIP_UNITY_BUILD_INCLUSION TRUE` 排除
@@ -52,7 +52,7 @@ AGENTS.md ★ 开发规则必读
 **debug-server 首选**（详见 `skills/debug-server/SKILL.md`）：
 
 ```bat
-fcc.exe <图片> --debug-server --no-exit        :: 默认端口 8620
+FanSeeSee.exe <图片> --debug-server --no-exit        :: 默认端口 8620
 curl http://127.0.0.1:8620/health
 curl http://127.0.0.1:8620/screenshot?fmt=png -o shot.png
 curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
@@ -70,7 +70,7 @@ curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
 2. 善用 debug-server 技能拿运行期信息
 3. 临时文件只准放 temp/、build_*/；测试必须 `--exit-sec 5` 自动退出
 4. 禁止 PowerShell；禁止直接 cmake
-5. 不乱杀 fcc.exe（只杀路径完全一致的）；不在桌面显示测试窗口
+5. 不乱杀 FanSeeSee.exe（只杀路径完全一致的）；不在桌面显示测试窗口
 
 ### 代码规范（refine1 序1~6 已落地，新代码必须遵守）
 

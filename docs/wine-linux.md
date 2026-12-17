@@ -47,7 +47,7 @@ HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, vo
 - Wine 内置版基于 **vkd3d-shader 的 HLSL 前端**（sm4 成熟、sm5 持续完善中）。
   FCC 运行期 `D3DCompile` 数百个复杂 shader（CS 5.0/结构化缓冲/BCn 编码 CS），存在编译失败或性能劣化风险。
 - **关键利好**（`dlls/d3dcompiler_43/Makefile.in` 实证 `EXTRADLLFLAGS = -Wb,--prefer-native`）：
-  只要把**原生 `d3dcompiler_47.dll`**（VC++ 可再分发文件）放进 fcc.exe 同目录，Wine 自动优先加载原生版，
+  只要把**原生 `d3dcompiler_47.dll`**（VC++ 可再分发文件）放进 FanSeeSee.exe 同目录，Wine 自动优先加载原生版，
   无需改注册表。这是 Proton 验证多年的标准做法，等效消除全部 HLSL 编译差异。
 
 ---
@@ -127,7 +127,7 @@ DWM 交互（`DwmFlush` 等）：项目未使用（合成交给 DComp/UPLW），
 | # | 问题 | 位置 | 说明 | 状态 |
 |---|------|------|------|------|
 | P1-1 | wine 内置 d3dcompiler_47 编译数百复杂 HLSL 风险 | `dx11_context.cpp loadDLLs` | 缓解：随包附带原生 DLL（--prefer-native 自动生效）或启动检测提示 | ✅ 已实施：加载路径检测+日志建议（原生放入 exe 目录自动生效） |
-| P1-2 | 命令行 unix 路径（`/home/u/x.jpg`）不识别 | `main_dx11.cpp` 参数解析 | Linux 用户 `wine fcc.exe ~/图.jpg` 直接失败；需 unix→dos（`Z:\`）转换 | ✅ 已实施：wine 下 `wine_get_dos_file_name` 精确转换+存在性验证 |
+| P1-2 | 命令行 unix 路径（`/home/u/x.jpg`）不识别 | `main_dx11.cpp` 参数解析 | Linux 用户 `wine FanSeeSee.exe ~/图.jpg` 直接失败；需 unix→dos（`Z:\`）转换 | ✅ 已实施：wine 下 `wine_get_dos_file_name` 精确转换+存在性验证 |
 | P1-3 | mpv GL interop 缺失→视频回退慢路径 | `video_player.cpp tryEnableGpuInterop` | 已有三级回退；探测恒失败可短路 | ✅ 已实施：wine 短路直达 SW（`FCC_FORCE_GLRENDER=1` 逃生门），d3d11va-copy 硬解仍可用 |
 | P1-4 | warp_boot 失效（DXVK 无 WARP）→首图先行呈现丢失 | `warp_boot.cpp`/`main_dx11.cpp` | 失败路径安全，仅体验退化（首图晚 0.5–2s） | ✅ 已实施：wine 跳过阶段1/阶段2（WARP 创建必败，省探测）；体验损失保留 |
 | P1-5 | WASAPI loopback 待验证 | `system_audio_capture.cpp` | winepulse 支持面待实测；失败仅影响 airwave 音频感知 | ⏳ Linux 实测项（§8） |
@@ -193,7 +193,7 @@ DWM 交互（`DwmFlush` 等）：项目未使用（合成交给 DComp/UPLW），
   （wine 堆缓冲，进程启动一次性不释放——避免 wine 堆/CRT 堆互访）；
   探测失败退化 `Z:`+斜杠翻转；再以 `GetFileAttributesW` 存在性验证，不存在保留原样
   （防误伤非路径参数）。原生 Windows 零影响。
-- 收益：`wine fcc.exe ~/Pictures/a.jpg`、文件管理器脚本直传 unix 路径均可用。
+- 收益：`wine FanSeeSee.exe ~/Pictures/a.jpg`、文件管理器脚本直传 unix 路径均可用。
 
 ### 5.5 P1-3/P1-4：媒体与 warpboot — ✅ 已实施（#2545）
 - **mpv**：`tryEnableGpuInterop` 入口 wine 短路（WGL_NV_dx_interop 在 wine WGL 恒缺失，
@@ -322,14 +322,14 @@ unzip dxvk-3.1.1.tar.gz && cp x64/d3d11.dll x64/dxgi.dll <exe目录>/
 # 可选：原生编译器（关键！）
 cp /mnt/windows/System32/d3dcompiler_47.dll <exe目录>/   # --prefer-native 自动生效
 
-wine fcc.exe Z:\\home\\user\\Pictures\\test.jpg --exit-sec 5 --debug
+wine FanSeeSee.exe Z:\\home\\user\\Pictures\\test.jpg --exit-sec 5 --debug
 # 验收：日志含 "[fcc] Wine 环境" + "[DX11] wine UPLW立即呈现默认启用" +
 #       "[DX11] DComp不可用(wine dcomp stub)" + 无 DComp 失败退出
-wine fcc.exe --debug-server --no-exit &   # debug-server 全链路自检
+wine FanSeeSee.exe --debug-server --no-exit &   # debug-server 全链路自检
 curl http://127.0.0.1:8620/screenshot -o shot.png   # 呈现正确性
 ```
 
-验收要点：`wine fcc.exe ~/图.jpg`（unix 路径直传，日志 `[fcc] wine 路径转换`）；
+验收要点：`wine FanSeeSee.exe ~/图.jpg`（unix 路径直传，日志 `[fcc] wine 路径转换`）；
 视频播放（日志 `[视频] #2545 wine: WGL_NV_dx_interop不可用…SW渲染`）；
 特效全开帧率（粒子/布料 CS）；FCC_UPLW=0 对照；`FCC_INTEL_UPLW`/WARP 组合回归；
 **X11 / XWayland / Wayland-driver 三会话**各跑一轮；音频 loopback（airwave，P1-5）。

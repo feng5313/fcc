@@ -1133,6 +1133,10 @@ endif()
 if(MSVC)
     set_target_properties(fcc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup /STACK:8388608")
 endif()
+# (#3494) 产物名 FanSeeSee.exe(原 fcc.exe): Windows AppHelp 按映像名在 sysmain.sdb 中匹配到
+# 同名第三方兼容条目, 令进程内 D3D11CreateDevice 慢 16 倍(xin 实测 2136ms vs 改名 70ms)。
+# target 名保持 fcc/$<TARGET_FILE:..> 引用不受影响; 产物名单一事实源见 src/app_names.h。
+set_target_properties(fcc PROPERTIES OUTPUT_NAME "FanSeeSee")
 
 # ============================================================================
 # #1637/#2230: fcc 链接器 map — 构建目录中间路径，链接成功后由
@@ -1161,15 +1165,15 @@ if(MSVC)
 endif()
 
 # ============================================================================
-# #1923: map.hash — fcc.map 的 SHA-256 前 8 字节 hex16 指纹文件
-# (scripts/gen_map_hash.cmake 生成)。链接后产出于 exe 旁；installer 打包
+# #1923: map.hash — 主程序 map(FanSeeSee.map) 的 SHA-256 前 8 字节 hex16 指纹文件
+# (scripts/gen_map_hash.cmake 生成, map 名跟随 exe 名)。链接后产出于 exe 旁；installer 打包
 # 安装它；崩溃报告(crashrep)读它记录 map_hash 行 →
-# 符号化端据此确定所用 fcc.map 与崩溃实例是同一次链接产物。
-# map 本体由 makeInstaller 压缩(fcc.map.lz, LZMS)进包, 安装时解压还原。
+# 符号化端据此确定所用 FanSeeSee.map 与崩溃实例是同一次链接产物。
+# map 本体由 makeInstaller 压缩(FanSeeSee.map.lz, LZMS)进包, 安装时解压还原。
 # stamp 模式(#1764): DEPENDS fcc → 重链接才重算, 增量构建零开销。
 # #2230: FCC_LINK_MAP=链接器中间 map → 脚本先拷到 exe 旁再算指纹（exe↔map
 # 只在链接成功后一起落位，见上方 fcc target_link_options 注释）。
-# MinGW 无 /MAP(无 fcc.map) → 脚本写空指纹文件, 语义=无 map 可校验。
+# MinGW 无 /MAP(无 FanSeeSee.map) → 脚本写空指纹文件, 语义=无 map 可校验。
 # ============================================================================
 add_custom_command(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp"
@@ -1179,25 +1183,25 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E touch
             "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp"
     DEPENDS fcc
-    COMMENT "Generating map.hash (fcc.map fingerprint for crash symbolization)"
+    COMMENT "Generating map.hash (FanSeeSee.map fingerprint for crash symbolization)"
     VERBATIM
 )
 add_custom_target(fcc_map_hash ALL
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp")
 
-# #2230: fcc_cli.map 落位（同款原子性：链接成功后从中间路径拷到 exe 旁，
-# 供 scripts/crash_to_callstack.py 对 fcc_cli 帧符号化）。不走
-# gen_map_hash.cmake — 它写 exe 旁 map.hash，fcc_cli 与 fcc 同目录会互相
-# 覆盖指纹；fcc_cli 无崩溃报告链路（未编入 crash_report.cpp），只需 map 本体。
+# #2230: 命令行代理 fcc.exe(原 fcc_cli.exe) 的 map 落位（同款原子性：链接成功后从中间路径
+# 拷到 exe 旁 fcc.map, 供 scripts/crash_to_callstack.py 按模块 stem 自动匹配符号化）。不走
+# gen_map_hash.cmake — 它写 exe 旁 map.hash，代理与主程序同目录会互相覆盖指纹；
+# 代理无崩溃报告链路（未编入 crash_report.cpp），只需 map 本体。
 add_custom_command(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.map.stamp"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.link$<CONFIG>.map"
-            "$<TARGET_FILE_DIR:fcc_cli>/fcc_cli.map"
+            "$<TARGET_FILE_DIR:fcc_cli>/$<TARGET_FILE_BASE_NAME:fcc_cli>.map"
     COMMAND ${CMAKE_COMMAND} -E touch
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.map.stamp"
     DEPENDS fcc_cli
-    COMMENT "Placing fcc_cli.map (post-link, atomic with exe)"
+    COMMENT "Placing fcc.exe(cli).map (post-link, atomic with exe)"
     VERBATIM
 )
 add_custom_target(fcc_cli_map_place ALL
@@ -1473,15 +1477,18 @@ add_custom_command(TARGET fcc POST_BUILD
 
 # ============================================================================
 # fcc_cli: 命令行代理（CONSOLE 子系统）
-#   与 fcc.exe 同目录，将命令行参数传递给 fcc.exe，
+#   与 FanSeeSee.exe 同目录，将命令行参数传递给 FanSeeSee.exe，
 #   通过管道捕获 stdout/stderr 并转发到控制台。
+#   (#3494) 产物名 fcc.exe(原 fcc_cli.exe): 主程序改名为 FanSeeSee.exe 后,
+#   命令行入口沿用 fcc 命令习惯(风主令)。
 # ============================================================================
 add_executable(fcc_cli src/fcc_cli.cpp)
+set_target_properties(fcc_cli PROPERTIES OUTPUT_NAME "fcc")
 if(MSVC)
     set_target_properties(fcc_cli PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
     target_compile_options(fcc_cli PRIVATE /utf-8 /W1 /O2)
     # #2230: 同 fcc — map 走构建目录中间路径（crash_to_callstack.py 对
-    # fcc_cli 帧的符号化依赖 exe 旁 fcc_cli.map，由下方 fcc_cli_map_hash
+    # 代理帧的符号化依赖 exe 旁 fcc.map, 由下方 fcc_cli_map_place
     # stamp 拷贝落位）
     target_link_options(fcc_cli PRIVATE
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAP:${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.link$<CONFIG>.map>"
@@ -1489,18 +1496,18 @@ if(MSVC)
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:LINES>")
 endif()
 
-# #2413(风主令): fcc_cli.exe 链接后封印 + Release 运行期自校验
+# #2413(风主令): 命令行代理链接后封印 + Release 运行期自校验
 add_dependencies(fcc_cli selfseal)
 target_compile_definitions(fcc_cli PRIVATE $<$<CONFIG:Release>:FCC_SELF_SEAL=1>)
 add_custom_command(TARGET fcc_cli POST_BUILD
     COMMAND "$<TARGET_FILE:selfseal>" seal "$<TARGET_FILE:fcc_cli>" $<CONFIG>
-    COMMENT "Self-sealing fcc_cli.exe (MD5, $<CONFIG>)"
+    COMMENT "Self-sealing fcc.exe (cli proxy, MD5, $<CONFIG>)"
     VERBATIM)
 
 # ============================================================================
 # FccThumb.dll: Windows 资源管理器缩略图 Shell 扩展 (#1954)
 #   IThumbnailProvider COM 组件 — 读 <dir>\.fcc_cache 缩略图缓存, miss 时
-#   派生同目录 fcc.exe --gen-thumb 无头生成。仅依赖系统库（WIC/COM）,
+#   派生同目录 FanSeeSee.exe --gen-thumb 无头生成。仅依赖系统库（WIC/COM）,
 #   静态 CRT, 保持 explorer 进程内零第三方依赖。
 # ============================================================================
 if(WIN32)
@@ -1659,30 +1666,35 @@ endif()
     # #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8镜像逻辑已移除,
     # 安装包不带extensions目录(扩展仅随开发构建build\Release本体部署)。
     add_custom_command(
-        OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
+        OUTPUT "${INSTALLER_STAGING_DIR}/FanSeeSee.exe.stamp"
         # #2020(风主"res整个目录不应额外打包, res.fpk已包含全部"): 清理旧
         # 逐文件复制时代(#1632前)残留的 staging 目录 — shaders/i18n 死文件
         # 会被 --installer 全量收集与 fpk/res.fpk 双重打包(且为已失效旧
         # 结构路径)。staging 增量收集从不自清, 此处每次打包自愈。
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${INSTALLER_STAGING_DIR}/shaders"
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${INSTALLER_STAGING_DIR}/i18n"
+        # (#3494) 改名前旧产物残留(增量收集不自清): 旧代理 fcc_cli.exe 及其 map
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${INSTALLER_STAGING_DIR}/fcc_cli.map"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/fpk"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/include"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
+        # (#3494) 主程序 FanSeeSee.exe + 命令行代理 fcc.exe(产物名见 target OUTPUT_NAME)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/$<TARGET_FILE_NAME:fcc>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/$<TARGET_FILE_NAME:fcc_cli>"
         # #1954: 资源管理器缩略图 Shell 扩展（随安装分发, installThread 注册）
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:FccThumb>" "${INSTALLER_STAGING_DIR}/FccThumb.dll"
-        # #1923: map.hash(fcc.map 指纹)随安装包分发 — 崩溃报告读取它记录
+        # #1923: map.hash(FanSeeSee.map 指纹)随安装包分发 — 崩溃报告读取它记录
         # map_hash 行, 符号化端据此确定 MAP 正确。
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE_DIR:fcc>/map.hash" "${INSTALLER_STAGING_DIR}/map.hash"
-        # #9662: fcc.map(Release 符号表)staging 收集 — makeInstaller 打包时
-        # 压缩为 fcc.map.lz(LZMS ~8.4%), 安装时解压还原到安装目录, 供崩溃
+        # #9662: FanSeeSee.map(Release 符号表)staging 收集 — makeInstaller 打包时
+        # 压缩为 .lz(LZMS ~8.4%), 安装时解压还原到安装目录, 供崩溃
         # 报告符号化为人类可读调用栈(crashrep::symbolizeText)。
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE_DIR:fcc>/fcc.map" "${INSTALLER_STAGING_DIR}/fcc.map"
+                "$<TARGET_FILE_DIR:fcc>/$<TARGET_FILE_BASE_NAME:fcc>.map"
+                "${INSTALLER_STAGING_DIR}/$<TARGET_FILE_BASE_NAME:fcc>.map"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${INSTALLER_STAGING_DIR}/LICENSE"
         # README/第三方许可清单 随安装器分发(关于页第三方许可按钮运行期读取
@@ -1720,7 +1732,7 @@ endif()
         COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/res"
                 "${INSTALLER_STAGING_DIR}/fpk/res.fpk"
-        COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
+        COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/FanSeeSee.exe.stamp"
         DEPENDS ${FCC_INSTALLER_TARGET_DEPS}
         DEPENDS fcc_map_hash
         DEPENDS fcc_cli_map_place
@@ -1768,7 +1780,7 @@ endif()
     set(INSTALLER_FILE_NAME "fcc-setup-${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}-x64.exe")
     set(INSTALLER_OUTPUT_FILE "${INSTALLER_OUTPUT_DIR}/${INSTALLER_FILE_NAME}")
     add_custom_target(installer
-        DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
+        DEPENDS "${INSTALLER_STAGING_DIR}/FanSeeSee.exe.stamp"
         DEPENDS "${INSTALLER_STAGING_DIR}/uninstall.exe"
         # #2523: pack via scripts/pack_installer.bat — pre-signs every
         # payload executable and signs the embedded base exe (via the

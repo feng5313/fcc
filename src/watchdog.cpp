@@ -878,7 +878,7 @@ void watchdogMain() {
                     "stack:\n"
                     " 0: ntdll.dll+0xa6b2c\n"
                     " 1: ntdll.dll+0x5d4e1\n"
-                    " 2: fcc.exe+0x123456\n";
+                     " 2: FanSeeSee.exe+0x123456\n";
                 saveReport(fake);
                 {
                     std::lock_guard<std::mutex> lk(g_hintMx);

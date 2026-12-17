@@ -3,7 +3,7 @@
 # 写入 exe 旁 map.hash（约 17 字节，随安装包分发；map 本体由 makeInstaller
 # 压缩为 fcc.map.lz 进包，安装时解压还原 — 指纹校验对象即解压后的 map）。
 #
-# 用法: cmake -DFCC_EXE=<fcc.exe 完整路径> -P gen_map_hash.cmake
+# 用法: cmake -DFCC_EXE=<FanSeeSee.exe 完整路径> -P gen_map_hash.cmake
 #
 # 数据流: 链接器 /MAP 产出 fcc.map → 本脚本算指纹 → map.hash 进安装包 →
 # 安装后崩溃报告(crashrep)读取它记录 map_hash 行 → 符号化端

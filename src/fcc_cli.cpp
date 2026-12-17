@@ -1,13 +1,14 @@
-// fcc_cli.cpp - 命令行代理：将参数传递给 fcc.exe，通过管道捕获其 stdout/stderr 并输出到控制台
+// fcc_cli.cpp - 命令行代理：将参数传递给 FanSeeSee.exe，通过管道捕获其 stdout/stderr 并输出到控制台
 // (#2362) AV-bait rebuild trigger line - comment only; changes PE hash.
-// 编译为 CONSOLE 子系统（与 fcc.exe 的 WIN32 子系统不同），以便在终端中显示输出。
+// (#3494) 产物名 fcc.exe(原 fcc_cli.exe); 主程序 FanSeeSee.exe(原 fcc.exe)。
+// 编译为 CONSOLE 子系统（与 FanSeeSee.exe 的 WIN32 子系统不同），以便在终端中显示输出。
 //
-// ⚠️ 注意：fcc_cli 只是代理，非必要不要修改！原则上应该直接修改 fcc.exe (main_dx11.cpp)。
-//    命令行参数（如 --exit-sec）应加在 fcc.exe 中，fcc_cli 会原样透传所有参数。
+// ⚠️ 注意：fcc_cli 只是代理，非必要不要修改！原则上应该直接修改 FanSeeSee.exe (main_dx11.cpp)。
+//    命令行参数（如 --exit-sec）应加在主程序中，代理会原样透传所有参数。
 //
 // 编码策略（统一为 UTF-8）：
-//   fcc.exe（cliPrint/dbgPrint/pluginLog）在管道上写 UTF-8 字节。
-//   fcc_cli 用 CP_UTF8 解码 → WriteConsoleW 输出到控制台（不依赖控制台代码页，
+//   主程序（cliPrint/dbgPrint/pluginLog）在管道上写 UTF-8 字节。
+//   代理用 CP_UTF8 解码 → WriteConsoleW 输出到控制台（不依赖控制台代码页，
 //   GBK/65001 下中文均正确显示）。
 //   非控制台目标（重定向到文件）：直接透传 UTF-8 原始字节（行业事实标准，
 //   与 CMake/MSVC 子进程注入同一管道的 UTF-8 输出天然一致，不再混流乱码）。
@@ -16,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+
+#include "app_names.h"  // #3494: 主程序/代理产物名单一事实源
 
 #ifdef FCC_SELF_SEAL
 #include "self_seal.h"  // #2413(风主令): Release 运行期自校验
@@ -74,7 +77,7 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
                 }
             }
             if (chunk.empty()) continue;
-            // 严格 UTF-8 校验 — fcc.exe 崩溃时系统 WER/CRT 异常消息以
+            // 严格 UTF-8 校验 — FanSeeSee.exe 崩溃时系统 WER/CRT 异常消息以
             // ACP(GBK) 写入管道(如"试图访问无效的地址")。严格校验失败 →
             // 回退 CP_ACP 解码(GBK 正确显示), 再失败透传原始字节。
             int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
@@ -145,11 +148,11 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
-    // ---- 1. 定位 fcc.exe（与本 exe 同目录）----
+    // ---- 1. 定位主程序 FanSeeSee.exe（与本代理同目录）----
     wchar_t exePath[MAX_PATH];
     DWORD len = GetModuleFileNameW(NULL, exePath, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) {
-        fwprintf(stderr, L"%s\n", s_isZh ? L"错误: 无法确定 fcc_cli.exe 路径" : L"Error: cannot determine fcc_cli.exe path");
+        fwprintf(stderr, L"%s\n", s_isZh ? L"错误: 无法确定代理程序 fcc.exe 路径" : L"Error: cannot determine fcc.exe (cli proxy) path");
         return 1;
     }
 
@@ -163,14 +166,14 @@ int main(int argc, char* argv[]) {
     }
     *(lastSlash + 1) = L'\0'; // workDir now ends with \
 
-    // fcc.exe 完整路径（不带尾部反斜杠，用于 CreateProcess）
+    // 主程序完整路径（不带尾部反斜杠，用于 CreateProcess）
     wchar_t fccPath[MAX_PATH];
     wcscpy_s(fccPath, workDir);
-    wcscat_s(fccPath, L"fcc.exe");
+    wcscat_s(fccPath, appname::kMainExeW);
 
     DWORD attr = GetFileAttributesW(fccPath);
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-        fwprintf(stderr, L"%s\n", s_isZh ? L"错误: 未找到 fcc.exe（应与 fcc_cli.exe 同目录）" : L"Error: fcc.exe not found alongside fcc_cli.exe");
+        fwprintf(stderr, L"%s\n", s_isZh ? L"错误: 未找到 FanSeeSee.exe（应与代理 fcc.exe 同目录）" : L"Error: FanSeeSee.exe not found alongside fcc.exe (cli proxy)");
         return 1;
     }
 
@@ -190,7 +193,7 @@ int main(int argc, char* argv[]) {
 
     // lpCommandLine: "fccPath" [args...]（引号后必须有空格分隔）
     // 代理调用强制允许多开 — 无条件附加 --allow-multi,
-    //   fcc.exe 跳过单实例检查(killExistingInstance)不杀已有实例。调试/多
+    //   FanSeeSee.exe 跳过单实例检查(killExistingInstance)不杀已有实例。调试/多
     //   实例场景经 fcc_cli 启动的查看器并存; 端口须显式区分(--debug-server
     //   默认8620撞端口会启动失败, 不影响多开语义)。--host远程客户端模式
     //   本就不做单实例检查, 附加参数零副作用。
@@ -222,9 +225,9 @@ int main(int argc, char* argv[]) {
         CloseHandle(hStdoutRead); CloseHandle(hStdoutWrite); free(cmdLine); return 1;
     }
 
-    // ---- 3.5 把调用者 cwd 传给 fcc.exe ----
-    // 本代理把子进程工作目录固定为 fcc.exe 所在目录, 用户 shell 的相对路径
-    // (--lua 脚本文件等)会解析失败; 通过环境变量透传调用者 cwd, fcc.exe 侧
+    // ---- 3.5 把调用者 cwd 传给 FanSeeSee.exe ----
+    // 本代理把子进程工作目录固定为 FanSeeSee.exe 所在目录, 用户 shell 的相对路径
+    // (--lua 脚本文件等)会解析失败; 通过环境变量透传调用者 cwd, FanSeeSee.exe 侧
     // --lua 文件探测未命中时回退按此目录解析。CreateProcessW 的
     // lpEnvironment=NULL → 子进程继承本进程环境块, 无需自建 env block。
     {
@@ -234,11 +237,11 @@ int main(int argc, char* argv[]) {
             SetEnvironmentVariableW(L"FCC_CLI_CWD", callerCwd);
     }
 
-    // ---- 3.6 Job Object — 杀 fcc_cli.exe 时连带终止 fcc.exe 进程树 ----
-    // taskkill /F 即 TerminateProcess, 用户态无清理机会, fcc.exe 会成孤儿。
+    // ---- 3.6 Job Object — 杀代理 fcc.exe 时连带终止 FanSeeSee.exe 进程树 ----
+    // taskkill /F 即 TerminateProcess, 用户态无清理机会, FanSeeSee.exe 会成孤儿。
     // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 是内核机制: 本进程(唯一 Job 句柄
-    // 持有者)死亡(含强杀)时内核关闭句柄 → 自动终止 Job 内全部进程(fcc.exe
-    // 及其子进程树)。JOB_OBJECT_LIMIT_BREAKAWAY_OK 允许 fcc.exe 内部用
+    // 持有者)死亡(含强杀)时内核关闭句柄 → 自动终止 Job 内全部进程(FanSeeSee.exe
+    // 及其子进程树)。JOB_OBJECT_LIMIT_BREAKAWAY_OK 允许 FanSeeSee.exe 内部用
     // CREATE_BREAKAWAY_FROM_JOB 启动需独立存活的新实例(如设置"打开..."换文件)。
     // 任一步失败均容错降级: 退化为现状(不连带), 不阻塞代理功能。
     HANDLE hJob = CreateJobObjectW(NULL, NULL);
@@ -253,14 +256,14 @@ int main(int argc, char* argv[]) {
         }
     }
     // 代理进程自身先入 Job — Win8+ 内核保证 CreateProcess 的子进程
-    // 原子地嵌套继承父的全部 Job, fcc.exe 出生第一条指令即在 Job 内。相比
+    // 原子地嵌套继承父的全部 Job, FanSeeSee.exe 出生第一条指令即在 Job 内。相比
     // "挂起创建→事后 Assign→恢复"模式, 消除并发启动场景下事后 Assign 的
-    // 竞态失败窗口(Assign 失败 → fcc.exe 逃逸成孤儿)。
+    // 竞态失败窗口(Assign 失败 → FanSeeSee.exe 逃逸成孤儿)。
     if (hJob) {
         if (!AssignProcessToJobObject(hJob, GetCurrentProcess())) {
             fwprintf(stderr, L"%s %lu\n",
-                     s_isZh ? L"警告: 代理进程加入Job失败, 强杀代理将不连带结束 fcc.exe"
-                            : L"Warning: AssignProcessToJobObject(self) failed, killing proxy won't kill fcc.exe",
+                     s_isZh ? L"警告: 代理进程加入Job失败, 强杀代理将不连带结束 FanSeeSee.exe"
+                            : L"Warning: AssignProcessToJobObject(self) failed, killing proxy won't kill FanSeeSee.exe",
                      GetLastError());
         }
     }
@@ -276,19 +279,19 @@ int main(int argc, char* argv[]) {
     PROCESS_INFORMATION pi = {};
 
     BOOL ok = CreateProcessW(
-        fccPath,       // lpApplicationName: fcc.exe full path (unquoted)
+        fccPath,       // lpApplicationName: FanSeeSee.exe full path (unquoted)
         cmdLine,       // lpCommandLine: "fccPath" args... (quoted path + args)
         NULL, NULL,    // default security attributes (handles inherit via bInheritHandles)
         TRUE,          // bInheritHandles: required for STARTF_USESTDHANDLES pipe inheritance
         // 不需 CREATE_SUSPENDED — 上方父进程已自入 Job,
-        // fcc.exe 由内核 CreateProcess 原子路径自动嵌套继承, 出生即在 Job 内。
+        // FanSeeSee.exe 由内核 CreateProcess 原子路径自动嵌套继承, 出生即在 Job 内。
         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
         NULL,          // inherit parent environment
         workDir,       // working directory = fcc's directory (trailing \)
         &si, &pi);
 
     if (!ok) {
-        fwprintf(stderr, L"%s %lu\n", s_isZh ? L"错误: 启动 fcc.exe 失败" : L"Error: CreateProcess(fcc.exe) failed", GetLastError());
+        fwprintf(stderr, L"%s %lu\n", s_isZh ? L"错误: 启动 FanSeeSee.exe 失败" : L"Error: CreateProcess(FanSeeSee.exe) failed", GetLastError());
         CloseHandle(hStdoutRead); CloseHandle(hStdoutWrite);
         CloseHandle(hStderrRead); CloseHandle(hStderrWrite); free(cmdLine);
         // hJob 不显式关闭: 本进程已在 Job 内, CloseHandle 会立即触发内核
@@ -297,7 +300,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // fcc.exe 已由上方"父自入 Job"+内核自动嵌套继承纳入 Job
+    // FanSeeSee.exe 已由上方"父自入 Job"+内核自动嵌套继承纳入 Job
     // (Win8+ 项目最低支持 Win10)。此处不再事后 Assign: 重复 Assign 已关联
     // 进程语义有歧义, 且并发场景存在瞬时失败窗口(见 3.6 注释)。
 
@@ -327,7 +330,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // ---- 6. 等待 fcc.exe 退出 ----
+    // ---- 6. 等待 FanSeeSee.exe 退出 ----
     WaitForSingleObject(pi.hProcess, INFINITE);
 
     DWORD exitCode = 0;
@@ -339,7 +342,7 @@ int main(int argc, char* argv[]) {
 
     CloseHandle(thOut); CloseHandle(thErr); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
 
-    // hJob 不显式关闭 — fcc.exe 已退出(上方等待完毕), Job 内仅剩
+    // hJob 不显式关闭 — FanSeeSee.exe 已退出(上方等待完毕), Job 内仅剩
     // 本进程自身; 显式 CloseHandle 会立即触发内核 kill-on-close 杀掉自身并
     // 覆盖透传的退出码。由进程退出时内核回收句柄, 届时 Job 内无存活进程。
 

@@ -30,7 +30,7 @@ zip_reader.h 的 DEFLATE 分支引用 stb_image 解压符号，本测试条目�
 build_pay_tests\crypto_tests.exe --make-fixture <明文.fcc> <输出.fcc> <密码>
 ```
 把明文 `.fcc` 的全部条目以 `FCE1(slot0)` 重写为全加密容器（`security.bin`
-明文头，KDF 降档 t=1/m=1MiB/p=1 以便秒级验证），供真实 `fcc.exe` 冒烟：
+明文头，KDF 降档 t=1/m=1MiB/p=1 以便秒级验证），供真实 `FanSeeSee.exe` 冒烟：
 打开该档必须弹密码输入框（看图与编辑器载入路径同口径）。
 
 ## 覆盖矩阵
@@ -53,6 +53,6 @@ build_pay_tests\crypto_tests.exe --make-fixture <明文.fcc> <输出.fcc> <密�
 ## 未覆盖（设计取舍）
 
 `buildFcpEntries`/`parseFcp` 的容器级加密写读、`writeFcpSecurityEntry` 与
-工具面板交互依赖 avif/webp 编解码与 ImGui，属集成层：真实 `fcc.exe`
+工具面板交互依赖 avif/webp 编解码与 ImGui，属集成层：真实 `FanSeeSee.exe`
 冒烟（`--exit-sec 5` + debug-server 截图）覆盖，输入用上文 `--make-fixture`
 产物。

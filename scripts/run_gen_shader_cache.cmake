@@ -3,7 +3,7 @@
 #
 # Why a cmake -P wrapper instead of a direct COMMAND?
 #  - #1708: cache prewarming MUST NOT break the build - concurrent GPU/GL
-#    context races can crash fcc.exe (exit 2); runtime recompiles on demand,
+#    context races can crash FanSeeSee.exe (exit 2); runtime recompiles on demand,
 #    so a failed prewarm is cosmetic, not fatal. -> COMMAND_ERROR_IS_ANY.
 #  - #8319: wrapping via `cmd /c "... & exit /b 0"` is unusable in MSBuild
 #    CustomBuild lines: quoted paths break cmd /c quote nesting (#1708 tried
@@ -16,7 +16,7 @@
 #   cmake -DFCC_EXE=<target file> -DFCC_CACHE_DIR=<dir> -P <this script>
 #
 # #1784R3 (风主 "build.bat 报错且乱码" 根治):
-#  旧版把子进程 stderr 原样 message(WARNING) 进控制台 — fcc.exe 的中文
+#  旧版把子进程 stderr 原样 message(WARNING) 进控制台 — 主程序的中文
 #  日志(dbgPrint)本来就写 stderr, UTF-8 中文经 GBK 控制台显示=乱码;
 #  且正常运行日志被贴上 "CMake Warning" 标签 = 看似构建报错。
 #  新版: 子进程 stdout/stderr 全部落文件(事后可诊断, 控制台零污染);

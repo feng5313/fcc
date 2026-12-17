@@ -7,8 +7,8 @@
 
 ## 1. 版本与产物
 
-- [ ] 主分支 `install.bat` 全量构建通过，安装到 `%LOCALAPPDATA%\fcc` 冒烟正常
-  （`fcc.exe --exit-sec 5` exit 0）
+- [ ] 主分支 `install.bat` 全量构建通过，安装到 `%LOCALAPPDATA%\FanSeeSee` 冒烟正常
+  （`FanSeeSee.exe --exit-sec 5` exit 0）
 - [ ] `build/fcc_build_version.txt` 文件 = 待发布版本 `M.m.b`（构建自动递增，发布前核对无手误；
       文件缺失时构建自动从最新 git tag +1 初始化；**build 段固定 3 位零填充**（如 `0.38.067`），
       001..999 溢出进 minor——版本串/文件名字典序 = 数值序，tag 与 asset 名须保持同格式）

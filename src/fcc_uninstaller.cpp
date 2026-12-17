@@ -27,6 +27,7 @@
 
 #ifdef FCC_SELF_SEAL
 #include "self_seal.h"  // #2413(风主令): Release 运行期自校验
+#include "app_names.h"  // #3494: 主程序产物名(零依赖 constexpr)
 #endif
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
@@ -143,7 +144,10 @@ static const wchar_t* kInstallFiles[]={
     // (#2624) 本清单仅作两处兜底: ①无 manifest 的旧版安装回退删除表;
     // ②旧版 manifest(无哨兵)中 plugins\ 用户插件的内置白名单。
     // 新版清单由安装器写入并以哨兵行精确分区 — 不再依赖本表同步。
-    L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",L"FccThumb.dll",
+    // (#3494) 改名: 主程序 FanSeeSee.exe + 符号表 FanSeeSee.map; 命令行代理 fcc.exe;
+    // 旧版产物 fcc_cli.exe/fcc_cli.map/fcc.map(旧主程序符号表)一并列入, 卸载旧版安装残留。
+    L"FanSeeSee.exe",L"FanSeeSee.map",L"fcc.exe",L"fcc.map",L"fcc.ico",L"uninstall.exe",L"LICENSE",
+    L"fcc_cli.exe",L"fcc_cli.map",L"map.hash",L"FccThumb.dll",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
     L"plugins\\fcc_webm_plugin.dll",L"plugins\\fcc_videoenc_plugin.dll",
     L"lua\\explorer.lua",
@@ -231,7 +235,8 @@ static void KillFccInDir(const std::wstring&dir){
         bool found=false;
         if(Process32FirstW(snap,&pe)){
             do{
-                if(_wcsicmp(pe.szExeFile,L"fcc.exe")!=0||pe.th32ProcessID==myPid)continue;
+                // (#3494) 主程序 FanSeeSee.exe + 代理/旧主程序 fcc.exe, 限安装目录内
+                if((_wcsicmp(pe.szExeFile,L"FanSeeSee.exe")!=0&&_wcsicmp(pe.szExeFile,L"fcc.exe")!=0)||pe.th32ProcessID==myPid)continue;
                 HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
                 if(!h)continue;
                 wchar_t path[MAX_PATH]{};
@@ -632,7 +637,7 @@ static bool DoUninstall(){
     size_t lastSlash=dir.find_last_of(L'\\');
     if(lastSlash==std::wstring::npos)return false;
     dir.resize(lastSlash);
-    std::wstring exe=dir+L"\\fcc.exe";
+    std::wstring exe=dir+L"\\"+appname::kMainExeW;   // (#3494) 主程序(卸载联动 --autostart-off 等)
     // #2624: 先读 stub 实录的 MSIX FamilyName(步骤 3 会清该值), 卸载尾部
     // 据它联动移除 MSIX 包装包
     std::wstring msixFamily;

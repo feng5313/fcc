@@ -2977,7 +2977,7 @@ void openFileDialogPicker() {
       si.cb = sizeof(si);
       PROCESS_INFORMATION pi = {};
       std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
-      // CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
+      // CREATE_BREAKAWAY_FROM_JOB — 从命令行代理 fcc.exe(原 fcc_cli.exe)启动的本实例
       // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(v.shouldExit),
       // 新实例必须脱离 Job 才不会被代理的 Job 连坐杀死。本实例不经 fcc_cli
       // 启动(如双击)时不在任何 Job 中, 此标志无效果(MSDN: no effect)。

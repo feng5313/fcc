@@ -2,7 +2,7 @@
 // compat.cpp — P7 版本兼容管理实现（docs/data-compatibility-refine.md §8 / R9）
 //
 // 纯逻辑：仅依赖 nlohmann/json 与标准库（无 log.cpp/Env 依赖），可同时编入
-// fcc.exe、fcc_lua_plugin.dll 与单测 harness。调用方负责日志与 UI。
+// 主程序(FanSeeSee.exe)、fcc_lua_plugin.dll 与单测 harness。调用方负责日志与 UI。
 // ============================================================================
 #include "compat.h"
 #include <charconv>

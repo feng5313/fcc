@@ -1,4 +1,4 @@
-# 把 installer_stub.exe 收成 C++ 字节数组, 链进 fcc.exe, 供 --installer 写外壳。
+# 把 installer_stub.exe 收成 C++ 字节数组, 链进主程序 FanSeeSee.exe, 供 --installer 写外壳。
 from __future__ import print_function
 import sys
 

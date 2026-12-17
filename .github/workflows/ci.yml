@@ -7,7 +7,7 @@
 #            lint: scripts/tests/quality_gate.py（空体 catch(...) / 裸 dbgPrint /
 #            mpv_plugin_impl 显式 try/catch，基线计数制，新增即红）
 #   test   — ctest 套件真实入口（fcc_i18n_tests + fcc_engine_tests，纯 CPU 脱 GPU）
-#            + GUI 启动冒烟(fcc.exe --exit-sec 5)                          [硬门禁]
+#            + GUI 启动冒烟(FanSeeSee.exe --exit-sec 5)                  [硬门禁]
 #            windows-latest runner 无独显（WARP 软渲），失败阻断；仅
 #            workflow_dispatch（手动）允许软失败，用于取诊断日志。
 name: CI
@@ -64,7 +64,7 @@ jobs:
       - name: CLI smoke (CPU-only, hard gate)
         shell: cmd
         run: |
-          build\Release\fcc.exe --help > cli_help.log 2>&1
+          build\Release\FanSeeSee.exe --help > cli_help.log 2>&1
           if errorlevel 1 exit /b 1
           echo CLI smoke OK
 
@@ -82,9 +82,9 @@ jobs:
           # 报告 map_hash 在对应 artifact 取回 map/PDB 精确符号化(历史崩溃
           # 可回溯, 与本地 crash/maps 归档链互补)。
           path: |
-            build/Release/fcc.exe
-            build/Release/fcc.pdb
-            build/Release/fcc.map
+            build/Release/FanSeeSee.exe
+            build/Release/FanSeeSee.pdb
+            build/Release/FanSeeSee.map
             build/Release/map.hash
             build/Release/plugins/*.dll
             build/Release/fcc_i18n_tests.exe
@@ -161,7 +161,7 @@ jobs:
       - name: GUI boot smoke (--exit-sec 5, hard gate)
         shell: cmd
         run: |
-          build\Release\fcc.exe --exit-sec 5 --log > boot_smoke.log 2>&1
+          build\Release\FanSeeSee.exe --exit-sec 5 --log > boot_smoke.log 2>&1
           set RC=%ERRORLEVEL%
           type boot_smoke.log
           exit /b %RC%

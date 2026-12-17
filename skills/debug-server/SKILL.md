@@ -1,6 +1,6 @@
 ---
 name: debug-server
-description: fcc 内置 HTTP 远程调试服务。启动 fcc --debug-server 后, 可通过 curl/HTTP 或 fcc.lua 脚本实时控制与查询运行中的 fcc.exe：调用所有模式所有UI功能(toggle_settings/粒子面板/编辑器工具/视频控制等82个action)、添加修改属性线框(地面/水面/天空/布料/挂饰/人脸/树林/草地)、添加粒子发射器与改参数、加载控制FBX模型动画、读写193个config配置、渲染帧截图、性能度量基线(/perf/gpu pass聚合、/perf/locks 锁竞争、/perf/threads 逐线程CPU、/perf/wake 唤醒延迟、/perf/idle 空闲基线)。支持 fcc_cli.exe --lua "lua代码" 单命令直接执行lua(本地启动脚本/远程--host)。触发词: debug-server、fcc调试、远程控制fcc、UI自动化测试、线框自动化、粒子调试、fcc.action、fcc_cli --lua、性能基线、gpuprof、空闲CPU、锁竞争、唤醒延迟。
+description: fcc 内置 HTTP 远程调试服务。启动 fcc --debug-server 后, 可通过 curl/HTTP 或 fcc.lua 脚本实时控制与查询运行中的 FanSeeSee.exe(主程序, 原名 fcc.exe; 命令行代理 fcc.exe, 原名 fcc.exe)：调用所有模式所有UI功能(toggle_settings/粒子面板/编辑器工具/视频控制等82个action)、添加修改属性线框(地面/水面/天空/布料/挂饰/人脸/树林/草地)、添加粒子发射器与改参数、加载控制FBX模型动画、读写193个config配置、渲染帧截图、性能度量基线(/perf/gpu pass聚合、/perf/locks 锁竞争、/perf/threads 逐线程CPU、/perf/wake 唤醒延迟、/perf/idle 空闲基线)。支持 fcc.exe --lua "lua代码" 单命令直接执行lua(本地启动脚本/远程--host)。触发词: debug-server、fcc调试、远程控制fcc、UI自动化测试、线框自动化、粒子调试、fcc.action、fcc --lua、性能基线、gpuprof、空闲CPU、锁竞争、唤醒延迟。
 ---
 
 # fcc debug-server 调试技能
@@ -9,11 +9,12 @@ description: fcc 内置 HTTP 远程调试服务。启动 fcc --debug-server 后,
 
 ```bat
 :: 服务端(被调试方): 端口缺省 8620，用daemon工具运行避免阻塞流程！
-fcc.exe <图片或目录> --debug-server [port] --no-exit
+:: (#3494) 主程序 FanSeeSee.exe(原 fcc.exe); 命令行代理 fcc.exe(原 fcc.exe, 控制台包装)
+FanSeeSee.exe <图片或目录> --debug-server [port] --no-exit
 
 :: 客户端(跨机远程执行lua): 把代码发往远程 debug-server, 打印结果即退出
 fcc.exe --host 192.168.1.5[:8620] --lua <lua代码字符串|script.lua>
-fcc_cli.exe --host 127.0.0.1:8620 --lua "print('hi'); return fcc.env_get('app.version')"
+fcc.exe --host 127.0.0.1:8620 --lua "print('hi'); return fcc.env_get('app.version')"
 ```
 
 - 自动测试须加 `--exit-sec 5`（5秒自动退出）；交互调试用 `--no-exit`。
@@ -26,19 +27,19 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "print('hi'); return fcc.env_get('app.ve
 
 ```bat
 :: 1. 单命令直接运行lua代码串(无图=显示内嵌fcc.jpg) — 启动脚本语义
-fcc_cli.exe --lua "print('hello'); return 6*7"
+fcc.exe --lua "print('hello'); return 6*7"
 
 :: 2. 带图片: lua 作为启动脚本, 打印结果后查看器保持运行(不退出!)
-fcc_cli.exe D:\pics\a.jpg --lua "fcc.show_toast('hi')"
+fcc.exe D:\pics\a.jpg --lua "fcc.show_toast('hi')"
 
-:: 3. lua 文件(相对路径按调用者 cwd 解析 — fcc_cli 透传 FCC_CLI_CWD)
-fcc_cli.exe --lua scripts\setup.lua
+:: 3. lua 文件(相对路径按调用者 cwd 解析 — 代理 fcc.exe 透传 FCC_CLI_CWD)
+fcc.exe --lua scripts\setup.lua
 
 :: 4. 一次性求值后自动关闭窗口: 代码里调 fcc.exit()
-fcc_cli.exe --lua "print(1+1); fcc.exit()"
+fcc.exe --lua "print(1+1); fcc.exit()"
 
 :: 5. 远程操作 debug-server(纯客户端, 不开窗口, 打印远程结果即退出)
-fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
+fcc.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 ```
 
 **退出语义（#1835 风主钦定）**：
@@ -169,8 +170,8 @@ curl -X POST http://127.0.0.1:8621/rpc/overlay/add ^
   -d "{\"kind\":\"cloth\",\"rect\":true,\"points\":[[0.3,0.3],[0.7,0.3],[0.7,0.7],[0.3,0.7]]}"
 curl http://127.0.0.1:8621/rpc/overlay/list
 
-:: 4. 单命令远程求值(fcc_cli 不开窗口, 结果即命令输出)
-fcc_cli.exe --host 127.0.0.1:8621 --lua "print(#fcc.actions()); return 'ok'"
+:: 4. 单命令远程求值(代理 fcc.exe 不开窗口, 结果即命令输出)
+fcc.exe --host 127.0.0.1:8621 --lua "print(#fcc.actions()); return 'ok'"
 
 :: 5. #1873 重启进程(换端口/换参数) — 2s后新实例接管, curl会先收到ok再断连
 curl "http://127.0.0.1:8620/restart?args=--debug-server+8621+--no-exit"
@@ -315,4 +316,4 @@ curl "http://127.0.0.1:8620/perf/idle?seconds=10&mask=42"
 - /lua 执行环境=LuaJIT worker线程, 可并发多任务(结果按 taskid 路由); `?timeout` 缺省15s上限120s。
 - screenshot 只截 fcc 自渲染内容(非屏幕DC), 默认抓图片区域, 带 x/y/w/h 抓任意渲染区(像素=渲染分辨率); **默认不含ImGui UI层, 验证UI内容必须 `?layer=all`** (详见上方"截图端点详解")。#1839起默认返回PNG(RGB24), `?fmt=bmp`为兼容24bpp BMP; 编码在HTTP连接线程, 渲染线程仅做像素转储。
 - 安全边界: 调试模式显式开启; `fcc.exit()` / `fcc.rpc('app','exit')` / `ui.trigger('exit')` / exit action 会真实退出程序。
-- 相对路径 lua 文件: fcc_cli.exe 把子进程 cwd 固定为 exe 目录, 但会通过 `FCC_CLI_CWD` 环境变量透传调用者 cwd — 相对路径先按进程 cwd 探测、未命中按调用者 cwd 解析。
+- 相对路径 lua 文件: fcc.exe 把子进程 cwd 固定为 exe 目录, 但会通过 `FCC_CLI_CWD` 环境变量透传调用者 cwd — 相对路径先按进程 cwd 探测、未命中按调用者 cwd 解析。

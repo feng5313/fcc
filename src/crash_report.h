@@ -94,7 +94,7 @@ std::string demangleMsvc(const std::string& decorated);
 struct StackFrameInput {
     uint64_t addr;      // 绝对地址（仅记录展示用）
     uint64_t rva;       // 相对模块基址偏移
-    const char* mod;    // 模块 basename（如 "fcc.exe"）
+    const char* mod;    // 模块 basename（如 "FanSeeSee.exe"）
 };
 struct ReportInput {
     const char* timeStr;      // "2026-09-14 01:23:45"

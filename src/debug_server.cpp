@@ -60,6 +60,7 @@
 #include "plugins/plugin_host.h"
 #include "viewer.h"
 #include "main_dispatch.h"  // (#2220) mainThreadSync: /input_hittest 主线程查询
+#include "app_names.h"     // #3494: 主程序映像名(线程转储模块名)
 #include "gpu_profiler.h"   // (G-6 #3111) /perf/gpu pass级聚合
 #include "lock_stats.h"     // (G-6 #3111) /perf/locks 锁竞争度
 
@@ -543,8 +544,8 @@ nlohmann::json buildHelpJson() {
         "fcc.exit() — 安全退出(配置落盘/资源回收)",
     });
     h["client"] =
-        "fcc_cli.exe --host <ip:port> --lua \"<lua代码>\" — 远程单命令客户端"
-        "(不开窗口, 打印结果即退出)";
+        "fcc.exe --host <ip:port> --lua \"<lua代码>\" — 远程单命令客户端"
+        "(命令行代理 fcc.exe, 不开窗口, 打印结果即退出)";
     return h;
 }
 
@@ -606,10 +607,10 @@ nlohmann::json sampleThreadCpu(int windowMs) {
         DWORD id;
         CpuTimes t0;
         uintptr_t start = 0;
-        uint64_t exeOff = 0;      // fcc.exe 内偏移(可符号化); 非 exe 线程=0
+        uint64_t exeOff = 0;      // 主程序内偏移(可符号化); 非 exe 线程=0
         char module[80] = {};     // 起始地址所属模块名(驱动/运行库线程归因)
     };
-    // 线程起始地址(NtQueryInformationThread, 无公开头声明) — 配合 fcc.map
+    // 线程起始地址(NtQueryInformationThread, 无公开头声明) — 配合 FanSeeSee.map
     // 离线符号化, 把 CPU 归因落到具体函数(轮询循环/worker)
     // ⚠ 原型必须 5 参: (HANDLE, CLASS, PVOID, ULONG len, PULONG returnLength)
     //   漏掉第 5 参=内核向垃圾指针写返回长度 → 堆损坏 0xC0000374(#3111实测)
@@ -683,8 +684,8 @@ nlohmann::json sampleThreadCpu(int windowMs) {
                            {"role", e.id == fcc::mainThreadWinId() ? "main" : "worker"},
                            {"cpuUs", us},
                            {"cpuPctCore", wallUs > 0 ? us / wallUs * 100.0 : 0.0},
-                           // fcc.exe 内偏移(离线 fcc.map 符号化); 非exe线程带模块名
-                           {"module", e.exeOff ? "fcc.exe" : std::string(e.module)},
+                           // 主程序内偏移(离线 FanSeeSee.map 符号化); 非exe线程带模块名
+                           {"module", e.exeOff ? appname::kMainExeA : std::string(e.module)},
                            {"exeOffset", e.exeOff},
                            {"startAddr", (uint64_t)e.start}});
     }

@@ -82,7 +82,7 @@ static std::string utf8ToAcp(const char* utf8, int len) {
     return a;
 }
 
-// fcc.exe 与 fcc_cli.exe 之间的管道协议统一为 UTF-8（ACP/UTF-8 混流无法
+// 主程序与命令行代理 fcc.exe(原 fcc_cli.exe)之间的管道协议统一为 UTF-8（ACP/UTF-8 混流无法
 // 同时正确解码 → 乱码）。fcc_cli 端用 CP_UTF8 解码 + WriteConsoleW 显示,
 // 任何控制台代码页下中文均正确；管道/文件重定向保持 UTF-8 字节。
 // utf8ToAcp 供 dbgPrint（Visual Studio 输出窗等 ACP 消费者）使用。

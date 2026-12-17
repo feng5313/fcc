@@ -48,14 +48,14 @@ build_pay_tests\updater_tests.exe
 - UI 渲染段（`renderAboutUpdateSection`）：交付形态编译，人工/debug-server
   截屏验证（P3 同款验收方式）。
 
-## mock 端到端（真实 fcc.exe，验收用）
+## mock 端到端（真实 FanSeeSee.exe，验收用）
 
 ```bat
 rem #12500: 自动检查为事件驱动 — 仅用户打开文件时异步触发（≤1次/天, 失败不
 rem 重试）；无文件参数启动/后台进程(--gen-thumb/--desktop-wallpaper)不检查。
 rem 需安装版(update.enabled=true; 开发树 exe 不启动 worker)。
 set FCC_UPD_MOCK=1
-"%LOCALAPPDATA%\fcc\fcc.exe" 某图.jpg --debug-server --no-exit --exit-sec 60
+"%LOCALAPPDATA%\FanSeeSee\FanSeeSee.exe" 某图.jpg --debug-server --no-exit --exit-sec 60
 :: 另开终端（打开文件后异步流转；不带文件参数启动则保持 IDLE=不检查）：
 curl http://127.0.0.1:8620/env?prefix=update.
 :: auto 链验证（config.* 全字段桥实时可写）：

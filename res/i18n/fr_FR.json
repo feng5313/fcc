@@ -2335,7 +2335,7 @@
     "错误: 写入目标文件失败: %s\n": "Erreur : échec d'écriture du fichier cible : %s\n",
     "安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n": "Installeur généré : %s\nexe de base %llu octets + charge %llu octets (%zu fichiers)\n",
     "错误: 无法创建安装目录: %s": "Erreur : impossible de créer le répertoire d'installation : %s",
-    "错误: 无法写入 fcc.exe (目标可能被占用)": "Erreur : impossible d'écrire fcc.exe (cible peut-être verrouillée)",
+    "错误: 无法写入主程序 FanSeeSee.exe (目标可能被占用)": "Erreur : impossible d'écrire FanSeeSee.exe (cible peut-être verrouillée)",
     "错误: 提取失败: %s": "Erreur : échec d'extraction : %s",
     "下载失败，请检查网络后重试": "Échec du téléchargement, vérifiez le réseau puis réessayez",
     "下载内容异常(文件过小)，已放弃": "Contenu téléchargé anormal (fichier trop petit), abandonné",

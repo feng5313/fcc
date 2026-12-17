@@ -5,16 +5,17 @@ crash_to_callstack.py — fcc 崩溃报告(.txt) → 真实函数名调用栈
 
 把 crashrep 落盘的崩溃报告（exe 目录 crash 子目录，如 build\\Release\\crash\\
 *.txt，格式见 src/crash_report.cpp buildReportText）中的 `模块+RVA` 栈帧，用
-Release 构建产出的 MSVC 链接器 MAP 文件（build\\Release\\fcc.map，/MAP 生成，
-与 exe 同目录）符号化为真实函数名（dbghelp UnDecorateSymbolName 反修饰）。
+Release 构建产出的 MSVC 链接器 MAP 文件（build\\Release\\FanSeeSee.map，/MAP 生成，
+与 exe 同目录；#3494 主程序 fcc.exe 已改名 FanSeeSee.exe，map 名随之）符号化为
+真实函数名（dbghelp UnDecorateSymbolName 反修饰）。
 
 报告 map_hash 行(exe 旁 map.hash 的指纹, 构建期 scripts/gen_map_hash.cmake
-生成)与本脚本计算的 fcc.map SHA-256 比对 → 确定 MAP 文件正确(同一次链接
+生成)与本脚本计算的 FanSeeSee.map SHA-256 比对 → 确定 MAP 文件正确(同一次链接
 产物)，不符则醒目告警(符号可能全错)。
 
-map 来源: 开发树 build\\Release\\fcc.map(默认)；安装目录报告
-(%LOCALAPPDATA%\\fcc\\crash 等)自动改用报告旁 fcc.map(安装包以 fcc.map.lz
-压缩携带, 安装时解压还原, #9662)。
+map 来源: 开发树 build\\Release\\FanSeeSee.map(默认)；安装目录报告
+(%LOCALAPPDATA%\\FanSeeSee\\crash 等)自动改用报告旁 FanSeeSee.map(安装包以
+FanSeeSee.map.lz 压缩携带, 安装时解压还原, #9662)。
 
 用法:
   python scripts/crash_to_callstack.py                          # 默认目录最新一份
@@ -239,7 +240,7 @@ class Symbolizer:
             self.map_stems[p.stem.lower()] = p
 
     def map_for(self, module: str) -> MapFile | None:
-        """模块名(如 fcc.exe / KERNELBASE.dll) -> 对应 MapFile（惰性加载）。"""
+        """模块名(如 FanSeeSee.exe / KERNELBASE.dll) -> 对应 MapFile（惰性加载）。"""
         stem = Path(module).stem.lower()
         if stem in self.maps:
             return self.maps[stem]
@@ -287,7 +288,7 @@ def resolve_report(report: CrashReport, sym: Symbolizer,
             h.get('file_raw', '?'), h.get('file_hash', '?')))
 
     # 栈中出现的自有模块 map 预加载（校验信息独立成行，不依赖 exc_module）
-    own_stems = ('fcc', 'fcc_cli')
+    own_stems = ('fanseesee', 'fcc')   # 主程序 + 命令行代理(旧报告的 fcc 主程序帧亦按 fcc map 兜底)
     for stem in own_stems:
         sym.map_for(stem + '.exe')
 
@@ -301,20 +302,22 @@ def resolve_report(report: CrashReport, sym: Symbolizer,
             print('  exc: %s+%s   [no map]' % (mod, rva))
 
     # 已加载 map 概览 + 指纹校验。报告 map_hash 语义 = 崩溃实例 exe 旁
-    # map.hash（fcc.map 指纹，构建期 gen_map_hash.cmake 生成）→ 只与
-    # fcc.map 比对；其余 map 仅展示指纹供人工核对。
+    # map.hash（主程序 FanSeeSee.map 指纹，构建期 gen_map_hash.cmake 生成）→ 只与
+    # 主程序 map 比对；其余 map 仅展示指纹供人工核对。
+    # (#3494) 模块 stem: 主程序 fanseesee(原 fcc), 命令行代理 fcc(原 fcc_cli)。
     # 指纹不符（开发目录并行构建高频重链）→ 优先取构建期归档的崩溃构建
     # 专属 map（crash/maps/<hash>.map，gen_map_hash.cmake 每次重链自动
     # 留存，#2198）精确符号化；无归档才拒绝（宁缺毋错）；--force 可强行
     # 符号化（诊断用）。
+    MAIN, CLI = 'fanseesee', 'fcc'
     hash_ok = True
-    for stem in ('fcc', 'fcc_cli'):
+    for stem in (MAIN, CLI):
         m = sym.maps.get(stem)
         if not isinstance(m, MapFile):
             continue
         rh = h.get('map_hash', '')
-        if stem != 'fcc' or not rh:
-            if stem == 'fcc':
+        if stem != MAIN or not rh:
+            if stem == MAIN:
                 verdict = ('report has no map_hash (crash exe had no map.hash; '
                            'map timestamp %08x)' % (m.timestamp or 0))
             else:
@@ -331,14 +334,14 @@ def resolve_report(report: CrashReport, sym: Symbolizer,
                     sym.notes.append('archived map load failed: %s (%s)'
                                      % (arch.name, e))
             if am is not None and am.hash16 == rh:
-                sym.maps['fcc'] = am   # 崩溃构建专属 map 精确符号化
+                sym.maps[MAIN] = am   # 崩溃构建专属 map 精确符号化
                 verdict = ('map hash %s != report %s - DIFFERENT build, '
                            'using ARCHIVED map of crashed build: %s'
                            % (m.hash16, rh, arch))
             else:
                 hash_ok = False
                 verdict = ('WARNING: map hash %s != report map_hash %s - '
-                           'DIFFERENT build and no archived map, fcc frames '
+                           'DIFFERENT build and no archived map, main exe frames '
                            'NOT symbolized (%sforce to override)'
                            % (m.hash16, rh,
                               '--' if sym.force else 'use --'))
@@ -359,7 +362,7 @@ def resolve_report(report: CrashReport, sym: Symbolizer,
             print('  %3d: %s   [module not identified]' % (i, mod))
             continue
         stem = Path(mod).stem.lower()
-        if stem == 'fcc' and not hash_ok:
+        if stem == 'fanseesee' and not hash_ok:
             print('  %3d: %s   [map hash mismatch - not symbolized]'
                   % (i, raw_tok))
             unresolved += 1
@@ -399,12 +402,12 @@ def resolve_report(report: CrashReport, sym: Symbolizer,
 # ---------------------------------------------------------------------------
 def find_reports(args_paths: list[str]) -> list[Path]:
     if not args_paths:
-        # 默认目录：开发树 exe 目录 crash 子目录优先；%LOCALAPPDATA%\fcc\crash
+        # 默认目录：开发树 exe 目录 crash 子目录优先；%LOCALAPPDATA%\FanSeeSee\crash
         # 仅作默认安装位置的回退（安装目录可自定义 → 自定义安装请显式传路径）。
         bases = [Path(__file__).resolve().parent.parent / 'build' / 'Release' / 'crash']
         la = os.environ.get('LOCALAPPDATA', '')
         if la:
-            bases.append(Path(la) / 'fcc' / 'crash')
+            bases.append(Path(la) / 'FanSeeSee' / 'crash')
         newest: tuple[float, Path] | None = None
         for d in bases:
             if not d.is_dir():
@@ -466,7 +469,7 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, OSError):
             pass
 
-    # 报告定位（先于 map 定位 — 安装目录报告可用旁边的 fcc.map）
+    # 报告定位（先于 map 定位 — 安装目录报告可用旁边的 FanSeeSee.map）
     rc = 0
     report_args = list(args.reports)
     if args.crash:
@@ -485,14 +488,15 @@ def main(argv: list[str] | None = None) -> int:
     elif mp is not None:
         map_dir = mp
     else:
-        # 安装版报告（<安装目录>\crash\*.txt）：安装包带 fcc.map（安装时由
-        # fcc.map.lz 解压还原），优先用报告旁的 map；否则回退开发树
+        # 安装版报告（<安装目录>\crash\*.txt）：安装包带 FanSeeSee.map（安装时由
+        # FanSeeSee.map.lz 解压还原），优先用报告旁的 map；否则回退开发树
         # build\Release。
         map_dir = default_dir
         for rp in reports:
             parent = rp.parent
             if parent.name.lower() == 'crash' and \
-                    (parent.parent / 'fcc.map').is_file():
+                    ((parent.parent / 'FanSeeSee.map').is_file() or
+                     (parent.parent / 'fcc.map').is_file()):   # 旧版安装(fcc.map)
                 map_dir = parent.parent
                 print('map dir: %s (next to crash reports)' % map_dir)
                 break
@@ -507,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not sym.map_stems:
         print('ERROR: no .map files in %s - build Release first '
-              '(build.bat emits fcc.map)' % map_dir)
+              '(build.bat emits FanSeeSee.map)' % map_dir)
         return 2
     for rp in reports:
         try:

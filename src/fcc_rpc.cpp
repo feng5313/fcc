@@ -2275,7 +2275,7 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
     }
     if (!strcmp(op, "d3dtrace")) {
         // (#2808) FCC_D3DTRACE采样环形缓冲导出(rpc线程做IO, 渲染线程
-        // 只抓RVA — dbghelp死锁#13782教训)。导出后用 fcc.map 离线符号化。
+        // 只抓RVA — dbghelp死锁#13782教训)。导出后用 FanSeeSee.map 离线符号化。
         wchar_t dir[MAX_PATH];
         if (!GetTempPathW(MAX_PATH, dir)) {
             out["error"] = "GetTempPathW failed";

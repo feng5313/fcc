@@ -12,6 +12,7 @@
 //
 // DeleteShellExtensionInfo: 递归删除 .ext 键 + ProgID键
 // ============================================================================
+#include "app_names.h"  // #3494: 主程序/旧名(Applications 键迁移、MuiCache 清理)
 #include "file_association.h"
 #include "b64_util.h"   // #3301: b64::encode 统一实现(UCL hash编码)
 #include "log.h"
@@ -261,10 +262,27 @@ static bool registerFccCapabilities(const std::wstring& exePath) {
     return dirty;
 }
 
-// 写入 HKCU\Software\Classes\Applications\fcc.exe 的 FriendlyAppName（打开方式列表）
+// 写入 HKCU\Software\Classes\Applications\FanSeeSee.exe 的 FriendlyAppName（打开方式列表）
 // 返回是否写入了新值
+// (#3494) 主程序改名 fcc.exe→FanSeeSee.exe: Applications 键名随之迁移, 旧键
+// Applications\fcc.exe(其 open\command 指向旧主程序路径=现命令行代理)整体删除,
+// 覆盖安装后不留"打开方式"死条目。
 static bool registerFccFriendlyAppName(const std::wstring& exePath) {
-    const wchar_t* appKey = L"Software\\Classes\\Applications\\fcc.exe";
+    {
+        const std::wstring legacyAppKey =
+            std::wstring(L"Software\\Classes\\Applications\\") + appname::kLegacyMainExeW;
+        HKEY hLegacy;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, legacyAppKey.c_str(),
+                          0, KEY_READ | KEY_WRITE, &hLegacy) == ERROR_SUCCESS) {
+            LSTATUS rc = RegDeleteTreeW(hLegacy, nullptr);
+            RegCloseKey(hLegacy);
+            if (rc == ERROR_SUCCESS)
+                rc = RegDeleteKeyExW(HKEY_CURRENT_USER, legacyAppKey.c_str(), 0, 0);
+            if (rc == ERROR_SUCCESS) LOGI("[关联] 已删除旧版 Applications\\fcc.exe 键(改名迁移)\n");
+        }
+    }
+    const std::wstring appKeyW = std::wstring(L"Software\\Classes\\Applications\\") + appname::kMainExeW;
+    const wchar_t* appKey = appKeyW.c_str();
     HKEY hKey;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, appKey, 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
@@ -277,7 +295,7 @@ static bool registerFccFriendlyAppName(const std::wstring& exePath) {
     if (!exePath.empty()) {
         HKEY hCmd;
         if (RegCreateKeyExW(HKEY_CURRENT_USER,
-                            L"Software\\Classes\\Applications\\fcc.exe\\shell\\open\\command",
+                            (appKeyW + L"\\shell\\open\\command").c_str(),
                             0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
             std::wstring cmd = L"\"" + exePath + L"\" \"%1\"";
             dirty |= regSetStringIfChanged(hCmd, nullptr, cmd.c_str());
@@ -328,21 +346,26 @@ static bool cleanupLegacyFriendlyAppNameMuiCache() {
         if (r != ERROR_SUCCESS) { index++; continue; }
         index++;
 
-        // 只处理 fcc.exe 的 FriendlyAppName 缓存项
+        // 处理 FriendlyAppName 缓存项: 主程序当前名 FanSeeSee.exe 的废弃值,
+        // 以及旧名 fcc.exe(#3494 改名前)的全部值(映像已不是主程序, 一律清除)
         const wchar_t* suffix = L".FriendlyAppName";
         size_t nlen = wcslen(valueName);
         size_t slen = wcslen(suffix);
         if (nlen < slen || _wcsicmp(valueName + (nlen - slen), suffix) != 0)
             continue;
-        // 确认是 fcc.exe（路径末尾）
-        if (nlen < slen + 7) continue;
-        if (_wcsnicmp(valueName + (nlen - slen - 7), L"fcc.exe", 7) != 0)
-            continue;
+        const wchar_t* mainExe = appname::kMainExeW;      // "FanSeeSee.exe"
+        size_t mlen = wcslen(mainExe);
+        bool legacyName = (nlen >= slen + 7 &&
+                           _wcsnicmp(valueName + (nlen - slen - 7), L"fcc.exe", 7) == 0);
+        bool currentName = (nlen >= slen + mlen &&
+                            _wcsnicmp(valueName + (nlen - slen - mlen), mainExe, mlen) == 0);
+        if (!legacyName && !currentName) continue;
         if (type != REG_SZ) continue;
 
         const wchar_t* val = reinterpret_cast<const wchar_t*>(valueData);
-        // 始终清理已废弃的 "Fan See See - Image Viewer"
-        bool obsolete = (_wcsicmp(val, L"Fan See See - Image Viewer") == 0);
+        // 旧映像名条目整体废弃; 当前名的条目仅清理已废弃的英文名
+        bool obsolete = legacyName;
+        if (!obsolete) obsolete = (_wcsicmp(val, L"Fan See See - Image Viewer") == 0);
         // 中文 UI 上英文 "Fan See See" 也是残余
         if (!obsolete && isZhUi() && _wcsicmp(val, L"Fan See See") == 0)
             obsolete = true;

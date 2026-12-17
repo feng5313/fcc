@@ -101,7 +101,7 @@ static const char *injectHttp(const char *url, int &statusOut) {
 static void setupCommon() {
     crashrep::resetForTest();
     crashrep::setDirsForTest(g_crashDir.string().c_str(),
-                             g_exeDir.string().c_str(), "fcc.exe");
+                             g_exeDir.string().c_str(), "FanSeeSee.exe");
     crashrep::setHttpForTest(injectHttp);
     g_httpStatus = 0;
     g_httpBody.clear();
@@ -109,8 +109,8 @@ static void setupCommon() {
     g_httpLastUrl.clear();
     std::error_code ec;
     std::filesystem::remove_all(g_crashDir, ec);
-    // 隔离: 清上一用例注入 exe 目录的 fcc.map（"无 map" 用例依赖其缺席）
-    std::filesystem::remove(g_exeDir / "fcc.map", ec);
+    // 隔离: 清上一用例注入 exe 目录的 FanSeeSee.map（"无 map" 用例依赖其缺席）
+    std::filesystem::remove(g_exeDir / "FanSeeSee.map", ec);
 }
 
 // 制造一份「待提交报告 + 标记」（模拟 filter 落盘产物）。
@@ -125,17 +125,17 @@ static const char *kSampleReport =
     "os: Windows 10.0 build 26100\n"
     "exc_code: c0000094\n"
     "exc_addr: 00007ff6a81b2340\n"
-    "exc_module: fcc.exe+0009a1b0\n"
+    "exc_module: FanSeeSee.exe+0009a1b0\n"
     "thread: 8124\n"
     "mem_phys_mb: 16384/32768\n"
     "mem_virt_mb: 8192/134217727\n"
     "file_hash: 3f2a9c0d1b8e7f45\n"
     "file_raw: IMG_20260801.jpg\n"
     "stack:\n"
-    "  0: fcc.exe+0009a1b0\n"
-    "  1: fcc.exe+0009c2f8\n"
+    "  0: FanSeeSee.exe+0009a1b0\n"
+    "  1: FanSeeSee.exe+0009c2f8\n"
     "  2: ntdll.dll+001a2b3c\n"
-    " 10: fcc.exe+0000200a\n"
+    " 10: FanSeeSee.exe+0000200a\n"
     "=== end ===\n";
 
 static void seedPending(const char *reportName = "20260914_012345_C0000094.txt") {
@@ -154,7 +154,7 @@ static void seedPendingV2(const char *exeDir,
 // MSVC /MAP x64 真实格式 fixture（节选；Preferred load address 0x140000000；
 // Rva+Base 列为 16 位十六进制 VA；含 $ 编译器标签行 — 应被过滤）
 static const char *kMapFixture =
-    " fcc.exe\n"
+    " FanSeeSee.exe\n"
     "\n"
     " Timestamp is 66e4a1b2 (Sat Sep 14 01:00:00 2026)\n"
     "\n"
@@ -181,9 +181,9 @@ static const char *kMapFixture =
 
 // 归档 map fixture（#2198）：与 kMapFixture 关键 RVA 同布局但符号名不同
 // （0xb1b0 处 archivedPoint vs crashPoint）→ 归档命中用例借此证明符号化
-// 来源是 crash\maps\<hash>.map 归档而非当前 fcc.map
+// 来源是 crash\maps\<hash>.map 归档而非当前 FanSeeSee.map
 static const char *kMapFixture2 =
-    " fcc.exe\n"
+    " FanSeeSee.exe\n"
     "\n"
     " Timestamp is 66e4a1b9 (Sat Sep 14 01:00:07 2026)\n"
     "\n"
@@ -253,8 +253,8 @@ static void testReportTextSnapshot() {
     banner("report text: deterministic snapshot");
 
     crashrep::StackFrameInput frames[3];
-    frames[0].addr = 0x7ff6a81b2340ull; frames[0].rva = 0x9a1b0; frames[0].mod = "fcc.exe";
-    frames[1].addr = 0x7ff6a81c32f8ull; frames[1].rva = 0x9c2f8; frames[1].mod = "fcc.exe";
+    frames[0].addr = 0x7ff6a81b2340ull; frames[0].rva = 0x9a1b0; frames[0].mod = "FanSeeSee.exe";
+    frames[1].addr = 0x7ff6a81c32f8ull; frames[1].rva = 0x9c2f8; frames[1].mod = "FanSeeSee.exe";
     frames[2].addr = 0x7ffa12345678ull; frames[2].rva = 0x1a2b3c; frames[2].mod = "ntdll.dll";
 
     crashrep::ReportInput ri;
@@ -264,7 +264,7 @@ static void testReportTextSnapshot() {
     ri.osVer = "Windows 10.0 build 26100";
     ri.excCode = 0xC0000094u;
     ri.excAddr = 0x7ff6a81b2340ull;
-    ri.excModule = "fcc.exe";
+    ri.excModule = "FanSeeSee.exe";
     ri.excRva = 0x9a1b0;
     ri.threadId = 8124;
     ri.physAvailMb = 16384;
@@ -289,7 +289,7 @@ static void testReportTextSnapshot() {
         "os: Windows 10.0 build 26100\n"
         "exc_code: c0000094\n"
         "exc_addr: 00007ff6a81b2340\n"
-        "exc_module: fcc.exe+0009a1b0\n"
+        "exc_module: FanSeeSee.exe+0009a1b0\n"
         "thread: 8124\n"
         "mem_phys_mb: 16384/32768\n"
         "mem_virt_mb: 8192/134217727\n"
@@ -297,8 +297,8 @@ static void testReportTextSnapshot() {
         "file_raw: IMG_20260801.jpg\n"
         "map_hash: 0123456789abcdef\n"
         "stack:\n"
-        "  0: fcc.exe+0009a1b0\n"
-        "  1: fcc.exe+0009c2f8\n"
+        "  0: FanSeeSee.exe+0009a1b0\n"
+        "  1: FanSeeSee.exe+0009c2f8\n"
         "  2: ntdll.dll+001a2b3c\n"
         "=== end ===\n";
     CHECK(strcmp(buf, want) == 0);
@@ -310,7 +310,7 @@ static void testReportTextSnapshot() {
     for (int i = 0; i < 12; i++) {
         many[i].addr = 0x1000 + i;
         many[i].rva = 0x2000 + i;
-        many[i].mod = (i == 11) ? nullptr : "fcc.exe";
+        many[i].mod = (i == 11) ? nullptr : "FanSeeSee.exe";
     }
     ri.frames = many;
     ri.frameCount = 12;
@@ -323,7 +323,7 @@ static void testReportTextSnapshot() {
     CHECK(strstr(buf, "file_hash: \n") != nullptr);
     CHECK(strstr(buf, "map_hash: \n") != nullptr);
     CHECK(strstr(buf, " 11: 000000000000100b\n") != nullptr);  // 空 mod → 绝对地址
-    CHECK(strstr(buf, " 10: fcc.exe+0000200a\n") != nullptr);
+    CHECK(strstr(buf, " 10: FanSeeSee.exe+0000200a\n") != nullptr);
 
     // 截断安全：极小缓冲不越界
     char tiny[16];
@@ -338,8 +338,8 @@ static void testReportTextSnapshot() {
 static void testFingerprintStability() {
     banner("sha256: KAT + same-input consistency");
 
-    std::string s1 = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
-    std::string s1b = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
+    std::string s1 = "FanSeeSee.exe+0009a1b0\nFanSeeSee.exe+0009c2f8\nntdll.dll+001a2b3c\n";
+    std::string s1b = "FanSeeSee.exe+0009a1b0\nFanSeeSee.exe+0009c2f8\nntdll.dll+001a2b3c\n";
 
     // 同输入两次一致
     uint8_t f1[32], f1b[32];
@@ -632,7 +632,7 @@ static void testPruneOldReports() {
                  "=== fcc crash report ===\n"
                  "time: 2026-02-01 00:00:00\nversion: 1.2.13\nbuild: Release\n"
                  "exc_code: c0000005\nmap_hash: 0000000000000100\n"
-                 "stack:\n  0: fcc.exe+00001000\n=== end ===\n");
+                 "stack:\n  0: FanSeeSee.exe+00001000\n=== end ===\n");
     crashrep::startupCoreForTest();
     CHECK(std::filesystem::exists(g_crashDir / "maps" /
                                   "0000000000000100.map"));   // 被引用保留
@@ -652,11 +652,11 @@ static void testPruneOldReports() {
 // T9 MAP 符号化注入端到端（exe 目录 fixture → symText 标注）
 // =====================================================================================
 static void testSymbolizeEndToEnd() {
-    banner("symbolize: exe-dir fcc.map enriches preview body (demangled)");
+    banner("symbolize: exe-dir FanSeeSee.map enriches preview body (demangled)");
 
     setupCommon();
     seedPending();
-    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     g_httpStatus = 201;
     g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/200\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
@@ -665,16 +665,16 @@ static void testSymbolizeEndToEnd() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
     std::string body = crashrep::lastBodyForTest();
-    // fcc.exe 帧被标注为 demangled 名（排序表 0x1100,0x1200,0x1300,0x14a0,
+    // FanSeeSee.exe 帧被标注为 demangled 名（排序表 0x1100,0x1200,0x1300,0x14a0,
     // 0xb1b0,0xd1100；0x9a1b0 落在 0xb1b0 区间 → crashPoint+0x8f000）
-    CHECK(body.find("fcc.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
+    CHECK(body.find("FanSeeSee.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
     // exc_module 行同样标注（人类可读异常点）
-    CHECK(body.find("exc_module: fcc.exe+0009a1b0 -> crashPoint+0x8f000") !=
+    CHECK(body.find("exc_module: FanSeeSee.exe+0009a1b0 -> crashPoint+0x8f000") !=
           std::string::npos);
     // ntdll.dll 帧不标注
     CHECK(body.find("ntdll.dll+001a2b3c ->") == std::string::npos);
 
-    // --- 报告 map_hash 与 exe 旁 fcc.map 指纹比对 ---
+    // --- 报告 map_hash 与 exe 旁 FanSeeSee.map 指纹比对 ---
     // 上方 seedPending 的旧格式报告无 map_hash 行 → 跳过校验照常符号化
     // （向后兼容已隐式覆盖）。下面覆盖 正确指纹→符号化 / 错误指纹→跳过。
     uint8_t digest[32];
@@ -689,7 +689,7 @@ static void testSymbolizeEndToEnd() {
         rep.insert(rep.find("stack:\n"), ins);
         writeFileStr(g_crashDir / name, rep);
         writeFileStr(g_crashDir / "pending.flag", std::string(name) + "\n");
-        writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+        writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     };
     // 正确指纹 → 符号化生效
     seedWithMapHash(hex, "20260914_020000_C0000094.txt");
@@ -699,7 +699,7 @@ static void testSymbolizeEndToEnd() {
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
-    CHECK(body.find("fcc.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
+    CHECK(body.find("FanSeeSee.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
     // 错误指纹且无归档 map → 宁缺毋错，跳过符号化（附 note 行说明原因）
     seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
     g_httpStatus = 201;
@@ -708,13 +708,13 @@ static void testSymbolizeEndToEnd() {
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
-    CHECK(body.find("fcc.exe+0009a1b0 -> ") == std::string::npos);   // 原样无标注
-    CHECK(body.find("fcc.exe+0009a1b0") != std::string::npos);       // 帧行仍在
-    CHECK(body.find("note: fcc.map fingerprint != report map_hash") !=
+    CHECK(body.find("FanSeeSee.exe+0009a1b0 -> ") == std::string::npos);   // 原样无标注
+    CHECK(body.find("FanSeeSee.exe+0009a1b0") != std::string::npos);       // 帧行仍在
+    CHECK(body.find("note: FanSeeSee.map fingerprint != report map_hash") !=
           std::string::npos);                                        // 原因可见
 
     // --- 归档 map 命中（#2198）：构建期 gen_map_hash.cmake 按指纹归档
-    // crash\maps\<hash>.map。当前 fcc.map(kMapFixture) 与报告指纹
+    // crash\maps\<hash>.map。当前 FanSeeSee.map(kMapFixture) 与报告指纹
     // (=kMapFixture2，并行事务已重链场景)不符，但归档存在 → 用崩溃构建
     // 专属 map 精确符号化（符号名来自归档 fixture2 而非当前 fixture1）
     {
@@ -730,7 +730,7 @@ static void testSymbolizeEndToEnd() {
         writeFileStr(g_crashDir / "20260914_040000_C0000094.txt", rep);
         writeFileStr(g_crashDir / "pending.flag",
                      "20260914_040000_C0000094.txt\n");
-        writeFileStr(g_exeDir / "fcc.map", kMapFixture);   // 当前=重链后
+        writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);   // 当前=重链后
         std::filesystem::create_directories(g_crashDir / "maps");
         writeFileStr(g_crashDir / "maps" / (std::string(hex2) + ".map"),
                      kMapFixture2);                        // 归档=崩溃构建
@@ -740,7 +740,7 @@ static void testSymbolizeEndToEnd() {
         CHECK(crashrep::pendingLoadedForTest());
         crashrep::runSubmitForTest(false, nullptr);
         body = crashrep::lastBodyForTest();
-        CHECK(body.find("fcc.exe+0009a1b0 -> archivedPoint+0x8f000") !=
+        CHECK(body.find("FanSeeSee.exe+0009a1b0 -> archivedPoint+0x8f000") !=
               std::string::npos);   // 符号来自归档 map
         CHECK(body.find("crashPoint+0x8f000") == std::string::npos);
         CHECK(body.find("note: exe rebuilt after crash - symbolized "
@@ -757,17 +757,17 @@ static void testSymbolizeEndToEnd() {
             "time: 2026-09-14 05:00:00\n"
             "version: 1.2.13\nbuild: Release\nos: Windows 10.0 build 26100\n"
             "exc_code: c0000005\nexc_addr: 00007ff6a81b2340\n"
-            "exc_module: fcc.exe+00001205\nthread: 8124\n"
+            "exc_module: FanSeeSee.exe+00001205\nthread: 8124\n"
             "stack:\n"
-            "  0: fcc.exe+00001205\n"
-            "  1: fcc.exe+000014b0\n"
-            "  2: fcc.exe+00001105\n"
+            "  0: FanSeeSee.exe+00001205\n"
+            "  1: FanSeeSee.exe+000014b0\n"
+            "  2: FanSeeSee.exe+00001105\n"
             "  3: ntdll.dll+001a2b3c\n"
             "=== end ===\n";
         writeFileStr(g_crashDir / "20260914_050000_C0000005.txt", rep);
         writeFileStr(g_crashDir / "pending.flag",
                      "20260914_050000_C0000005.txt\n");
-        writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+        writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     }
     g_httpStatus = 201;
     g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/203\"}";
@@ -775,7 +775,7 @@ static void testSymbolizeEndToEnd() {
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
-    CHECK(body.find("exc_module: fcc.exe+00001205 -> renderFrame+0x5") !=
+    CHECK(body.find("exc_module: FanSeeSee.exe+00001205 -> renderFrame+0x5") !=
           std::string::npos);
     CHECK(body.find("call chain: renderFrame <- loadImage <- _main") !=
           std::string::npos);
@@ -788,8 +788,8 @@ static void testSymbolizeEndToEnd() {
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
-    CHECK(body.find("note: fcc.map not found next to exe") != std::string::npos);
-    CHECK(body.find("fcc.exe+0009a1b0 -> ") == std::string::npos);
+    CHECK(body.find("note: FanSeeSee.map not found next to exe") != std::string::npos);
+    CHECK(body.find("FanSeeSee.exe+0009a1b0 -> ") == std::string::npos);
 }
 
 // =====================================================================================
@@ -863,7 +863,7 @@ static void testRealFormatRoundtrip() {
     for (int i = 0; i < 12; i++) {
         frames[i].addr = 0x7ff600000000ull + i * 0x100ull;
         frames[i].rva = 0x9a1b0 + i * 0x10ull;
-        frames[i].mod = "fcc.exe";
+        frames[i].mod = "FanSeeSee.exe";
     }
     crashrep::ReportInput ri;
     ri.timeStr = "2026-09-17 02:00:00";
@@ -872,7 +872,7 @@ static void testRealFormatRoundtrip() {
     ri.osVer = "Windows 10.0 build 26100";
     ri.excCode = 0xC0000094u;
     ri.excAddr = 0x7ff600009a1b0ull;
-    ri.excModule = "fcc.exe";
+    ri.excModule = "FanSeeSee.exe";
     ri.excRva = 0x9a1b0;
     ri.threadId = 4321;
     ri.physAvailMb = 16384;
@@ -918,17 +918,17 @@ static void testDemangle() {
 }
 
 // =====================================================================================
-// T14 大 map 读取回归（readFileAllW 1MB 上限曾挡住 27MB fcc.map）
+// T14 大 map 读取回归（readFileAllW 1MB 上限曾挡住 27MB FanSeeSee.map）
 // =====================================================================================
 static void testLargeMapSymbolize() {
-    banner("large map: >1MB fcc.map still loads and symbolizes");
+    banner("large map: >1MB FanSeeSee.map still loads and symbolizes");
 
     setupCommon();
     // 生成 ~2.5MB map（3.5 万符号行）：首符号 rva 0x1100 与 fixture 对齐
     std::string mapText;
     mapText.reserve(3u << 20);
     mapText +=
-        " fcc.exe\n\n Timestamp is 66e4a1b2\n\n"
+        " FanSeeSee.exe\n\n Timestamp is 66e4a1b2\n\n"
         " Preferred load address is 0000000140000000\n\n"
         " Address         Publics by Value           Rva+Base            Lib:Object\n\n";
     char line[160];
@@ -941,16 +941,16 @@ static void testLargeMapSymbolize() {
         mapText += line;
     }
     CHECK(mapText.size() > 1024 * 1024);   // 确实超过旧 1MB 上限
-    writeFileStr(g_exeDir / "fcc.map", mapText);
+    writeFileStr(g_exeDir / "FanSeeSee.map", mapText);
     // 报告帧 0 = rva 0x1100 → 首符号 fn00000+0x0；帧 1 落在 fn00001 区间
     writeFileStr(g_crashDir / "20260914_060000_C0000005.txt",
                  "=== fcc crash report ===\n"
                  "time: 2026-09-14 06:00:00\nversion: 1.2.13\nbuild: Release\n"
                  "exc_code: c0000005\nexc_addr: 00007ff6a81b2340\n"
-                 "exc_module: fcc.exe+00001100\nthread: 8124\n"
+                 "exc_module: FanSeeSee.exe+00001100\nthread: 8124\n"
                  "stack:\n"
-                 "  0: fcc.exe+00001100\n"
-                 "  1: fcc.exe+00001115\n"
+                 "  0: FanSeeSee.exe+00001100\n"
+                 "  1: FanSeeSee.exe+00001115\n"
                  "=== end ===\n");
     writeFileStr(g_crashDir / "pending.flag", "20260914_060000_C0000005.txt\n");
     g_httpStatus = 201;
@@ -961,8 +961,8 @@ static void testLargeMapSymbolize() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
     std::string body = crashrep::lastBodyForTest();
-    CHECK(body.find("fcc.exe+00001100 -> fn00000+0x0") != std::string::npos);
-    CHECK(body.find("fcc.exe+00001115 -> fn00001+0x5") != std::string::npos);
+    CHECK(body.find("FanSeeSee.exe+00001100 -> fn00000+0x0") != std::string::npos);
+    CHECK(body.find("FanSeeSee.exe+00001115 -> fn00001+0x5") != std::string::npos);
     CHECK(body.find("call chain: fn00000 <- fn00001") != std::string::npos);
 }
 
@@ -977,7 +977,7 @@ static void testSymbolizeWriteBackToDisk() {
     crashrep::sha256(kMapFixture, strlen(kMapFixture), digest);
     char hex[17];
     for (int i = 0; i < 8; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
-    const char *kSymMark = "fcc.exe+0009a1b0 -> crashPoint+0x8f000";
+    const char *kSymMark = "FanSeeSee.exe+0009a1b0 -> crashPoint+0x8f000";
 
     auto seedWithHash = [&](const char *mh, const char *name) {
         std::string rep = kSampleReport;
@@ -987,13 +987,13 @@ static void testSymbolizeWriteBackToDisk() {
 
     setupCommon();
     seedWithHash(hex, "20260917_010000_C0000094.txt");
-    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     crashrep::startupCoreForTest();
     std::string onDisk;
     CHECK(readFileStr(g_crashDir / "20260917_010000_C0000094.txt", onDisk));
     // 文件本体获得函数名标注（帧行 + exc_module 行 + 调用链），头部字段保留
     CHECK(onDisk.find(kSymMark) != std::string::npos);
-    CHECK(onDisk.find("exc_module: fcc.exe+0009a1b0 -> crashPoint+0x8f000") !=
+    CHECK(onDisk.find("exc_module: FanSeeSee.exe+0009a1b0 -> crashPoint+0x8f000") !=
           std::string::npos);
     CHECK(onDisk.find("call chain:") != std::string::npos);
     CHECK(onDisk.find("map_hash: ") != std::string::npos);
@@ -1019,7 +1019,7 @@ static void testSymbolizeWriteBackToDisk() {
     // 指纹不符且无归档 → 宁缺毋错，文件保持原状（note 只进弹窗不进文件）
     setupCommon();
     seedWithHash("ffffffffffffffff", "20260917_020000_C0000094.txt");
-    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     crashrep::startupCoreForTest();
     CHECK(readFileStr(g_crashDir / "20260917_020000_C0000094.txt", onDisk));
     CHECK(onDisk.find(" -> ") == std::string::npos);
@@ -1033,7 +1033,7 @@ static void testSymbolizeWriteBackToDisk() {
         "mem_virt_mb: 1/1\nfile_hash: \nfile_raw: \nmap_hash: ";
     rep3 += std::string(hex) + "\nstack:\n  0: ntdll.dll+001a2b3c\n=== end ===\n";
     writeFileStr(g_crashDir / "20260917_030000_C0000005.txt", rep3);
-    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     crashrep::startupCoreForTest();
     CHECK(readFileStr(g_crashDir / "20260917_030000_C0000005.txt", onDisk));
     CHECK(onDisk == rep3);
@@ -1051,19 +1051,19 @@ static void testSymbolizeWriteBackToDisk() {
     std::string rep4 =
         "=== fcc crash report ===\ntime: x\nversion: 1\nbuild: Release\n"
         "os: Windows\nexc_code: c0000005\nexc_addr: 0\n"
-        "exc_module: fcc.exe+00001500\nthread: 1\nmem_phys_mb: 1/1\n"
+        "exc_module: FanSeeSee.exe+00001500\nthread: 1\nmem_phys_mb: 1/1\n"
         "mem_virt_mb: 1/1\nfile_hash: \nfile_raw: \nmap_hash: " +
         std::string(hex3) + "\nstack:\n"
-        "  0: fcc.exe+00001500\n"   // writeCrashReport 机械帧 → 整行剔除
-        "  1: fcc.exe+00001200\n"   // renderFrame 有用 → 保留+标注
+        "  0: FanSeeSee.exe+00001500\n"   // writeCrashReport 机械帧 → 整行剔除
+        "  1: FanSeeSee.exe+00001200\n"   // renderFrame 有用 → 保留+标注
         "=== end ===\n";
     writeFileStr(g_crashDir / "20260917_040000_C0000005.txt", rep4);
-    writeFileStr(g_exeDir / "fcc.map", map2);
+    writeFileStr(g_exeDir / "FanSeeSee.map", map2);
     crashrep::startupCoreForTest();
     CHECK(readFileStr(g_crashDir / "20260917_040000_C0000005.txt", onDisk));
-    CHECK(onDisk.find("  0: fcc.exe+00001500") == std::string::npos);
-    CHECK(onDisk.find("exc_module: fcc.exe+00001500") == std::string::npos);
-    CHECK(onDisk.find("  1: fcc.exe+00001200 -> renderFrame+0x0") !=
+    CHECK(onDisk.find("  0: FanSeeSee.exe+00001500") == std::string::npos);
+    CHECK(onDisk.find("exc_module: FanSeeSee.exe+00001500") == std::string::npos);
+    CHECK(onDisk.find("  1: FanSeeSee.exe+00001200 -> renderFrame+0x0") !=
           std::string::npos);
     CHECK(onDisk.find("call chain:") == std::string::npos);  // 机械帧不入链
 }

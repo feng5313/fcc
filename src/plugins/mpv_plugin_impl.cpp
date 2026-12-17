@@ -262,7 +262,7 @@ static bool pluginLogEnabled() {
 }
 
 // Write UTF-8 buf to stderr. Pipe protocol is unified UTF-8:
-// fcc_cli.exe decodes with CP_UTF8 and renders via WriteConsoleW (code-page
+// cli proxy fcc.exe (formerly fcc_cli.exe) decodes with CP_UTF8 and renders via WriteConsoleW (code-page
 // independent). This replaces the old UTF-8->ACP conversion which broke when
 // the console was not GBK or when mixed with other UTF-8 writers.
 static void pluginLogWriteStderr(const char* buf, int n) {

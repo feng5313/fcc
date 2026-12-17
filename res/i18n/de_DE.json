@@ -2335,7 +2335,7 @@
     "错误: 写入目标文件失败: %s\n": "Fehler: Schreiben der Zieldatei fehlgeschlagen: %s\n",
     "安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n": "Installer erzeugt: %s\nBasis-exe %llu Bytes + Anhang %llu Bytes (%zu Dateien)\n",
     "错误: 无法创建安装目录: %s": "Fehler: Installationsverzeichnis konnte nicht erstellt werden: %s",
-    "错误: 无法写入 fcc.exe (目标可能被占用)": "Fehler: fcc.exe konnte nicht geschrieben werden (Ziel möglicherweise gesperrt)",
+    "错误: 无法写入主程序 FanSeeSee.exe (目标可能被占用)": "Fehler: FanSeeSee.exe konnte nicht geschrieben werden (Ziel möglicherweise gesperrt)",
     "错误: 提取失败: %s": "Fehler: Extraktion fehlgeschlagen: %s",
     "下载失败，请检查网络后重试": "Download fehlgeschlagen, Netzwerk prüfen und erneut versuchen",
     "下载内容异常(文件过小)，已放弃": "Download ungültig (Datei zu klein), verworfen",

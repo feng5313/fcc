@@ -3,7 +3,7 @@
 // ============================================================================
 // 设计: 发行的 fcc-setup-*.exe 是自解压外壳
 //   [installer_stub][ZIP: "e"=基础 fcc.exe(DEFLATE), "z"=内层尾部(STORED)]
-// 外壳解压到 %TEMP%\fcc_setup_run\fcc.exe 再启动。内层才进入安装程序逻辑:
+// 外壳解压到 %TEMP%\fcc_setup_run\FanSeeSee.exe 再启动。内层才进入安装程序逻辑:
 //
 //   [原始 fcc.exe 字节][payload ZIP][文件表][40字节 trailer]
 //
@@ -133,7 +133,7 @@ inline constexpr char kInstTimingMagic[8] = {'F', 'C', 'I', 'T', 'M', 'G',
 //     深度)、language.json(#2624 已废除, 老用户遗留文件不打包)、
 //     uninstall_manifest.txt(安装时重新生成)、.fcc.json/.icc.json(图片
 //     缓存)、自身 exe、目标输出文件自身
-//   - 开发树(无卸载器): 保持白名单收集(fcc_cli.exe/fcc.ico/LICENSE/
+//   - 开发树(无卸载器): 保持白名单收集(fcc.exe(代理)/fcc.ico/LICENSE/
 //     plugins/*.dll/lua/*.lua/*.fpk), 避免把 build 产物目录
 //     的测试图/.lib/.map 等垃圾打进安装包; LICENSE 向上最多3级查找;
 //     无 fpk/res.fpk 时从项目 res/ 打包(排除 fcc.ora/fcc.png 等源文件)

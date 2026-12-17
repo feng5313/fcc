@@ -2126,7 +2126,7 @@ static void thumbWorker() {
             }
         }
         // (#2962) 插件格式(PDF 等)缩略图落盘: Explorer 无原生解码, .fcc_cache
-        // miss 即派生 fcc.exe --gen-thumb(独立进程装载插件宿主, 实测数百 ms/文件)。
+        // miss 即派生主程序 --gen-thumb(独立进程装载插件宿主, 实测数百 ms/文件)。
         // 应用内预览条已按 maxDim 出图 → 写同一份 .jpg 缓存, shell 侧直接命中。
         // 只有物理条目/首页(#p0)能代表整个文件; 后续页属文档内部内容不得写入。
         {

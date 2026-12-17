@@ -5,7 +5,7 @@
 // 模式: DLAA (输入=输出分辨率, 纯 AI 抗锯齿+细节增强, 零管线改动)。
 //
 // 依赖: 用户自备 dlss.dll (NVIDIA NGX 生产库, 随支持 DLSS 的游戏分发;
-//   放到 fcc.exe 同目录或 plugins\ 目录)。无 dlss.dll 时插件常驻但不激活
+//   放到 FanSeeSee.exe 同目录或 plugins\ 目录)。无 dlss.dll 时插件常驻但不激活
 //   (内置 FXAA 不受影响), RPC dlss/status 可查原因。
 //
 // 激活链: LoadLibrary(dlss.dll) → NGX_D3D11_Init → CreateFeature(DLAA)
@@ -293,7 +293,7 @@ static bool dlssInit(const FccHostApi* host) {
         char pathA[MAX_PATH] = {};
         WideCharToMultiByte(CP_UTF8, 0, dllPath.c_str(), -1, pathA, sizeof(pathA),
                             nullptr, nullptr);
-        setStatus("未找到 dlss.dll — 放到 fcc.exe 目录或 plugins 目录 "
+        setStatus("未找到 dlss.dll — 放到 FanSeeSee.exe 目录或 plugins 目录 "
                   "(来源: 支持 DLSS 的游戏目录 / NVIDIA NGX SDK)");
         return true;   // 常驻等待用户放置 (静默, 不弹 toast, dlss/status 可查)
     }

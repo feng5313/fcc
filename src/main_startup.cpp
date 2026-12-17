@@ -1065,6 +1065,8 @@ static void startupAssocCli(int argc, char** argv) {
         cliPrint("autostart-off: cleared\n");
         fccForceExitNow(0);
     }
+    // (#3494) 改名迁移: 登录自启 Run 值引用旧主程序名(同目录 fcc.exe)→改写为当前路径
+    autostartMigrateLegacyExePaths();
 #endif
 }
 
@@ -1269,7 +1271,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 
 #ifdef _WIN32
     // --screenshot: 独立截屏模式 — 不加载图片/窗口/DX11/插件等重资源
-    // 热键由主 fcc 进程注册，触发后启动 fcc.exe --screenshot 子进程
+    // 热键由主 fcc 进程注册，触发后启动主程序自身 --screenshot 子进程
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--screenshot") == 0) {
             int ret = runScreenshotMode();
@@ -1415,7 +1417,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     };
     AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)s_vehHandler);
 
-    // 安装 GUI: 以 fcc.exe 映像名拉起, 命中已有 NV GLCache(按进程名分区)。
+    // 安装 GUI: 以主程序映像名拉起, 命中已有 NV GLCache(按进程名分区)。
 #ifdef _WIN32
     {
         int child = 0;
@@ -1798,7 +1800,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         }
     }
     auto utf8Argv = getUtf8Argv();
-    // (#2545) wine: unix 路径参数转换 — Linux 下 `wine fcc.exe ~/图.jpg` 传来
+    // (#2545) wine: unix 路径参数转换 — Linux 下 `wine FanSeeSee.exe ~/图.jpg` 传来
     // 的 "/home/u/图.jpg" Windows 文件 API 无法识别(wine 不做 argv 路径映射)。
     // 仅 wine 激活; 对以 '/' 开头的参数: ntdll!wine_get_dos_file_name 精确
     // 转换(UTF-8, 盘符路径形式, 返回缓冲为 wine 堆分配 — 进程启动一次性
@@ -1930,7 +1932,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // ---- --host + --lua = 纯客户端模式(无窗口/无GL/无单实例交互) ----
     // POST http://host:port/lua → 打印远程结果 → 退出
     // --lua 文件路径解析助手 — 先按原样(进程cwd)探测; 相对路径未命中
-    // 再探测 FCC_CLI_CWD(fcc_cli.exe 透传的调用者cwd — fcc_cli 会把子进程
+    // 再探测 FCC_CLI_CWD(命令行代理 fcc.exe 透传的调用者cwd — 代理会把子进程
     // cwd 设为 exe 目录, 丢失用户 shell cwd, 此处还原)。命中则把参数重写为
     // 绝对路径并返回 true; 未命中=false(参数作为 lua 代码字符串执行)。
     auto luaArgResolveFile = [](std::string& code) -> bool {
@@ -2039,7 +2041,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 
     ap.add_argument("--no-exit").flag().help("不自动退出");
     // 强制允许多开 — 单实例检查整体跳过(不杀已有实例)。
-    //   调试/多实例测试场景: fcc_cli透传本参数 → fcc.exe跳过killExistingInstance,
+    //   调试/多实例测试场景: 代理透传本参数 → 主程序跳过killExistingInstance,
     //   新旧实例并存(端口须显式区分, --debug-server默认8620会撞端口)。
     ap.add_argument("--allow-multi").flag().help("强制允许多开(跳过单实例检查, 不杀已有实例)");
     ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");

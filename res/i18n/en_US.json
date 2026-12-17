@@ -1532,7 +1532,7 @@
     "错误: --installer 需要指定目标路径\n": "Error: --installer requires a target path\n",
     "安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n": "Installer generated: %s\nBase exe %llu bytes + payload %llu bytes (%zu files)\n",
     "错误: 无法创建安装目录: %s": "Error: cannot create install dir: %s",
-    "错误: 无法写入 fcc.exe (目标可能被占用)": "Error: cannot write fcc.exe (target may be locked)",
+    "错误: 无法写入主程序 FanSeeSee.exe (目标可能被占用)": "Error: cannot write FanSeeSee.exe (target may be locked)",
     "错误: 提取失败: %s": "Error: extract failed: %s",
     "用法: fcc convert <输入> <输出> [--quality N]\n": "Usage: fcc convert <input> <output> [--quality N]\n",
     "用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n": "Usage: fcc resize <input> <output> <WxH|N%%|Wx|xH>\n",
