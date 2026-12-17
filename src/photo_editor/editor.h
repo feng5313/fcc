@@ -1540,9 +1540,12 @@ uint32_t svgAnimVecTexBOf(uint64_t contentKey, const VectorDisplayRegion& region
 // 纹理所有权归缓存(LRU+文档换代); Layer.vectorDispTex=弱引用。
 // vectorDisplayCacheReset: 文档指纹/画布换代全清(幂等, 看图侧驱动)
 void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH);
+// (#3492) reuseTex: 笔迹进行中传层现有dispTex, 命中同尺寸缓存槽原地重渲+更新签名
+// (零新建RT零LRU驱逐=消除绘画期每帧churn闪烁); 缺省0=正常sig查找/新建路径
 uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
                                      const VectorCurveData& data,
-                                     const VectorDisplayRegion& region);
+                                     const VectorDisplayRegion& region,
+                                     uint32_t reuseTex = 0);
 // (#2878) 内容规范签名+区域混入键(编辑/看图/WARP三链同式): 渲染输入
 // VectorCurveData的规范哈希 — 跨模式同内容同键(旧两套签名函数键值域不同=
 // 统一缺口), 与regionMixKey异或构成共享缓存完整键
