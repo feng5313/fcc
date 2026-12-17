@@ -3699,6 +3699,34 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
 
+    // (#3487风主令) 1:1点对点吸附: 居中显示的图像边界常落在半像素界(如
+    // (2160-867)/2=646.5), 线性采样下逐行与相邻行50/50混合 → 文字垂直发虚。
+    // 静止(非拖动/非动画)、轴对齐(0°/180°)且显示尺寸为整数时, 偏移吸附到
+    // 整数像素界(≤0.5px, 视觉不可感) — 纹素:像素1:1时线性采样落在纹素中心
+    // =点对点。看图/编辑共用 v.offsetX/Y 唯一口径(syncEditorViewFromViewer
+    // 镜像, 画布显示矩形与看图同为 dispW), 编辑器 pointToPoint 判据(左上角
+    // 整数像素界)随之成立 → 两模式一致锐利, 无 #2951 模式间锐度跳变。
+    // WARP先行窗口内不吸附(交互快照±0.5容差, 保持接管零跳变)。
+    if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && !v.isDragging &&
+        !v.zoomAnimating && !v.rotAnimating && !v.offsetAnimating &&
+        !warpboot::interactionAlignWindow() &&
+        (v.rotation == 0 || v.rotation == 180)) {
+        const float snapW = v.baseW * v.scale;
+        const float snapH = v.baseH * v.scale;
+        if (std::abs(snapW - std::round(snapW)) < 0.01f &&
+            std::abs(snapH - std::round(snapH)) < 0.01f) {
+            const float left = fboW * 0.5f + v.offsetX - snapW * 0.5f;
+            const float top = fboH * 0.5f + v.offsetY - snapH * 0.5f;
+            const float dx = std::round(left) - left;
+            const float dy = std::round(top) - top;
+            if (dx != 0.0f || dy != 0.0f) {
+                v.offsetX += dx;  v.targetOffsetX += dx;
+                v.offsetY += dy;  v.targetOffsetY += dy;
+                v.needsUpdate = true;
+            }
+        }
+    }
+
     // 编辑器模式: GPU逐图层渲染到中间纹理, 再合成到backbuffer
     // mask erase只影响中间纹理(图层像素), 不影响棋盘格底色
     bool editorGPUDrawn = false;
@@ -4064,6 +4092,22 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     float dispH = v.baseH * v.scale;
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
+    // (#3487) 1:1点对点采样(与编辑器pointToPoint判据同口径): 显示矩形与纹
+    // 理纹素严格1:1且左上角在整数像素界 → 最近邻(两过滤同果=点对点, 防残差
+    // 亚像素插值); 其余(降采样纹理/放大/非整数界/旋转)保持线性。
+    bool pointToPoint = false;
+    {
+        int rw = 0, rh = 0;
+        render::g_backend->getTextureSize(renderTex, rw, rh);
+        const float pl = fboW * 0.5f + v.offsetX - dispW * 0.5f;
+        const float pt = fboH * 0.5f + v.offsetY - dispH * 0.5f;
+        pointToPoint = rw > 0 && rh > 0 &&
+                       (v.rotation == 0 || v.rotation == 180) &&
+                       std::abs(dispW - (float)rw) < 0.01f &&
+                       std::abs(dispH - (float)rh) < 0.01f &&
+                       std::abs(pl - std::round(pl)) < 1e-3f &&
+                       std::abs(pt - std::round(pt)) < 1e-3f;
+    }
 
     // (#2847风主令) 矢量线框层叠加(与图片编辑显示完全同构, 见 drawViewerVectorOverlay):
     // 画布→屏幕共用MVP数学 + 画布×ss共用显示RT + premul域插值
@@ -4162,20 +4206,24 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         if (s_fastQuad == render::INVALID_MESH)
             s_fastQuad = render::g_backend->createQuadMesh();
         if (s_fastQuad != render::INVALID_MESH) {
+            render::g_backend->setNearestFilter(pointToPoint);   // (#3487)1:1点对点
             render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f,
                                   shadowPadX, shadowPadY,
                                   (imageShadowEnabled() && !aqShadowOff && !aq::fastRenderBypass())
                                       ? g_config.shadowOpacity : 0.0f);
+            render::g_backend->setNearestFilter(false);   // 恢复线性(矢量叠加默认口径)
             if (outDrawn) *outDrawn = true;
             drawVecOverlay();   // (#2847) 矢量层叠加(与编辑同构)
             return;
         }
     }
 
+    render::g_backend->setNearestFilter(pointToPoint);   // (#3487)1:1点对点
     render::g_backend->renderMesh(g_mesh, renderTex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
                           (imageShadowEnabled() && !aqShadowOff)
                               ? g_config.shadowOpacity : 0.0f);
+    render::g_backend->setNearestFilter(false);   // 恢复线性(矢量叠加默认口径)
     if (outDrawn) *outDrawn = true;
     drawVecOverlay(&mvp, shadowPadX, shadowPadY);   // (#2878十一轮) mesh变形载体:
     // 主图mvp+pad复合uvRect采样与看图/编辑同一张区域RT(矢量随布料逐位对齐)
