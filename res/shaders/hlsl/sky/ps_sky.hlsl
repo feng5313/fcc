@@ -901,30 +901,6 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
     return col * brightK * night * night * horizExt;
 }
 
-// ----------------------------------------------------------------------------
-// 太阳盘 — 参考直译 nishita_sky L278-282: 盘形=max(cosA-cosR,0) 线性渐变
-// (边缘0中心亮) — 无硬边无bloom无截止=无圆环; 大气透射色衰减
-// #2100 亮度根修 (#风主: 太阳太淡无发光感): 旧 disk×200 未归一化 —
-// 1-cos(1.35°)≈2.8e-4 → 峰值 0.056 比天空背景(0.3-0.5)还暗 = 太阳不可见。
-// disk 归一化 0..1 × HDR 强度 60 (tonemap 后纯白发光体, 边缘线性渐变保留)
-// ----------------------------------------------------------------------------
-// ----------------------------------------------------------------------------
-// (#2524) 落日盘色 — 太阳越接近地平线越橙红 (风主令):
-// 物理透射色在盘亮度 60·HDR 下被 ACES 高亮域压白 (地平线 G≈0.061·60=
-// 3.7 HDR → 显示 0.985 ≈ 白), 色彩被亮度淹没。低仰角朝显示域标定的
-// 落日目标色 (R 盈亮/G 半压/B 近零 = 橙红球) 过渡; 目标色按 trans.r
-// 保留浊度暗化方向 (高浊 → 深红暗日)。ramp (0.06,0.45): 27°→3° 宽域
-// 缓变 (风主: 白亮→橙红太快太突兀 — 白→金→橙红渐进, 高仰角零变化)。
-// sunDisk(高挡)/sunDiskSoft(中低挡) 共用 = 档位切换无观感跳变。
-// ----------------------------------------------------------------------------
-float3 duskSunDisc(float3 trans, float sunY) {
-    // 色相/晨昏 ramp/亮度权重 = sky_common 同源常量 (#3028 上迁, 与海面耀斑共链)
-    float3 hue = skDuskSunHue;
-    float hueLum = skSunLum(hue);                              // ≈1.60
-    float lumIn = skSunLum(trans) * 60.0;
-    return lerp(trans * 60.0, hue * (lumIn / max(hueLum, 1e-3)), skDuskAmt(sunY));
-}
-
 // #13708-1 世界方向 → 图片uv (skImageUVToRay 精确逆; 星点/连线/行星同式)
 float2 skDirToUV(float3 wd) {
     float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
@@ -932,61 +908,31 @@ float2 skDirToUV(float3 wd) {
                   horizonV - asin(clamp(wd.y, -1.0, 1.0)) / fovV);
 }
 
-// (#2335根修) 中低档太阳盘 — 撤销cache纹理链路, 改逐像素解析评估: 十字光晕根因
-// = 笛卡尔mip网格采样的几何各向异性 (径向渐变等照度线退化为轴对齐多边形;
-// 量化无关 — 数值仿真对照 R8=23.2, 满精度浮点纹理=24.0, 逐像素解析=0.17/255;
-// #10929①加宽过渡带只治量化未根治). 形状=原烘焙函数 (lin·smoothstep, kSoft=0.30),
-// 过渡带 footprint 自适应 max(0.30, 1.5·footR): 常规尺寸与原烘焙一致(≈14px@4K),
-// 盘缩小时自动加宽保AA. 纯float逐像素 = 零网格各向异性, 零量化, 零采样成本.
-// ----------------------------------------------------------------------------
-// (#2524) 返回类型 float→float4: rgb=盘色, a=盘形遮罩 (供调用处遮天
-// 替换合成); 旧 float 隐式截断取 R 单通道 = 中低档太阳盘灰度化
-// (与高档全彩盘跳变) — 存量缺陷, 落日橙红化后色差不可再容忍
-float4 sunDiskSoft(float3 rd, float3 sd, float radius, float2 iuv) {
-    float sinR = sin(radians(radius));
-    // #13708-1 屏幕px域圆形判定 (扁图恒圆; 旧角域圆=横向拉伸椭圆)
-    float2 uvd = skDirToUV(sd);
-    float sx = (iuv.x - uvd.x) * imageDisp.x;
-    float sy = (iuv.y - uvd.y) * imageDisp.y;
-    float rPx = sinR * imageDisp.y / max(fovV, 1e-3);
-    float r2 = (sx * sx + sy * sy) / max(rPx * rPx, 1e-12);
-    if (r2 > 1.0) return 0.0;                        // r>1 → lin=0 (同原烘焙分支语义)
-    float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0);
-    float footR = 1.0 / max(pxPerRad * sinR, 1e-3);  // 像素足迹(盘半径单位)
-    float k = max(0.30, 1.5 * footR);
-    float lin = 1.0 - r2;
-    float t = saturate((1.0 + k - sqrt(r2)) / (2.0 * k));
-    float soft = t * t * (3.0 - 2.0 * t);
-    float d = lin * soft;
-    if (d <= 0.0) return 0.0;
-    // #风主令(晨昏黑日): 盘色用浊度0基线透射 — 晨昏 am 大+高浊 τM 使 trans 跌破
-    // 背景亮度 → 盘比天空暗=黑日; 浊度遮蔽改走合成端可见度 alpha (雾隐非变暗),
-    // 本函数只保留太阳高度效应 (晨昏暖红/落山 smoothstep 渐隐)
-    float3 trans = skSunTransmit(sd.y, 0.0);
-    // #2524 rgb 不乘 d: 盘形衰减只进 alpha (调用处遮天替换 lerp) — 旧
-    // rgb×d + alpha=d 双重衰减 → 盘缘 d² 暗环 = 风主 "太阳有黑边"
-    return float4(duskSunDisc(trans, sd.y), d);   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
-}
+// 光球层：覆盖率只负责轮廓 AA，亮度由球面视角和分波段临边昏暗决定。
+float3 sunPhotosphere(float r, float radiusPx, float rayY, float horizonPx, float haze) {
+    float aa = 0.75 + radiusPx * (0.012 + 0.12 * haze);
+    float distPx = r * radiusPx;
+    if (distPx > radiusPx + max(aa, 2.5) || horizonPx <= -0.75) return 0.0;
 
-float4 sunDisk(float3 rd, float3 sd, float2 iuv) {
-    float radius = max(sunDiskSize, 0.05);
-    // 中低档 (#2335): 逐像素解析 sunDiskSoft (十字根修); High 档保留原解析式 (画质不动)。
-    // ⚠️ 结构说明: "分支中调用+赋值"而非"分支中 return func()" — 后者
-    // 触发 fxc X4000 流分析误报 (函数名当未初始化变量), 前者零警告
-    float4 cRes = 0.0;
-    if (aqMode < 2.5)
-        cRes = sunDiskSoft(rd, sd, radius, iuv);
-    if (aqMode < 2.5)
-        return cRes;
-    // #13708-1 屏幕px域圆形 (扁图恒圆; 线性渐变同旧式 edge0→center1)
-    float2 uvd = skDirToUV(sd);
-    float sx = (iuv.x - uvd.x) * imageDisp.x;
-    float sy = (iuv.y - uvd.y) * imageDisp.y;
-    float rPx = sin(radians(radius)) * imageDisp.y / max(fovV, 1e-3);
-    float disk = saturate(1.0 - sqrt(sx * sx + sy * sy) / max(rPx, 1e-6));
-    if (disk <= 0.0) return 0.0;
-    float3 trans = skSunTransmit(sd.y, 0.0);   // 浊度0基线 (同 sunDiskSoft 晨昏黑日根修)
-    return float4(duskSunDisc(trans, sd.y), disk);   // rgb 不乘盘形 (同 sunDiskSoft 黑边根修)
+    float cover = smoothstep(-aa, aa, radiusPx - distPx);
+    float limb = 1.0 - sqrt(saturate(1.0 - r * r));
+    float3 profile = 1.0 - limb * (float3(0.41, 0.52, 0.65) + 0.14 * limb);
+    // 小于数个像素时以光球面积和平均临边亮度归一化像素滤波核。
+    if (radiusPx < 1.8) {
+        float variance = 0.24 + 0.22 * radiusPx * radiusPx;
+        float flux = 0.5 * radiusPx * radiusPx / variance * exp(-0.5 * distPx * distPx / variance);
+        float3 filtered = flux * float3(0.84, 0.80, 0.76);
+        profile = lerp(filtered, profile * cover, smoothstep(0.75, 1.8, radiusPx));
+    } else {
+        profile *= cover;
+    }
+
+    // 逐视线算气团：散射场封顶 12，直射光在最后几度仍有垂直色差。
+    float y = max(rayY, 0.0);
+    float3 beam = skSunViewHue(y, turbidity) * skSunLum(skSunTransmit(y, turbidity));
+    beam *= exp(-skTauRayleigh * max(skAirMass(y) - 12.0, 0.0));
+    float visibility = smoothstep(-0.75, 0.75, horizonPx) * (1.0 - smoothstep(5.0, 9.0, turbidity));
+    return beam * profile * (lerp(5.6, 9.0, skDuskAmt(y)) * visibility);
 }
 
 // ----------------------------------------------------------------------------
@@ -1116,17 +1062,6 @@ float3 moonGlow(float3 rd, float3 md, float2 iuv) {
          * smoothstep(radius * 5.0, radius * 2.0, angScreen);
 }
 
-// ----------------------------------------------------------------------------
-// 太阳圣光 (#风主 #9888轮次10: 必须多参数动态计算, 禁止静态圣光) —
-//   动态云隙光 (god rays): 沿太阳→像素角路径积分云 dome 透明度 —
-//     云缝方向亮/云挡方向暗, 云漂移演化 (dome advection 同参数化=与
-//     可见云逐点对齐) → 光柱形态随 cloudTex 实时内容变化;
-//     覆盖率/厚度/密度 由 dome alpha 内容本身承载
-//   相对地平线位置: 仰角门控 (地平线=蛋黄大气路径长 Mie光再吸收=无光晕)
-//   大气混浊度: 气溶胶=散射介质 — 低浊紧凑晕弱光柱, 高浊大弥散强光柱
-//   云遮挡: 调用处 occGlow 松门 + 路径积分双重衰减
-// trans 由调用方传入 (循环不变量, 免每像素 2×acos+2×pow)
-// ----------------------------------------------------------------------------
 // (#16140 距离/密度解绑) 可见云体视距 — 距离只承载大气透视 (Beer 洗白+雾色
 // 混入), 浓度/遮挡/明暗保持云自身属性与距离无关。有效视距 = 可见散射内容的
 // 加权距离 Σw·t/Σw; 平板几何下 t = y/rd.y → Σw·y/Σw = 层内可见高度 hVis ⇒
@@ -1161,9 +1096,7 @@ float sunCloudA(float3 rd, float solid) {
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
     float3 pBase = rd * (cloudAltM / rdy);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
-    // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
-    // = god rays 遮挡与可见云逐位一致
-    float4 cl = cloudTex.Sample(samp, uv);
+    float4 cl = cloudTex.SampleLevel(samp, uv, 0);
     // (#3139十轮b) prev 域同式回查 + crossfade 混合 (与主合成同口径, 共用
     // hEff): 单域查询在轮换帧内容跳一周期演化 = 光柱光影层 4Hz 跳变
     // (风主#15900「低分辨率光影延迟错位抖动」残余根因)。prev 空窗
@@ -1171,77 +1104,83 @@ float sunCloudA(float3 rd, float solid) {
     if (cloudBlend < 0.999) {
         float2 uvP = skOctEncode(normalize(pBase
             - float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y) * agePrev));
-        cl = lerp(cloudPrevTex.Sample(samp, uvP), cl, cloudBlend);
+        cl = lerp(cloudPrevTex.SampleLevel(samp, uvP, 0), cl, cloudBlend);
     }
     cl = cloudBody(cl, solid);
-    // (#16140) 视距=可见云体实际远近 (解绑, 见 skCloudVisDistKm)
-    float distKm = skCloudVisDistKm(cl, rd.y);
-    return cl.a * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
+    // 雾化只改变云的出射亮度，不使远处的厚云透光。
+    return saturate(cl.a) * smoothstep(0.0, cloudGateY, rd.y);
 }
 
-float3 sunGlow(float3 rd, float3 sd, float3 trans, float solid) {
-    float mu = dot(rd, sd);
-    float elevK = smoothstep(-0.02, 0.14, sd.y);
-    // (#2873 风主令#14446③) 旧下限 0.03 (≈日仰角1.7°) 使低日晨昏晕圈整体
-    // 消失并在 1.7° 处突然出现 — 而真实黄昏最亮的正是贴地平线的前向散射晕;
-    // 现太阳落到地平线附近仍保留 (trans 的气团消光已自然压低能量)
-    if (elevK < 0.001 || mu < -0.06) return 0.0;  // 夜侧/深背向 (域内平滑归零)
-    // 角距近似 cosθ≈1-θ²/2 → θ≈sqrt(2(1-μ)) (省 acos, 小角误差<2%)
-    float ang = sqrt(max(2.0 * (1.0 - mu), 0.0));
-    // #2762 光晕角尺度随盘径缩放 (滚轮缩放太阳盘同步): 归一化角 a 以默认
-    // 盘径 1.35° 为基准 — halo/inner/rays 的衰减系数与窗全基于 a, 盘缩放
-    // 时光晕整体×dsScale; 默认盘 dsScale=1 与旧版逐位一致
-    float dsScale = max(sunDiskSize, 0.05) / 1.35;
-    float a = ang / dsScale;
-    if (a > 1.0) return 0.0;                      // 窗外零贡献区 (随盘缩放)
-    float hz = saturate((turbidity - 0.8) / 9.2);
-    // 宽halo: Mie前向散射 (#风主 04:33 规格: 范围减半+浊度联动, 浊度0时
-    // 光晕全直径=3×太阳直径(2.7°→8.1°, 半径4.05°=0.0707rad处融入背景)):
-    // 主项 lerp(65,26,hz) — hz=0 时 4.05° 处 exp(-4.6)≈1% 融入 (半衰0.6°
-    // 紧凑), hz=1 半衰1.6° 大弥散; 雾霭 lerp(25,4.5,hz)·0.16·(0.3+0.7hz)
-    // — 低浊快速归零(4.05°处~2.4%), 高浊半衰5°=30°拖尾融入天空
-    float halo = exp(-a * lerp(65.0, 26.0, hz)) * (0.9 + 0.7 * hz)
-               + exp(-a * lerp(25.0, 4.5, hz)) * 0.16 * (0.3 + 0.7 * hz);
-    // 内晕: 盘→halo 过渡 (无环带) — 峰值0.35 (#风主04:37: 太阳盘永远
-    // 可见: 旧1.4使晕心达12HDR→ACES≈盘=融合看不出圆盘)
-    float inner = exp(-a * 110.0) * 0.35;
-    // ── 动态云隙光: 沿太阳→像素角路径积分云透明度 ──
-    // T 高=该方向云缝畅通=光柱亮; 途中云挡=T 低=光柱灭; 云动→T 动
-    // LOD/早退 (#性能): 内圈(ang<0.45) 4步=光柱核心, 外圈 2步=低频尾;
-    // Tsum 累计早退 (厚云方向快速退出)
-    // #9895 (风主: 太阳圆盘有黑边): 旧下限 ang>0.025(1.43°) > 盘半径
-    // sunDiskSize=1.35°(0.0236 rad) — 盘缘至 1.43° 间 rays 空洞环带
-    // 只有 halo+inner(~1.1·trans), 内侧盘白/外侧 rays 环(~4.9·trans)
-    // = 暗环夹两亮区 = 黑边。删下限: 盘内 rays 叠加于 60·disk 之上无
-    // 视觉影响, 盘缘处 (halo+inner+rays)·2.6≈5·trans 与盘内 ACES 同段
-    // 平滑衔接
-    float rays = 0.0;
-    if (a < 0.92) {
-        const int n = 4;   // 固定4步 (#风主硬边界: 旧ang<0.45切2步=采样数跳变→T跳变→26°同心圆)
-        float Tsum = 0.0;
-        [loop] for (int k = 0; k < 4; k++) {
-            if (k >= n || Tsum < -0.85f * n) break;
-            float t = 0.15 + (k + 0.5) * (0.80 / n);
-            Tsum -= sunCloudA(normalize(lerp(sd, rd, t)), solid);
+// 峰值归一的前向散射瓣，小角 HG 近似 (1 + θ²/σ²)^(-3/2)。
+float sunLobe(float angle, float width) {
+    float x = angle / width;
+    float inv = rsqrt(1.0 + x * x);
+    return inv * inv * inv;
+}
+
+// 日盘、近场泛光和气溶胶散射共用图片像素域；角直径与滚轮命中同源。
+float3 solarRadiance(float2 iuv, float3 rd, float cloudOpacity, float layerT, float solid) {
+    float radius = radians(clamp(sunDiskSize, 0.2, 30.0)) * 0.5;
+    float pixel = max(fovV, 1e-3) / max(imageDisp.y, 1.0);
+    float altitude = asin(clamp(sunDir.y, -1.0, 1.0));
+    if (altitude < -radius - 0.06 || cloudOpacity >= 1.0 || layerT <= 0.0) return 0.0;
+
+    float2 delta = (iuv - skDirToUV(sunDir)) * imageDisp * pixel;
+    float angle = length(delta);
+    float lowSun = 1.0 - smoothstep(0.0, 0.32, sunDir.y);
+    float tau = skTauAerosol(turbidity);
+    float haze = saturate(tau / 0.60);
+    // 斜程气溶胶散射份额；直射消光由 skSunTransmit 单独计入。
+    float airMass = min(skAirMass(max(sunDir.y, 0.0)), 12.0);
+    float scattered = 1.0 - exp(-(tau + skAerosolFloor) * airMass);
+    float scale = sqrt(radius / radians(0.675));
+    // 近晕随光源展宽；宽瓣主要由大气决定，缩小日盘仍保留远场散射。
+    float width = radius + radians(2.0 + 1.5 * scattered) * min(scale, 2.0);
+    float wing = min(radians(10.0 + 8.0 * scattered) * lerp(1.0, scale, 0.35), radians(23.0));
+    float reach = min(4.8 * wing, radians(74.0));
+    float outside = max(angle - radius, 0.0);
+    if (outside > max(reach, 2.5 * pixel)) return 0.0;
+
+    // 折射梯度压扁贴近地平线的日盘；上缘和下缘各自穿过地平线。
+    float height = radius * (1.0 - 0.14 * exp(-abs(altitude) / radians(1.6)));
+    float r = length(delta / float2(radius, height));
+    float horizonPx = (horizonV - iuv.y) * imageDisp.y;
+    float trans = saturate(1.0 - cloudOpacity);
+    float3 direct = sunPhotosphere(r, radius / pixel, rd.y, horizonPx, haze);
+    direct *= trans * trans * smoothstep(0.0, 0.15, layerT);
+
+    // 近场积分云隙光，远场平滑过渡到光源方向的云透射。
+    float path = 1.0;
+    [branch] if (cloudOn > 0.5) {
+        path = 1.0 - sunCloudA(sunDir, solid);
+        float shaftRange = min(2.0 * wing, radians(30.0));
+        [branch] if (outside < shaftRange) {
+            const int n = 6;
+            float sum = path;
+            [loop] for (int k = 1; k < n; ++k) {
+                float t = (float)k / n;
+                float3 dir = lerp(sunDir, rd, t * (0.4 + 0.6 * t));
+                sum += 1.0 - sunCloudA(normalize(dir), solid);
+            }
+            path = lerp(sum / n, path, smoothstep(0.5 * shaftRange, shaftRange, outside));
         }
-        float T = saturate(1.0 + Tsum / n);
-        // 径向衰减 (#风主 04:33 规格同halo: 低浊紧凑高浊星芒): lerp(65,9,hz)
-        // — hz=0 时 4.05° 处≈4%融入(半径规格), hz=1 半衰4.4°=20°+星芒
-        // (参考 sun1/sun2 高浊场景); 峰值 1.3+2.2hz
-        rays = T * exp(-a * lerp(65.0, 9.0, hz)) * (1.3 + 2.2 * hz);
     }
-    // #风主 硬边界根修: rays 域截断 (旧 ang<0.9 跳 0) = 52° 半径圆上亮度
-    // 跳变 (高浊度 exp(-0.9·2.6)·3.5·3·trans ≈1.0 HDR 直接跳 0 = 明显
-    // 硬圆边); 0.70→0.92 平滑窗淡出。背向 (mu) 与远场 (ang) 域界同理平滑。
-    rays *= smoothstep(0.92, 0.70, a);
-    float edge = smoothstep(-0.06, 0.05, mu) * smoothstep(1.70, 1.52, ang);
-    // #风主04:37 太阳盘永远可见: 晕心总HDR≤2.2 (ACES≈0.73 vs 盘60→1.0
-    // = 27%对比清晰可辨; 旧总强3.0时晕心~12HDR→ACES 0.99与盘融合)。
-    // 总强浊度联动: 低浊0.8/高浊0.45 (高浊rays峰3.5更高需压更多)。
-    // 峰值自检: 低浊(0.99+0.35+1.59T)·0.8·0.93≈2.2 / 高浊(1.6+0.35+
-    // 3.5T)·0.45·0.93≈2.3 — 两端晕心一致且盘清晰; 范围衰减不变(8.1°
-    // 规格浊度联动)
-    return trans * (halo + inner + rays) * elevK * lerp(0.8, 0.45, hz) * edge;
+
+    float visible = smoothstep(-height, height, altitude);
+    float twilight = smoothstep(-height - 0.06, height, altitude);
+    float blur = radius * radius / (radius * radius + 0.4 * pixel * pixel);
+    float bloom = exp(-max(r * sqrt(blur) - 0.85, 0.0) * 2.9) * blur * visible;
+    float aureole = sunLobe(angle, width) * visible;
+    float veil = sunLobe(angle, wing) * twilight;
+    float3 sunlight = skSunTransmit(max(sunDir.y, 0.0), turbidity);
+    float3 scatter = sunlight * lerp(skAerosolTint, float3(1.0, 0.78, 0.55), lowSun);
+    float core = (1.15 * bloom + 1.58 * aureole) * (1.0 - 0.65 * haze);
+    float wide = (0.34 + 0.85 * scattered) * veil;
+    float3 glow = sunlight * (core * path)
+                + scatter * (wide * (0.18 + 0.82 * path * path));
+    float fade = (1.0 - smoothstep(0.62 * reach, reach, outside))
+               * smoothstep(-0.035, 0.01, rd.y);
+    return direct + glow * (fade * trans * layerT);
 }
 
 
@@ -1291,7 +1230,7 @@ float4 main(PS_IN i) : SV_Target {
     // #2795: skSkyRadiance 解析链 (~300 ALU) → 天空辐射 LUT 查表 (257×129
     // 半球 yaw/pitch, 海洋反射链同款同帧参数 — ps_sky 消费上帧重建值, 大气
     // 慢变 1 帧滞后零感知)。回退解析: A=0 (LUT 未建) / 太阳强梯度邻域
-    // (dot>0.985≈10°, LUT 1.4°/列双线性在 Mie 前向峰带状) / 深俯角域外
+    // (8°~12° 混合过渡，中心只取无日盘的大气场) / 深俯角域外
     // (rd.y<-0.84 即 asin<-1 超出 LUT pitch 行0, CLAMP 外推不可信)。
     float3 lin;
     {
@@ -1299,10 +1238,13 @@ float4 main(PS_IN i) : SV_Target {
             frac(atan2(rd.x, rd.z) / 6.28318531 + 0.5) * (256.0 / 257.0),
             saturate((asin(clamp(rd.y, -1.0, 1.0)) + 1.0) / 2.57079637)
                 * (127.5 / 129.0)), 0);
-        if (lutV.a > 0.5 && dot(rd, sunDir) < 0.985 && rd.y > -0.84)
+        float lutWeight = (lutV.a > 0.5 && rd.y > -0.84)
+                        ? 1.0 - smoothstep(0.978, 0.99, dot(rd, sunDir)) : 0.0;
+        if (lutWeight >= 1.0)
             lin = lutV.rgb;
         else
-            lin = skSkyRadiance(rd, sunDir, turbidity, moonI, moonColor);
+            lin = lerp(skSkyRadianceImpl(rd, sunDir, turbidity, moonI, moonColor, false),
+                       lutV.rgb, lutWeight);
     }
 
     // 天体辐射 (云后合成 — #风主: 云覆盖率/密度拉满仍遮不住星空/太阳):
@@ -1310,8 +1252,6 @@ float4 main(PS_IN i) : SV_Target {
     // 星值 (tonemap 高段压缩) 不彻底 = 拉满仍有星透出。现云合成后按
     // occ=(1-cloudA·1.2)^2.5 叠加: cloudA→1 时 occ→0 完全遮蔽
     float3 starsC = starField(rd, starInt, iuv);
-    float4 sunD4 = sunDisk(rd, sunDir, iuv);          // rgb=盘色, a=盘形 (落日遮天替换)
-    sunD4.a *= smoothstep(-0.06, 0.02, sunDir.y);
     float4 moon4 = 0.0;
     if (moonI > 0.001) moon4 = moonDisk(rd, moonDir, iuv);
     float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir, iuv) : 0.0;
@@ -1322,6 +1262,8 @@ float4 main(PS_IN i) : SV_Target {
     // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
     // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
+    float solarCloudA = 0.0;
+    float solarLayerT = 1.0;
     float solid = 0.0;
     // #2804/#2865 纯 trail 合成裁剪: 域外 dome 恒空 → 跳过双快照 B-spline 采样
     // (悬停激活 cloudOn 全天空 32 采样膨胀的性能优化, 数学等价)。开关由 CPU 按
@@ -1558,6 +1500,8 @@ float4 main(PS_IN i) : SV_Target {
         float neutral = solid * smoothstep(0.15, 0.5, sunDir.y) * uOc;
         cloudL = lerp(cloudL, skSunLum(cloudL).xxx, 0.55 * neutral);
         cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
+        solarCloudA = saturate(uOc) * domeGate;
+        solarLayerT = sunTransK;
         // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸
         // 地板 (~2%) 对**直射路径**不成立: 峰/盘的光必须沿视线到太阳的整条路不被
         // 挡才存在, 光学厚层把它按 exp(-τ) 挡死 (缝隙仍透)。实测满云 (τ≈258) 时
@@ -1585,15 +1529,8 @@ float4 main(PS_IN i) : SV_Target {
     // 现窗 −12.6°→−1.1°: 民用暮光末段渐显, 太阳出地平线即全隐; 气溶胶消光同源叠加
     float starDayK = 1.0 - smoothstep(-0.22, -0.02, sunDir.y);
     lin += starsC * astroExt * occ * starDayK;
-    // #风主令(晨昏黑日): 浊度>5 太阳降可见度而非降亮度 — 盘色已用浊0基线
-    // (恒亮, 晨昏红/落山渐隐保留), 雾遮改乘 alpha: turb≤5 完整可见,
-    // 5→9 朦胧淡出 (雾中亮斑, 背景透出), ≥9 浓雾全隐
-    float sunVis = 1.0 - smoothstep(5.0, 9.0, turbidity);
-    lin = lerp(lin, sunD4.rgb, sunD4.a * occ * sunVis);
-    // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
-    // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
-    float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
-    lin += sunGlow(rd, sunDir, skSunTransmit(sunDir.y, turbidity), solid) * occGlow;
+    // 直射和散射在曝光前累加，保留前景云层自身的出射光。
+    lin += solarRadiance(iuv, rd, solarCloudA, solarLayerT, solid);
     if (moonI > 0.001) {
         // 月亮盘: 不透明实体 (暗区=地照微光深灰), 云遮蔽降低盘可见度;
         // 同吃气溶胶消光 (月光与星光同为地外光源, 浓雾中月轮变暗)

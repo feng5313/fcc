@@ -289,8 +289,8 @@ float3 skSunViewRGB(float3 sunIntensity, float sunY, float turbidity) {
 
 // 天空基底辐射 (单散射场): rd 视线 / sunDir 太阳方向 / turbidity 浑浊度 / moon* 夜间月光
 // 垂直梯度由视线气团自然产生 (天顶薄柱→饱和湛蓝, 地平线厚柱→亮淡蓝雾白)
-float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
-                     float moonLightI, float3 moonCol) {
+float3 skSkyRadianceImpl(float3 rd, float3 sunDir, float turbidity,
+                         float moonLightI, float3 moonCol, bool includeSunProxy) {
     float up = rd.y;
     float sunElev = sunDir.y;
     float dayF = smoothstep(-0.10, 0.14, sunElev);
@@ -348,14 +348,16 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     col = lerp(col, lerp(zenDusk, horDusk, gd), duskF * 0.85);
     col = lerp(col, col * 0.55 + float3(0.10, 0.07, 0.12), twiF * 0.5);
 
-    // ── 太阳盘 + 平滑辉光 (低浊纯瑞利弱晕, 高浊气溶胶强晕) ──
-    float ang = acos(clamp(cosSun, -1.0, 1.0));
-    float mieAmt = lerp(0.25, 1.0, duskF) * lerp(1.0, 1.25, saturate(turbidity / 10.0));
-    float3 sunTint = skSunTransmit(sunElev, turbidity);
-    float sunDisk = pow(saturate(cosSun), 5120.0) * 1.6;
-    float glow = exp(-ang * 60.0) * 0.10
-               + 1.0 / (0.02 + ang * 55.0) * 0.0006;
-    col += sunTint * (sunDisk + glow) * mieAmt * dayF * (0.35 + 0.65 * gd);
+    // 环境光和反射使用低频太阳近似；可见天空单独解析日盘和前向辉光。
+    if (includeSunProxy) {
+        float ang = acos(clamp(cosSun, -1.0, 1.0));
+        float mieAmt = lerp(0.25, 1.0, duskF) * lerp(1.0, 1.25, saturate(turbidity / 10.0));
+        float3 sunTint = skSunTransmit(sunElev, turbidity);
+        float sunDisk = pow(saturate(cosSun), 5120.0) * 1.6;
+        float glow = exp(-ang * 60.0) * 0.10
+                   + 1.0 / (0.02 + ang * 55.0) * 0.0006;
+        col += sunTint * (sunDisk + glow) * mieAmt * dayF * (0.35 + 0.65 * gd);
+    }
 
     // ── 夜间: 月光晕 + 月色天空抬升 ──
     col += moonCol * moonLightI * pow(saturate(cosSun * 0.5 + 0.5), 5.0) *
@@ -377,6 +379,11 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
         col = lerp(col, horF * lerp(0.65, 0.30, saturate(tm / 0.5)), below * 0.85);
     }
     return col * skSkyGain;
+}
+
+float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
+                     float moonLightI, float3 moonCol) {
+    return skSkyRadianceImpl(rd, sunDir, turbidity, moonLightI, moonCol, true);
 }
 
 // 天空地平线颜色快捷取用 (海面环境光/雾色/泡沫光照/远云雾化)
