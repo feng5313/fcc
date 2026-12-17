@@ -457,6 +457,7 @@ private:
     bool m_rebuildPaused = false;                  // (#2665) 重建保存的暂停态
     unsigned long m_widLoadDoneMs = 0;             // (#2665无缝) FILE_LOADED时刻(widReady 2s兜底用), loadFile清零
     unsigned long m_firstReadyMs = 0;              // (#2665无缝) GL首帧ready时刻(退役销毁/vid窗退场等场景上屏后执行)
+    unsigned long m_widSettleT0 = 0;               // (#3491) widReady起1s沉降窗起点(GetTickCount): 窗内每帧重assert vid窗位置+FRAMECHANGED, 治DWM对新SHOW窗惰性合成致偶发无画面(缩放才出图); loadFile/enableWidEmbed清零
 
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;

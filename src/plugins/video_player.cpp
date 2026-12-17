@@ -3172,6 +3172,7 @@ void VideoPlayer::enableWidEmbed(void* hwnd) {
         // (#2665) 失效矩形去抖缓存: vid窗可能处于SW_HIDE(上次关闭直通遗留)或
         // 1x1初建态, 早退条件"rect不变+below"若命中→永不SWP_SHOWWINDOW→画面消失
         m_widRectLast[0] = -32767;
+        m_widSettleT0 = 0;          // (#3491) 重置沉降窗: 新装载重新触发widReady后1s重assert
         m_widHidePending = false;   // 再开直通: 取消未完成的延迟隐藏
         videoGpuLog("[视频] #2665 wid嵌入模式已请求: hwnd=%p "
                     "(属性由渲染线程下发)\n", hwnd);
@@ -3295,9 +3296,13 @@ void VideoPlayer::widSyncWindow() {
     // 提顶后失效: 中间隔的是盖视频的普通窗(vid窗被继续盖=点击视频不置顶,
     // 拖动才触发重插, 风主实测#3); 改紧邻判定, 不满足即重插(每帧零成本)
     const bool below = (GetWindow(main, GW_HWNDNEXT) == hwnd);
-    if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
+    // (#3491) widReady起1s沉降窗: DWM对新SHOW窗惰性合成(偶发无画面, 需缩放改矩形才出图)。
+    // 窗内每帧重assert位置+FRAMECHANGED强制DWM反复重合成vid窗层确保上屏; 窗外恢复去抖零SetWindowPos。
+    if (widReady() && m_widSettleT0 == 0) m_widSettleT0 = GetTickCount();
+    const bool settle = (m_widSettleT0 != 0 && GetTickCount() - m_widSettleT0 < 1000);
+    if (!settle && sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
         sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3] && below)
-        return;   // 矩形+层序均就位: 静止期零SetWindowPos
+        return;   // 矩形+层序均就位且非沉降期: 静止期零SetWindowPos
     // (#2665无缝切换) 首次SHOW判定(复位哨兵-32767): DWM对新SHOW窗惰性合成
     // ("拖动才显示"同根) — SHOW帧带SWP_FRAMECHANGED强制DWM立即重合成
     const bool firstShow = (m_widRectLast[0] == -32767);
@@ -3317,7 +3322,7 @@ void VideoPlayer::widSyncWindow() {
     WidSyncCmd c;
     c.op = 0;
     c.x = sx; c.y = sy; c.w = sw2; c.h = sh2;
-    c.swpFlags = (firstShow ? SWP_FRAMECHANGED : 0);
+    c.swpFlags = ((firstShow || settle) ? SWP_FRAMECHANGED : 0);
     c.insertAfter = main;
     vpWidPostCmd(c);
     static uint32_t s_swpLogN = 0;
@@ -4596,6 +4601,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
 
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
     m_widLoadDoneMs = 0;   // (#2665无缝) 新装载重置widReady兜底计时
+    m_widSettleT0 = 0;     // (#3491) 新装载重置沉降窗: widReady后重新触发1s重assert
     m_firstReadyMs = 0;    // (#2665无缝) 重置首帧时刻(上屏裕量基准)
     m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
     invalidatePublishedSW();
