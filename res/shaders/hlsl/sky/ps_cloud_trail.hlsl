@@ -52,7 +52,7 @@ float tNoise(float2 p) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    static const float kTex = 1.0 / 2048.0;   // 场 texel 步长 (2048²)
+    static const float kTexelM = 81920.0 / 2048.0;
     static const float kFormS = 1.0;          // (保留: G 残尾门控)
     static const float kLifeS = 10.0;         // G 硬归零时限 (秒)
     float2 xz = i.uv * 81920.0 - 40960.0;     // 本 texel 世界坐标
@@ -118,18 +118,30 @@ float4 main(PS_IN i) : SV_Target {
         float2 d = xz - s.xy;
         float du = dot(d, ax.xy);                     // 径向分量 ( outward + )
         float dv = dot(d, float2(-ax.xy.y, ax.xy.x)); // 方位向分量
-        if (du > ax.z || du < -ax.w || abs(dv) > s.z) continue;   // 粗筛
+        // 鼠标驱散强度为 -2。保持 2*(1-smoothstep(0,1,d)) 的半幅半径，
+        // 让短轴过渡带至少跨两个纹素，避免细笔刷采成二值阶梯。
+        bool disperse = s.w == -2.0;
+        const float mid = 0.673648;
+        float minor = min(s.z, min(ax.z, ax.w));
+        float feather = max(1.0 - mid, kTexelM / max(minor, kTexelM));
+        float extent = disperse ? mid + feather : 1.0;
+        if (du > ax.z * extent || du < -ax.w * extent || abs(dv) > s.z * extent) continue;
         // 归一化椭圆等效距离 (0=中心, 1=壁) → 径向剖面
         float t = (du >= 0.0) ? du / max(ax.z, 1e-3) : -du / max(ax.w, 1e-3);
         float tv = dv / max(s.z, 1e-3);
         float dist = sqrt(t * t + tv * tv);
-        if (dist >= 1.0) continue;
+        if (dist >= extent) continue;
         // #2730: 沉积改 **max 并集** (非累加) — 场值 = 到轨迹中心线的径向剖面
         //   (中心1/壁0), 一次划过即成形; march 端占据度 skTrailBrush(tr.r) 是真
         //   归一径向剖面, 不再被累加幅稀释
         float f = 1.0 - smoothstep(0.0, 1.0, dist);
         if (s.w > 0.0) { v.x = max(v.x, f * s.w); age.x = 0.0; }
-        else           { v.y = max(v.y, f * (-s.w)); age.y = 0.0; }
+        else {
+            float hole = disperse ? 1.0 - smoothstep(mid - feather, mid + feather, dist)
+                                  : f * (-s.w);
+            v.y = max(v.y, hole);
+            age.y = 0.0;
+        }
     }
     // ⑥ 幅上限: R≡1.0 (二十一轮: 场幅与|滑条|无关 — |v|只控粗细半径;
     //    旧 min(v,|v|) 使细带初始幅度低, 任何衰减先把它压到 march 可见

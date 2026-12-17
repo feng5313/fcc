@@ -154,6 +154,27 @@ float skTrailRefK() {
 float2 skTrailRayC(float3 p) {
     return skTrailRefH() * (p.xz / (p.y + skTrailRefK() * length(p)));
 }
+
+// 轨迹场三次 B 样条：将 [-1,0]、[1,2] 各合并为一次线性插值。
+float2 skTrailBs(Texture2D tex, SamplerState smp, float2 uv) {
+    const float res = 2048.0;
+    float2 p = uv * res - 0.5;
+    float2 f = frac(p);
+    float2 a = 1.0 - f;
+    float2 w0 = a * a * a / 6.0;
+    float2 w3 = f * f * f / 6.0;
+    float2 w2 = (4.0 - 6.0 * a * a + 3.0 * a * a * a) / 6.0;
+    float2 high = w2 + w3;
+    float2 center = floor(p) + 0.5;
+    float2 lo = (center - w0 / (1.0 - high)) / res;
+    float2 hi = (center + 1.0 + w3 / high) / res;
+    float2 row0 = lerp(tex.SampleLevel(smp, lo, 0).rg,
+                       tex.SampleLevel(smp, float2(hi.x, lo.y), 0).rg, high.x);
+    float2 row1 = lerp(tex.SampleLevel(smp, float2(lo.x, hi.y), 0).rg,
+                       tex.SampleLevel(smp, hi, 0).rg, high.x);
+    return lerp(row0, row1, high.y);
+}
+
 // 族别竖向发育顶 — 与 weatherAt 的 dev **同式** (厚度发育 × 云底高度族别衰减):
 // 低族对流高塔(顶→层顶)/中族成层团块/高族卷状薄 sheet (风主#2845)
 float skTrailDev(float base, float thick) {

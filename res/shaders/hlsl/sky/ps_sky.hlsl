@@ -152,36 +152,6 @@ float2 pixelToImageUV(float2 px) {
                   l.y / max(imageDisp.y, 1e-3) + 0.5);
 }
 
-// (#2892 风主令#14638) trail 活场高阶重建 — B-spline 4×4 (C1 连续)。
-// override blend mask (L~1300) 的等值带 = live 直写域的 crossfade 混合带:
-// 单 LINEAR tap 的等值线是 texel 网格对齐折线 (κ 压缩方向域 1 texel 屏幕
-// 10~30px) → 新划驱散洞的边缘外圈混合带呈折线锯齿。与 ps_clouds march 端
-// trailFieldHQ 同核同源 (场分辨率 2048² 常量, CPU kTrailRes 同值)。
-float4 trailLiveBs(float2 uv) {
-    float2 uvw = uv * 2048.0 - 0.5;
-    float2 fl = floor(uvw);
-    float2 f = uvw - fl;
-    float2 f2 = f * f;
-    float2 f3 = f2 * f;
-    float4 bx = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
-                        3.0 * f3.x - 6.0 * f2.x + 4.0,
-                       -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
-                        f3.x) / 6.0;
-    float4 by = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
-                        3.0 * f3.y - 6.0 * f2.y + 4.0,
-                       -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
-                        f3.y) / 6.0;
-    float4 acc = 0.0;
-    [unroll] for (int yy = 0; yy < 4; yy++) {
-        float4 row = 0.0;
-        [unroll] for (int xx = 0; xx < 4; xx++)
-            row += bx[xx] * trailLiveT.SampleLevel(samp,
-                     (fl + float2(xx, yy) + 0.5) * (1.0 / 2048.0), 0);
-        acc += by[yy] * row;
-    }
-    return acc;
-}
-
 // ----------------------------------------------------------------------------
 // (bicubic 上采样已回退 #9656三改 — 见 main 内体积云合成注释)
 // ----------------------------------------------------------------------------
@@ -1349,9 +1319,8 @@ float4 main(PS_IN i) : SV_Target {
             float3 dBake = normalize(pBase - windV * ageShow);
             float2 cT = skTrailRayC(dBake);   // #2851 κ压缩方向域 (与 march 同式)
             float2 windOff = cloudWind2 * ageShow;
-            // (#2892) B-spline 高阶重建 (与 march trailFieldHQ 同核) —
-            // LINEAR 折线等值线会使洞缘 crossfade 混合带呈 texel 级锯齿
-            float4 tr = trailLiveBs((cT + windOff + 40960.0) * (1.0 / 81920.0));
+            // 驱散遮罩与云层积分使用相同的采样中心和滤波核。
+            float2 tr = skTrailBs(trailLiveT, samp, (cT + windOff + 40960.0) * (1.0 / 81920.0));
             // (#2865) blend 拉满按 **材质存在** 判定 (旧乘 fresh 新鲜度衰减):
             // show/prev 两张纹理的 advection 基准不同 (ageShow≠agePrev), 同一笔迹
             // 在两者中的显示位置差 = kCloudAdvectK·wind·(agePrev−ageShow)·(refH/
