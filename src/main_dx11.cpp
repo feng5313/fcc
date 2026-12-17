@@ -5908,10 +5908,10 @@ static void multiInstanceVsyncStep() {
 // mainImplStartup; 此处仅保留跨段变量展开(名字与原局部变量一致, 后续代码零改动)。
 // (#3313) 粒子域 statics+帧核心/收尾/kick/pump 函数化已提升至本文件上方文件级。
 static int mainImpl(int argc, char** argv) {
-    // (#3491) 最早期同步建D3D设备暖驱动: Intel集显首次CreateDevice在fcc进程内慢(~2s,驱动初始化),
-    // 且落在视频首帧关键路径(无此行时4k.mp4首帧~2.6s)。提前建设备后mpv自建设备即快(~11ms),
-    // 视频首帧降至~0.77s(硬解d3d11va,30fps平滑), 接近QQ影音1s。
-    dx11CreateDeviceSync();
+    // (#3494) 禁止在此同步建D3D设备: Windows AppHelp按映像名fcc.exe匹配sysmain.sdb中Double-Take条目,
+    // 令进程内D3D11CreateDevice慢16倍(xin实测1.27s vs 改名77ms), 同步阻塞会拖慢图片/视频一切启动;
+    // 设备创建交还startupEarlyBoot按输入类型异步发起(图片走WARP先行上屏, 视频走mpv GL+DXVA2
+    // 直通), 不在首帧关键路径。
     MainStartupState st;
     mainImplStartup(argc, argv, st);
     std::string pathArg = st.pathArg;
@@ -6099,6 +6099,11 @@ static int mainImpl(int argc, char** argv) {
         bootMark("媒体先行守卫通过(#2431音乐/视频)");
     }
     if (g_bootWarmupGate) SetEvent(g_bootWarmupGate);  // 无early-kick=空操作
+    // (#3423/#3452/#3494) 视频直通提前起播: 直通模式 vid 窗独立渲染(mpv 自建 GL/D3D
+    // 设备), 守卫通过即发起装载 — 不等字体/ImGui(省 ~150ms), 不排在宿主设备创建之后
+    // (xin 实测 ~2s)。失败/未命中=返回 false, showImage 常规路径照常兜底。
+    if (firstIsVideo && !firstImageSource.empty())
+        earlyPromoteBootVideo(firstImageSource);
 
     const int iconPx = dpii(32);
     HICON hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101), IMAGE_ICON,
@@ -6273,11 +6278,6 @@ static int mainImpl(int argc, char** argv) {
     // 不再串行排在 DX11+出图链之后 (旧 bake kick = sky链激活时, 实测晚 ~0.4s
     // 起步 + bake ~0.7s)。
     dx11sky::kickEarlyAssets();
-    // (#3423/#3452) 视频直通提前起播: 直通模式vid窗独立渲染, 媒体先行预热已就绪
-    // (暂停态)时提前 promote — 视频出画面不再串行排在设备创建(Intel驱动
-    // 内部实测1.9s)之后。失败/未命中=返回false, showImage 常规路径照常兜底。
-    if (firstIsVideo && !firstImageSource.empty())
-        earlyPromoteBootVideo(firstImageSource);
     if (!dx11Init(g_hwnd, fbW, fbH)) {
         LOGW("DX11 初始化失败\n");
         // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach

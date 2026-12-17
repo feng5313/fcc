@@ -3535,7 +3535,12 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         if (widRet >= 0 && voRet >= 0) {
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1
             // 切mpv内部GL呈现(win/WGL context)对照实验定位
-            const bool glApi = fcc::envGet("FCC_WID_GL") != nullptr;
+            // (#3494) Intel集显wid默认GL呈现: fcc.exe映像名触发Windows AppHelp兼容
+            // 路径, 进程内首个D3D11设备创建0.8~2.2s(宿主/mpv自建均被卡, 首帧>2.4s);
+            // GL上下文~50ms + DXVA2(D3D9)拷贝硬解~0.75s → 首帧~1.2s。
+            // FCC_WID_GL=0 强制d3d11, 其他值任意GPU强制GL。
+            bool glApi = vpIsIntelGpu();
+            if (const char* e = fcc::envGet("FCC_WID_GL")) glApi = (*e != '0');
             // (#2665根修) 进程内第二次wid起恒用d3d11_copy呈现(blt模型): 风主实测
             // "第一次切换成功,第二次直通画面不再显示" + V3/V4帧序列冻结 = DWM对同
             // 进程第二个flip swapchain(新vid窗)不合成(会话级flip通道污染, 窗口层
@@ -3554,7 +3559,9 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
             // (#3491) FCC_WID_HWDEC逃生门: 覆盖hwdec(=no→mpv零D3D11设备, 首帧=GL init+软解,
             // 绕开fcc进程内每个CreateDevice慢~2s的瓶颈; 配FCC_WID_GL=1用)
             const char* hwdecOv = fcc::envGet("FCC_WID_HWDEC");
-            mpv_set_option_string(m_mpv, "hwdec", hwdecOv ? hwdecOv : (glApi ? "d3d11va-copy" : "d3d11va"));
+            const char* hwdecOpt = hwdecOv ? hwdecOv
+                                          : (glApi ? "dxva2-copy,d3d11va-copy" : "d3d11va");
+            mpv_set_option_string(m_mpv, "hwdec", hwdecOpt);
             mpv_set_option_string(m_mpv, "keepaspect", "yes");
             // (#2665) wid诊断: 订阅verbose级mpv日志(事件桥processMpvEvents消费,
             // 定位vo init死锁卡点; FCC_MPV_MSG同步开终端)
@@ -3567,8 +3574,7 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
             m_warmupHwdecPending.store(false, std::memory_order_release);
             m_hwdecWarmupSoft.store(false, std::memory_order_release);
             videoGpuLog("[视频] #2665 wid嵌入(init): vo=gpu/%s hwdec=%s wid=%lld\n",
-                        glApi ? "opengl" : "d3d11",
-                        glApi ? "d3d11va-copy" : "d3d11va", (long long)widOpt);
+                        glApi ? "opengl" : "d3d11", hwdecOpt, (long long)widOpt);
         } else {
             videoGpuLog("[视频] #2665 wid嵌入(init)失败: set wid ret=%d vo ret=%d "
                         "→ 走GL管线\n", widRet, voRet);
