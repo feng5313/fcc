@@ -244,14 +244,17 @@ struct TrailRay { float4 tr; float dC; float rW; float yC; };
 // 方向域笔迹场查询 (生成 R / 驱散 G / 年龄 B/A) — march 与 main 步进门控共用,
 // domW(AABB 距离域羽化 #2863) 与场域边缘衰减一并乘入, 避免两处口径漂移。
 float4 trailField(float3 dir) {
-    float2 cRay = skTrailRayC(dir);
+    // 合成端从当前中面位置减去风移；烘焙时在同一平面加回风移。
+    float mid = max(cloudBase + 0.5 * cloudThick, 1.0);
+    float3 live = dir + float3(trailOffX, 0.0, trailOffY) * (dir.y / mid);
+    float2 cRay = skTrailRayC(live);
     float2 domLo = float2(trailAabb.x, trailAabb.z);
     float2 domHi = float2(trailAabb.y, trailAabb.w);
     float2 tD = (cRay - domLo) / (domHi - domLo + 1e-9);
     float2 eD = smoothstep(0.0, 0.03, tD) * (1.0 - smoothstep(0.97, 1.0, tD));
     float domW = eD.x * eD.y;
     if (domW <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
-    float2 tuvD = (cRay + float2(trailOffX, trailOffY) + 40960.0) * (1.0 / 81920.0);
+    float2 tuvD = (cRay + 40960.0) * (1.0 / 81920.0);
     float2 efD = smoothstep(0.0, 0.03, tuvD) * (1.0 - smoothstep(0.97, 1.0, tuvD));
     // 生成和驱散与实时合成共用平滑剖面，年龄仍用于判定先后。
     float4 tr = trailDisT.SampleLevel(sampTrail, tuvD, 0);

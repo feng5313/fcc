@@ -20,6 +20,7 @@
 //   ④ stamps: 平台核 (0.5r 内恒幅并集连续无串珠) 沉积 per 距离;
 //      R 幅上限=|滑条| / G≡1 (驱散全额=完全穿透云层); stamp 处年龄清零
 // ============================================================================
+#include "hlsl/common/sky_common.hlsl"
 Texture2D srcT : register(t0);
 SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
 
@@ -27,8 +28,8 @@ cbuffer CB : register(b0) {
     float4 r0;           // x=dissK(生成带消散速度系数=云演化/0.1, #2765: 0=永不
                          //    消散/1=当前速度) y=decayG(空洞愈合τdiss)
                          //    z=pad(未用) w=ampCap(R 幅上限)
-    float4 r1;           // x=stamp数, yzw=pad
-    float4 r2;           // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512), w=帧dt
+    float4 r1;           // x=stamp数, y=云层中面高度(m)
+    float4 r2;           // xy=本帧世界风移(m), z=湍流时间(s,wrap512), w=帧dt
     float4 splats[32];   // 种子线: xy=场坐标(视线与参考面交点 xz), z=方位向半轴_m,
                          // w=strength(带符号: +生成/−驱散)
     float4 splatsAx[32]; // #2851 等角圆盘径向界: xy=径向单位向量(自相机向外),
@@ -66,20 +67,31 @@ float4 trailAdvect1D(float4 a, float4 b, float4 c, float4 d, float f) {
     return lerp(b, c, f) + 0.5 * f * (1.0 - f) * slopeDiff;
 }
 
-// 生成幅按两个轴依次平流；年龄只由有云的源纹素贡献。
-float2 advectGenerated(float2 uv, float2 back) {
+// 方向场反解单位视线，在云层中面逆风回溯，再投影回方向场。
+float2 trailBackstep(float2 xz) {
+    float2 q = xz / skTrailRefH();
+    float k = skTrailRefK();
+    float rSq = dot(q, q);
+    if (rSq * k * k >= 1.0 || r1.y <= 0.0) return 0.0;
+    float y = (sqrt(1.0 + (1.0 - k * k) * rSq) - k * rSq) / (1.0 + rSq);
+    float2 prev = q * (y + k) - r2.xy * (y / r1.y);
+    return (skTrailRayC(float3(prev.x, y, prev.y)) - xz) / kTexelM;
+}
+
+// 幅度按两个轴依次平流；年龄只由本通道非空的源纹素贡献。
+float2 advectTrail(float2 uv, float2 back, bool hole) {
     float2 f = frac(back);
     float2 center = uv + (floor(back) + 0.5) / kTrailRes;
     // Gather 的分量顺序为左下、右下、右上、左上。
-    float4 tl = srcT.GatherRed(sampTrail, center, int2(-1, -1));
-    float4 tr = srcT.GatherRed(sampTrail, center, int2( 1, -1));
-    float4 bl = srcT.GatherRed(sampTrail, center, int2(-1,  1));
-    float4 br = srcT.GatherRed(sampTrail, center, int2( 1,  1));
+    float4 tl = hole ? srcT.GatherGreen(sampTrail, center, int2(-1, -1)) : srcT.GatherRed(sampTrail, center, int2(-1, -1));
+    float4 tr = hole ? srcT.GatherGreen(sampTrail, center, int2( 1, -1)) : srcT.GatherRed(sampTrail, center, int2( 1, -1));
+    float4 bl = hole ? srcT.GatherGreen(sampTrail, center, int2(-1,  1)) : srcT.GatherRed(sampTrail, center, int2(-1,  1));
+    float4 br = hole ? srcT.GatherGreen(sampTrail, center, int2( 1,  1)) : srcT.GatherRed(sampTrail, center, int2( 1,  1));
     float4 b = float4(tl.zy, bl.zy);
     float4 c = float4(tr.wx, br.wx);
     float4 rows = trailAdvect1D(float4(tl.wx, bl.wx), b, c, float4(tr.zy, br.zy), f.x);
     float amp = trailAdvect1D(rows.xxxx, rows.yyyy, rows.zzzz, rows.wwww, f.y).x;
-    float4 ages = srcT.GatherBlue(sampTrail, center);
+    float4 ages = hole ? srcT.GatherAlpha(sampTrail, center) : srcT.GatherBlue(sampTrail, center);
     float4 weights = float4(b.z, c.z, c.y, b.y) * float4(1.0 - f.x, f.x, f.x, 1.0 - f.x)
                    * float4(f.y, f.y, 1.0 - f.y, 1.0 - f.y);
     return float2(amp, dot(weights, ages) / max(dot(weights, 1.0), 1e-7));
@@ -90,10 +102,13 @@ float4 main(PS_IN i) : SV_Target {
     static const float kLifeS = 10.0;         // G 硬归零时限 (秒)
     float2 xz = i.uv * 81920.0 - 40960.0;     // 本 texel 世界坐标
     // ① 风平流回采: R=生成幅 G=驱散幅 B=生成年龄 A=驱散年龄
-    float2 base = i.uv - r2.xy;
-    float4 s0 = srcT.Sample(sampTrail, base);
-    [branch] if (s0.r > 0.0 && any(r2.xy != 0.0))
-        s0.rb = advectGenerated(i.uv, -r2.xy * kTrailRes);
+    float2 back = any(r2.xy != 0.0) ? trailBackstep(xz) : 0.0;
+    float2 base = i.uv + back / kTrailRes;
+    float4 s0 = srcT.SampleLevel(sampTrail, base, 0);
+    [branch] if (s0.r > 0.0 && any(back != 0.0))
+        s0.rb = advectTrail(i.uv, back, false);
+    [branch] if (s0.g > 0.0 && any(back != 0.0))
+        s0.ga = advectTrail(i.uv, back, true);
     float2 age = s0.ba + r2.w;                // 自身年龄逐帧步进
     float2 v = s0.rg;
     // ② (十五轮已删: 波前输运/成形窗) — stamp 直接按目标半径加粗 (CPU 端

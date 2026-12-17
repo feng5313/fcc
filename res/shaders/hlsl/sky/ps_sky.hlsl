@@ -1302,32 +1302,15 @@ float4 main(PS_IN i) : SV_Target {
             // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
             cl = cloudTex.Sample(samp, cduv);
         }
-        // (#2804/#13987) 脏块 live 直写 blend override: 命中 stamp AABB 的块
-        // 已用 show 快照参数+活场逐帧重写 (trail 内容=当下, ambient=确定性复
-        // 现) — 新材质 (<live窗, 尚未烘焙进快照对) blend 拉满即时呈现; 旧材
-        // 料/域外照常 crossfade = 轮换/激活/退出零跳变。mask=活场当前覆盖
-        // (R=生成幅×2 同 march bandMask 核 / G=驱散幅) × 新鲜度 (B/A 年龄)。
+        // 只有尚未进入上一张快照的新笔迹需要即时显示。消散和愈合始终随快照混合。
         float blendEff = cloudBlend;
-        if (trailLiveOn > 0.5 && r21.x <= r21.z &&
-            all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)) {
-            // #2851/#14288: mask 必须与 march live 直写**同域采样** (规则见 sky_common
-            // skTrailRefH), 否则 blend 拉不满 = 驱散洞随 crossfade (~0.9s) 才显现
-            // (风主#14288「有时1秒延迟」根因)。方向取被烘焙的 dBake (=直写时 march
-            // 用的 rd), 风补偿 cloudWind2·ageShow (=直写 CB trailOff 同值)。
-            // 方向域坐标沿整条视线恒定 → 一次采样同时覆盖 R(立柱整段跨度)与
-            // G(洞整条直线), 无需按柱高取两端 (旧双采样系柱域遗留, #2851 已改单域)。
-            float3 dBake = normalize(pBase - windV * ageShow);
-            float2 cT = skTrailRayC(dBake);   // #2851 κ压缩方向域 (与 march 同式)
-            float2 windOff = cloudWind2 * ageShow;
-            // 驱散遮罩与云层积分使用相同的采样中心和滤波核。
-            float2 tr = skTrailBs(trailLiveT, samp, (cT + windOff + 40960.0) * (1.0 / 81920.0));
-            // (#2865) blend 拉满按 **材质存在** 判定 (旧乘 fresh 新鲜度衰减):
-            // show/prev 两张纹理的 advection 基准不同 (ageShow≠agePrev), 同一笔迹
-            // 在两者中的显示位置差 = kCloudAdvectK·wind·(agePrev−ageShow)·(refH/
-            // cloudAltM−1) → crossfade 期两套错位重复带 = 大风速下"块边界/斜切边"
-            // (风主#14335②实测)。笔迹覆盖处强制 blend=1 → 只显示 show 一套位置;
-            // 域外天然云照旧 crossfade (#2804/#13987 周期率恒定语义不变)。
-            float m = saturate(max(min(tr.r, 1.0) * 2.0, tr.g));
+        if (trailLiveOn > 0.5 && (r21.x > r21.z ||
+            (all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)))) {
+            float2 tuv = (skTrailRayC(rd) + 40960.0) * (1.0 / 81920.0);
+            float2 age = trailLiveT.SampleLevel(samp, tuv, 0).ba;
+            float2 fresh = 1.0 - smoothstep(0.0, 0.04, age - trailLiveWin);
+            float2 tr = skTrailBs(trailLiveT, samp, tuv) * fresh;
+            float m = saturate(max(tr.r * 2.0, tr.g));
             blendEff = max(blendEff, smoothstep(0.05, 0.55, m));
         }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
