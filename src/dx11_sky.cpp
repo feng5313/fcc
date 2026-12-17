@@ -687,6 +687,11 @@ static DomeSnap s_prevSnap = {};      // (#2908) prev 纹理参数快照 (轮换
                                        // 滚动; 云影 morphEff 插值起点, 见 cloudShowParams)
 // (#2908) dome 周期块进度 0..64 (文件作用域: cloud_diag 节奏诊断消费)
 static int s_domeBlock = 0;
+// (#16991) 节能档追赶标志: 触发帧置位, 保持march至dome轮换完成(64块)再冻结。
+// 根治节能档gatedFreeze单触发帧即冻结→dome永卡中途周期(domeBlock<64)→show停留
+// 不完整态(天际线云层缺失)。轮换完成(s_domeBlock>=64)清除。
+static bool s_ecoCatchup = false;
+static bool s_ecoFreshDone = false;   // (#16991) 节能档首幅就绪后已强制追一轮(防无限轮换)
 // (#2908 节奏根修 v4) crossfade 揭示分母 = wall-clock **本轮实测周期** (时间
 // 均滑; 轮换处先更新 s_cycleDur 再取值): 任意预算档揭示率恒等于真实烘焙节
 // 拍; 轮换不等 blend (Δz≈0.053 下截断不可见) → 无锁死无振荡。历史病理链:
@@ -4193,6 +4198,9 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
             double el = now - s_cycleStartT;
             if (el < 0.0) el = 0.0;
             int want = (int)ceil(el / cycTgt * 64.0);
+            // (#16991) 节能档追赶: 强制完成整轮换 — 修复长冻结后周期基准重置
+            // (s_cycleStartT=now→el≈0→want=0)导致的触发帧块进度饿死
+            if (s_ecoCatchup) want = 64;
             // (#2873风主令#14450) 周期块上限 = 本帧 march 预算剩余份额。
             // 旧 cap=clamp(⌈64·dt/周期⌉,3,8) 以「0.3ms/块」假设给帧预算
             // ≤2.4ms, 实测单块 High≈1.8ms → 8块/帧=14ms GPU, 高帧率需求下
@@ -4204,6 +4212,10 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
                 // 低帧率下 want 增长远快于进度 → 周期永不完成, 云长期停留在旧快照)
                 if (want - s_domeBlock > 32) cap = std::min(std::max(cap * 2, 4), 32);
                 blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
+            // (#16991) blk=64且want=64(节能追赶强制)→blocksPerFrame=0→烘焙循环不执行
+            // →轮换检查(循环内)永不触发→dome卡死blk=64, ecoCatch永不清除, march空转。
+            // 强制≥1确保轮换触发(blk→0后烘1块)。动态档want随el增长>64自恢复, 此修复亦安全
+            if (s_domeBlock >= 64 && blocksPerFrame < 1) blocksPerFrame = 1;
             }
         }
         const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
@@ -4234,8 +4246,11 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
                 // (#2908 v4) 快照周期完成: 轮换 write→show→prev, 记录周期时长
                 s_diag.swapBlock = s_domeBlock;   // (#3139) 取证: 轮换时块进度
                 s_diag.gateHold = 0;
+                LOGI("[skydiag] ROT blk=%d eco=%d fresh=%d cov=%.3f\n",
+                     s_domeBlock, (int)s_ecoCatchup, (int)s_ecoFreshDone, p.cloudCoverage);
                 s_domeBlock = 0;
                 s_domeFull = false;
+                s_ecoCatchup = false;   // (#16991) 轮换完成, 清除节能档追赶标志
                 if (s_domeShow >= 0) {
                     int freed = s_domePrev >= 0 ? s_domePrev : -1;
                     s_domePrev = s_domeShow;
@@ -4249,6 +4264,12 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
                     s_domePrev = -1;
                 }
                 s_domeReady = true;
+                // (#16991) 节能档首幅就绪强制再追一轮: 初始烘焙可能用未就绪天气
+                // (show陈旧→天际线云层缺失), 再追一轮用当前天气重烘; freshDone防无限轮换
+                if (dynmode::oceanSkyGated() && !s_ecoFreshDone) {
+                    s_ecoCatchup = true;
+                    s_ecoFreshDone = true;
+                }
                 // (#3088) 首幅云层就绪打点 (天空视觉出现时刻, 验收口径取证)
                 static bool s_readyLogged = false;
                 if (!s_readyLogged) {
@@ -5356,7 +5377,20 @@ void frame() {
     // 期间 show dome 仍是旧快照而场景光照已按遮挡压暗 → 「满云层场景黑/天空亮」。
     double cloudElapsed = 1.0 / 60.0;
     // (#3445) 门控档冻结判定(下方 cloudElapsed/runClouds/s_lastCloudT 共用)
-    const bool gatedFreeze = dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady;
+    // (#16991) 节能档触发帧置追赶标志(保持march至轮换完成); 动态档清除
+    if (dynmode::oceanSkyGated() && dynmode::consumeTrigger()) s_ecoCatchup = true;
+    else if (!dynmode::oceanSkyGated()) s_ecoCatchup = false;
+    const bool gatedFreeze = dynmode::oceanSkyGated() && !dynmode::consumeTrigger() && s_domeReady && !s_ecoCatchup;
+    // (#16991诊断) gf/ecoCatch跳变日志(含blk): 定位dome冻结序列
+    {
+        static int s_prevGf = -1, s_prevEco = -1;
+        const int _gf = (int)gatedFreeze, _eco = (int)s_ecoCatchup;
+        if (_gf != s_prevGf || _eco != s_prevEco) {
+            s_prevGf = _gf; s_prevEco = _eco;
+            LOGI("[skydiag] TRANS gf=%d eco=%d blk=%d ready=%d trig=%d cov=%.3f\n",
+                 _gf, _eco, s_domeBlock, (int)s_domeReady, (int)dynmode::consumeTrigger(), p.cloudCoverage);
+        }
+    }
     if (cloudsOn) {
         const double prevT = s_lastCloudT;
         if (prevT < 0.0 || (now - prevT) >= 1.0 / (double)cloudMaxHz) {
@@ -5380,6 +5414,17 @@ void frame() {
     // (#3443修复) dome未烘成(干净重启)须每帧跑march烘焙, 否则dome永不就绪→无云;
     // 烘成(s_domeReady)后才冻结平流与march。
     if (gatedFreeze) runClouds = false;
+    // (#16991诊断) 节能档dome生命周期日志: 启动8s逐帧(看初始烘焙+触发+轮换序列), 之后2s节流
+    {
+        static double s_diagLogT = -1e9;
+        if ((now - g_fccBootT0) < 8.0 || now - s_diagLogT >= 2.0) {
+            s_diagLogT = now;
+            LOGI("[skydiag] gf=%d ready=%d blk=%d ecoCatch=%d runC=%d trig=%d cov=%.3f cycStart=%.2f showT=%.2f\n",
+                 (int)gatedFreeze, (int)s_domeReady, s_domeBlock, (int)s_ecoCatchup,
+                 (int)runClouds, (int)dynmode::consumeTrigger(), p.cloudCoverage,
+                 s_cycleStartT, s_showT);
+        }
+    }
 
     // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
     // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·kAdvectCapAltM (#3194

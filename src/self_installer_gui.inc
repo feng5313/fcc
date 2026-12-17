@@ -1962,6 +1962,61 @@ static void writeGpuInfoTo(nlohmann::json &j) {
         LOGW("[selfinst] GPU信息检测失败(忽略)\n");
     }
 }
+// (#16991) Intel UHD630及以下集显判定 — 安装期动态模式定档用。
+// 命名规则: UHD/HD Graphics NNN 纯数字≤630=弱档(630/620/610/4600/4000...);
+// >630(7xx/730/770)=强于630档不强制; 无数字(HD Graphics/Iris Pro)=老代弱档;
+// Iris Xe/Arc(Gen11+独显)=强档不强制; G系列(Ice Lake G1/G4/G7)≈630档=弱档。
+static bool gpuIsWeakIntelIgpu(int vendorId, const wchar_t* desc) {
+    if (vendorId != 0x8086 || !desc) return false;
+    if (wcsstr(desc, L"Arc") || wcsstr(desc, L"Iris Xe")) return false;
+    const wchar_t* g = wcsstr(desc, L"Graphics");
+    if (g) {
+        g += 8;
+        while (*g == L' ') g++;
+        if (*g >= L'0' && *g <= L'9') {   // 纯数字编号: >630=强档
+            int num = 0;
+            while (*g >= L'0' && *g <= L'9') { num = num * 10 + (*g - L'0'); g++; }
+            if (num > 630) return false;
+        }
+    }
+    return true;   // Intel集显弱档(HD/无编号/Iris非Xe/UHD≤630/G系列)
+}
+
+// (#16991) 枚举DXGI首个真硬件适配器判定弱Intel集显(µs级, 与writeGpuInfoTo同口径)。
+static bool detectWeakIntelIgpu() {
+    try {
+        typedef HRESULT(WINAPI * PFN_CreateDXGIFactory1)(REFIID, void **);
+        HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+        if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+        PFN_CreateDXGIFactory1 pCreate = dxgi
+            ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+            : nullptr;
+        if (!pCreate) return false;
+        IDXGIFactory1 *factory = nullptr;
+        if (FAILED(pCreate(__uuidof(IDXGIFactory1), (void **)&factory)) || !factory)
+            return false;
+        bool weak = false;
+        for (UINT i = 0;; i++) {
+            IDXGIAdapter1 *ad = nullptr;
+            if (FAILED(factory->EnumAdapters1(i, &ad)) || !ad) break;
+            DXGI_ADAPTER_DESC1 d = {};
+            bool software = SUCCEEDED(ad->GetDesc1(&d)) &&
+                (d.VendorId == 0x1414 ||
+                 wcsstr(d.Description, L"Basic Render Driver") != nullptr ||
+                 wcsstr(d.Description, L"Hyper-V") != nullptr);
+            if (!software && SUCCEEDED(ad->GetDesc1(&d))) {
+                weak = gpuIsWeakIntelIgpu((int)d.VendorId, d.Description);
+                ad->Release();
+                break;   // 首个真硬件适配器即主GPU
+            }
+            ad->Release();
+        }
+        factory->Release();
+        return weak;
+    } catch (...) {
+        return false;
+    }
+}
 
 // (#2220/#2344/#16781风主令) 安装默认特效持久化 — 幂等合并进 <dir>\fcc.json。
 // 特效固定为高(#3443: 任何逻辑不得更改特效级别), 安装程序不再判断低性能
@@ -2779,6 +2834,13 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         else if (instFps < 30.0)  dynMode = 0;  // <30 静态
         else if (instFps <= 60.0) dynMode = 1;  // 30~60 节能
         else                      dynMode = 2;  // >60 动态
+        // (#16991) Intel UHD630及以下集显: 强制节能档封顶。安装期实测帧率
+        // 在弱iGPU上可能虚高(轻场景/瞬时), fps定档无法识别弱卡 → 按GPU型号
+        // 兜底: 弱Intel集显 dynMode>1(动态)一律压到节能(静态档保留)。
+        if (detectWeakIntelIgpu() && dynMode > 1) {
+            dynMode = 1;
+            LOGI("[selfinst] 检出Intel UHD630及以下集显 → 动态模式强制节能档\n");
+        }
         LOGI("[selfinst] 动态模式定档: 安装期实测帧率=%.1ffps → 档位=%d"
              "(0静态/1节能/2动态)\n", instFps, dynMode);
         writeDefaultDynamicMode(dir, dynMode);
