@@ -2126,6 +2126,11 @@ void dx11WaitDevice() {
         // (#2345) 图片列表增量扫描即刻应用(扫描线程逐文件推送): WARP期
         // 换图键立刻有真实邻居, 不等主循环起来。主线程执行与主循环poll同线程串行。
         g_viewer.images.pollAsyncSort();
+        // (#3491) wid模式视频提前上屏: 设备创建等待期(Intel驱动实测~2s)vid窗独立于
+        // 宿主DX11设备(mpv自有设备自呈现), 每拍同步vid窗(首SHOW就位+沉降窗重assert踢
+        // DWM合成)让mpv早渲染, 视频出图不再串行排在设备创建之后(Intel集显4k实测3~4s→~1s)。
+        // 非wid(GL/SW)模式widSyncWindow内部自门控no-op; 视频未promote时isVideo=false跳过。
+        if (vacc::isVideo()) media::widSyncWindow();
         // 序14: 设备创建结束事件(s_d3dCreateDone)或新消息即刻醒 — 替代固定 Sleep(8)；
         // 8ms 兜底维持 WARP 泵帧/列表扫描节奏（等待必须有界，绝不 INFINITE）。
         ensureD3dDoneEvent();
