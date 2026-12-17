@@ -327,6 +327,8 @@ public:
     void enableWidEmbed(void* hwnd);
     // (#2665) wid属性一次性下发 — 渲染线程wid事件泵消费m_widHwndReq
     void widApplyPending();
+    // (#3491) 软件首帧升级gpu硬解 — vo=csw首帧早出图后宿主设备就绪切gpu(一次性)
+    void widUpgradeToGpu();
     // (#2665) wid失败回退GL管线(vo=libmpv+rc重建+保位置补发) — 下发失败/装载看门狗共用
     void widFallbackToGl(const char* why);
     // (#2665) wid模式每秒性能诊断(time-pos/vf-fps/hwdec), 渲染线程事件泵调用
@@ -458,6 +460,7 @@ private:
     unsigned long m_widLoadDoneMs = 0;             // (#2665无缝) FILE_LOADED时刻(widReady 2s兜底用), loadFile清零
     unsigned long m_firstReadyMs = 0;              // (#2665无缝) GL首帧ready时刻(退役销毁/vid窗退场等场景上屏后执行)
     unsigned long m_widSettleT0 = 0;               // (#3491) widReady起1s沉降窗起点(GetTickCount): 窗内每帧重assert vid窗位置+FRAMECHANGED, 治DWM对新SHOW窗惰性合成致偶发无画面(缩放才出图); loadFile/enableWidEmbed清零
+    bool m_widSoftFirst = false;                   // (#3491) wid软件首帧态: vo=csw+hwdec=no免mpv建D3D设备首帧快出, 宿主设备就绪后widUpgradeToGpu切gpu硬解(压掉Intel D3D11CreateDevice~2.7s对首帧阻塞)
 
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;

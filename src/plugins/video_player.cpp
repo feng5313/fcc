@@ -1182,6 +1182,13 @@ bool VideoPlayer::renderThreadWidPump() {
     // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
     widApplyPending();
     if (!m_widEmbed) { waitRtWake(1); return true; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
+    // (#3491) 软件首帧升级gpu: 宿主D3D设备就绪(mpv gpu vo自建设备为进程内第二+设备创建快)
+    // 即切gpu硬解, 软件首帧已早出图(~0.5s)压掉Intel D3D11CreateDevice~2.7s对首帧的阻塞
+    if (m_widSoftFirst) {
+        void* dev = nullptr;
+        fccPluginGetDx11Device(&dev, nullptr);
+        if (dev) widUpgradeToGpu();
+    }
     // (#2665) 装载看门狗: loadfile后10s无FILE_LOADED=vo初始化死锁
     // (Intel进程内wid d3d11实测60s零装载), 回退GL管线免永久黑屏
     if (m_fileLoaded) {
@@ -3429,6 +3436,28 @@ void VideoPlayer::widApplyPending() {
                 (long long)wid, path.empty() ? "" : " +保位置重载");
 }
 
+// (#3491) 软件首帧升级gpu硬解 — vo=csw软渲染首帧早出图(~0.5s)后, 宿主D3D设备就绪
+// (mpv gpu vo自建设备为进程内第二+设备创建快)即切gpu硬解保播放流畅。一次性(m_widSoftFirst清)。
+// loadFile hotReload保位置重建vo呈现链(冻旧帧~340ms无缝续播, 同widApplyPending机制)。
+void VideoPlayer::widUpgradeToGpu() {
+    if (!m_widSoftFirst || !m_mpv) return;
+    m_widSoftFirst = false;
+    if (mpv_set_property_string(m_mpv, "vo", "gpu") < 0) {
+        videoGpuLog("[视频] #3491 wid升级gpu: vo=gpu被拒(保持csw软渲染)\n");
+        return;
+    }
+    mpv_set_option_string(m_mpv, "gpu-api", "d3d11");
+    mpv_set_property_string(m_mpv, "hwdec", "d3d11va");
+    m_rcCreateInRenderThread.store(false, std::memory_order_release);
+    const std::string path = m_currentPath;
+    if (!path.empty()) {
+        m_hasPendingLoad = false;
+        loadFile(path, m_position, m_paused, /*hotReload=*/true);
+    }
+    videoGpuLog("[视频] #3491 wid软件首帧升级gpu: vo=gpu/d3d11 hwdec=d3d11va%s\n",
+                path.empty() ? "" : " +保位置重载");
+}
+
 // (#2665) wid模式每秒诊断 — 视频由mpv独立呈现, 宿主侧无帧事件可统计,
 // 以time-pos前进速率+estimated-vf-fps(vo实际输出帧率)判定流畅性。
 void VideoPlayer::widDiagTick() {
@@ -3497,7 +3526,10 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         // vo=libmpv(上方默认值)且宿主不建rc → 无输出黑屏死路(首航"视频不显示"候选)
         int64_t widOpt = vh ? (int64_t)(intptr_t)vh : 0;
         const int widRet = widOpt ? mpv_set_option(m_mpv, "wid", MPV_FORMAT_INT64, &widOpt) : -1;
-        const int voRet = widRet >= 0 ? mpv_set_option_string(m_mpv, "vo", "gpu") : -1;
+        // (#3491) 软件首帧: vid窗启动出图瓶颈=D3D11CreateDevice(Intel实测~2.7s,
+        // mpv gpu vo自建设备同样付此成本)串行挡住首帧。先vo=csw软渲染(mpv_initialize
+        // 免建D3D设备,首帧软件直呈vid窗~0.5s),宿主设备就绪后widUpgradeToGpu切gpu硬解。
+        const int voRet = widRet >= 0 ? mpv_set_option_string(m_mpv, "vo", "csw") : -1;
         if (widRet >= 0 && voRet >= 0) {
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1
             // 切mpv内部GL呈现(win/WGL context)对照实验定位
@@ -3516,7 +3548,10 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
                             "绕开flip通道污染) ret=%d\n", gcRet);
             }
             s_widFlipTainted = true;   // 本wid退役后, 后续wid进入恒copy
-            mpv_set_option_string(m_mpv, "hwdec", glApi ? "d3d11va-copy" : "d3d11va");
+            // (#3491) 软件首帧: d3d11路径hwdec=no软解(mpv免建D3D设备,首帧快出),
+            // 宿主设备就绪后widUpgradeToGpu切d3d11va硬解; glApi逃生门保持硬解不变
+            mpv_set_option_string(m_mpv, "hwdec", glApi ? "d3d11va-copy" : "no");
+            m_widSoftFirst = !glApi;   // (#3491) 待宿主设备就绪升级gpu硬解
             mpv_set_option_string(m_mpv, "keepaspect", "yes");
             // (#2665) wid诊断: 订阅verbose级mpv日志(事件桥processMpvEvents消费,
             // 定位vo init死锁卡点; FCC_MPV_MSG同步开终端)
