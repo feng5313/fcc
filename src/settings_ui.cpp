@@ -1009,7 +1009,7 @@ static std::string decryptLlmApiKey(const std::string &s) { return s; }
     /* interaction */ \
     F("interaction", "click_threshold_ms", clickThresholdMs) \
     F("interaction", "drag_threshold", dragThreshold) \
-    F("interaction", "key_hold_delay", keyHoldDelay) \
+    F("interaction", "long_press_hold_sec", longPressHoldSec) \
     F("interaction", "key_repeat_rate", keyRepeatRate) \
     F("interaction", "small_image_skip_ratio", smallImageSkipRatio) \
     F("interaction", "mouse_update_fps", mouseFps) \
@@ -1200,7 +1200,7 @@ static json configToJson() {
   j["softbody"]["rmb_drag_break"] = g_config.sbRmbDragBreak;
   j["softbody"]["rmb_drag_radius"] = g_config.sbRmbDragRadius;
   j["softbody"]["rmb_drag_strength"] = g_config.sbRmbDragStrength;
-  j["softbody"]["rmb_hold_duration"] = g_config.rmbHoldDuration;
+  // (#16994) rmb_hold_duration 已并入 interaction.long_press_hold_sec 统一长按判定阈值
   // Physics - cloth
   j["cloth"]["enabled"] = gp.swCloth;
   j["cloth"]["mesh_divisions"] = gp.sbClothMeshDivisions;
@@ -1421,8 +1421,21 @@ static void jsonToConfig(const json &j) {
       getRanged("softbody", "rmb_drag_radius", g_config.sbRmbDragRadius, 1e-4, 10.0);
   g_config.sbRmbDragStrength =
       getRanged("softbody", "rmb_drag_strength", g_config.sbRmbDragStrength, 0.0, 100.0);
-  g_config.rmbHoldDuration =
-      getRanged("softbody", "rmb_hold_duration", g_config.rmbHoldDuration, 0.05, 10.0);
+  // (#16994) 长按判定阈值迁移: softbody.rmb_hold_duration(右键长按时长)与
+  // interaction.key_hold_delay(键盘长按延迟)统一为 interaction.long_press_hold_sec;
+  // 新键缺省时优先旧右键长按时长, 其次旧键盘延迟(均钳域)
+  if (!(j.contains("interaction") &&
+        j["interaction"].contains("long_press_hold_sec"))) {
+    if (j.contains("softbody") && j["softbody"].contains("rmb_hold_duration"))
+      g_config.longPressHoldSec =
+          getRanged("softbody", "rmb_hold_duration",
+                    g_config.longPressHoldSec, 0.05, 10.0);
+    else if (j.contains("interaction") &&
+             j["interaction"].contains("key_hold_delay"))
+      g_config.longPressHoldSec =
+          getRanged("interaction", "key_hold_delay",
+                    g_config.longPressHoldSec, 0.05, 10.0);
+  }
   // Cloth (#2190: mesh_divisions 下限16 — <4 时 rebuildFullMesh 静默早退
   // active=false, 主图布料死亡且无日志, 是"图片完全不显示"直接根因之一)
   g_config.clothEnabled = get("cloth", "enabled", g_config.clothEnabled);
@@ -1858,7 +1871,7 @@ configFieldGetters() {
         FCC_CFG_G2("softbody.rmb_drag_break", sbRmbDragBreak)
         FCC_CFG_G2("softbody.rmb_drag_radius", sbRmbDragRadius)
         FCC_CFG_G2("softbody.rmb_drag_strength", sbRmbDragStrength)
-        FCC_CFG_G2("softbody.rmb_hold_duration", rmbHoldDuration)
+        FCC_CFG_G2("interaction.long_press_hold_sec", longPressHoldSec)
         FCC_CFG_G2("sway.cap_tree", swayCapTree)
         FCC_CFG_G2("sway.grass_amp_mult", swayGrassAmpMult)
         FCC_CFG_G2("sway.grass_freq_min", swayGrassFreqMin)
@@ -5691,10 +5704,9 @@ static void renderGeneralInteractionSection() {
           FccConfig d{};
           g_config.clickThresholdMs = d.clickThresholdMs;
           g_config.dragThreshold = d.dragThreshold;
-          g_config.keyHoldDelay = d.keyHoldDelay;
+          g_config.longPressHoldSec = d.longPressHoldSec;
           g_config.keyRepeatRate = d.keyRepeatRate;
           g_config.smallImageSkipRatio = d.smallImageSkipRatio;
-          g_config.rmbHoldDuration = d.rmbHoldDuration;
           g_config.longPressMaxDuration = d.longPressMaxDuration;
           // 缩放（合并到交互）
           g_config.minScale = d.minScale;
@@ -5710,17 +5722,18 @@ static void renderGeneralInteractionSection() {
       // configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
       // configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 5.0f,
       //                   "%.0f");
-      configSliderFloat(_("长按延迟(秒)"), &g_config.keyHoldDelay, 0.1f, 0.5f,
-                        "%.1f");
       // (#3368 风主令) 隐藏"连续切图速率"滑动条
       // configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f,
       //                   "%.0f");
       configSliderFloat(_("小图跳过阈值"), &g_config.smallImageSkipRatio, 0.0f,
                         1.0f, "%.2f");
-      configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f,
-                        2.0f, "%.1f");
-      configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f,
-                        5.0f, "%.1f");
+      // (#16994/#16995/#16996) 两个长按判定滑条相邻放置:
+      // 阈值=按住超过即判定长按(右键长按/锚点长按线框整体拖动/键盘长按切图
+      // 启动延迟/通用长按共用); 上限=按住超过不再判定为长按
+      configSliderFloat(_("长按判定阈值（秒）"), &g_config.longPressHoldSec,
+                        0.1f, 2.0f, "%.1f");
+      configSliderFloat(_("长按判定上限（秒）"), &g_config.longPressMaxDuration,
+                        0.5f, 5.0f, "%.1f");
 
       // ---- 缩放（合并到交互） ----
       configSliderFloat(_("最小缩放"), &g_config.minScale, 0.0f, 0.2f, "%.2f");

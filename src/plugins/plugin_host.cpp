@@ -149,9 +149,10 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "shadowSpread") == 0) return g_config.shadowSpread;
     if (strcmp(key, "zoomAnimDuration") == 0) return g_config.zoomAnimDuration;
     if (strcmp(key, "dragThreshold") == 0) return g_config.dragThreshold;
-    if (strcmp(key, "keyHoldDelay") == 0) return g_config.keyHoldDelay;
+    if (strcmp(key, "keyHoldDelay") == 0) return g_config.longPressHoldSec; // (#16994) 旧键名兼容
     if (strcmp(key, "keyRepeatRate") == 0) return g_config.keyRepeatRate;
-    if (strcmp(key, "rmbHoldDuration") == 0) return g_config.rmbHoldDuration;
+    if (strcmp(key, "longPressHoldSec") == 0) return g_config.longPressHoldSec;
+    if (strcmp(key, "rmbHoldDuration") == 0) return g_config.longPressHoldSec; // (#16994) 旧键名兼容
     if (strcmp(key, "sbDomeHeight") == 0) return g_config.sbDomeHeight;
     if (strcmp(key, "sbNestingMassMult") == 0) return g_config.sbNestingMassMult;
     if (strcmp(key, "sbRmbImpulse") == 0) return g_config.sbRmbImpulse;

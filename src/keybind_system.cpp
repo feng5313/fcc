@@ -245,7 +245,8 @@ static std::vector<ActionDef> defaultActionDefs() {
       {"mouse_left_longpress", "左键长按", "鼠标", false},
       {"mouse_right_doubleclick", "右键双击", "鼠标", false},
       {"mouse_right_longpress", "右键长按", "鼠标", false},
-      {"drag_whole_curve", "拖拽整条曲线而非单个控制点", "鼠标", false},
+      // (#3489) drag_whole_curve(Alt+左键拖整条线框)已改为长按手势启动,
+      // 不再是键鼠绑定, action 移除(老配置绑定由 loadFromJson 迁移清理)
 
       // Media keys (merged into navigation/display actions)
       {"volume_up", "媒体键：音量增大", "媒体", false},
@@ -493,9 +494,6 @@ static std::vector<KeyBinding> defaultBindings() {
       {BindInputType::Keyboard, GLFW_KEY_C, BIND_MOD_ALT, "toggle_constellations",
        "Alt+C"},
 
-      // Mouse actions
-      {BindInputType::Mouse, 0, BIND_MOD_ALT, "drag_whole_curve", "Alt+左键"},
-
       // Media keys (merged: MediaPlay→toggle_pause, MediaPrev→video_seek_back,
       // MediaNext→video_seek_fwd)
       {BindInputType::Keyboard, FCC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE,
@@ -640,6 +638,22 @@ void KeyBindSystem::loadFromJson(const std::string &jsonPath) {
       // Step 3: Add all user-loaded bindings
       for (auto &b : loaded) {
         merged.push_back(b);
+      }
+
+      // Step 3.5: (#3489) 一次性清理 drag_whole_curve 孤儿绑定
+      // 线框整体拖动已改为长按手势启动(非键鼠绑定), action 已删除:
+      // 老配置中的该绑定(旧默认 Alt+左键 或用户自定义)无任何功能,
+      // 移除防止其占用修饰键组合造成键位冲突误判
+      {
+        size_t before = merged.size();
+        merged.erase(
+            std::remove_if(merged.begin(), merged.end(),
+                           [](const KeyBinding &b) {
+                             return b.action == "drag_whole_curve";
+                           }),
+            merged.end());
+        if (merged.size() != before)
+          dbgPrint("[键鼠] 已清理 drag_whole_curve 孤儿绑定(功能改为长按手势)\n");
       }
 
       // Step 4: One-time migration for changed default keybindings

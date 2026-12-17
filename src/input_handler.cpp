@@ -1343,7 +1343,7 @@ static void wheelZoomDispatch(int delta, int mods) {
     return;
   }
 
-  // Alt+拖拽曲线进行中 → 滚轮缩放曲线（上下文相关，不纳入keybind）
+  // (#3489) 长按整体拖动进行中 → 滚轮缩放曲线（上下文相关，不纳入keybind）
   if (g_overlay.isDraggingCurve) {
     auto &curves = g_overlay.currentCurves();
     int ci = g_overlay.dragCurveIdx;
@@ -3316,7 +3316,7 @@ static void processKeyboard(double curTime) {
           if (a == "rotate_right" || a == "rotate_left") { rate = 2.0f; break; }
           if (a == "rotate_cw_1") { rate = 30.0f; break; }
         }
-        if (curTime - st.holdStart >= g_config.keyHoldDelay &&
+        if (curTime - st.holdStart >= g_config.longPressHoldSec &&
             curTime - st.lastRepeat >= 1.0 / rate) {
           // 执行所有匹配的repeatable action
           for (auto &action : repActions) {
@@ -4565,7 +4565,10 @@ static int s_edgePickCurve = -1;      // 待拾取的overlay曲线序(-1=无)
 static long s_edgePickX = 0, s_edgePickY = 0;   // 按下点(屏幕像素)
 static bool s_edgePickMoved = false;  // 按住期间已移动(=拖拽, 非点击)
 static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;   // LMB锚点拖拽中
-static bool s_dragWholeCurve = false; // Alt+左键整条线框拖拽
+static bool s_dragWholeCurve = false; // (#3489) 长按启动的整条线框拖拽模式
+static bool s_lmbAnchorLongArm = false;  // (#3489) 锚点按住待长按判定(未移动)
+static double s_lmbAnchorDownTime = 0.0; // (#3489) 锚点按下时刻(长按计时)
+static float s_lmbAnchorDownX = 0.0f, s_lmbAnchorDownY = 0.0f; // (#3489) 按下点(吸附后)
 static bool s_lmbPressCaptured = false; // #10830 LMB按下沿被插件capture消费
 static bool s_mergeHintShown = false;   // (#2855) 合并提示每次按下仅一次(按下沿写, 合并tick读写)
 
@@ -5146,9 +5149,9 @@ static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
       // 已开始拖动, 取消长按判定
       s_rmbLongPressed = false;
     } else if (!s_rmbOrbitFbx && !s_rmbPlaceRot && !s_rmbSkyDrag) {
-      // 未移动, 到时间标记长按
+      // 未移动, 到时间标记长按(#16994 统一长按判定阈值+长按判定上限)
       double holdDur = curTime - s_rmbDownTime;
-      if (holdDur >= g_config.rmbHoldDuration &&
+      if (holdDur >= g_config.longPressHoldSec &&
           holdDur <= g_config.longPressMaxDuration) {
         s_rmbLongPressed = true;
       } else if (holdDur > g_config.longPressMaxDuration) {
@@ -5383,7 +5386,7 @@ static bool pmPluginWindowGuard(ViewerState &v, const POINT &cursorPos,
 // 返回true=本帧拦截(粒子图标/面板ImGui捕获两处早退)
 static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
                                    bool lmbDown, bool particlePanelOpen,
-                                   bool onInfoBarStrip) {
+                                   bool onInfoBarStrip, double curTime) {
   if (lmbDown && !v.lmbWasDown && !s_lmbPressCaptured) {
     // 粒子面板"固定发射位置"十字星图标 — 优先于图片拖拽/锚点拖拽
     // (图标可能被面板遮挡 → 粒子面板矩形内的点击交给ImGui控件)
@@ -5469,23 +5472,17 @@ static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
         } else {
         if (!editor::isEditorActive())
           g_overlay.pushUndo(); // 拖拽前保存快照(编辑器模式由统一历史管理)
-        // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
-        // 编辑器模式下Ctrl=像素变形修饰键(#2735), 查找drag_whole_curve时忽略Ctrl
-        int lmbMods = getCurrentMods();
-        if (editor::isEditorActive())
-          lmbMods &= ~BIND_MOD_CTRL; // 编辑器模式: Ctrl不参与keybind匹配
-        auto lmbActions =
-            keybinds().findActions(BindInputType::Mouse, 0, lmbMods);
-        s_dragWholeCurve = (std::find(lmbActions.begin(), lmbActions.end(),
-                                      "drag_whole_curve") != lmbActions.end());
-        if (s_dragWholeCurve) {
-          g_overlay.isDraggingCurve = true;
-          // (#2879) 拖拽整条线框: 变换前快照挖孔跟随集(移动/滚轮缩放共用)
-          captureHoleFollowSet(g_overlay.currentCurves(), ci);
-          // 开始拖拽整条线框时提示可缩放
-          tryShowHintToast("scale_curve_hint", "Alt+左键+滚轮 缩放线框");
-        } else
-          g_overlay.isDraggingPoint = true;
+        // (#3489) 线框整体拖动改为长按启动: 按下先单点拖拽, 按住未移动
+        // 超过 g_config.longPressHoldSec 后由 pmAnchorDragUpdate 切换为整条
+        // 线框拖动; 按下即移动超阈值则取消长按判定(保持单点拖拽, 合并
+        // 控制点功能照常)。
+        s_dragWholeCurve = false;
+        s_lmbAnchorLongArm = true;
+        s_lmbAnchorDownTime = curTime;
+        s_lmbAnchorDownX = (float)v.lastMouseX;
+        s_lmbAnchorDownY = (float)v.lastMouseY;
+        g_overlay.anchorLongPressProgress = 0.0f;
+        g_overlay.isDraggingPoint = true;
         g_overlay.dragCurveIdx = ci;
         g_overlay.dragAnchorIdx = ai;
         s_dragCurveIdx = ci;
@@ -5553,7 +5550,8 @@ static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
 }
 
 // 拖拽时更新控制点位置(锚点单点/整条线框/挖孔集/渐变点同步; 4角矩形保形)
-static void pmAnchorDragUpdate(ViewerState &v, bool lmbDown) {
+// (#3489) 单点拖拽期间长按未移动超阈值 → 切换整条线框拖动模式
+static void pmAnchorDragUpdate(ViewerState &v, bool lmbDown, double curTime) {
   if ((g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) && lmbDown &&
       s_dragCurveIdx >= 0) {
     float dispW = v.baseW * v.scale;
@@ -5565,6 +5563,54 @@ static void pmAnchorDragUpdate(ViewerState &v, bool lmbDown) {
                            cy, dispW, dispH, editor::editorOverlayRotDeg(),
                            editor::editorOverlayFlipH());
     auto &curves = g_overlay.currentCurves();
+    if (g_overlay.isDraggingPoint && s_lmbAnchorLongArm) {
+      float ddx = (float)v.lastMouseX - s_lmbAnchorDownX;
+      float ddy = (float)v.lastMouseY - s_lmbAnchorDownY;
+      float thr = (float)g_config.dragThreshold;
+      if (ddx * ddx + ddy * ddy > thr * thr) {
+        // 已开始移动: 取消长按判定(保持单点拖拽, 合并控制点可用)
+        s_lmbAnchorLongArm = false;
+        g_overlay.anchorLongPressProgress = 0.0f;
+      } else {
+        double hold = curTime - s_lmbAnchorDownTime;
+        if (hold > g_config.longPressMaxDuration) {
+          // (#16998) 超上限: 长按判定失败(与右键长按[阈值,上限]窗口
+          // 语义一致), 视觉恢复
+          s_lmbAnchorLongArm = false;
+          g_overlay.anchorLongPressProgress = 0.0f;
+        } else if (hold >= g_config.longPressHoldSec) {
+          // 长按到期: 切换为整条线框拖动(线框/矢量图/曲线控制点通用)
+          s_lmbAnchorLongArm = false;
+          s_dragWholeCurve = true;
+          g_overlay.isDraggingPoint = false;
+          g_overlay.isDraggingCurve = true;
+          // (#2879) 拖拽整条线框: 变换前快照挖孔跟随集(移动/滚轮缩放共用)
+          captureHoleFollowSet(curves, s_dragCurveIdx);
+          // 切换瞬间以当前鼠标位置为基准(单点拖拽未移动, 无位置跳变)
+          g_overlay.dragCurveLastNorm = npos;
+          // (#16998) 整体拖动中当前线框控制点全部填充橙(视觉指示即反馈)
+          g_overlay.anchorLongPressProgress = 1.0f;
+          v.needsUpdate = true;
+        } else {
+          // (#16998) 判定期间: 当前控制点填充色按阈值时间渐变橙
+          g_overlay.anchorLongPressProgress = (float)(hold / std::max(
+              g_config.longPressHoldSec, 0.01f));
+        }
+      }
+    } else if (g_overlay.isDraggingCurve && s_dragWholeCurve &&
+               g_overlay.anchorLongPressProgress > 0.0f &&
+               curTime - s_lmbAnchorDownTime >
+                   g_config.longPressMaxDuration) {
+      // (#16998) 整体拖动(长按效果)超上限失效: 退出整体拖动恢复单点
+      // 拖拽与原视觉。整体拖动期间锚点随鼠标同步平移, 恢复单点拖拽
+      // 从原锚点继续, 无位置跳变
+      g_overlay.isDraggingCurve = false;
+      g_overlay.isDraggingPoint = true;
+      s_dragWholeCurve = false;
+      clearHoleFollowSet();
+      g_overlay.anchorLongPressProgress = 0.0f;
+      v.needsUpdate = true;
+    }
     if (s_dragCurveIdx < (int)curves.size()) {
       if (g_overlay.isDraggingCurve) {
         ImVec2 delta(npos.x - g_overlay.dragCurveLastNorm.x,
@@ -5716,6 +5762,8 @@ static void pmCtrlPtMergeTick(ViewerState &v, bool lmbDown, double curTime) {
           s_dragCurveIdx = -1;
           s_dragAnchorIdx = -1;
           s_dragWholeCurve = false;
+          s_lmbAnchorLongArm = false;
+          g_overlay.anchorLongPressProgress = 0.0f;
           clearHoleFollowSet();   // (#2879) 曲线结构已变: 挖孔跟随集失效
           s_mergeTgtCurve = -1;
           s_mergeTgtAnchor = -1;
@@ -5858,6 +5906,8 @@ static void pmLmbRelease(ViewerState &v, const POINT &cursorPos,
       s_dragCurveIdx = -1;
       s_dragAnchorIdx = -1;
       s_dragWholeCurve = false;
+      s_lmbAnchorLongArm = false;
+      g_overlay.anchorLongPressProgress = 0.0f;
       clearHoleFollowSet();   // (#2879) 拖拽手势结束: 挖孔跟随集失效
       g_overlay.save(g_overlay.currentImage);
       v.needsUpdate = true;
@@ -5994,11 +6044,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     return;
   if (pmPluginWindowGuard(v, cursorPos, lmbDown)) return;
   if (pmLmbPressInteractions(v, cursorPos, lmbDown, particlePanelOpen,
-                             onInfoBarStrip))
+                             onInfoBarStrip, curTime))
     return;
   // 左键长按不切换速退模式(易误触发); 速退入口仅快捷键(resident_mode,
   // 默认Shift+Q)与信息栏"速退"按钮两个。
-  pmAnchorDragUpdate(v, lmbDown);
+  pmAnchorDragUpdate(v, lmbDown, curTime);
   pmCtrlPtMergeTick(v, lmbDown, curTime);
   pmSkyLineDragUpdate(v, lmbDown);
   // LMB 曲线绘制采样 (编辑器模式 + Curve工具)

@@ -11,7 +11,7 @@
 #include <cstring>
 #include <map>
 
-#include "config.h"          // dragThreshold / rmbHoldDuration / longPressMaxDuration
+#include "config.h"          // dragThreshold / longPressHoldSec / longPressMaxDuration
 #include "env.h"             // input.* 只读/注入键
 #include "keybind_system.h"  // BIND_MOD_*
 #include "log.h"
@@ -234,8 +234,8 @@ void registerEnv() {
     out = Env::JsonRef::object({{"clickWindowSec", g_clickWindowSec},
                                 {"keyHoldSec", g_keyHoldSec},
                                 {"dragThresholdPx", g_config.dragThreshold},
-                                {"rmbHoldSec", g_config.rmbHoldDuration},
-                                {"longPressMaxSec", g_config.longPressMaxDuration},
+                                 {"longPressHoldSec", g_config.longPressHoldSec},
+                                 {"longPressMaxSec", g_config.longPressMaxDuration},
                                 {"dblClickMs", GetDoubleClickTime()}});
     return true;
   }, [](const Env::JsonRef &v) {
@@ -575,8 +575,8 @@ void frameBegin(double now) {
           dispatch(ev);
         }
       } else {
-        // 未位移: 长按判定(时长取config: 右键用rmbHoldDuration, 其余同值域)
-        double holdDur = g_config.rmbHoldDuration;
+        // 未位移: 长按判定(#16994 统一长按判定阈值+长按判定上限)
+        double holdDur = g_config.longPressHoldSec;
         if (hold >= holdDur && hold <= g_config.longPressMaxDuration) {
           b.lpActive = true;
           if (!b.longFired) {
@@ -823,7 +823,7 @@ void init() {
   g_devPresent[static_cast<size_t>(Device::Keyboard)] = true;
   LOGI("[input] 统一事件系统就绪(input_core): 鼠标+键盘, 手势判定 "
        "click=%.2fs drag=%.0fpx hold=%.2fs max=%.2fs dbl=%ums\n",
-       g_clickWindowSec, g_config.dragThreshold, g_config.rmbHoldDuration,
+       g_clickWindowSec, g_config.dragThreshold, g_config.longPressHoldSec,
        g_config.longPressMaxDuration, GetDoubleClickTime());
 }
 

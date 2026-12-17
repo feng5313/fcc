@@ -5348,13 +5348,14 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     return;
 
   ImU32 handleColor = IM_COL32(255, 255, 255, 220);
-  ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
+  // (#16998) 高亮浅黄色: 原琥珀色(255,193,7)与长按渐变橙(255,152,0)过近
+  // 导致长按指示难区分 → 改浅黄, 与橙色亮度/饱和度拉开差距
+  ImU32 hoverColor = IM_COL32(255, 235, 130, 255);
   ImU32 invertedColor = IM_COL32(255, 152, 0, 255); // 橙色 → 反相线框
 
   // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
   static std::vector<ImVec2> s_samples;
   static std::vector<ImVec2> s_anchorsScr;
-  static std::vector<ImVec4> s_invRings; // (#14837) 反色描边锚点(x,y,r)
 
   // (#2861) 编辑器模式: 鼠标悬停在任一锚点上(抓取半径内) → 该曲线所有
   // 锚点颜色高亮; 其余曲线锚点不隐藏, 按离鼠标距离控制透明度(近显远隐;
@@ -5390,6 +5391,17 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     // 反相曲线保持橙色标记
     const bool invRender = editor::isEditorActive() && !curve.inverted;
     ImU32 handleBorderColor = curveColor;
+    // (#16998) 反色渲染下控制点描边边圈: 旧方案(#14837)逐像素1-dst反色
+    // 混合+关线AA(渐隐区alpha无效导致线宽+2px, 只能关AA=硬边锯齿);
+    // 改为取线框/曲线颜色的反色值后正常融合渲染(AA抗锯齿, 与看图模式
+    // 线框描边一致)
+    if (invRender) {
+      // ImGui IM_COL32小端布局: (a<<24)|(b<<16)|(g<<8)|r — 逐通道反色
+      handleBorderColor = IM_COL32(
+          255 - (curveColor & 0xFF),
+          255 - ((curveColor >> 8) & 0xFF),
+          255 - ((curveColor >> 16) & 0xFF), 255);
+    }
 
     // (#2820/#14009-1) 矢量图线框图层: 不显示原线框折线, 只显示GPU矢量图
     // (控制点保留 — 编辑/悬停Tab遮盖层级仍需交互)
@@ -5474,6 +5486,30 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       float r = isActive ? grabRadius : 4.5f;
       // (#2861) 悬停曲线所有锚点高亮色填充; isActive锚点(悬停/拖拽)放大
       ImU32 fillColor = (isActive || hoverCurve) ? hoverColor : handleColor;
+      // (#16998) 长按视觉指示: 判定期间当前控制点填充色按长按判定阈值
+      // 时间渐变橙; 整体拖动(长按生效)当前线框所有控制点填充橙;
+      // 超上限/移动取消/抬起后progress清0=恢复原色
+      if (g_overlay.anchorLongPressProgress > 0.0f) {
+        if (g_overlay.isDraggingCurve &&
+            (int)ci == g_overlay.dragCurveIdx) {
+          fillColor = invertedColor;
+        } else if (g_overlay.isDraggingPoint &&
+                   (int)ci == g_overlay.dragCurveIdx &&
+                   (int)ai == g_overlay.dragAnchorIdx) {
+          const float t = g_overlay.anchorLongPressProgress;
+          // ImGui IM_COL32小端布局: (a<<24)|(b<<16)|(g<<8)|r — 逐通道插值
+          auto ch = [](ImU32 c, int sh) { return (float)((c >> sh) & 0xFF); };
+          fillColor = IM_COL32(
+              (int)(ch(fillColor, 0) +
+                    (ch(invertedColor, 0) - ch(fillColor, 0)) * t),
+              (int)(ch(fillColor, 8) +
+                    (ch(invertedColor, 8) - ch(fillColor, 8)) * t),
+              (int)(ch(fillColor, 16) +
+                    (ch(invertedColor, 16) - ch(fillColor, 16)) * t),
+              (int)(ch(fillColor, 24) +
+                    (ch(invertedColor, 24) - ch(fillColor, 24)) * t));
+        }
+      }
       ImU32 borderColor = handleBorderColor;
       if (fade < 1.0f) {
         auto fadeCol = [fade](ImU32 c) {
@@ -5484,23 +5520,9 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
         borderColor = fadeCol(borderColor);
       }
       dl->AddCircleFilled(p, r, fillColor);
-      if (invRender && fade >= 1.0f) {
-        // (#14837) 常显锚点反色描边; 渐隐锚点保留普通描边(渐隐alpha有效)
-        s_invRings.emplace_back(p.x, p.y, r, 0.f);
-      } else {
-        dl->AddCircle(p, r, borderColor, 0, 2.0f);
-      }
-    }
-    if (!s_invRings.empty()) { // (#14837) 反色描边整批绘制(混合态一次切换)
-      dl->AddCallback(invertBlendOnCb, nullptr);
-      const ImDrawListFlags prevFlags = dl->Flags; // 关线AA=精确2px硬边
-      dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
-                     ImDrawListFlags_AntiAliasedLinesUseTex);
-      for (const ImVec4 &ring : s_invRings)
-        dl->AddCircle(ImVec2(ring.x, ring.y), ring.z, IM_COL32_WHITE, 0, 2.0f);
-      dl->Flags = prevFlags;
-      dl->AddCallback(invertBlendOffCb, nullptr);
-      s_invRings.clear();
+      // (#16998) 边圈描边统一正常融合渲染(AA抗锯齿与看图模式一致;
+      // 反色渲染下描边色=线框/曲线颜色反色值, 见handleBorderColor)
+      dl->AddCircle(p, r, borderColor, 0, 2.0f);
     }
   }
 
@@ -5681,10 +5703,9 @@ void drawCurveAnchorHoverTip() {
     ImGuiIO &io = ImGui::GetIO();
     if (io.MouseDown[0] || io.MouseDown[1])
         return;
-    // 快捷键串随当前语言本地化(如英文"Alt+LMB"), 整句以%s占位i18n,
-    // 自定义快捷键/任意语言下文案均正确(与原 toast 逻辑一致)
-    std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
-    if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
+    // (#3489) 线框整体拖动已改为长按手势启动(无修饰键/快捷键),
+    // 提示串固定为本地化"长按", 整句以%s占位i18n
+    std::string dcSc = _("长按");
     char hint[256];
     // (#14715风主令) 矢量图控制点与普通线框控制点提示**分写**: 矢量图版
     // 尾部追加"Ctrl+滚轮调节压力, 按住Shift微调"(#14708交互); 普通线框版

@@ -410,9 +410,14 @@ struct OverlayState {
   int dragCurveIdx = -1;
   int dragAnchorIdx = -1;
 
-  // Alt+拖拽：移动整条曲线
+  // (#3489) 长按整体拖动整条曲线(替代旧Alt+拖拽)
   bool isDraggingCurve = false;
   ImVec2 dragCurveLastNorm; // 上一次归一化鼠标位置，用于增量计算
+  // (#16998) 锚点长按判定进度0~1: input_handler按长按判定阈值时间维护
+  // (渐变); 到阈值切换整体拖动时置1, 超上限/移动取消/抬起恢复清0。
+  // 渲染据此: 判定期间当前控制点填充色渐变橙, 整体拖动当前线框全部
+  // 控制点填充橙
+  float anchorLongPressProgress = 0.0f;
 
   // 悬停的控制点（视觉反馈）
   int hoverCurveIdx = -1;

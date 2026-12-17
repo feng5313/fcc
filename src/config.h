@@ -46,8 +46,10 @@ struct FccConfig {
     // 交互
     int clickThresholdMs = 500;   // 点击检测阈值（毫秒）
     float dragThreshold = 3.0f;   // 拖拽检测阈值（像素）
-    float keyHoldDelay = 0.3f;    // 长按切图延迟（秒）：按住超过此时长开始连续切图
     float keyRepeatRate = 20.0f;  // 连续切图速率（张/秒）
+    // (#16994) 长按判定阈值（秒）: 按住超过此值且未移动判定为长按
+    // (右键长按/锚点长按整体拖动线框/键盘长按切图启动延迟/通用长按共用)
+    float longPressHoldSec = 0.5f;
 
     // UI
     int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
@@ -182,7 +184,7 @@ struct FccConfig {
     float sbRmbDragBreak = 0.260f;      // 右键拖拽截断距离(米): 超过则释放
     float sbRmbDragRadius = 0.03f;      // 右键拖拽影响半径(米)
     float sbRmbDragStrength = 1.2f;     // 右键拖拽力度(0~1): 每步追上目标
-    float rmbHoldDuration = 0.5f;       // 右键长按判定时长(秒): 按住超过此值判定为长按事件
+    // (#16994) rmbHoldDuration已并入交互节longPressHoldSec统一长按判定阈值
 
     // 内嵌图片显示宽度（无参数启动时，fcc.jpg 的显示宽度，像素；高度按宽高比自适应）
     int embeddedDisplayWidth = 1000;
@@ -233,7 +235,8 @@ struct FccConfig {
     float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
     // 速退模式 (切换入口: Shift+Q/信息栏"速退"按钮, 左键长按不触发切换)
-    float longPressMaxDuration = 2.0f;  // 长按判定上限(秒): 超过此值不判定为长按
+    // (#16995) 长按判定上限(秒): 按住超过此值不再判定为长按(长按状态结束)
+    float longPressMaxDuration = 2.0f;
     bool defaultResidentMode =
         false;  // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
     // 允许多开 — 新实例以驻留(速退关)模式启动时不终止已有实例；
