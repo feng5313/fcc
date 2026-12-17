@@ -614,11 +614,10 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             }
         } while (false);
 
-        // ---- 3.5 WARP设备已建好 → 立即 kick NV主设备创建(#2567 提前) ----
-        // 此后与NV创建并发的是WARP设备"使用"(Map/合成/呈现)与纯CPU解码,
-        // 非创建 — 运行时安全。交换链失败(s.warpSc空)也照常kick(NV不容遗漏)。
-        warpbootKickMainDevice();
-        kickGuard.kicked = true;
+        // ---- 3.5 (#3494) NV主设备创建 kick 延后到阶段1就绪之后(见本线程末尾) ----
+        // xin 实证: WARP staging CreateTexture2D/Map 与同进程硬件 D3D11CreateDevice
+        // 并发时被阻塞至后者完成前~30ms(设备632ms→首图601ms; 设备174ms→首图220ms),
+        // 首图先行形同虚设。阶段1仅 CPU 解码+WARP 一次合成, 不依赖主设备。
 
         if (!s.warpSc) { s.dead = true; return; }
         }
@@ -632,11 +631,12 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         // 结果长边∈[fit,2×fit) ≥显示需求=GPU下采样显示(清晰); 探测失败回退
         // 旧"屏幕短边×0.8"。先行期交互重合成吃本像素; 主链接管后hi-res升级
         // (缓存<uploadCapDim自动触发enqueueHiResUpgrade)继续补锐。
+        bool hiResPending = false;   // (#3494) 阶段1就绪后再入队, 见下
         {
             int cap = quickCapForFile(path, screenW, screenH, false);
             PixelData pd;
+            bool dup = false;
             if (!pixelCacheGet(path, pd)) {
-                bool dup = false;
                 {
                     std::lock_guard<std::mutex> lk(g_decodingMutex);
                     dup = g_decoding.count(path) != 0;
@@ -658,16 +658,16 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     }
                 }
             }
+            // (#3494) hi-res 延后到阶段1就绪之后入队: 入队即启动渐进解码线程,
+            // 弱机启动期 CPU 饱和拖慢阶段1合成(xin 实测首图 +604ms); 首图先行优先.
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 wicHold = pd.pixels;
                 iw = pd.w; ih = pd.h;
                 origW = pd.origW > 0 ? pd.origW : iw;   // (#2678B) 原图捕获(回退像素)
                 origH = pd.origH > 0 ? pd.origH : ih;
-                // hi-res 提前入队(force): currentSource 尚未设置(showImage 在设备
-                // 创建后才跑), 绕过 self-check 让全分辨率解码与设备创建并行 —
-                // 弱机设备创建~3s, hi-res(~2s CPU)借此重叠, swap 在设备就绪即发生。
-                if ((origW > iw || origH > ih) && path.compare(0, 10, "embedded:/") != 0)
-                    enqueueHiResUpgrade(path, true);
+                hiResPending = (origW > iw || origH > ih)
+                               && path.compare(0, 10, "embedded:/") != 0;
+                dbgPrint("[warpboot] 阶段1像素就绪 %dx%d dup=%d\n", iw, ih, (int)dup);
             }
         }
         if (iw <= 0 || ih <= 0) {
@@ -723,6 +723,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 if (presentWithHwnd(ah))
                     dbgPrint("[warpboot] 阶段1线程ULW直贴先行图(不等NV设备)\n");
             }
+            if (hiResPending) enqueueHiResUpgrade(path, true);   // (#3494) 首图就绪后再入队
             freePx();
             return;
         }
@@ -774,6 +775,15 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 s.dead = true;
             }
         }
+        // (#3494) 阶段1就绪/失败后才 kick NV 主设备创建(DComp 分支专属, UPLW 分支
+        // 已在解码前 kick 并提前 return): 让 WARP 一次合成不被同进程硬件
+        // D3D11CreateDevice 阻塞; 首图先行后再建设备(接管延后但首图早).
+        warpbootKickMainDevice();
+        kickGuard.kicked = true;
+        // (#3494) hi-res(force)在阶段1就绪/失败后入队: currentSource 尚未设置
+        // (showImage 在设备创建后才跑), 绕过 self-check 让全分辨率解码与设备
+        // 创建/首图接管重叠, swap 在设备就绪即发生。
+        if (hiResPending) enqueueHiResUpgrade(path, true);
         // (#2345交互) 成功像素已移交State; 失败路径释放
         freePx();
     }).detach();
