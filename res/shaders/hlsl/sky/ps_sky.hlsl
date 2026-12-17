@@ -1144,7 +1144,14 @@ float skCloudVisDistKm(float4 cl, float rdY) {
     return min(hVis / max(rdY, cloudGateY), skCloudFarKm * 1000.0) / 1000.0;
 }
 
-float sunCloudA(float3 rd) {
+// 密实云芯的可见透射 T → T³，薄缘保持原值。预乘散射与遮挡同乘 1+T+T²。
+// 仅用于天空合成和云隙光，场景投影仍读取原始光学遮挡。
+float4 cloudBody(float4 cl, float solid) {
+    float tr = 1.0 - saturate(cl.a);
+    return cl * (1.0 + solid * smoothstep(0.08, 0.48, cl.a) * tr * (1.0 + tr));
+}
+
+float sunCloudA(float3 rd, float solid) {
     // 与主合成完全同参数化 (advection 风偏移) = 遮挡与可见云逐点对齐;
     // 双线性 (光柱低频, 无需 B-spline)
     // (#3193) 回查高度 = 层几何常量 cloudAltM (与 ps_light 云影 CPU 端同源):
@@ -1166,12 +1173,13 @@ float sunCloudA(float3 rd) {
             - float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y) * agePrev));
         cl = lerp(cloudPrevTex.Sample(samp, uvP), cl, cloudBlend);
     }
+    cl = cloudBody(cl, solid);
     // (#16140) 视距=可见云体实际远近 (解绑, 见 skCloudVisDistKm)
     float distKm = skCloudVisDistKm(cl, rd.y);
     return cl.a * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
 }
 
-float3 sunGlow(float3 rd, float3 sd, float3 trans) {
+float3 sunGlow(float3 rd, float3 sd, float3 trans, float solid) {
     float mu = dot(rd, sd);
     float elevK = smoothstep(-0.02, 0.14, sd.y);
     // (#2873 风主令#14446③) 旧下限 0.03 (≈日仰角1.7°) 使低日晨昏晕圈整体
@@ -1214,7 +1222,7 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
         [loop] for (int k = 0; k < 4; k++) {
             if (k >= n || Tsum < -0.85f * n) break;
             float t = 0.15 + (k + 0.5) * (0.80 / n);
-            Tsum -= sunCloudA(normalize(lerp(sd, rd, t)));
+            Tsum -= sunCloudA(normalize(lerp(sd, rd, t)), solid);
         }
         float T = saturate(1.0 + Tsum / n);
         // 径向衰减 (#风主 04:33 规格同halo: 低浊紧凑高浊星芒): lerp(65,9,hz)
@@ -1314,6 +1322,7 @@ float4 main(PS_IN i) : SV_Target {
     // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
     // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
+    float solid = 0.0;
     // #2804/#2865 纯 trail 合成裁剪: 域外 dome 恒空 → 跳过双快照 B-spline 采样
     // (悬停激活 cloudOn 全天空 32 采样膨胀的性能优化, 数学等价)。开关由 CPU 按
     // **baked 内容镜像**判定 (r23.x): show 与 prev 都无天然云 + trail 域投影良定义
@@ -1479,6 +1488,8 @@ float4 main(PS_IN i) : SV_Target {
         // (1-coverage) 项已把它折回亮), 故整幅压暗而非只压掠射带。
         float gloomK = lp3.x;
         float sunTransK = lp3.y;   // 直射穿层透射 (cloudSunTrans, 无两流逃逸地板)
+        solid = lp3.z;
+        cl = cloudBody(cl, solid);
         // 光源方向 + 晨昏因子 (与 ps_clouds cloudLightTerms 同式: sunUp 宽过渡
         // -0.14→0.04, 云层海拔高日落后仍受照 ~10° #9625; duskRim #2524)
         float cSunUp = smoothstep(-0.14, 0.04, sunDir.y);
@@ -1492,12 +1503,8 @@ float4 main(PS_IN i) : SV_Target {
         // (rd, L) → 每 texel 恒定, 从 march 求出和号外提出 = 严格等价。
         float cCos = dot(rd, cL);
         float cGmid = clamp(0.4 - 1.4 * cL.y, -0.95, 0.95);
-        // (#3139八轮b #15916b) 银边窄叶按云遮挡度 a 调制 — 银边=实体云缘的
-        // 前向亮线, 半透明云 (a 低) 无实体缘: 全额银边把薄云漂白成亮白团
-        // (风主#15916「加亮把半透明云层变得亮白不合理」)。三叶 max=单次散射
-        // 相函数 (能量∝Dacc 已含) 保持全额; 满云 a→1 银边全额 — 「太阳在云后
-        // 云缘发亮」(#风主验收) 不回归。
-        float rimK = smoothstep(0.25, 0.85, cl.a);
+        // 银边来自半透轮廓，云芯遮住前向窄峰。
+        float rimK = smoothstep(0.25, 0.75, cl.a) * (1.0 - smoothstep(0.75, 1.0, cl.a));
         float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
                           skHGCloud(cCos, -0.2));
         phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk) * rimK;
@@ -1514,7 +1521,12 @@ float4 main(PS_IN i) : SV_Target {
         // (旧只靠逐样本向光 od, 光程限程+场隙缝使 beersT 残值 ~0.008, 被 HG 前向
         // 峰+银边窄叶 ×24 放大成 HDR ≈0.6 = 「满云上仍明显照亮大片云」根因);
         // 薄层/缝隙 τ小 → sunTransK≈1 ⇒ 已验收的「太阳在云后云缘发亮」不回归。
-        float3 cloudL = cl.r * atmoSun * phase * sunTransK
+        // 在乘自阴影前柔压前向高光，保留散射基的明暗比和光源色相。
+        float3 incident = atmoSun * phase * sunTransK;
+        float excess = max(skSunLum(incident) - 0.8, 0.0);
+        float shoulder = 1.0 + 1.5 * rimK * smoothstep(0.94, 1.0, cCos);
+        incident *= (0.8 + shoulder * excess / (shoulder + excess)) / (0.8 + excess);
+        float3 cloudL = cl.r * incident
                       + cl.g * atmoGnd * gndAz + cl.b * ambS;
         // (#16140) 视距=可见云体实际远近 (距离/密度解绑, 见 skCloudVisDistKm);
         // 大气透视随实际内容距离单调 → 远端带雾洗递增 = 天际线云层特征
@@ -1542,6 +1554,9 @@ float4 main(PS_IN i) : SV_Target {
         // 深色密实读数 (厚饼状第二根因)。
         cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * hazeAz
                  * min(gloomK, sunTransK);
+        // 白昼水滴多次散射弱化云芯的天光色偏，薄缘及晨昏保留光源色。
+        float neutral = solid * smoothstep(0.15, 0.5, sunDir.y) * uOc;
+        cloudL = lerp(cloudL, skSunLum(cloudL).xxx, 0.55 * neutral);
         cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
         // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸
         // 地板 (~2%) 对**直射路径**不成立: 峰/盘的光必须沿视线到太阳的整条路不被
@@ -1578,7 +1593,7 @@ float4 main(PS_IN i) : SV_Target {
     // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
     // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
     float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
-    lin += sunGlow(rd, sunDir, skSunTransmit(sunDir.y, turbidity)) * occGlow;
+    lin += sunGlow(rd, sunDir, skSunTransmit(sunDir.y, turbidity), solid) * occGlow;
     if (moonI > 0.001) {
         // 月亮盘: 不透明实体 (暗区=地照微光深灰), 云遮蔽降低盘可见度;
         // 同吃气溶胶消光 (月光与星光同为地外光源, 浓雾中月轮变暗)
