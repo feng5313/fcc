@@ -2057,29 +2057,18 @@ static render::TexHandle ensureVecSsRT(render::TexHandle* slot, int* sw, int* sh
 
 uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
                                      const VectorCurveData& data,
-                                     const VectorDisplayRegion& region,
-                                     uint32_t reuseTex) {
+                                     const VectorDisplayRegion& region) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || contentSig == 0) return 0;
     const int W = region.W, H = region.H;
     if (W <= 0 || H <= 0) return 0;
-    // (#3492) 笔迹进行中复用: reuseTex=层现有dispTex, 命中同尺寸缓存槽则原地重渲
-    // +更新签名(零新建RT零LRU驱逐=消除绘画期每帧churn闪烁); 未命中退新建路径
-    SharedVecRTSlot* reuseSlot = nullptr;
-    if (reuseTex) {
-        for (auto& e : s_sharedVecRT)
-            if (e.tex == reuseTex && e.W == W && e.H == H) { reuseSlot = &e; break; }
-    }
-    if (!reuseSlot) {
-        for (auto& e : s_sharedVecRT)
-            if (e.sig == contentSig) {
-                e.use = ++s_sharedVecClock;
-                return e.tex;   // 命中: 同内容同区域=同一RT(跨模式共享; 仅AA版入缓存)
-            }
-    }
+    for (auto& e : s_sharedVecRT)
+        if (e.sig == contentSig) {
+            e.use = ++s_sharedVecClock;
+            return e.tex;   // 命中: 同内容同区域=同一RT(跨模式共享; 仅AA版入缓存)
+        }
     // 未命中: 先建新RT并成功光栅化才动缓存(分配/光栅化失败保旧态)
-    render::TexHandle fresh = reuseSlot ? (render::TexHandle)reuseTex
-                                        : B->createStagingTexture(W, H);
+    render::TexHandle fresh = B->createStagingTexture(W, H);
     if (fresh == render::INVALID_TEX) return 0;
     // (#3389风主令·AA) 矢量显示RT超采样渲染→Lanczos3两轴下采样→1:1显示RT:
     // dab链边线hardness1=smoothFade(m,r,r)阶跃(RT texel 1:1直出=锯齿根因),
@@ -2122,7 +2111,7 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
         // =视口级成本(启动窗口可承受)。
         render::TexHandle tmp = ensureVecSsRT(&s_vecSsDirect, &s_vecSsDirW,
                                               &s_vecSsDirH, W, H);
-        if (!reuseSlot) B->destroyTexture(fresh);   // fresh弃用(新建路径; 复用槽保留)
+        B->destroyTexture(fresh);   // fresh弃用(AA成功路径独占; 兜底走tmp)
         if (tmp == render::INVALID_TEX) return 0;
         if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)tmp,
                                     region.rasterScale, region.x0, region.y0, W, H))
@@ -2133,16 +2122,9 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
         // 预算性AA不可用(超大RT降档): 直渲入缓存(同旧口径, sig稳定命中零重渲)
         if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
                                     region.rasterScale, region.x0, region.y0, W, H)) {
-            if (!reuseSlot) B->destroyTexture(fresh);
+            B->destroyTexture(fresh);
             return 0;
         }
-    }
-    // (#3492) 复用槽命中: 原地更新签名/use即返回(零新建零LRU驱逐)
-    if (reuseSlot) {
-        reuseSlot->sig = contentSig;
-        reuseSlot->use = ++s_sharedVecClock;
-        reuseSlot->aa = rasterOk;
-        return (uint32_t)fresh;
     }
     // (#15136) LRU上限 6→24: 当前页 11 矢量层>6 = 每帧 ensure 逐层驱逐重建
     // (LRU抖动=每帧全部矢量RT重光栅化, test3.pdf 实测 63ms/帧/13fps 根因);
@@ -2230,10 +2212,7 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
     uint64_t sig = vectorCurveDataSignature(data);
     sig ^= regionMixKey(region);   // 区域/系数入键(与看图侧同式)
     if (sig == 0) sig = 1;
-    // (#3492) 笔迹进行中: 传层现有dispTex原地重渲(签名逐帧变=每帧cache miss,
-    // 复用槽消除新建RT/LRU驱逐churn=绘画期闪烁根因); 非进行中正常sig查找
-    uint32_t tex = ensureVectorDisplayRTShared(sig, canvasW, canvasH, data, region,
-                                               l.vectorStrokeLive ? l.vectorDispTexHandle : 0);
+    uint32_t tex = ensureVectorDisplayRTShared(sig, canvasW, canvasH, data, region);
     // 弱引用登记(显示quad判断/锚点hover回读用; 不销毁)
     l.vectorDispTexHandle = tex;
     l.vectorDispTexW = tex ? region.W : 0;

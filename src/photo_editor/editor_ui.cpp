@@ -1593,7 +1593,7 @@ void editorFinishVectorStroke(Layer* strokeLayer,
 
 // (#2830/#2878/#14591) 笔迹承载层: 新建并**即时RT化** — 矢量模式=实时
 // 锚点渲染(editorRenderLiveStroke直渲vectorTex), 像素模式=统一链组序列
-// 渲染(editorRenderLiveGrp直渲vectorTex); 显示走超采样dispTex(#3492与松开后同链)
+// 渲染(editorRenderLiveGrp直渲vectorTex); 显示走vectorStrokeLive直通
 // (像素/矢量同链; 像素模式at=目标层上方, 矢量模式at=顶层)。
 // 返回nullptr=失败(画布未就绪/GPU未就绪)
 // (#14332风主令) 新画的矢量图曲线=最上层: 承载层插入图层栈顶
@@ -1632,7 +1632,7 @@ static Layer* editorBeginVectorStrokeLayer(int at=-1, const char* name=nullptr){
         nl->vectorTexW=ctx.canvasW; nl->vectorTexH=ctx.canvasH;
     }
     nl->vectorSig=0;   // 进行中: 收尾锚点填充后由消费方ensure全量重渲(幂等)
-    nl->vectorStrokeLive=true;   // (#2878/#3492) 笔迹进行中标志(收尾清; 显示链已统一走dispTex)
+    nl->vectorStrokeLive=true;   // (#2878) 显示/合成链直通RT(签名重建=清空增量笔迹)
     if(B->beginPaintTarget(rt)){B->clearCurrentTarget(0,0,0,0);B->endPaintTarget();}
     return nl;
 }

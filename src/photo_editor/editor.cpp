@@ -11210,9 +11210,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
         }
         // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
         // (#2847) 按共用区域口径重渲(区域/系数/内容变化即重建, 清晰渲染)
-        // (#3492) 笔迹进行中(vectorStrokeLive)同走超采样显示链: editorRenderLiveGrp
-        // 已填锚点+样式, 签名变化即重建dispTex(AA), 绘画过程与松开后同渲染代码
-        if (l->isCurveLayer && l->isVectorLayer) {
+        // (#2878) 笔迹进行中(vectorStrokeLive): 跳过签名重建(锚点未填, 重渲=
+        // 清空dispTex=增量笔迹不显示); 显示链直通vectorTex(画布1:1, 像素模式
+        // 同架构), 收尾清标志后正常重建(幂等=零跳变)
+        if (l->isCurveLayer && l->isVectorLayer && !l->vectorStrokeLive) {
             VectorDisplayRegion reg;
             if (!vectorRegionFor(*l, reg)) continue;
             uint64_t before = l->vectorDispSig;
@@ -11383,7 +11384,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
             // (#15112 stratum) 未偏离基线且分层像素就绪且新鲜: PDFium 像素按画布 1:1
-            // 上屏替代矢量 RT(与整页渲染同源); 笔迹进行中跳过stratum走矢量显示链;
+            // 上屏替代矢量 RT(与整页渲染同源); 笔迹进行中恒走 vectorTex 直通;
             // 不新鲜(在途/释放/偏离后回退)走数据渲染过渡
             if (!l->vectorStrokeLive && !layerStratumReplaced(*l) &&
                 layerStratumFresh(*l) &&
@@ -11397,10 +11398,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
                                               stMvp, l->opacity, 0, 0, 0, false);
                 continue;
             }
-            // (#3492) 绘画过程与松开后同渲染链: 显示口径dispTex优先(超采样AA),
-            // 回退保存口径RT(vectorStrokeLive期间dispTex已由上文ensure重建)
-            vecTex = l->vectorDispTexHandle;
-            if (!vecTex) vecTex = l->vectorTexHandle;
+            // (#2878) 进行中笔迹: 增量dab直画vectorTexHandle(画布1:1)直通显示
+            // (像素模式同架构); 非进行中: 显示口径dispTex优先, 回退保存口径RT
+            if (l->vectorStrokeLive)
+                vecTex = l->vectorTexHandle;
+            else {
+                vecTex = l->vectorDispTexHandle;   // (#2847) 共用区域口径显示RT(上文已确保)
+                if (!vecTex) vecTex = l->vectorTexHandle;
+            }
             if (!vecTex) continue;
             VectorDisplayRegion reg;
             vecRegionQuad = vectorRegionFor(*l, reg) &&
