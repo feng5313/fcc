@@ -89,11 +89,7 @@
             // #3485 域修正: 微风/声浪=世界水平风(x=右, z=画面深处=远), 粒子z轴反平行
             // (大=近) — z分量取负转入粒子域(与c2水流flowVZ同构); x/y同向直传(y恒0)
             windForce += float3(uBreezeWind.x, uBreezeWind.y, -uBreezeWind.z) * breezeScale * 100.0 * windFactor;
-            // 飞鸟(5)/昆虫(16) 声浪风力项排除(#3500 风主#17051): 弱seek的鸟被力度方向风力
-            // 主导=驱离模式; 二者声浪响应统一走行为通道(随机转向+短加速, species块, 仍受声浪系数节制)
-            if(type != 5u && type != 16u){
-                windForce += float3(uAirwaveWind.x, uAirwaveWind.y, -uAirwaveWind.z) * airwaveScale * 100.0 * windFactor;
-            }
+            windForce += float3(uAirwaveWind.x, uAirwaveWind.y, -uAirwaveWind.z) * airwaveScale * 100.0 * windFactor;
         }
         // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展
         float bN = clamp(breezeScale / 80000.0, 0.0, 1.0);
