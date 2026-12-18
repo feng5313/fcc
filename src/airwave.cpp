@@ -342,6 +342,15 @@ void AirWaveSystem::computeIntensity(float dt) {
         if (!std::isfinite(totalE)) totalE = 0.0f;
         m_bassHistory[m_historyIdx] = bassE;
         m_energyHistory[m_historyIdx] = totalE;
+        // 预热: 缓冲区初值全0 → 前4.3s均值偏低 → ratio虚高 → 节律脉冲/intensity钉在1
+        // (启动/重开捕获瞬间全物种惊恐)。未填满期间整缓冲区跟随当前采样 → ratio=1
+        if (m_histFilled < HISTORY_SIZE) {
+            m_histFilled++;
+            for (int i = 0; i < HISTORY_SIZE; i++) {
+                m_bassHistory[i] = bassE;
+                m_energyHistory[i] = totalE;
+            }
+        }
     }
 
     // 历史均值 (bass + total energy) — 跳过残留的 NaN/Inf (防御性)
@@ -421,21 +430,28 @@ void AirWaveSystem::computeIntensity(float dt) {
     // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
     m_currentMult = eventBoost;
 
-    // ---- 声浪行为事件包络 (#3500, 风主#17025: 昆虫/飞鸟/鱼群 统一 事件驱动) ----
-    // soundPulse: 节律脉冲 — beat→0.75 / bassBurst→1.0 事件帧瞬时攻顶(标志仅持续
-    //   1~2帧, 若按攻击率积分只到目标~40%=脉冲减半), 衰减 τ≈0.3s
-    //   (120~150BPM 下每拍一个独立脉冲 → 粒子 随机转向+短加速 跟随节律)
-    // disperseDrive: 超重低音驱散 — 仅 bassBurst 事件触发, 幅度=音量滑条×大音量权重
-    //   (绝对低频能量 smoothstep(1.5e-3,1.2e-2): WASAPI回采含系统音量 → 大音量才满档;
-    //    底0.35保证安静环境仍有弱驱散), 衰减 τ≈0.3s; 方向=声浪力度(directWind)
+    // ---- 声浪节律脉冲 (#3500 风主#17056): 低频包络跟随器, 不用离散拍点标志 ----
+    // beatFlag 冷却仅0.15s, 大音量音乐每0.15~0.3s连续触发 → 脉冲永不回落 = 持续驱动
+    // (无节律感; 鱼群航点连续重决策散群)。参考值用快速均值(τ≈0.35s)而非4.3s均值:
+    // 持续响的低音段落0.5s内被均值追平→脉冲归零, 只有鼓点瞬时超出均值的部分产生脉冲
+    // (实测4.3s均值版在响度段落出现3~4s高台)。攻顶瞬时, 释放 τ≈0.15s;
+    // 上升沿(跨0.5)计一次新节拍=新方向桶(GPU hash 源); 静音归零。
     {
-        float pulseT = m_analysis.bassBurstFlag ? 1.0f : (m_analysis.beatFlag ? 0.75f : 0.0f);
-        if (pulseT > 0.0f) {
-            m_soundPulse = std::max(m_soundPulse, pulseT);
-            m_soundEventIdx++;  // 新事件=新节律桶(GPU随机转向按事件索引取hash, 同一脉冲内方向稳定)
-        } else {
-            m_soundPulse *= std::exp(-3.3f * dt);
+        float bassE = std::isfinite(m_analysis.bassEnergy) ? m_analysis.bassEnergy : 0.0f;
+        float totalE = std::isfinite(m_analysis.totalEnergy) ? m_analysis.totalEnergy : 0.0f;
+        float kF = std::min(1.0f, dt / 0.35f);
+        if (m_histFilled <= 1) { m_bassFast = bassE; m_totalFast = totalE; }
+        else {
+            m_bassFast += (bassE - m_bassFast) * kF;
+            m_totalFast += (totalE - m_totalFast) * kF;
         }
+        float bassPulse = std::clamp((bassE - m_bassFast * 1.10f) / (m_bassFast * 1.20f + 1e-7f), 0.0f, 1.0f);
+        float totPulse  = std::clamp((totalE - m_totalFast * 1.10f) / (m_totalFast * 1.20f + 1e-7f), 0.0f, 1.0f);
+        float pulseT = std::max(bassPulse, totPulse);
+        if (!std::isfinite(pulseT) || bassE < 5e-5f) pulseT = 0.0f;
+        if (pulseT >= 0.5f && m_soundPulse < 0.5f) m_soundEventIdx++;
+        if (pulseT > m_soundPulse) m_soundPulse = pulseT;
+        else m_soundPulse *= std::exp(-6.7f * dt);
         float disperseT = 0.0f;
         if (m_disperseEnabled && m_analysis.bassBurstFlag) {
             float loud = std::clamp((m_analysis.bassEnergy * m_volume - 1.5e-3f) / 1.05e-2f, 0.0f, 1.0f);

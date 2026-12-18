@@ -1011,8 +1011,7 @@
         float soundSpdMulB = 1.0;
         float4 sndAB = soundBehaviorAmp(int(p.extra.y), type);
         if(sndAB.z > 0.0 && (sndAB.x > 0.002 || sndAB.y > 0.002)){
-            float3 hdSB = vel / max(length(vel), 1e-3);
-            float3 dirSB = soundTurnDir(hdSB, seed, 1.0, 0.3, sndAB.w);
+            float3 dirSB = soundRandDir(seed, sndAB.w, 0.3);
             float3 disSB = soundForceDirP();
             if(sndAB.y > 0.0 && dot(disSB, disSB) > 0.5){
                 dirSB = normalize(lerp(dirSB, disSB, min(sndAB.y * 1.5, 1.0)));

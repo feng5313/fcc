@@ -101,7 +101,7 @@
         } else if(soundEvtW){
             // 声浪惊逃方向: 以基准航向(dirWpW=速度向/慢速头朝向)为基准每鱼随机水平
             // 转向(惊群散乱); 驱散期偏向声浪力度方向(俯仰由下方pitEvtW统一施加)
-            dirWpW = soundTurnDir(normalize(dirWpW + float3(1e-6, 0.0, 1e-6)), seed, 0.4, 0.0, sndAF.w);
+            dirWpW = soundRandDir(seed, sndAF.w, 0.0);
             float3 disSF = soundForceDirP();
             if(sndAF.y > 0.0 && dot(disSF, disSF) > 0.5){
                 dirWpW = normalize(lerp(dirWpW, disSF, min(sndAF.y * 1.5, 1.0)));
