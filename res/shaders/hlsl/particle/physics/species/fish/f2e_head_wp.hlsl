@@ -10,23 +10,14 @@
                     schoolJoin = true;
                     bool mouseEvtH = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
                     bool fleeEvtH = (bioThreatD < 1e8);
-        // 头鱼: 声浪事件并入(#3500 #17042) — 成员随头鱼航点整体转向, 不各自响应
-        bool evtH = mouseEvtH || fleeEvtH || soundEvtW;
-        float3 dirWpH = vel;
+                    bool evtH = mouseEvtH || fleeEvtH;
+                    float3 dirWpH = vel;
                     if(mouseEvtH){
                         // 事件航点方向=3D背离向(同单鱼dirWpW; 混速向
                         // 定贴壁滑行侧同款)
                         dirWpH = fleeDirStable(float3(fishSteerDir2, fishSteerDirZ), vel);
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
-                    } else if(soundEvtW){
-                        // 声浪惊逃方向: 基准航向每鱼随机水平转向(惊群散乱);
-                        // 驱散期偏向声浪力度方向(俯仰由下方pitEvtW统一施加)
-                        dirWpH = soundTurnDir(normalize(dirWpH + float3(1e-6, 0.0, 1e-6)), seed, 1.1, 0.0);
-                        float3 disSH = soundForceDirP();
-                        if(sndAF.y > 0.0 && dot(disSH, disSH) > 0.5){
-                            dirWpH = normalize(lerp(dirWpH, disSH, min(sndAF.y * 1.5, 1.0)));
-                        }
                     }
                      // 事件俯仰同dirWpW(均匀[-60°,+60°]含0°, 无轴向偏好)
                      if(evtH && length(dirWpH) > 0.5){

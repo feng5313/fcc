@@ -225,10 +225,8 @@
                      float3 wpL = cellWpL ? wpExact(cellL, p.extra.x) : pos;   // #10478
                     float reachRL = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpL) reachRL = min(reachRL, 60.0 * pxS);
-            // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
-            // 无头自巡游=未入群: 声浪事件并入(#3500 #17042; J2链/成员不并入)
-            evtW = evtW || soundEvtW;
-            bool evtReL = (evtW && !isEvtWpL);
+                    // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
+                    bool evtReL = (evtW && !isEvtWpL);
                     if(evtW && isEvtWpL && cellWpL && length(wpL - pos) > 1.0
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)

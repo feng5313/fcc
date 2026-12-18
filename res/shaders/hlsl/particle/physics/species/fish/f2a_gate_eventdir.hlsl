@@ -11,11 +11,10 @@
         // 本门覆盖扫描后全部消费者(航点决策/目标偏转/seek/模锁)。
         if(fishSteerW > 0.001 && fishSteerOrbit > 1.5 && bioThreatD < 1e8)
             fishSteerW = 0.0;
-        // 声浪行为 (#3500 风主#17025/17035/17037/17042): 节律脉冲/超重低音驱散 = 事件刺激 →
-        // 触发**航点决策**(鱼行为驱动, 不直接改速度/方向); 惊逃档×标准事件航程(1~3s,
-        // 每拍至多一次决策=平滑转向冲刺, 不颤抖); 方向=每鱼随机转向(惊群散乱)/
-        // 驱散期声浪力度方向。作用域(#17042): 仅 未入群鱼(单鱼S分支/无头自巡游L分支)
-        // 与 头鱼(H分支) 并入各自事件, 已入群成员(M分支/J2链)不响应=随头鱼整体转向。
+        // 声浪行为 (#3500 风主#17025/17035/17037): 节律脉冲/超重低音驱散 = 事件刺激 →
+        // 并入 evtW 触发**航点决策**(鱼行为驱动, 不直接改速度/方向), 与鼠标驱离同构:
+        // 惊逃档×标准事件航程(1~3s, 每拍至多一次决策=平滑转向冲刺, 不颤抖);
+        // 方向=每鱼随机转向(惊群散乱)/驱散期声浪力度方向。
         // 不并入 fleeAll6: 逃离体态(ω地板/摆尾弯曲)随节拍通断会颤抖
         float3 sndAF = soundBehaviorAmp(int(p.extra.y), type);
         bool soundEvtW = sndAF.z > 0.0 && (sndAF.x > 0.35 || sndAF.y > 0.35);
@@ -37,9 +36,7 @@
         // 跟随旋转=正反馈闭环, ×交互刚度10/C-start 32rad/s = 原地自旋
         // (俯视Δ=0全在可视平面最明显); 状态机航点全部世界锚定(鼠标投影点/
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
-        // evtW 不含声浪(#17042): 成员M分支/J2链消费此值不得响应声浪;
-        // 声浪由 S分支(f2b)/L分支(f2f)/头鱼(f2e evtH) 各自并入
-        bool evtW = mouseEvtW || (bioThreatD < 1e8);
+        bool evtW = mouseEvtW || (bioThreatD < 1e8) || soundEvtW;
         // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
         float imgW_W = uBoundsMax.x - uBoundsMin.x;
         float inflR_W = abs(fishMouseAttract) * imgW_W * 0.5
@@ -59,7 +56,7 @@
         float2 mouseWpP = pos.xy + float2(toM_W.x, toM_W.y * fishViewCe);
         // 事件航点距离=逃离速度×1~2秒以外(#9336), 8格下限由bioStepWp承载
         float evtDurW = 2.0;
-        if(evtW || soundEvtW){  // 时长对声浪事件同样就绪(供S/L分支与头鱼H分支消费)
+        if(evtW){
             float needPx = 60.0 * pxS;
             if(bioThreatD < 1e8){
                 // 威胁: 逃出感知圈2倍(出圈后航点仍保持远距, 不贴边徘徊)
@@ -105,7 +102,7 @@
                 dirWpW = normalize(lerp(dirWpW, disSF, min(sndAF.y * 1.5, 1.0)));
             }
         }
-        if((evtW || soundEvtW) && length(dirWpW) > 0.5){
+        if(evtW && length(dirWpW) > 0.5){
             float3 upEw = (abs(dirWpW.z) < 0.9) ? float3(0.0, 0.0, 1.0)
                                                 : float3(0.0, 1.0, 0.0);
             float3 axEw = normalize(cross(dirWpW, upEw));
