@@ -175,25 +175,22 @@
             alignK = alignK * (1.0 + 5.0 * fishSteerW);
         }
 
-        // === 声浪行为 (#3500 风主#17025/17034): 节律 随机转向+短加速 — 期望速度层注入 ===
-        // 与鼠标steer同构(行为层主导权; 速度冲量会被seek中和→昆虫无响应的根源):
-        // 脉冲期把velDes混向 每粒子随机转向×惊飞速度(2.0×, 驱散2.5×), 对齐刚度
-        // ×(1+3w)让转向跟上节拍; 驱散期方向偏向声浪力度方向; 受声浪系数节制;
-        // 脉冲衰减(τ0.25s)→权重→0 自动回位巡逻; 速度上限同步放宽(见钳制块)
+        // === 声浪节律响应: 垂直平面随机90°转向 + 速度+50%, 持续0.2s ===
+        // 期望速度与当前速度同步旋向垂直平面随机方向(转向率15/s→0.2s内≈90°),
+        // 速度按帧提升到+50%(受上限钳), 脉冲后 seek 自然回位; 受声浪系数节制
         float soundSpdMul = 1.0;
         float4 sndA = soundBehaviorAmp(int(p.extra.y), type);
         if(sndA.z > 0.0 && (sndA.x > 0.002 || sndA.y > 0.002)){
-            float sndW = min(sndA.x * 1.0 + sndA.y, 1.0);
-            float3 dirS = soundRandDir(seed, sndA.w, 0.35);
-            float3 disS = soundForceDirP();
-            if(sndA.y > 0.0 && dot(disS, disS) > 0.5){
-                dirS = normalize(lerp(dirS, disS, min(sndA.y * 1.5, 1.0)));
-            }
-            float spdS = maxSpeed * (sndA.y > 0.5 ? 2.5 : 2.0)
-                                  * (0.6 + 0.4 * min(sndA.x + sndA.y, 1.0));
-            velDes = lerp(velDes, dirS * spdS, sndW);
+            float sndW = min(sndA.x + sndA.y, 1.0);
+            float3 hdS = vel / max(length(vel), 1e-3);
+            float3 dirS = soundPerpDir(hdS, seed, sndA.w);
+            float turnK = min(1.0, 15.0 * dt * sndW);
+            float3 hdNew = normalize(lerp(hdS, dirS, turnK));
+            soundSpdMul = 1.0 + 0.5 * sndA.x + sndA.y;
+            vel = hdNew * min(length(vel) * (1.0 + 0.5 * sndW * min(1.0, 10.0 * dt)), maxSpeed * soundSpdMul);
+            float3 hdDes = velDes / max(length(velDes), 1e-3);
+            velDes = normalize(lerp(hdDes, dirS, turnK)) * length(velDes);
             alignK = alignK * (1.0 + 3.0 * sndW);
-            soundSpdMul = 1.0 + sndA.x * 0.6 + sndA.y * 1.0;
         }
 
         // === 刚性稳定钳(显式欧拉) ===

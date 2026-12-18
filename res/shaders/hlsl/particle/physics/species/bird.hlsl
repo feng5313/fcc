@@ -155,6 +155,7 @@
         float spacing = 8.0 * m2pxB;   // 编队间距≈8m(300米基准)
         float flockSeed = 0.0;
         bool chase7 = false;   // 椋鸟7掉队标志(群分支槽位段赋值) — seek块限幅用
+        bool soundLeadB = true;   // 声浪节律响应资格: 单鸟自身响应; 群飞仅头鸟响应(成员经boids随头鸟转向, 群不散)
         // v10 boids成员期望速度(bsv7网格邻居段赋值, seek块速度匹配专路消费)
         float3 boidsDirB7 = float3(1.0, 0.0, 0.0);
         float  boidsSpdB7 = 0.0;
@@ -239,6 +240,7 @@
             }
         } else {
             // === 鸟群: 行进式锚点 + 锚速解析导数 + 编队槽位 ===
+            soundLeadB = false;   // 群成员默认不响应声浪, 仅头鸟(下方判定)响应
             // 群体必须"整体快速飞行不原地停留" — 锚点恒运动(大幅行进
             // Lissajous), 成员速度匹配锚速(移动编队控制, 见seek块)
             int emIdG = int(p.extra.y);
@@ -484,6 +486,7 @@
                 }
                 float hR7 = frac(sin(seed * 0.911) * 43758.5453);
                 bool isHead7 = (hR7 < 1.5 / nA7h);
+            soundLeadB = isHead7;   // 椋鸟群: 仅头鸟响应声浪节律
                 // 头鸟飞行决策(风主钦定): 向鸟少的地方飞 — 前方扇形5方向
                 // (0,±30°,±60°)各沿射线3点查槽位鸟数, 取最空方向为头鸟目标
                 // (密度均衡器: 群随头鸟驰入空域, 过度聚集被拉开=均匀化)
@@ -725,6 +728,7 @@
                 float3 vDirL = anchorVel / max(length(anchorVel), 1e-3);
                 float3 sideL = normalize(float3(-vDirL.z, 0.0, vDirL.x) + float3(1e-5, 0.0, 0.0));
                 bool isLeaderB = (memberN == leaderId);
+                soundLeadB = isLeaderB;   // 通用鸟群: 仅头鸟响应声浪节律
                 if(isLeaderB){
                     targetB = anchor;
                     targetB.y += sin(time * 1.1 + memberF * 6.0) * 8.0;   // 头鸟节律起伏
@@ -1005,19 +1009,23 @@
         vel += flightAccelB * dt;
         pos += flightAccelB * dt * dt * 0.5;
 
-        // === 声浪行为 (#3500): 节律 随机转向+短加速 / 超重低音沿力度方向驱散 ===
-        // 事件驱动(脉冲τ≈0.25s), 冲量直接入vel; 群seek(0.9~4/s)在脉冲后拉回编队;
-        // 受声浪系数节制(0=不响应); 鸟转向惯性大→冲量小于昆虫
+        // === 声浪行为: 节律 随机转向+短加速(群飞仅头鸟, 成员经boids随头鸟转向=群不散) / 超重低音沿力度方向驱散(全群) ===
+        // 事件驱动(脉冲0.2s高电平), 受声浪系数节制(0=不响应); 垂直平面随机90°转向(15/s)+速度+50%(受上限钳)
         float soundSpdMulB = 1.0;
         float4 sndAB = soundBehaviorAmp(int(p.extra.y), type);
         if(sndAB.z > 0.0 && (sndAB.x > 0.002 || sndAB.y > 0.002)){
-            float3 dirSB = soundRandDir(seed, sndAB.w, 0.3);
+            float sndWB = min(sndAB.x + sndAB.y, 1.0);
+            float3 hdSB = vel / max(length(vel), 1e-3);
+            float3 dirSB = soundPerpDir(hdSB, seed, sndAB.w);
             float3 disSB = soundForceDirP();
-            if(sndAB.y > 0.0 && dot(disSB, disSB) > 0.5){
-                dirSB = normalize(lerp(dirSB, disSB, min(sndAB.y * 1.5, 1.0)));
-            }
-            vel += dirSB * (sndAB.x * 1200.0 + sndAB.y * 1800.0) * dt;
-            soundSpdMulB = 1.0 + sndAB.x * 0.5 + sndAB.y * 1.0;
+            if(sndAB.y > 0.5 && dot(disSB, disSB) > 0.5) dirSB = disSB;   // 驱散(默认关): 力度方向, 全群
+            else if(!soundLeadB) sndWB = 0.0;                             // 节律转向/加速: 仅头鸟
+            dirSB.y *= 0.4;
+            dirSB = normalize(dirSB + float3(1e-6, 0.0, 1e-6));
+            float turnKB = min(1.0, 15.0 * dt * sndWB);
+            soundSpdMulB = 1.0 + 0.5 * sndAB.x + sndAB.y;
+            vel = normalize(lerp(hdSB, dirSB, turnKB))
+                  * min(length(vel) * (1.0 + 0.5 * sndWB * min(1.0, 10.0 * dt)), maxSpdB * soundSpdMulB);
         }
 
         // 速度上限 (散开冲量临时×2) + 巡航速度下限 (活鸟不停滞)

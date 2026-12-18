@@ -51,8 +51,8 @@ cbuffer Env : register(b0) {
     float4 uTypePhysics[17]; // x=gravity y=bounce z=windFactor w=turbFactor
     float4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     float4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
-    float4 uBreezeWind; // 微风风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫); .w=超重低音驱散驱动0~1(#3500声浪行为)
-    float4 uAirwaveWind; // 声浪风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫); .w=节律事件脉冲0~1(#3500声浪行为)
+    float4 uBreezeWind; // 微风风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫); .w=超重低音驱散驱动0~1(声浪行为)
+    float4 uAirwaveWind; // 声浪风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫); .w=节律事件脉冲0~1(声浪行为)
     float4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     float4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
     float4 uMouseRadiusScale; // x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
@@ -234,13 +234,13 @@ float uTypeSizeScaleAt(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 // (main()体内各片段的 mod(...) 统一经此翻译)
 float glslMod(float a, float b){ return a - b * floor(a / b); }
 // ============================================================================
-// 声浪行为 (#3500 风主#17025/17026): 昆虫/飞鸟/鱼群 统一 事件驱动 —
-//   uAirwaveWind.w = 节律事件脉冲(beat/bassBurst→1, τ≈0.25s): 每拍 随机转向+短加速
+// 声浪行为: 昆虫/飞鸟/鱼群 统一 事件驱动 —
+//   uAirwaveWind.w = 节律事件脉冲(通量节律跟踪放行→1, 0.2s高电平后衰减): 每拍 随机转向+短加速
 //   uBreezeWind.w  = 超重低音驱散驱动(bassBurst×大音量, τ≈0.3s): 沿声浪力度方向驱散
 //   强度受 per-emitter 声浪系数节制: amp=clamp(airwaveScale/15000,0,2), 系数0=不响应
 // 返回 float4(节律脉冲×amp, 驱散驱动×amp, 系数门0/1, 事件索引): uAirwaveWind.w 打包为
 // 事件索引(整数, 每新节拍+1=节律桶)+脉冲(小数) — 随机转向按事件索引取hash, 同一脉冲内
-// 方向稳定(按墙钟分桶会在脉冲中途换向→冲量正负抵消=无响应, #17056)
+// 方向稳定(按墙钟分桶会在脉冲中途换向→冲量正负抵消=无响应)
 float4 soundBehaviorAmp(int emId, uint type) {
     float airwaveScale;
     if (emId >= 0 && emId < uEmitterWindCount) {
@@ -262,7 +262,7 @@ float3 soundForceDirP() {
 }
 // 随机转向方向: 由 seed 与节拍事件索引 bucket hash 出**世界绝对**水平角 + 小幅俯仰,
 // 同一事件内恒定。不能用"相对当前航向旋转": 航向转动时目标随之转动 → 持续追逐移动
-// 目标再被 seek 拉回 = 来回乱晃(#17062)。近垂直航向无关(不依赖航向)。
+// 目标再被 seek 拉回 = 来回乱晃。近垂直航向无关(不依赖航向)。
 float3 soundRandDir(float seed, float bucket, float pitchRange) {
     float h1 = frac(sin((seed * 1.37 + bucket * 7.31) * 12.9898) * 43758.5453);
     float h2 = frac(sin((seed * 2.11 + bucket * 3.17) * 78.233 + 1.0) * 43758.5453);
@@ -270,6 +270,20 @@ float3 soundRandDir(float seed, float bucket, float pitchRange) {
     float pit = (h2 * 2.0 - 1.0) * pitchRange;
     return float3(sin(ang) * cos(pit), sin(pit), cos(ang) * cos(pit));
 }
+// 节律转向方向: 移动方向垂直平面内的随机方向(=随机90°转向)。
+// 随机向量去除沿航向分量后归一化; 退化时换一组随机数再试
+float3 soundPerpDir(float3 hd, float seed, float bucket) {
+    float3 r = soundRandDir(seed, bucket, 1.2);
+    float3 p = r - hd * dot(r, hd);
+    float l = length(p);
+    if (l < 0.1) {
+        float3 a = soundRandDir(seed + 3.7, bucket, 0.0);
+        p = a - hd * dot(a, hd);
+        l = length(p);
+    }
+    return l > 1e-4 ? p / l : float3(hd.z, 0.0, -hd.x);
+}
+
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)
 // ============================================================================

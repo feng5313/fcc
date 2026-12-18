@@ -11,10 +11,10 @@
         // 本门覆盖扫描后全部消费者(航点决策/目标偏转/seek/模锁)。
         if(fishSteerW > 0.001 && fishSteerOrbit > 1.5 && bioThreatD < 1e8)
             fishSteerW = 0.0;
-        // 声浪行为 (#3500 风主#17025/17035/17037/17042): 节律脉冲/超重低音驱散 = 事件刺激 →
+        // 声浪行为: 节律脉冲/超重低音驱散 = 事件刺激 →
         // 触发**航点决策**(鱼行为驱动, 不直接改速度/方向); 惊逃档×标准事件航程(1~3s,
         // 每拍至多一次决策=平滑转向冲刺, 不颤抖); 方向=每鱼随机转向(惊群散乱)/
-        // 驱散期声浪力度方向。作用域(#17042): 仅 未入群鱼(单鱼S分支/无头自巡游L分支)
+        // 驱散期声浪力度方向。作用域: 仅 未入群鱼(单鱼S分支/无头自巡游L分支)
         // 与 头鱼(H分支) 并入各自事件, 已入群成员(M分支/J2链)不响应=随头鱼整体转向。
         // 不并入 fleeAll6: 逃离体态(ω地板/摆尾弯曲)随节拍通断会颤抖
         float4 sndAF = soundBehaviorAmp(int(p.extra.y), type);
@@ -37,7 +37,7 @@
         // 跟随旋转=正反馈闭环, ×交互刚度10/C-start 32rad/s = 原地自旋
         // (俯视Δ=0全在可视平面最明显); 状态机航点全部世界锚定(鼠标投影点/
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
-        // evtW 不含声浪(#17042): 成员M分支/J2链消费此值不得响应声浪;
+        // evtW 不含声浪: 成员M分支/J2链消费此值不得响应声浪;
         // 声浪由 S分支(f2b)/L分支(f2f)/头鱼(f2e evtH) 各自并入
         bool evtW = mouseEvtW || (bioThreatD < 1e8);
         // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
@@ -99,13 +99,13 @@
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
         } else if(soundEvtW){
-            // 声浪惊逃方向: 以基准航向(dirWpW=速度向/慢速头朝向)为基准每鱼随机水平
-            // 转向(惊群散乱); 驱散期偏向声浪力度方向(俯仰由下方pitEvtW统一施加)
-            dirWpW = soundRandDir(seed, sndAF.w, 0.0);
+            // 单鱼/无头鱼: 移动方向垂直平面随机90°转向, 驱散期偏向声浪力度方向
+            float3 hdSW = normalize(dirWpW + float3(1e-6, 0.0, 1e-6));
+            dirWpW = soundPerpDir(hdSW, seed, sndAF.w);
             float3 disSF = soundForceDirP();
-            if(sndAF.y > 0.0 && dot(disSF, disSF) > 0.5){
-                dirWpW = normalize(lerp(dirWpW, disSF, min(sndAF.y * 1.5, 1.0)));
-            }
+            if(sndAF.y > 0.5 && dot(disSF, disSF) > 0.5) dirWpW = disSF;
+            dirWpW.y *= 0.3;
+            dirWpW = normalize(dirWpW);
         }
         if((evtW || soundEvtW) && length(dirWpW) > 0.5){
             float3 upEw = (abs(dirWpW.z) < 0.9) ? float3(0.0, 0.0, 1.0)
