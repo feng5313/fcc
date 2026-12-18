@@ -2046,8 +2046,6 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     //   新旧实例并存(端口须显式区分, --debug-server默认8620会撞端口)。
     ap.add_argument("--allow-multi").flag().help("强制允许多开(跳过单实例检查, 不杀已有实例)");
     ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
-    ap.add_argument("--cpu").flag().help(
-        "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
     ap.add_argument("--always-clothes")
         .flag()
         .help("严格全图布料: 排除视频/音乐/GIF; 布料未就绪禁止显示平面图");
@@ -2094,19 +2092,12 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     fccResolveLaunchShowCmd(ap.get<bool>("--foreground"));
     crashrep::setTestCrashEnabled(ap.get<bool>("--test-crash"));
     bool openParticle = ap.get<bool>("--particle");
-    // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
-    bool forceCPU = ap.get<bool>("--cpu");
     bool alwaysClothesCli = ap.get<bool>("--always-clothes");
 #ifdef _WIN32
     bool desktopWallpaperCli = ap.get<bool>("--desktop-wallpaper");
 #else
     bool desktopWallpaperCli = false;
 #endif
-    if (forceCPU) {
-        setForceCPUSoftBody(true);
-        LOGD("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
-                 "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
-    }
     // ---- #2410 分享程序: 安装版无参数启动且尾部含 share/ 挂载数据 →
     // 提取到 %TEMP% 并重定向启动媒体(图片/音乐+特效照常加载)。
     // 须在 aq::init/插件加载门卫之前(g_shareMode/g_shareMusic 就绪)。----
@@ -2193,7 +2184,6 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         // 200~1400ms窗口)完全并行, 热缓存下~30ms完成; initGPU 经
         // mainThreadPost 投递, 由启动等待循环的泵(或主循环帧首泵)执行,
         // 届时设备必已就绪。出图等待物理从"必超时500ms"恢复到历史~30ms。
-        // (--cpu 已在上方解析; 幂等, 3445 处调用空跑)
         if (!skipDeviceEarly) initSoftBodyRender();
     }
 

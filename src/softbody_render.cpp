@@ -214,8 +214,6 @@ bool s_prevClothForceDisable = false;
 std::atomic<bool> s_useGPU{false};  // 原子: 后台线程initGPU完成后设true
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
-// 命令行 --cpu: 强制使用 CPU 物理路径 (跳过 GPU init/upload/step)
-bool s_forceCPU = false;
 std::atomic<uint64_t> s_cpuPhysSteps{0};
 std::atomic<uint64_t> s_gpuPhysSteps{0};
 
@@ -233,14 +231,6 @@ bool s_awaitingAsyncRebuild = false;
 // 防止旧的GPU物理输出（bufRender中残留上一封面的变形顶点）被VS读取导致乱模
 int s_deformClearCountdown = 0;           // >0: 保持deform buffer清除
 } // namespace
-
-void setForceCPUSoftBody(bool enabled) {
-  s_forceCPU = enabled;
-}
-
-bool isForceCPUSoftBody() {
-  return s_forceCPU;
-}
 
 // GPU 预热线程体(启动预热与延迟 warmup 共用): precompile(纯D3DCompile
 // 写磁盘缓存) + initGPU 投递主线程。分享模式包裹 fxGen busy 提示(#11319)。
@@ -264,11 +254,6 @@ void initSoftBodyRender() {
   if (s_initialized)
     return;
   // srand已在main()入口通过高精度时间种子初始化，此处不再重复
-  if (s_forceCPU) {
-    s_initialized = true;
-    dbgPrint("[布料渲染] CPU模式 (--cpu 强制)\n");
-    return;
-  }
   // (#11319风主令) 安装/分享程序版: 不无脑预热布料 shader — 延迟到
   // sidecar 解析确认内容含布料特效再生成(warmupSoftBodyIfDeferred,
   // 与出图并行不卡启动); 开发/已安装版保持启动即后台预热。
@@ -293,15 +278,14 @@ void initSoftBodyRender() {
 }
 
 void warmupSoftBodyIfDeferred() {
-  if (s_initialized || s_forceCPU || !selfinst::g_installerMode)
-    return;   // 已启动 / CPU 模式 / 开发版(initSoftBodyRender 已预热)
+  if (s_initialized || !selfinst::g_installerMode)
+    return;   // 已启动 / 开发版(initSoftBodyRender 已预热)
   s_initialized = true;
   dbgPrint("[布料渲染] 延迟预热启动 (内容含布料特效)\n");
   std::thread(softbodyGpuWarmupThread).detach();
 }
 
 bool isSoftBodyGPUReady() {
-  if (s_forceCPU) return true;
   return s_useGPU.load(std::memory_order_acquire);
 }
 
@@ -367,7 +351,7 @@ bool prepareFirstFramePhysics() {
     updateSoftBody(physDt);
   }
 
-  // 2. 等待异步rebuild (GPU已就绪路径, --cpu/泵等待后进入)
+  // 2. 等待异步rebuild (GPU已就绪路径, 泵等待后进入)
   if (s_rebuildRunning.load(std::memory_order_acquire)) {
     double tStart = platformGetTime();
     while (s_rebuildRunning.load(std::memory_order_acquire)) {
@@ -400,8 +384,6 @@ bool prepareFirstFramePhysics() {
 static void uploadToGPU() {
   // 读全容器→入口持sb(调用点均持s_rebuildMutex: 消费者段/安全网 — 锁序 ✓)
   std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
-  if (s_forceCPU)
-    return;
   if (!s_useGPU.load(std::memory_order_acquire) || !g_softbody.active)
     return;
 
@@ -1323,54 +1305,6 @@ void updateSoftBody(float dt) {
 
   bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
-  // ================================================================
-  // --cpu: 强制 CPU 柔体。必须最先处理并 return, 禁止落入 sbgpu::stepPhysics
-  // 注意: 画面仍由 DX11 绘制 (任何路径都要 GPU 渲染), 这不等于柔体在 GPU 上算
-  // ================================================================
-  if (s_forceCPU) {
-    if (s_awaitingAsyncRebuild)
-      return;
-    if ((hasCurves || g_softbody.active) && g_softbody.active) {
-      g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
-      s_cpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
-
-      // (#3447续) CPU路径精确活动续期: maxDisplacement帧间差>阈值=形变演化中
-      // (GPU无法读形变场, CPU可以 — 0.3s小窗每帧刷新, 静止即过期恢复冻结)
-      static float s_prevMaxDisp = 0.0f;
-      float md = g_softbody.maxDisplacement();
-      if (s_sbKickLatch || std::fabs(md - s_prevMaxDisp) > 1e-5f)
-        sbNoteMotion(0.3f);
-      s_prevMaxDisp = md;
-      s_sbKickLatch = false;  // CPU精确续期接管, 冲量锁存消费
-
-      if (s_interactType != 0) {
-        if (s_interactType == 1 || s_interactType == 11) {
-          g_softbody.poke(s_interactU, s_interactV, s_interactStrength);
-        } else if (s_interactType == 2 || s_interactType == 12) {
-          if (g_softbody.draggedIdx < 0)
-            g_softbody.grabNearest(s_interactU, s_interactV, s_interactRadius);
-          g_softbody.dragGrabbed(s_interactU, s_interactV);
-        } else if (s_interactType == 3 || s_interactType == 13) {
-          g_softbody.poke(s_interactU, s_interactV, s_interactStrength);
-        }
-      } else if (g_softbody.draggedIdx >= 0) {
-        g_softbody.releaseGrabbed();
-      }
-      clearGPUInteraction();
-
-      if (render::g_backend && g_mesh != render::INVALID_MESH &&
-          g_softbody.vertexCount > 0) {
-        render::g_backend->setDeformBuffer(nullptr, 0);
-        // vertexBuffer裸读 — 与异步move/lua worker(cb_reset→computeRenderVertices)互斥
-        std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
-        render::g_backend->updateMeshVertices(
-            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
-      }
-      s_gpuActive = false;
-    }
-    return;
-  }
-
   if (hasCurves || g_softbody.active) {
     // GPU参数段容器读+stepPhysics: 与异步move/lua worker互斥(本段无其他锁, 单sb安全)
     std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
@@ -1828,8 +1762,6 @@ bool isFullClothDisplayReady() {
       return false;
   }
 
-  if (s_forceCPU)
-    return g_softbody.vertexCount > 0;
   // (#2550) Intel deform 永久解绑 (#2354, 非音乐): 渲染侧 quad 回退=平面图
   // 终态显示 — 若仍等 s_gpuActive 则永远等不到(解绑路径恒 false) →
   // clothReady 恒 false → contentReady=0 → display-gate hold/transparent →
@@ -1848,11 +1780,8 @@ bool isFullClothDisplayReady() {
 // 天空/海洋后处理 pass 布料变形场 (#2191): s_gpuActive 与主图 VS deform
 // 绑定同帧一致 (updateSoftBody 每帧刷新, 后处理 pass 在其之后执行),
 // 未激活帧返回 nullptr → 调用方 deformOn=0 跳过校正 (与主图平面图一致)。
-// --cpu 路径 deform 走 VBO 无 SRV, 不支持 (返回 nullptr = 现状行为)。
 void *getDeformFieldForPostFX(int &div) {
   div = 0;
-  if (s_forceCPU)
-    return nullptr;
   if (!s_useGPU.load(std::memory_order_acquire))
     return nullptr;
   if (!s_gpuActive || s_meshDiv < 2)
@@ -1946,7 +1875,6 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.clothForceDisable = s_clothForceDisable;
   s.clothOverride = s_clothOverride;
   s.meshDiv = s_meshDiv;
-  s.forceCPU = s_forceCPU;
   s.gpuInited = s_useGPU.load(std::memory_order_acquire);
   s.cpuSteps = s_cpuPhysSteps.load(std::memory_order_relaxed);
   s.gpuSteps = s_gpuPhysSteps.load(std::memory_order_relaxed);
@@ -2662,8 +2590,7 @@ void drawPerfPanel() {
   const double tDraw0 = platformGetTime();
 
   SoftBodyDebugState sb = getSoftBodyDebugState();
-  const char *backend =
-      sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
+  const char *backend = sb.gpuInited ? "GPU" : "NONE";
   const char *mode = g_viewer.isMusic ? "music"
       : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
   const FramePerfTimings &fp = s_framePerf;
@@ -2901,9 +2828,8 @@ void drawPerfPanel() {
   ImGui::Separator();
   ImGui::TextUnformatted("Softbody");
   ImGui::Text("Backend      %s", backend);
-  ImGui::Text("Flags        forceCPU=%d gpuInit=%d gpuActive=%d uploaded=%d",
-              (int)sb.forceCPU, (int)sb.gpuInited, (int)sb.gpuActive,
-              (int)sb.gpuUploaded);
+  ImGui::Text("Flags        gpuInit=%d gpuActive=%d uploaded=%d",
+              (int)sb.gpuInited, (int)sb.gpuActive, (int)sb.gpuUploaded);
   ImGui::Text("State        active=%d hybrid=%d fullMesh=%d awaiting=%d",
               (int)sb.active, (int)sb.hybridMode, (int)g_softbody.fullMeshMode,
               (int)sb.awaitingRebuild);
@@ -2929,15 +2855,6 @@ void drawPerfPanel() {
               getDirectWindForceZ(), isDirectWindActive() ? "on " : "off");
   ImGui::Text("Wind cloth   x%+8.4f z%+8.4f  %s", getClothWindForceX(),
               getClothWindForceZ(), isClothWindActive() ? "on " : "off");
-  if (sb.forceCPU) {
-    ImGui::Text("CPU workers  %u  pool %.1fx", getCpuSoftBodyWorkerCount(),
-                getCpuPoolSelfTestSpeedup());
-    perfTimeRow("CPU phys", getLastCpuSoftBodyPhysMs(), s_framePerf.frameMs,
-                kTsCpuPhys);
-    perfTimeRow("CPU bake", getLastCpuSoftBodyBakeMs(), s_framePerf.frameMs,
-                kTsCpuBake);
-  }
-
   // ---- Particles (CPU-side cached stats only; no GPU readback) ----
   ImGui::Separator();
   ImGui::TextUnformatted("Particles");

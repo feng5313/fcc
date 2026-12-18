@@ -45,11 +45,9 @@ SoftBodyDeformer g_softbody;
 // 调用者锁覆盖—池worker fn不碰锁)。方法进入即持锁(递归), 同线程重入安全。
 std::recursive_mutex g_sbDataMutex;
 
-// 供 --cpu 证据叠加层读取 (定义在文件后部 getter)
+// CPU布料物理/烘焙耗时统计 (性能面板perf时序槽读取, getter定义在文件后部)
 static std::atomic<float> s_lastCpuPhysMs{0};
 static std::atomic<float> s_lastCpuBakeMs{0};
-static std::atomic<float> s_poolSelfTestSpeedup{0};
-static std::atomic<unsigned> s_poolWorkerCount{0};
 
 // ============================================================================
 // 持久线程池 + 调用门闩 + 队内自旋屏障
@@ -104,7 +102,6 @@ struct ParallelPool {
         nWorkers = std::max(2u, std::min(nWorkers, 16u));
         nWorkers = (unsigned)cpuaff::limit((int)nWorkers);  // CPU 选核收缩
         started = true;
-        s_poolWorkerCount.store(nWorkers, std::memory_order_relaxed);
         dbgPrint("[柔体CPU] 线程池启动: %u workers (team+barrier)\n", nWorkers);
         for (unsigned i = 0; i < nWorkers; i++) {
             workers.emplace_back([this, i]() {
@@ -166,7 +163,6 @@ struct ParallelPool {
             dbgPrint("[柔体CPU] 自检: serial=%.1fms parallel=%.1fms speedup=%.1fx "
                      "workers=%u (speedup>1 = 多核有效)\n",
                      msS, msP, sp, nWorkers);
-            s_poolSelfTestSpeedup.store(sp, std::memory_order_relaxed);
         }
     }
 
@@ -747,12 +743,9 @@ void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
     vertexCount = div * div;
 
-    // 物理网格分辨率: GPU 可达 256; CPU (--cpu) 上限 128
-    // 256²×4约束×4迭代 ≈ 百万级 PBD/步, 多核也扛不住实时; 128² 约 1/4 量
+    // 物理网格分辨率: 上限256 (256²×4约束×4迭代 ≈ 百万级 PBD/步)
     if (fullMeshMode && curves.empty()) {
         physDiv = g_config.sbClothMeshDivisions;
-    } else if (isForceCPUSoftBody()) {
-        physDiv = std::min(div, 128);
     } else {
         physDiv = std::min(div, 256);
     }
@@ -1106,11 +1099,8 @@ void SoftBodyDeformer::rebuild(int div) {
             };
             addCon(i + 1, j);
             addCon(i, j + 1);
-            // CPU 路径跳过对角约束: 工作量约减半, 视觉仍可接受
-            if (!isForceCPUSoftBody()) {
-                addCon(i + 1, j + 1);
-                addCon(i - 1, j + 1);
-            }
+            addCon(i + 1, j + 1);
+            addCon(i - 1, j + 1);
         }
     }
 
@@ -1455,10 +1445,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             };
             addCon(pi + 1, pj, false);  // horizontal stretch
             addCon(pi, pj + 1, false);  // vertical stretch
-            if (!isForceCPUSoftBody()) {
-                addCon(pi + 1, pj + 1, true);  // diagonal bending
-                addCon(pi - 1, pj + 1, true);  // diagonal bending
-            }
+            addCon(pi + 1, pj + 1, true);  // diagonal bending
+            addCon(pi - 1, pj + 1, true);  // diagonal bending
         }
     }
 
@@ -1654,10 +1642,8 @@ void SoftBodyDeformer::rebuildFullMesh() {
             };
             addCon(pi + 1, pj);  // 右
             addCon(pi, pj + 1);  // 下
-            if (!isForceCPUSoftBody()) {
-                addCon(pi + 1, pj + 1);  // 右下对角
-                addCon(pi - 1, pj + 1);  // 左下对角
-            }
+            addCon(pi + 1, pj + 1);  // 右下对角
+            addCon(pi - 1, pj + 1);  // 左下对角
         }
     }
 
@@ -2017,13 +2003,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
     }
 
     // 固定时间步长(物理稳定性), 限制子步数避免卡顿
-    // --cpu: 主循环已喂固定 dt, 禁止再分子步 (否则慢帧→更多子步→更慢)
     const float targetDt = 1.0f / 60.0f;
-    int SUBSTEPS = 1;
-    if (!isForceCPUSoftBody()) {
-        SUBSTEPS = std::max(1, (int)std::ceil(frameDt / targetDt));
-        if (SUBSTEPS > 4) SUBSTEPS = 4;
-    }
+    int SUBSTEPS = std::max(1, (int)std::ceil(frameDt / targetDt));
+    if (SUBSTEPS > 4) SUBSTEPS = 4;
     const float actualDt = frameDt / SUBSTEPS;
     const float dt2 = actualDt * actualDt;
 
@@ -2076,8 +2058,6 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
                   ? 0.0f
                   : g_config.sbGravity * g_config.gravityFactor * massSign;
     int iterations = g_config.sbIterations;
-    // CPU: 迭代减到最多 3 (着色屏障次数 ∝ iters×colors)
-    if (isForceCPUSoftBody()) iterations = std::min(iterations, 3);
     float stiffness = clothStiffness;
     float scale = g_config.sbScale;
     float dragInf = clothDragInf;
@@ -2278,16 +2258,6 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
 
 float getLastCpuSoftBodyPhysMs() { return s_lastCpuPhysMs.load(std::memory_order_relaxed); }
 float getLastCpuSoftBodyBakeMs() { return s_lastCpuBakeMs.load(std::memory_order_relaxed); }
-float getCpuPoolSelfTestSpeedup() { return s_poolSelfTestSpeedup.load(std::memory_order_relaxed); }
-unsigned getCpuSoftBodyWorkerCount() {
-    unsigned n = s_poolWorkerCount.load(std::memory_order_relaxed);
-    if (n == 0) {
-        n = std::thread::hardware_concurrency();
-        if (n == 0) n = 4;
-        n = std::max(2u, std::min(n, 16u));
-    }
-    return n;
-}
 
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
     std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);  // lua cb并发安全

@@ -307,7 +307,7 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                                        : (vacc::isVideo() || vacc::isAnimatedGif()) ? "video"
                                                                                        : "image";
                      SoftBodyDebugState sb = getSoftBodyDebugState();
-                     const char* sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
+                     const char* sbBackend = sb.gpuInited ? "GPU" : "NONE";
                      extern double renderVideoShownFps();  // (#2654) 画面真实上屏率(1s窗)
                       // (#3406) dbgPrint→LOGI: 帧率3s均值日志走stdout在daemon/后台
                       // 模式下丢失, 日志文件不可见(4K性能分析盲区)。LOGI进文件
@@ -316,14 +316,14 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                               "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
                               "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
                               "presFps=%.0f shown=%.1f "
-                              "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
+                              "sb(backend=%s gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
                               "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
                               "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
                                mode, vacc::fps(), s_sumFrame * inv, s_sumUI * inv, s_sumHit * inv,
                               s_sumVid * inv, s_sumPlug * inv, s_sumPhys * inv, s_sumMesh * inv,
                               s_sumPart * inv, s_sumImGui * inv, s_sum3D * inv, s_sumPres * inv,
                               s_sumN, dx11GetPresentedFps(), renderVideoShownFps(), sbBackend,
-                              (int)sb.forceCPU, (int)sb.gpuInited, (unsigned long long)sb.cpuSteps,
+                              (int)sb.gpuInited, (unsigned long long)sb.cpuSteps,
                               (unsigned long long)sb.gpuSteps, (int)sb.active, (int)sb.hybridMode,
                               sb.physDiv, sb.particleCount, (int)sb.clothForceDisable,
                               (int)sb.gpuActive, getBreezeForceX(), getBreezeForceZ(),

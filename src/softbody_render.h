@@ -20,11 +20,6 @@ void warmupSoftBodyIfDeferred();
 /// GPU物理引擎是否就绪（异步初始化完成）
 bool isSoftBodyGPUReady();
 
-/// 强制使用 CPU 物理路径（命令行 --cpu）
-/// 必须在 initSoftBodyRender 之前调用。
-void setForceCPUSoftBody(bool enabled);
-bool isForceCPUSoftBody();
-
 /// 性能面板 (默认关闭; Ctrl+P 切换, 可在键鼠设置自定义)
 bool isPerfPanelVisible();
 bool togglePerfPanel();
@@ -91,11 +86,9 @@ const char *perfTimingSlotName(int slot);
 void clearPerfPanelDrawMs();
 float getPerfPanelDrawMs();
 
-/// CPU 柔体诊断数值 (性能面板 / 日志)
+/// CPU 布料诊断数值 (性能面板 / 日志)
 float getLastCpuSoftBodyPhysMs();
 float getLastCpuSoftBodyBakeMs();
-float getCpuPoolSelfTestSpeedup();
-unsigned getCpuSoftBodyWorkerCount();
 
 /// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
 /// 启动时在主循环前调用，保证首帧即带物理效果
@@ -175,7 +168,7 @@ bool isFullClothDisplayReady();
 /// 返回主图 VS 同款 deform SRV (DX11: ID3D11ShaderResourceView*,
 /// StructuredBuffer<float4>, div² 顶点, idx=j*div+i, xy=变形后局部NDC,
 /// rest=(i/(div-1)*2-1, j/(div-1)*2-1)) 并经 div 输出网格分度;
-/// 布料未激活/GPU未就绪/--cpu 路径返回 nullptr (调用方跳过校正)。
+/// 布料未激活/GPU未就绪返回 nullptr (调用方跳过校正)。
 void *getDeformFieldForPostFX(int &div);
 
 /// 设置布料专用风力 (插件声浪系统气动方向)
@@ -230,7 +223,6 @@ struct SoftBodyDebugState {
   bool clothOverride;     // s_clothOverride — 声浪系统强制启用全图布料
   int physDiv;            // g_softbody.physDiv — 物理网格密度
   int meshDiv;            // s_meshDiv — 渲染网格密度
-  bool forceCPU;          // --cpu 强制 CPU 柔体
   bool gpuInited;         // s_useGPU — compute shader 是否已初始化
   uint64_t cpuSteps;      // 累计 CPU SoftBodyDeformer::update 次数
   uint64_t gpuSteps;      // 累计 sbgpu::stepPhysics 次数

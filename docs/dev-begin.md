@@ -62,7 +62,7 @@ curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
 
 **日志**：`--debug` 或 `--log` → stderr + `%TEMP%\fcc_log.txt`（5MB 截断）。
 
-**常用参数**：`--exit-sec N`（**测试必加**）、`--no-exit`、`--particle`、`--convert`、`--cpu`、`--desktop-wallpaper`。
+**常用参数**：`--exit-sec N`（**测试必加**）、`--no-exit`、`--particle`、`--convert`、`--desktop-wallpaper`。
 
 ## 5. 开发铁律（AGENTS.md 精要）
 
