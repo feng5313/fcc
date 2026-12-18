@@ -3775,7 +3775,10 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
             // --- 粒子散开冲量 ---
             // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
             // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
-            // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
+            // 声场对粒子的影响: ①微风/声浪风力通道(breezeWind/airwaveWind 持续力);
+            // ②#3500 事件驱动的声浪行为(airwave.cpp 节律脉冲/超重低音驱散 →
+            //  particle env.soundPulse/disperseDrive → 昆虫/飞鸟/鱼群 随机转向+短加速/驱散,
+            //  受声浪系数节制; 持续低音无事件=不驱散)
         }
     }
     // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过

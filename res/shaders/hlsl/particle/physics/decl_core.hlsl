@@ -51,8 +51,8 @@ cbuffer Env : register(b0) {
     float4 uTypePhysics[17]; // x=gravity y=bounce z=windFactor w=turbFactor
     float4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     float4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
-    float4 uBreezeWind; // 微风风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫)
-    float4 uAirwaveWind; // 声浪风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫)
+    float4 uBreezeWind; // 微风风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫); .w=超重低音驱散驱动0~1(#3500声浪行为)
+    float4 uAirwaveWind; // 声浪风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫); .w=节律事件脉冲0~1(#3500声浪行为)
     float4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     float4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
     float4 uMouseRadiusScale; // x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
@@ -233,6 +233,42 @@ float uTypeSizeScaleAt(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 // GLSL mod为floor语义(HLSL fmod是截断语义, 负数结果不同) — 规范§4: a-b*floor(a/b)
 // (main()体内各片段的 mod(...) 统一经此翻译)
 float glslMod(float a, float b){ return a - b * floor(a / b); }
+// ============================================================================
+// 声浪行为 (#3500 风主#17025/17026): 昆虫/飞鸟/鱼群 统一 事件驱动 —
+//   uAirwaveWind.w = 节律事件脉冲(beat/bassBurst→1, τ≈0.25s): 每拍 随机转向+短加速
+//   uBreezeWind.w  = 超重低音驱散驱动(bassBurst×大音量, τ≈0.3s): 沿声浪力度方向驱散
+//   强度受 per-emitter 声浪系数节制: amp=clamp(airwaveScale/15000,0,2), 系数0=不响应
+// 返回 (节律脉冲×amp, 驱散驱动×amp, 系数门0/1); 系数取法与 b3 微风/声浪通道同源
+float3 soundBehaviorAmp(int emId, uint type) {
+    float airwaveScale;
+    if (emId >= 0 && emId < uEmitterWindCount) {
+        airwaveScale = emitters[emId].normalWind.w;
+    } else {
+        uint pairIdx = (type % 2u) * 2u;
+        airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
+    }
+    if (airwaveScale <= 0.0) return float3(0.0, 0.0, 0.0);
+    float amp = clamp(airwaveScale / 15000.0, 0.0, 2.0);
+    return float3(uAirwaveWind.w * amp, uBreezeWind.w * amp, 1.0);
+}
+// 声浪力度方向(粒子域单位向量, 世界z反平行取负 与 b3 风力域换算同构); 无风力→0向量
+float3 soundForceDirP() {
+    float3 d = float3(uAirwaveWind.x, uAirwaveWind.y, -uAirwaveWind.z);
+    float l = length(d);
+    return l > 1e-7 ? d / l : float3(0.0, 0.0, 0.0);
+}
+// 随机转向: 以当前航向 hd 为基准绕世界Y轴转 ±yawRange, 俯仰±pitchRange (seed每粒子固定,
+// 同一拍内全群各自不同方向=惊群散乱感); hash 惯用式 fract(sin(x)*43758.5453)
+float3 soundTurnDir(float3 hd, float seed, float yawRange, float pitchRange) {
+    float h1 = frac(sin(seed * 12.9898) * 43758.5453);
+    float h2 = frac(sin(seed * 78.233 + 1.0) * 43758.5453);
+    float ya = (h1 * 2.0 - 1.0) * yawRange;
+    float c = cos(ya), s = sin(ya);
+    float3 turned = float3(hd.x * c + hd.z * s, hd.y + (h2 * 2.0 - 1.0) * pitchRange,
+                           -hd.x * s + hd.z * c);
+    float l = length(turned);
+    return l > 1e-6 ? turned / l : hd;
+}
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)
 // ============================================================================

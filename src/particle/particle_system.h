@@ -411,8 +411,9 @@ inline float getDefaultAirwave(ParticleType t) {
     // #2720 风主令: 天气粒子声浪系数默认 — 雪(雹家族)1000 / 雨500
     if (t == ParticleType::SnowHail) return 1000.0f;
     if (t == ParticleType::Rain) return 500.0f;
-    // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
-    if (t == ParticleType::Fish) return 0.0f;
+    // 鱼群声浪系数15000 (#3500 风主#17025/17026): 昆虫/飞鸟/鱼群 统一受声浪系数节制
+    // (节律随机转向+短加速 / 超重低音驱散); 水下鱼风力漂移仍由 b3_forces t6 硬禁(#1699)
+    if (t == ParticleType::Fish) return 15000.0f;
     // 烟雾/火焰默认声浪系数: 烟雾1000→8576(轻飘物族值, #2857同微风系数
     // 修复; 火焰保持1000: 喷口锚定不动, 声浪仅供VS倾斜形态)
     if (t == ParticleType::Smoke) return 8576.0f;
@@ -601,6 +602,11 @@ struct Environment {
     // 声浪叠加风力 (directWind + clothWind, GPU端按per-type airwaveScale放大) — 同上3D语义
     float airwaveWindX = 0.0f;
     float airwaveWindZ = 0.0f;
+    // 声浪行为 (#3500): soundPulse=节律事件脉冲0~1(昆虫/飞鸟/鱼群 随机转向+短加速);
+    // disperseDrive=超重低音驱散0~1(沿 airwaveWind 力度方向驱散); GPU 槽位
+    // uAirwaveWind.w / uBreezeWind.w (复用原未用槽, cbuffer布局不变)
+    float soundPulse = 0.0f;
+    float disperseDrive = 0.0f;
 
     // 全局风 (微风+声浪合成; 粒子面板风废除后所有形态学消费的统一风源)
     // 等效换算对齐 sway/水波: 微风~0.1N→tanh(×10)×6, 声浪~1e-4N→tanh(×2.5)×10

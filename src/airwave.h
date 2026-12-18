@@ -109,6 +109,15 @@ public:
     // 获取当前力度倍率
     float getCurrentMultiplier() const { return m_currentMult; }
 
+    // 声浪行为脉冲 0~1 (#3500): 节拍/重低音事件包络(快攻慢衰 τ≈0.25s), 供粒子
+    // 昆虫/飞鸟/鱼群 惊响应(随机转向+短加速); 事件驱动而非连续强度 → 低音持续不会一直驱散
+    float getSoundPulse() const { return m_soundPulse; }
+    // 超重低音驱散驱动 0~1 (#3500): bassBurst 事件 × 大音量(绝对低频能量×音量滑条),
+    // 衰减 τ≈0.3s; 粒子沿声浪力度方向(directWind)被驱散
+    float getDisperseDrive() const { return m_disperseDrive; }
+    // 行为包络归零 (声浪不活跃/禁用时调用, 防止残留脉冲持续驱动粒子)
+    void resetBehaviorEnvelopes() { m_soundPulse = 0.0f; m_disperseDrive = 0.0f; }
+
     // ---- 实时监控数据 (供声浪面板绘制曲线) ----
     static constexpr int HISTORY_LEN = 256;
     const float* getBassHistory() const { return m_bassHist; }
@@ -207,6 +216,10 @@ private:
     float m_bassBurstCooldown = 0;
     // 是否已推送过 bass drive（用于边沿清零，避免每帧写 0）
     bool m_bassDrivePushed = false;
+
+    // 声浪行为脉冲 (#3500): beat/bassBurst 触发→1, 指数衰减; 禁用/无捕获时归零
+    float m_soundPulse = 0.0f;
+    float m_disperseDrive = 0.0f;  // 超重低音驱散驱动 (bassBurst×大音量, 指数衰减)
 
     // 律动检测历史采样累加器 (fps解耦, 固定60采样/秒)
     float m_beatAccumulator = 0;
