@@ -65,7 +65,8 @@ const char* fccWineVersion();
 ///   （"允许多开"开启时速退新实例仅替换旧速退实例）
 /// killResident=true: 严格单实例 — 连驻留实例一并终止, 保留新的关闭老的
 ///   （"允许多开"未勾选时）。壁纸模式(fcc_desktop_mode/PID文件)、截屏进程、
-///   插件忙碌实例在任何模式下都受保护不受影响
+///   插件忙碌实例在任何模式下都受保护不受影响。
+/// (#3509) 音乐模式实例(fcc_music_mode)不共享判定：非音乐启动不杀之
 void killExistingInstance(bool killResident = false);
 
 /// (#3355) gen-thumb 缩略图生成进程单实例保护 — 无头进程无窗口属性, 现有

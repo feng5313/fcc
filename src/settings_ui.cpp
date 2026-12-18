@@ -5277,12 +5277,18 @@ static void renderGeneralDisplaySection() {
           s_configDirty = true;
         }
       }
-      configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
+      // (#17069) 音乐模式永不速退(启动强制驻留), 速退开关无意义 → 隐藏,
+      // defaultResidentMode 不被UI修改 → 不持久化
+      if (!v.isMusic) {
+        configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
+      }
       // 允许多开 — 开启时新实例以驻留(速退关)模式启动不终止已有
       // 实例；速退模式只允许单实例(速退启动照常替换旧速退实例)。
       // 勾选立即生效(与信息栏"多实例"开关同路径): 开→本实例转驻留;
       // 关→严格单实例即刻清除其他实例(壁纸/截屏/插件忙碌受保护)
-      {
+      // (#3509) 音乐模式不共享单实例判定(音乐实例仅互杀), 开关无意义 →
+      // 隐藏复选框, 多实例设置保持加载值不被修改/持久化
+      if (!v.isMusic) {
         bool multi = g_config.allowMultiInstance;
         if (ImGui::Checkbox(_("允许多开"), &multi)) {
           g_config.allowMultiInstance = multi;

@@ -5149,6 +5149,8 @@ struct InfoBarCtx {
     const char* dynLabels[3] = {}; // 动态模式档名(#3443): 静态/节能/动态
     int dynMode = 2;               // 当前动态模式档(0静态/1节能/2动态)
     bool hideFps = false;          // 静态/节能档隐藏FPS段(fpsMode强制垂直同步)
+    bool hideMultiInst = false;    // (#3509) 音乐模式隐藏多实例段(不共享单实例判定)
+    bool hideResident = false;     // (#17069) 音乐模式隐藏速退段(永不速退)
     float kFxGap = 20.0f, kSwGap = 14.0f;
     float kNavBtnS = 0, kNavBtnGap = 2.0f, kNavBtnsW = 0, kNavInfoGap = 10.0f;
     float startX = 0;
@@ -5494,6 +5496,10 @@ static void rfInfoBarLayout(ViewerState& v, InfoBarCtx& c) {
     float& dynW = c.dynW; dynW = ImGui::CalcTextSize(dynLabels[dynMode]).x;
     // 静态/节能档: 运行时强制垂直同步(#16890不持久化), 隐藏FPS段
     c.hideFps = dynmode::fpsModeForcedVsync();
+    // (#3509) 音乐模式不共享单实例判定(音乐实例仅互杀), 多实例开关无意义 → 隐藏
+    c.hideMultiInst = v.isMusic;
+    // (#17069) 音乐模式永不速退(启动强制驻留), 速退开关无意义 → 隐藏
+    c.hideResident = v.isMusic;
     float& kFxGap = c.kFxGap; kFxGap = 20.0f; // 左右间隔(像素)
     float& kSwGap = c.kSwGap; kSwGap = 14.0f; // #2281 开关组(fps..多实例)热区间真实间隙
     ImGui::PopFont();
@@ -5508,9 +5514,13 @@ static void rfInfoBarLayout(ViewerState& v, InfoBarCtx& c) {
     float& kNavBtnGap = c.kNavBtnGap; kNavBtnGap = 2.0f;
     float& kNavBtnsW = c.kNavBtnsW; kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
     float& kNavInfoGap = c.kNavInfoGap; kNavInfoGap = 10.0f;
+    // (#17069) 隐藏resident/multiInst末段时扣除其宽度及对应尾部间隙(像素居中口径)
     float centerW = kNavBtnsW + kNavInfoGap + infoW + dynW + kFxGap * 2 +
                     (c.hideFps ? 0.0f : fpsW) +
-                    suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
+                    suffixW + wheelW + hideW + topmostW +
+                    (c.hideResident ? 0.0f : residentW) +
+                    (c.hideMultiInst ? 0.0f : multiInstW) +
+                    kSwGap * (5 - (c.hideResident ? 1 : 0) - (c.hideMultiInst ? 1 : 0));
     float totalW = appW + nameVerGap + verW + spacerW + centerW;
     float& startX = c.startX; startX = (v.screenW - totalW) * 0.5f;
 
@@ -5942,7 +5952,8 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
     curX += c.topmostW + c.kSwGap;
 
     // 速退模式部分（可点击，hover 变色）
-    {
+    // (#17069) 音乐模式永不速退(启动强制驻留), 开关无意义 → 整段隐藏, 热区不发布
+    if (!c.hideResident) {
         float rx1 = curX, ry1 = 4.0f, rx2 = curX + c.residentW, ry2 = 4.0f + centerFontH;
         bool resHov = (mousePos.x >= rx1 && mousePos.x <= rx2 && mousePos.y >= ry1 && mousePos.y <= ry2);
         ImU32 resCol = resHov
@@ -5960,6 +5971,8 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
         g_infoBarResidentBtn.x1 = rx1; g_infoBarResidentBtn.y1 = ry1;
         g_infoBarResidentBtn.x2 = rx2; g_infoBarResidentBtn.y2 = ry2;
         g_infoBarResidentBtn.valid = true;
+    } else {
+        g_infoBarResidentBtn.valid = false;
     }
 
     curX += c.residentW + c.kSwGap;
@@ -5967,7 +5980,8 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
     // 多实例开关部分（可点击切换设置窗口"允许多开"；开=橙色，关=白色）
     // 单实例检查只在启动时执行 → 本开关只写配置并持久化，对之后
     // 新启动的实例生效（当前实例行为不变）
-    {
+    // (#3509) 音乐模式不共享单实例判定(音乐实例仅互杀) → 整段隐藏, 热区不发布
+    if (!c.hideMultiInst) {
         const bool miInteractive = !selfinst::g_installerMode;
         float mi1 = curX, my1 = 4.0f, mi2 = curX + c.multiInstW,
               my2 = 4.0f + centerFontH;
@@ -5992,6 +6006,8 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
             g_infoBarMultiInstBtn.x2 = mi2; g_infoBarMultiInstBtn.y2 = my2;
             g_infoBarMultiInstBtn.valid = true;
         }
+    } else {
+        g_infoBarMultiInstBtn.valid = false;
     }
 
     ImGui::PopFont(); // 0.93f
