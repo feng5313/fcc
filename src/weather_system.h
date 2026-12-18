@@ -137,6 +137,10 @@ struct Params {
                                    // 与云风向同语义); #2293 海浪主波涌向
                                    // 同此向 (FFT 谱主向/Gerstner回退/浮叶
                                    // 波漂移/低档2D替代波 全链同源)
+    // ── 水流UV动画开关 (#3499 风主令) ── 关 = 各档平流冻结 (flowSpeed 偏移
+    // 不再累计); 开 = 动态档照常逐帧平流, 节能档 FFT compute/timeSec 仍冻结、
+    // 仅泡沫/细节波链(r23.zw 采样域)平流实时推进并按抽帧周期重渲染 (低消耗动态)
+    bool oceanFlowAnim = true;       // 默认开; env weather.oceanFlowAnim / rpc ocean flow_anim
 
     // ── 几何 / 融合 ──
     float horizonV = 0.34f;       // 天际线(图片v, 0=顶部/1=底部; 面板"天际线"=1-v:

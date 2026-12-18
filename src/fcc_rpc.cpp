@@ -1838,6 +1838,16 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
         out["on"] = weather::params().oceanWireframe;
         return true;
     }
+    // ①b 海洋水流UV动画开关 ({on?=toggle}; #3499: 节能档 FFT/timeSec 冻结下仅泡沫/细节波链抽帧平流)
+    if (!strcmp(op, "flow_anim")) {
+        bool was = weather::params().oceanFlowAnim;
+        bool on = args.contains("on") ? args["on"].get<bool>() : !was;
+        weather::mutateParams([on](weather::Params& p) { p.oceanFlowAnim = on; });
+        out["ok"] = true;
+        out["was"] = was;
+        out["on"] = weather::params().oceanFlowAnim;
+        return true;
+    }
     // ② 快照: 参数/派生/网格/级联状态 (无GPU回读)
     if (!strcmp(op, "info")) {
         const weather::Params& p = weather::params();
@@ -1851,6 +1861,7 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
         out["ok"] = true;
         out["oceanEnabled"] = p.oceanEnabled;
         out["oceanWireframe"] = p.oceanWireframe;
+        out["oceanFlowAnim"] = p.oceanFlowAnim;
         out["gridReady"] = dx11oceangrid::ready();
         out["oceanHorizon"] = dx11ocean::oceanHorizonV();
         {

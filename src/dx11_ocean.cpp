@@ -1021,6 +1021,18 @@ static void ocFrozenCapture(const ImageXform& xf) {
 }
 
 
+// (#3499) 节能档水流UV动画启用条件: 仅节能档(静态档全冻结)、开关开、流速非零。
+static bool ecoFlowAnimOn() {
+    if (!dynmode::isEco()) return false;
+    const weather::Params& p = weather::params();
+    return p.oceanFlowAnim && p.flowSpeed != 0.0f;
+}
+// 水流帧抽帧周期: 60Hz 下 20 次/s — 泡沫/细节波纹样步长 ≈ 流速×50ms(1.5m/s→7.5cm)
+// 远小于纹样尺度(级联0 tile 22m), 肉眼连续; 海面PS/LUT/捕获开销降为 1/3。
+constexpr unsigned kEcoFlowDecim = 3;
+// 水流帧平流步长上限: 长间隔(开关刚开/拖动缩放后)首帧防跳变, 常规间隔(≤50ms)不受影响。
+constexpr float kEcoFlowDtMax = 0.1f;
+
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
@@ -1029,12 +1041,21 @@ void frame() {
     // (#3443) 静态/节能档非触发帧: 静帧区域缓存回放 — 场景捕获/FFT compute/
     // 海面PS/网格/LUT 整链跳过(仿真相位冻结, 恢复帧 dt 由既有 0.5s 钳幅收敛
     // 到单帧步长=无跳变), [水bbox±128]缓存拷回主RT: FFT海面效果恒显示,
-    // 波形/水流/光照冻结; 触发帧(参数变化/缩放静定/昼夜tick)走全渲染+重捕获。
+    // 波形/光照冻结(水流平流例外见 #3499); 触发帧(参数变化/缩放静定/昼夜tick)走全渲染+重捕获。
     // (#3447续) 布料/柔体形变活动期禁冻结: 节能档布料逐帧演化(拖动惯性/
     // 交互/冲量余动/风), 冻结回放=陈旧快照盖住水域活体画面 → 上下不同帧
     // =撕裂(#3446/#16843实锤)。活动期走全渲染(同动态档), 静止后恢复冻结。
-    if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger() &&
-        ocFrozenHit(xf) && !sbClothMotionActive()) {
+    // (#3499) 节能档水流UV动画: 开关开且流速>0 时非触发帧每 kEcoFlowDecim 帧
+    // 渲染一次"水流帧" — FFT compute/timeSec 仍冻结(波场纹样不变), 仅 r23.zw
+    // 平流实时积分 = 泡沫/细节波链采样域沿流向滑动(低消耗动态); 其余非触发帧
+    // 照旧缓存回放。ocFrozenHit 失配(拖动/缩放)帧不算水流帧, 平流仍冻结(#3445)。
+    const bool gated = dynmode::oceanSkyGated();
+    const bool trig = dynmode::consumeRenderTrigger();
+    static unsigned s_ecoFlowTick = 0;
+    const bool ecoFlowFrame =
+        gated && !trig && ecoFlowAnimOn() && ocFrozenHit(xf) &&
+        (++s_ecoFlowTick % kEcoFlowDecim) == 0;
+    if (gated && !trig && !ecoFlowFrame && ocFrozenHit(xf) && !sbClothMotionActive()) {
         ocFrozenReplay();
         return;
     }
@@ -1157,11 +1178,15 @@ void frame() {
         s_flowLastT = fnow;
         // (#3443) 冻结帧经 frame() 入口早退不达此处; 触发帧恢复时 dt>0.5s
         // 钳到单帧步长(下方既有钳幅) = 平流相位冻结无跳变。
+        // (#3499) 节能水流帧: fdt=距上一推进帧(水流帧/触发帧)的真实间隔, 抽帧
+        // 不减速; 另钳 kEcoFlowDtMax 防长间隔后首个水流帧跳变。
+        if (ecoFlowFrame && fdt > kEcoFlowDtMax) fdt = kEcoFlowDtMax;
         if (fdt < 0.0f || fdt > 0.5f) fdt = 0.016f;
         // (#3445根修) 门控档拖动/缩放期 ocFrozenHit 失配走全渲染(不早退),
-        // 平流须显式冻结: 非触发帧 fdt=0, 否则水流随帧率推进 = 特效在拖动/
-        // 缩放时更新(风主#16820①)。触发帧(参数/缩放静定/昼夜tick)照常推进。
-        if (dynmode::oceanSkyGated() && !dynmode::consumeRenderTrigger())
+        // 平流须显式冻结: 非触发非水流帧 fdt=0, 否则水流随帧率推进 = 特效在
+        // 拖动/缩放时更新(风主#16820①)。触发帧(参数/缩放静定/昼夜tick)与节能
+        // 水流帧(#3499)照常推进; 开关关 = 各档平流冻结(#3499 风主令)。
+        if ((gated && !trig && !ecoFlowFrame) || !p.oceanFlowAnim)
             fdt = 0.0f;
         dx11oceanfft::CascadeDebug cd;
         dx11oceanfft::cascadeDebug(0, cd);
