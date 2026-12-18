@@ -558,6 +558,11 @@ static FT_Face ftFaceCached(const std::string& path, int index) {
     return face;
 }
 
+bool ftHasBitmapStrikes(const std::string& path, int index) {
+    FT_Face f = ftFaceCached(path, index);
+    return f != nullptr && FT_HAS_FIXED_SIZES(f);
+}
+
 // (#2983) 规范键: 去空格/制表/连字符/下划线/点 + 小写 — PDF 连写名
 // ("MicrosoftYaHei") 与系统两词名("Microsoft YaHei") 归一为同键
 static std::string normFaceKey(const std::string& s) {
@@ -1252,6 +1257,7 @@ float textItemBaselinePx(const TextItem& it, int canvasH) {
 float textItemMeasureWidth(const TextItem&, const std::string&) { return 0.f; }
 FontFaceRef ftResolveFontFace(const std::string&, int, bool) { return FontFaceRef(); }
 bool fontPathUsable(const std::string&, int, const std::string&, int, bool) { return false; }
+bool ftHasBitmapStrikes(const std::string&, int) { return false; }
 
 #endif
 

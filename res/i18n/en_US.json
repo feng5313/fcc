@@ -2402,6 +2402,7 @@
     "未加密": "Not encrypted",
     "已加密": "Encrypted",
     "输入密码": "Enter password",
-    "点击输入密码解锁，方向键可切换其他图片": "Click to enter the password; arrow keys switch to other images"
+    "点击输入密码解锁，方向键可切换其他图片": "Click to enter the password; arrow keys switch to other images",
+    "界面字体 %s 在本机不可用，已回退默认字体": "UI font %s is unavailable on this machine, falling back to the default font"
   }
 }

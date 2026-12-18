@@ -3,9 +3,11 @@
 // fcc — 字体注册表（懒加载模式）
 // 后台异步枚举系统字体（仅查询名称+路径），按需加载字形到ImGui
 // 字体仅在用户实际选用时才调用 AddFontFromFileTTF（ensureFontLoaded）
-// 所有字体都用 Bitmap|LightHinting flags：
-// 有内嵌位图strike的字号（如SimSun 12/14/16px）→ FreeType自动用位图（像素点对点，无AA）
-// 无匹配strike的字号 → TrueType轮廓渲染+AA
+// FreeType 加载标志: 确有内嵌位图strike的字体（如 SimSun 12/14/16px）用 Bitmap|LightHinting：
+//   有匹配strike的字号 → FreeType自动用位图（像素点对点，无AA），无匹配strike的字号 → TrueType轮廓渲染+AA
+// 其余字体用 LightHinting（默认 REAL_DIM 定尺寸，ascent+descent=字号；
+//   Bitmap 标志会让 imgui_freetype 改用 NOMINAL 定尺寸，ascent+descent 随字体设计大于字号 → 文字下坠出框）
+// 不含CJK字形的字体（如 Consolas）自动合并默认CJK字体为回退源
 // ============================================================================
 #include "imgui.h"
 #include <string>
@@ -19,6 +21,7 @@ struct FontFamily {
     int         fontNo = 0; // TTC中的字体索引
     bool        hasBitmap = false; // 是否有内嵌位图strikes
     ImFont*     font = nullptr;
+    bool        loadFailed = false; // 懒加载已失败(文件缺失/无法解析): 不逐帧重试, 日志只记一次
 };
 
 // 系统字体注册表（font==nullptr 表示尚未加载字形，调用 ensureFontLoaded 按需加载）
@@ -46,10 +49,15 @@ void startFontScan();
 bool pollFontLoading(int maxPerFrame = 0);
 
 /// 按需加载指定名称的字体到ImGui（懒加载）
+/// 名称先精确匹配，再按规范化键+中英别名匹配（"Microsoft YaHei" ↔ "微软雅黑"）
 /// 如果字体已在g_fontFamilies中且font!=nullptr，直接返回
 /// 如果font==nullptr，调用AddFontFromFileTTF加载后返回ImFont*
+/// 不含CJK字形的字体(如 Consolas)自动合并默认CJK字体为回退源(中文可读)
 /// 如果找不到该字体或加载失败，返回nullptr
 ImFont* ensureFontLoaded(const std::string& name);
+
+/// 按名称/别名在 g_fontFamilies 中查找条目索引（设置下拉框选中项同步用），找不到返回 -1
+int findFontFamilyIndex(const std::string& name);
 
 /// 后台扫描是否已完成
 bool fontScanComplete();

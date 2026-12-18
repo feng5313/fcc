@@ -2401,6 +2401,7 @@
     "天鹅座": "Schwan",
     "狮子座": "Löwe",
     "小熊座": "Kleiner Bär",
-    "大熊座": "Großer Bär"
+    "大熊座": "Großer Bär",
+    "界面字体 %s 在本机不可用，已回退默认字体": "UI-Schriftart %s ist auf diesem Rechner nicht verfügbar, Rückfall auf Standardschriftart"
   }
 }

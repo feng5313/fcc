@@ -2401,6 +2401,7 @@
     "天鹅座": "Cisne",
     "狮子座": "Leo",
     "小熊座": "Osa Menor",
-    "大熊座": "Osa Mayor"
+    "大熊座": "Osa Mayor",
+    "界面字体 %s 在本机不可用，已回退默认字体": "La fuente de interfaz %s no está disponible en este equipo, se usa la fuente predeterminada"
   }
 }

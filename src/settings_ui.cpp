@@ -5162,15 +5162,18 @@ static void renderGeneralDisplaySection() {
         fontItems.push_back("Default");
         for (auto& ff : g_fontFamilies)
           fontItems.push_back(ff.name.c_str());
-        int uiFontIdx = 0;
-        for (size_t i = 0; i < g_fontFamilies.size(); i++) {
-          if (g_fontFamilies[i].name == g_config.uiFontName) { uiFontIdx = (int)i + 1; break; }
-        }
-        if (uiComboVec(_("界面字体"), &uiFontIdx, fontItems)) {
-          g_config.uiFontName = (uiFontIdx == 0) ? "" : std::string(fontItems[uiFontIdx]);
-          s_configDirty = true;
-        }
-      }
+         int uiFontIdx = 0;
+         if (!g_config.uiFontName.empty()) {
+           int fi = findFontFamilyIndex(g_config.uiFontName); // 名称/别名匹配(配置中的英文名也能选中对应条目)
+           uiFontIdx = (fi < 0) ? 0 : fi + 1;
+         }
+         if (uiComboVec(_("界面字体"), &uiFontIdx, fontItems)) {
+           g_config.uiFontName = (uiFontIdx == 0) ? "" : g_fontFamilies[uiFontIdx - 1].name;
+           s_configDirty = true;
+         }
+         if (uiFontIdx == 0 && !g_config.uiFontName.empty() && fontScanComplete())
+           ImGui::TextDisabled(_("界面字体 %s 在本机不可用，已回退默认字体"), g_config.uiFontName.c_str());
+       }
 
       // ---- UI字号 ---- (显示类别第二项)
       {
@@ -5652,15 +5655,16 @@ static void renderGeneralMediaSection() {
           fontItems.push_back("Default");
           for (auto& ff : g_fontFamilies)
             fontItems.push_back(ff.name.c_str());
-          int lyrFontIdx = 0;
-          for (size_t i = 0; i < g_fontFamilies.size(); i++) {
-            if (g_fontFamilies[i].name == g_config.lyricsFontName) { lyrFontIdx = (int)i + 1; break; }
-          }
-          if (uiComboVec(_("歌词字体"), &lyrFontIdx, fontItems)) {
-            g_config.lyricsFontName = (lyrFontIdx == 0) ? "" : std::string(fontItems[lyrFontIdx]);
-            s_configDirty = true;
-          }
-        }
+           int lyrFontIdx = 0;
+           if (!g_config.lyricsFontName.empty()) {
+             int fi = findFontFamilyIndex(g_config.lyricsFontName); // 名称/别名匹配(配置中的英文名也能选中对应条目)
+             lyrFontIdx = (fi < 0) ? 0 : fi + 1;
+           }
+           if (uiComboVec(_("歌词字体"), &lyrFontIdx, fontItems)) {
+             g_config.lyricsFontName = (lyrFontIdx == 0) ? "" : g_fontFamilies[lyrFontIdx - 1].name;
+             s_configDirty = true;
+           }
+         }
 
         // 歌词颜色 + 阴影颜色（同一行）
         {

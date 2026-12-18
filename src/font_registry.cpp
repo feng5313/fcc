@@ -5,6 +5,7 @@
 #include "font_registry.h"
 #include "config.h"
 #include "log.h"
+#include "photo_editor/editor_text.h"   // fccedit::ftResolveFontFace: FT权威字体文件解析(注册表→FT校验→Fonts目录直扫)
 #include "worker_pool.h"   // #3115 命名线程生命周期（字体扫描线程入注册表，退出屏障有界回收）
 #include "platform_win32.h"
 #include "imgui_freetype.h"
@@ -18,6 +19,7 @@
 
 #include <set>
 #include <thread>
+#include <cstring>
 #include <algorithm>
 
 // ── 全局变量定义 ──
@@ -37,6 +39,7 @@ static std::mutex s_pendingMutex;
 static std::vector<PendingFont> s_pendingFonts;
 static std::atomic<bool> s_scanDone{false};
 static std::atomic<bool> s_scanStarted{false};
+static std::atomic<bool> s_listReady{false}; // 扫描结果已移入 g_fontFamilies 至少一次
 
 // UI字形范围: ChineseSimplifiedCommon + 勾选标记。
 // √(U+221A)是GB2312必含字形 — 所有合格UI字体(getUIFont按含'中'判定,
@@ -90,44 +93,160 @@ static void mergeEmojiSource(ImFont* dstFont) {
     ImGui::GetIO().Fonts->AddFontFromFileTTF(emojiPath.c_str(), 0.0f, &cfg, nullptr);
 }
 
-ImFont* ensureFontLoaded(const std::string& name) {
-    for (auto& ff : g_fontFamilies) {
-        if (ff.name == name) {
-            if (ff.font) return ff.font; // 已加载，直接返回
-            // 懒加载：按需调用 AddFontFromFileTTF
-            if (ff.filePath.empty()) return nullptr;
-#ifdef _WIN32
-            wchar_t wpath[MAX_PATH];
-            MultiByteToWideChar(CP_UTF8, 0, ff.filePath.c_str(), -1, wpath, MAX_PATH);
-            if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) return nullptr;
-#endif
-            ImFontConfig cfg;
-            cfg.OversampleH = 1;
-            cfg.OversampleV = 1;
-            cfg.FontNo = ff.fontNo;
-            cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                                  ImGuiFreeTypeLoaderFlags_LightHinting;
+// 默认主字体文件（loadDefaultFont 记录）: 用户选用无CJK字形的字体(如 Consolas)时作为中文回退源
+static std::string s_defaultFontPath;
+static int         s_defaultFontNo = 0;
 
-            ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(
-                ff.filePath.c_str(), 0.0f, &cfg,
-                uiGlyphRanges());
+// FreeType 加载标志: 仅对确有内嵌位图strike的字体(宋体等)启用 Bitmap 标志 —— imgui_freetype 随之改用
+// NOMINAL 定尺寸(ascent+descent 随字体设计可远大于字号 → 文字整体下坠出框), 无strike字体必须用默认 REAL_DIM
+static unsigned int fontLoaderFlags(const std::string& utf8Path, int fontNo, bool* outHasBitmap = nullptr) {
+    bool strikes = fccedit::ftHasBitmapStrikes(utf8Path, fontNo);
+    if (outHasBitmap) *outHasBitmap = strikes;
+    return strikes ? (ImGuiFreeTypeLoaderFlags_Bitmap | ImGuiFreeTypeLoaderFlags_LightHinting)
+                   : ImGuiFreeTypeLoaderFlags_LightHinting;
+}
 
-            if (font) {
-                mergeEmojiSource(font); // 挂 emoji 彩色回退源
-                ff.font = font;
-                dbgPrint("[字体] 懒加载: %s (%s)\n", ff.name.c_str(), ff.filePath.c_str());
-                return font;
-            }
-            return nullptr; // 加载失败
-        }
+// 给不含CJK字形的字体挂默认CJK字体为回退源（英文走主字体，中文回退默认字体）；失败不影响主字体
+static void mergeCjkFallbackSource(ImFont* dstFont) {
+    if (s_defaultFontPath.empty() || !dstFont) return;
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    cfg.DstFont = dstFont;
+    cfg.FontNo = s_defaultFontNo;
+    cfg.OversampleH = 1;
+    cfg.OversampleV = 1;
+    cfg.FontLoaderFlags = fontLoaderFlags(s_defaultFontPath, s_defaultFontNo);
+    cfg.SizePixels = 0.0f;
+    ImGui::GetIO().Fonts->AddFontFromFileTTF(s_defaultFontPath.c_str(), 0.0f, &cfg, nullptr);
+}
+
+static bool fileExistsUtf8(const std::string& utf8Path) {
+    if (utf8Path.empty()) return false;
+    wchar_t wpath[MAX_PATH];
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, wpath, MAX_PATH)) return false;
+    return GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES;
+}
+
+// ── 字体名称规范化 / 别名匹配 ──
+// GDI 枚举返回本地化名称(中文系统 "微软雅黑")，配置/注册表可能用英文名
+// 规范键 = 去空白/连字符/下划线/点 + 小写；再按别名表双向扩展
+
+static std::string faceKey(const std::string& name) {
+    std::string k;
+    k.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c == ' ' || c == '\t' || c == '-' || c == '_' || c == '.') continue;
+        k.push_back((char)tolower(c));
     }
-    return nullptr; // 未找到该字体
+    return k;
+}
+
+// 中英文字体名别名表（GDI返回本地化名称，注册表/配置可能用英文名称）
+static const struct { const char* zh; const char* en; } s_fontAliases[] = {
+    {"宋体",    "SimSun"},
+    {"新宋体",  "NSimSun"},
+    {"黑体",    "SimHei"},
+    {"仿宋",    "FangSong"},
+    {"仿宋_GB2312", "FangSong_GB2312"},
+    {"楷体",    "KaiTi"},
+    {"隶书",    "LiSu"},
+    {"微软雅黑","Microsoft YaHei"},
+    {"微软雅黑 Light", "Microsoft YaHei Light"},
+    {"微软正黑","Microsoft JhengHei"},
+    {"等线",    "DengXian"},
+    {"等线 Light", "DengXian Light"},
+    {"华文宋体","STSong"},
+    {"华文黑体","STHeiti"},
+    {"华文楷体","STKaiti"},
+    {"华文仿宋","STFangsong"},
+    {"华文隶书","STLiti"},
+    {"幼圆",    "YouYuan"},
+    {nullptr,  nullptr}
+};
+
+// 名称 → 规范键集合（自身键 + 别名键）
+static void addFaceKeys(const std::string& name, std::set<std::string>& keys) {
+    std::string own = faceKey(name);
+    if (own.empty()) return;
+    keys.insert(own);
+    for (int i = 0; s_fontAliases[i].zh; i++) {
+        if      (own == faceKey(s_fontAliases[i].zh)) keys.insert(faceKey(s_fontAliases[i].en));
+        else if (own == faceKey(s_fontAliases[i].en)) keys.insert(faceKey(s_fontAliases[i].zh));
+    }
+}
+
+int findFontFamilyIndex(const std::string& name) {
+    if (name.empty()) return -1;
+    for (size_t i = 0; i < g_fontFamilies.size(); i++)
+        if (g_fontFamilies[i].name == name) return (int)i; // 精确匹配优先
+    std::set<std::string> want;
+    addFaceKeys(name, want);
+    if (want.empty()) return -1;
+    for (size_t i = 0; i < g_fontFamilies.size(); i++) {
+        std::set<std::string> have;
+        addFaceKeys(g_fontFamilies[i].name, have);
+        for (auto& k : want)
+            if (have.count(k)) return (int)i;
+    }
+    return -1;
+}
+
+ImFont* ensureFontLoaded(const std::string& name) {
+    int idx = findFontFamilyIndex(name);
+    if (idx < 0) { // 未找到该字体: 扫描未完成时列表尚未就绪不报; 否则每个名字只记一次日志
+        if (!fontScanComplete()) return nullptr;
+        static std::set<std::string> s_loggedMissing;
+        if (s_loggedMissing.insert(name).second)
+            dbgPrint("[字体] 不可用(本机无此字体或无字体文件): %s\n", name.c_str());
+        return nullptr;
+    }
+    FontFamily& ff = g_fontFamilies[idx];
+    if (ff.font) return ff.font;         // 已加载，直接返回
+    if (ff.loadFailed) return nullptr;   // 已失败，不逐帧重试
+    ff.loadFailed = true;                // 先标记：下列任一失败路径日志只记一次，成功后清除
+
+    if (ff.filePath.empty()) {
+        dbgPrint("[字体] 懒加载失败(无字体文件): %s\n", name.c_str());
+        return nullptr;
+    }
+    if (!fileExistsUtf8(ff.filePath)) {
+        dbgPrint("[字体] 懒加载失败(文件不存在): %s (%s)\n", name.c_str(), ff.filePath.c_str());
+        return nullptr;
+    }
+
+    ImFontConfig cfg;
+    cfg.OversampleH = 1;
+    cfg.OversampleV = 1;
+    cfg.FontNo = ff.fontNo;
+    cfg.FontLoaderFlags = fontLoaderFlags(ff.filePath, ff.fontNo, &ff.hasBitmap);
+
+    ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(
+        ff.filePath.c_str(), 0.0f, &cfg,
+        uiGlyphRanges());
+
+    // 文件无法解析(非字体/损坏: FT FontSrcInit 失败无 loader 数据): 视为失败，
+    // 避免 IsGlyphInFont 解引用空 face 崩溃 / 界面文字空白
+    if (!font || font->Sources.Size == 0 || !font->Sources[0]->FontLoaderData) {
+        dbgPrint("[字体] 懒加载失败(文件无法解析): %s (%s)\n", name.c_str(), ff.filePath.c_str());
+        return nullptr;
+    }
+
+    mergeEmojiSource(font); // 挂 emoji 彩色回退源
+    if (font->IsGlyphInFont(0x4E2D)) { // '中'
+        dbgPrint("[字体] 懒加载: %s (%s)\n", ff.name.c_str(), ff.filePath.c_str());
+    } else {
+        mergeCjkFallbackSource(font); // 无CJK字形: 合并默认CJK字体为回退源，保证中文可读
+        dbgPrint("[字体] 懒加载(拉丁主字体+CJK回退): %s (%s)\n", ff.name.c_str(), ff.filePath.c_str());
+    }
+    ff.font = font;
+    ff.loadFailed = false;
+    return font;
 }
 
 ImFont* getLyricsFont() {
     if (!g_config.lyricsFontName.empty()) {
         ImFont* font = ensureFontLoaded(g_config.lyricsFontName);
-        // 缺失字体自动替补：不含CJK字形的字体回退到默认
+        // 仍不含CJK '中' 字形(无法合并回退源): 视为不可用，回退默认
         if (font && font->IsGlyphInFont(0x4E2D)) // '中'
             return font;
     }
@@ -137,8 +256,7 @@ ImFont* getLyricsFont() {
 ImFont* getUIFont() {
     if (!g_config.uiFontName.empty()) {
         ImFont* font = ensureFontLoaded(g_config.uiFontName);
-        // 缺失字体自动替补：检查是否包含基本CJK字形
-        // 不含CJK字形的字体自动回退到默认字体（保证界面文字可读）
+        // 仍不含CJK '中' 字形(加载失败或无回退源): 自动回退到默认字体（保证界面文字可读）
         if (font && font->IsGlyphInFont(0x4E2D)) // '中'
             return font;
         return nullptr; // 自动回退到默认字体
@@ -151,6 +269,35 @@ void refreshLyricsFontSelection() {
     // 此函数保留供未来扩展（如通知UI更新等）
 }
 
+#ifdef _WIN32
+static bool resolveFontFile(const std::string& faceName, std::string& outPath, int& outFontNo);
+#endif
+
+// CJK 回退字体候选(按优先级, 取第一个存在者): 默认字体不含CJK(非中文系统的系统字体/内置字体)时合并为回退源,
+// 用户选用无CJK字体(如 Consolas)时亦用之 —— 保证中日韩界面文字在任何语言版系统上可读
+static const struct { const char* path; int fontNo; } kCjkFallbackFonts[] = {
+    { "C:\\Windows\\Fonts\\simsun.ttc",   1 }, // 新宋体 NSimSun(点阵)
+    { "C:\\Windows\\Fonts\\msyh.ttc",     0 }, // 微软雅黑
+    { "C:\\Windows\\Fonts\\simhei.ttf",   0 }, // 黑体
+    { "C:\\Windows\\Fonts\\YuGothR.ttc",  0 }, // 日本語 Yu Gothic
+    { "C:\\Windows\\Fonts\\malgun.ttf",   0 }, // 한국어 Malgun Gothic
+    { "C:\\Windows\\Fonts\\msgothic.ttc", 0 }, // MS Gothic
+};
+
+// 系统界面字体名(任何语言版 Windows/Wine 都存在: zh-CN→Microsoft YaHei UI, en→Segoe UI, ja→Yu Gothic UI, ko→Malgun Gothic)
+static std::string systemUiFontName() {
+    NONCLIENTMETRICSW ncm = { sizeof(NONCLIENTMETRICSW) };
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+        const wchar_t* face = ncm.lfMessageFont.lfFaceName;
+        if (face[0] && face[0] != L'@') {
+            char utf8[128];
+            WideCharToMultiByte(CP_UTF8, 0, face, -1, utf8, sizeof(utf8), nullptr, nullptr);
+            return utf8;
+        }
+    }
+    return "";
+}
+
 void loadDefaultFont() {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiStyle& style = ImGui::GetStyle();
@@ -158,42 +305,69 @@ void loadDefaultFont() {
     io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
     style.AntiAliasedLinesUseTex = false;
 
-    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
-    FontEntry primaryFonts[] = {
-        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun", 1 },
-        { L"C:\\Windows\\Fonts\\msyh.ttc",   "YaHei",   0 },
-        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",  0 },
-    };
-    bool fontLoaded = false;
-    for (auto& fe : primaryFonts) {
-        if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
-            char utf8Path[MAX_PATH];
-            WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-            ImFontConfig cfg;
-            cfg.OversampleH = 1;
-            cfg.OversampleV = 1;
-            cfg.FontNo = fe.fontNo;
-            cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                                  ImGuiFreeTypeLoaderFlags_LightHinting;
-            ImFont* font = io.Fonts->AddFontFromFileTTF(
-                utf8Path, 0.0f, &cfg,
-                uiGlyphRanges());
-            if (font) {
-                mergeEmojiSource(font); // 挂 emoji 彩色回退源
-                // 注册到 g_fontFamilies，避免后续 ensureFontLoaded 重复加载同一文件
-                g_fontFamilies.push_back({fe.name, utf8Path, fe.fontNo, false, font});
-                fontLoaded = true;
-                break;
-            }
+    for (auto& fb : kCjkFallbackFonts) {
+        if (fileExistsUtf8(fb.path)) {
+            s_defaultFontPath = fb.path;
+            s_defaultFontNo = fb.fontNo;
+            break;
         }
+    }
+
+    // 默认字体候选: 固定中文字体 → 系统界面字体(任何语言版系统都存在) → 内置字体
+    struct FontEntry { std::string path; std::string name; int fontNo; };
+    std::vector<FontEntry> candidates = {
+        { "C:\\Windows\\Fonts\\simsun.ttc",   "NSimSun",         1 },
+        { "C:\\Windows\\Fonts\\msyh.ttc",     "Microsoft YaHei", 0 },
+        { "C:\\Windows\\Fonts\\simhei.ttf",   "SimHei",          0 },
+    };
+    std::string sysName = systemUiFontName();
+    if (!sysName.empty()) {
+        std::string sysPath;
+        int sysNo = 0;
+#ifdef _WIN32
+        if (resolveFontFile(sysName, sysPath, sysNo))
+            candidates.push_back({ sysPath, sysName, sysNo });
+#endif
+    }
+
+    bool fontLoaded = false;
+    for (auto& fe : candidates) {
+        if (!fileExistsUtf8(fe.path)) continue;
+        bool hasBitmap = false;
+        ImFontConfig cfg;
+        cfg.OversampleH = 1;
+        cfg.OversampleV = 1;
+        cfg.FontNo = fe.fontNo;
+        cfg.FontLoaderFlags = fontLoaderFlags(fe.path, fe.fontNo, &hasBitmap);
+        ImFont* font = io.Fonts->AddFontFromFileTTF(
+            fe.path.c_str(), 0.0f, &cfg,
+            uiGlyphRanges());
+        if (!font || font->Sources.Size == 0 || !font->Sources[0]->FontLoaderData)
+            continue; // 无法解析 → 试下一个候选
+        mergeEmojiSource(font); // 挂 emoji 彩色回退源
+        // 默认字体不含CJK(如非中文系统的系统字体): 合并CJK回退源, 保证中日韩界面文字可读
+        if (!font->IsGlyphInFont(0x4E2D) && !s_defaultFontPath.empty() &&
+            _stricmp(s_defaultFontPath.c_str(), fe.path.c_str()) != 0)
+            mergeCjkFallbackSource(font);
+        // 注册到 g_fontFamilies，避免后续 ensureFontLoaded 重复加载同一文件
+        g_fontFamilies.push_back({fe.name, fe.path, fe.fontNo, hasBitmap, font});
+        dbgPrint("[字体] 默认字体: %s (%s%s)\n", fe.name.c_str(), fe.path.c_str(),
+                 font->IsGlyphInFont(0x4E2D) ? "" : " +CJK回退");
+        fontLoaded = true;
+        break;
     }
     if (!fontLoaded) {
         ImFont* defFont = io.Fonts->AddFontDefault();
-        if (defFont) mergeEmojiSource(defFont); // 兜底字体同样挂 emoji 回退
+        if (defFont) {
+            mergeEmojiSource(defFont); // 兜底字体同样挂 emoji 回退
+            if (!s_defaultFontPath.empty()) mergeCjkFallbackSource(defFont); // 内置字体无CJK: 同样挂CJK回退
+        }
+        dbgPrint("[字体] 默认字体: 内置字体%s\n", s_defaultFontPath.empty() ? "" : " +CJK回退");
     }
 
     style.FontSizeBase = dpi((float)g_config.uiFontSize);
 }
+
 
 // ── Win32 字体枚举 ──
 #ifdef _WIN32
@@ -230,29 +404,6 @@ static int CALLBACK enumFontCallback(LPLOGFONTW lplf, LPNEWTEXTMETRICW lpntm,
     ctx->fonts.push_back(pf);
     return 1;
 }
-
-// 中英文字体名别名表（GDI返回本地化名称，注册表可能用英文名称）
-static const struct { const char* zh; const char* en; } s_fontAliases[] = {
-    {"宋体",    "SimSun"},
-    {"新宋体",  "NSimSun"},
-    {"黑体",    "SimHei"},
-    {"仿宋",    "FangSong"},
-    {"仿宋_GB2312", "FangSong_GB2312"},
-    {"楷体",    "KaiTi"},
-    {"隶书",    "LiSu"},
-    {"微软雅黑","Microsoft YaHei"},
-    {"微软雅黑 Light", "Microsoft YaHei Light"},
-    {"微软正黑","Microsoft JhengHei"},
-    {"等线",    "DengXian"},
-    {"等线 Light", "DengXian Light"},
-    {"华文宋体","STSong"},
-    {"华文黑体","STHeiti"},
-    {"华文楷体","STKaiti"},
-    {"华文仿宋","STFangsong"},
-    {"华文隶书","STLiti"},
-    {"幼圆",    "YouYuan"},
-    {nullptr,  nullptr}
-};
 
 static std::string findFontFile(const std::string& fontName, int* outFontNo) {
     *outFontNo = 0;
@@ -358,6 +509,54 @@ static std::string findFontFile(const std::string& fontName, int* outFontNo) {
     return "";
 }
 
+// GDI 把粗体/斜体列为独立 face 名("Consolas Bold"): 剥离空格分隔的风格后缀 → 族名 + 字重/斜体
+// (Light/Semibold 等是独立字体族有专属文件, 不剥)
+static void splitGdiStyle(const std::string& faceName, std::string& family, int& weight, bool& italic) {
+    family = faceName;
+    weight = 400;
+    italic = false;
+    static const struct { const char* suf; int w; bool it; } styles[] = {
+        { " Bold Italic",  700, true  },
+        { " Bold Oblique", 700, true  },
+        { " Bold",         700, false },
+        { " Italic",       400, true  },
+        { " Oblique",      400, true  },
+    };
+    for (auto& s : styles) {
+        size_t n = strlen(s.suf);
+        if (family.size() > n && _stricmp(family.c_str() + family.size() - n, s.suf) == 0) {
+            family.erase(family.size() - n);
+            weight = s.w;
+            italic = s.it;
+            return;
+        }
+    }
+}
+
+// 字体文件解析(FT 权威链优先): fccedit::ftResolveFontFace = 注册表键名候选 → FT 字面校验 → Fonts 目录直扫,
+// 可应对注册表键被篡改指向已删文件(实测本机"微软雅黑"键)、HKCU 用户字体、TTC 多面索引; 失败再退回纯注册表值名匹配。
+// 两者都要求文件存在。
+static bool resolveFontFile(const std::string& faceName, std::string& outPath, int& outFontNo) {
+    std::string family;
+    int weight = 400;
+    bool italic = false;
+    splitGdiStyle(faceName, family, weight, italic);
+    fccedit::FontFaceRef r = fccedit::ftResolveFontFace(family, weight, italic);
+    if (!r.path.empty() && fileExistsUtf8(r.path)) {
+        outPath = r.path;
+        outFontNo = r.index;
+        return true;
+    }
+    int no = 0;
+    std::string legacy = findFontFile(faceName, &no);
+    if (!legacy.empty() && fileExistsUtf8(legacy)) {
+        outPath = legacy;
+        outFontNo = no;
+        return true;
+    }
+    return false;
+}
+
 static void fontScanThread() {
     dbgPrint("[字体] 后台扫描系统字体开始\n");
     EnumContext ctx;
@@ -374,12 +573,13 @@ static void fontScanThread() {
         ReleaseDC(nullptr, hdc);
     }
 
-    // 查找每个字体的文件路径
+    // 查找每个字体的文件路径（仅解析已存在的文件；找不到的不进入选择列表）
+    const int total = (int)ctx.fonts.size();
     int found = 0;
     for (auto& pf : ctx.fonts) {
+        std::string path;
         int fontNo = 0;
-        std::string path = findFontFile(pf.name, &fontNo);
-        if (!path.empty()) {
+        if (resolveFontFile(pf.name, path, fontNo)) {
             pf.filePath = path;
             pf.fontNo = fontNo;
             found++;
@@ -393,8 +593,9 @@ static void fontScanThread() {
     }
 
     s_scanDone.store(true, std::memory_order_release);
-    dbgPrint("[字体] 后台扫描完成: %d 字体, %d 有文件路径\n", (int)ctx.fonts.size(), found);
+    dbgPrint("[字体] 后台扫描完成: %d 字体, %d 有字体文件\n", total, found);
 }
+
 
 #endif // _WIN32
 
@@ -420,40 +621,49 @@ bool pollFontLoading(int maxPerFrame) {
             s_pendingFonts.clear();
         }
     }
+    // 列表已就绪(扫描结果已移入 g_fontFamilies 至少一次): 之前的"未找到"不算不可用
+    s_listReady.store(true, std::memory_order_release);
     if (pending.empty()) return false;
 
     // 仅填充字体列表（名称+路径），不加载字形（懒加载模式）
-    bool added = false;
+    int added = 0;
     std::set<std::string> seenPaths; // 按文件路径去重（同一TTC多个faceName）
 
     for (auto& pf : pending) {
-        if (pf.filePath.empty()) continue; // 没找到文件路径
+        if (pf.filePath.empty()) continue; // 没找到可用字体文件
 
-        // 去重：同一文件同一fontNo只注册一次
+        // 去重：同一文件(不区分大小写)同一fontNo只注册一次
         std::string key = pf.filePath + ":" + std::to_string(pf.fontNo);
+        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
         if (seenPaths.count(key)) continue;
         seenPaths.insert(key);
 
         // 检查是否已存在（避免重复添加）
         bool exists = false;
         for (auto& ff : g_fontFamilies) {
-            if (ff.filePath == pf.filePath && ff.fontNo == pf.fontNo) { exists = true; break; }
+            if (ff.fontNo == pf.fontNo && _stricmp(ff.filePath.c_str(), pf.filePath.c_str()) == 0) {
+                // loadDefaultFont 预注册的默认字体用英文名: 换成系统显示名(如下拉框所见), 旧配置名经别名仍可匹配
+                if (ff.font && ff.name != pf.name) ff.name = pf.name;
+                exists = true;
+                break;
+            }
         }
         if (exists) continue;
 
         g_fontFamilies.push_back({pf.name, pf.filePath, pf.fontNo, pf.hasBitmap, nullptr});
-        added = true;
+        added++;
     }
 
     if (added) {
-        dbgPrint("[字体] 注册: %d 个新字体到选择列表\n", (int)pending.size());
+        dbgPrint("[字体] 注册: %d 个新字体到选择列表\n", added);
     }
 
-    return added;
+    return added > 0;
 }
 
 bool fontScanComplete() {
-    return s_scanDone.load(std::memory_order_acquire);
+    // 扫描完成且结果已移入列表：此后仍找不到的字体才算本机不可用
+    return s_scanDone.load(std::memory_order_acquire) && s_listReady.load(std::memory_order_acquire);
 }
 
 // ============================================================================

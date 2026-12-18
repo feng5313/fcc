@@ -134,6 +134,11 @@ struct FontFaceRef { std::string path; int index = 0; };
 // 失败返回 path 为空(调用方走 gsInit 兜底链)。结果缓存。
 FontFaceRef ftResolveFontFace(const std::string& family, int wantWeight, bool italic);
 
+// 字体文件是否含内嵌位图 strike(如 SimSun 12/14/16px): UI 字体加载据此决定是否启用
+// imgui_freetype 的 Bitmap 标志(该标志同时把定尺寸改为 NOMINAL, 对无 strike 字体会使
+// ascent+descent 大于字号 → 文字整体下坠出框)。
+bool ftHasBitmapStrikes(const std::string& path, int index);
+
 // (#2983) fontPath 可用性校验(FT 可加载 + family 匹配 + 粗体位一致): 清洗
 // 历史工程属性串里携带的 GDI 毒数据(剥头错位/字面错配), 不可用由调用方重解析。
 bool fontPathUsable(const std::string& path, int faceIndex,
