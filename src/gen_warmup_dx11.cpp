@@ -548,6 +548,54 @@ int particleChain() {
         cliPrint("Dispatch-JIT warmup done (%.0f ms)\n", msSince(tWu0));
     }
 
+    // (#3504) 动态类型(扩展)FS发射器暖机 — 扩展鱼缸由场景sidecar/面板开缸,
+    // gen期缸关(FS系统无发射器)→动态类型程序集/懒编译/dispatch级JIT从未触发
+    // (实测: 安装后首开鱼图冷编16个新键卡死)。jit_dispatch只暖主系统内置类型;
+    // 扩展动态类型(如鱼缸type18/behavior=6)注册在FS系统(emitPositionMode=5同路由)。
+    // 此处为全部注册动态类型派生FS发射器+reloadPrograms+真实渲染帧→懒编译+dispatch
+    // JIT全部落安装缓存, 安装后首开任意场景直接命中。
+    {
+        double tDw0 = platformGetTime();
+        genProgress(0.8582, "dyn_warm");   // >jit_dispatch 0.858, <group_sweep 0.8585
+        std::vector<int> dynIds;
+        if (particles::g_particleSystemFS) {
+            for (int t : particles::ParticleRegistry::instance().dynamicTypes()) {
+                particles::EmitterConfig cfg;
+                cfg.type = t;
+                cfg.emitRate = 400.0f;
+                cfg.maxParticles = 64;
+                cfg.sizeX = cfg.sizeY = cfg.sizeZ = 60.0f;
+                cfg.emitPositionMode = 5;   // FS全屏发射盒(与运行期鱼缸emitters.add同路由)
+                int id = particles::g_particleSystemFS->addEmitter(cfg);
+                if (id >= 0) dynIds.push_back(id);
+            }
+        }
+        if (!dynIds.empty()) {
+            // 程序集重建(含动态类型变体) — 同步编译+adopt
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->reloadPrograms();
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->reloadPrograms();
+            // 真实渲染帧: 懒编译+dispatch级驱动JIT(t域续jit_dispatch 500+之后)
+            for (int fD = 0; fD < 10; fD++) {
+                if (particles::g_particleSystemFS) {
+                    particles::g_particleSystemFS->update(1.0f / 60.0f);
+                    particles::g_particleSystemFS->render(0);
+                }
+                pumpTick(540.0 + (double)fD * 0.05, false);   // 排水(扩展对spawn的反应)
+            }
+            int nJit = dx11FlushParallelJit();
+            for (int id : dynIds)
+                particles::g_particleSystemFS->removeEmitter(id);
+            particles::g_particleSystemFS->killAllParticles();
+            if (g_dx11.context) g_dx11.context->Flush();
+            cliPrint("Dynamic-type warmup done (%d emitters, %.0f ms, jit=%d)\n",
+                     (int)dynIds.size(), msSince(tDw0), nJit);
+        } else {
+            cliPrint("Dynamic-type warmup: no dynamic types\n");
+        }
+    }
+
     // (#2613) 全集兜底预编译 — jit_dispatch 的真实 spawn 已触发全部懒登记
     // (groupSourcePaths=组文件全集), 扩展注入也已终态提交。此处以终态把
     // 粒子域 base+injected 两版全集落盘(已编条目内容寻址秒级 HIT, 仅补
