@@ -11,10 +11,15 @@
         // 本门覆盖扫描后全部消费者(航点决策/目标偏转/seek/模锁)。
         if(fishSteerW > 0.001 && fishSteerOrbit > 1.5 && bioThreatD < 1e8)
             fishSteerW = 0.0;
-        // 统一逃离模式: 鼠标驱离(attract<0)/点击散开/大鱼威胁 — 同一惊吓
+        // 声浪行为 (#3500 风主#17025/17035): 节律脉冲/超重低音驱散 = 事件刺激 →
+        // 并入 evtW 触发**航点决策**(鱼行为驱动, 不直接改速度/方向), 与鼠标驱离同构:
+        // 惊逃档×短程(0.35s)=短加速; 方向=每鱼随机转向(惊群散乱)/驱散期声浪力度方向
+        float3 sndAF = soundBehaviorAmp(int(p.extra.y), type);
+        bool soundEvtW = sndAF.z > 0.0 && (sndAF.x > 0.35 || sndAF.y > 0.35);
+        bool mouseEvtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
+        // 统一逃离模式: 鼠标驱离(attract<0)/点击散开/大鱼威胁/声浪惊逃 — 同一惊吓
         // 语义(f4转向激励/ω豁免/EMA贴齐/越域豁免, f5摆尾/弯曲消费)
-        bool fleeAll6 = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
-                        || bioThreatD < 1e8;
+        bool fleeAll6 = mouseEvtW || bioThreatD < 1e8 || soundEvtW;
         // 夺食激活(优先级门后) — 方向变化唯一源=下方航点状态机
         bool attOn = (fishSteerW > 0.001 && fishSteerOrbit > 1.5
                       && fishModeF != 3);
@@ -29,8 +34,7 @@
         // 跟随旋转=正反馈闭环, ×交互刚度10/C-start 32rad/s = 原地自旋
         // (俯视Δ=0全在可视平面最明显); 状态机航点全部世界锚定(鼠标投影点/
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
-        bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
-                    || (bioThreatD < 1e8);
+        bool evtW = mouseEvtW || (bioThreatD < 1e8) || soundEvtW;
         // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
         float imgW_W = uBoundsMax.x - uBoundsMin.x;
         float inflR_W = abs(fishMouseAttract) * imgW_W * 0.5
@@ -51,8 +55,12 @@
         // 事件航点距离=逃离速度×1~2秒以外(#9336), 8格下限由bioStepWp承载
         float evtDurW = 2.0;
         if(evtW){
+            // 纯声浪事件: 短程冲刺=惊逃速×0.35s(节律短加速, 航点很快到达→下一拍可再触发)
+            bool soundOnlyW = soundEvtW && bioThreatD >= 1e8 && !mouseEvtW;
             float needPx = 60.0 * pxS;
-            if(bioThreatD < 1e8){
+            if(soundOnlyW){
+                needPx = 0.35 * escSpdF;
+            } else if(bioThreatD < 1e8){
                 // 威胁: 逃出感知圈2倍(出圈后航点仍保持远距, 不贴边徘徊)
                 needPx += max(max(3.0 * bioMyLen, 90.0 * pxS) * 2.0
                               - min(bioThreatD, 1e6),
@@ -61,7 +69,7 @@
                 // 驱离/点击: 逃程∝驱离半径×2(出圈+缓冲)
                 needPx += inflR_W * 2.0;
             }
-            evtDurW = clamp(needPx / max(escSpdF, 1.0), 1.0, 3.0);
+            evtDurW = soundOnlyW ? 0.35 : clamp(needPx / max(escSpdF, 1.0), 1.0, 3.0);
         }
         float3 dirWpW = vel;
         // #2580/#12150 低速航点决策基准=头朝向: 悬停/慢速残速方向=力
@@ -87,6 +95,15 @@
             dirWpW = fleeDirStable(float3(fishSteerDir2, fishSteerDirZ), vel);
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
+        } else if(soundEvtW){
+            // 声浪惊逃方向: 以当前航向为基准每鱼随机水平转向(惊群散乱);
+            // 驱散期偏向声浪力度方向(俯仰由下方pitEvtW统一施加)
+            float3 hdSF = vel / max(length(vel), 1e-3);
+            dirWpW = soundTurnDir(hdSF, seed, 1.1, 0.0);
+            float3 disSF = soundForceDirP();
+            if(sndAF.y > 0.0 && dot(disSF, disSF) > 0.5){
+                dirWpW = normalize(lerp(dirWpW, disSF, min(sndAF.y * 1.5, 1.0)));
+            }
         }
         if(evtW && length(dirWpW) > 0.5){
             float3 upEw = (abs(dirWpW.z) < 0.9) ? float3(0.0, 0.0, 1.0)

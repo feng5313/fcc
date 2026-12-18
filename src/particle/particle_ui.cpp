@@ -5588,7 +5588,9 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.paramMass = p.value("paramMass", 1.0f);
           cp.settings.pixelCollision = p.value("pixelCollision", false);
           cp.settings.breezeScale = p.value("breezeScale", 0.0f);
-          cp.settings.airwaveScale = p.value("airwaveScale", 0.0f);
+          // 声浪系数缺字段默认=#3500 风主#17036 统一0.5档(昆虫/飞鸟/鱼群 getDefaultAirwave)
+          cp.settings.airwaveScale = p.value("airwaveScale",
+              getDefaultAirwave(static_cast<ParticleType>(cp.settings.selectedType)));
           cp.settings.emitPositionMode = p.value("emitPositionMode", 0);
           cp.settings.emitPosX = p.value("emitPosX", 0.5f);
           cp.settings.emitPosY = p.value("emitPosY", 0.5f);
