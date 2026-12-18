@@ -422,29 +422,24 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_currentMult = eventBoost;
 
     // ---- 声浪行为事件包络 (#3500, 风主#17025: 昆虫/飞鸟/鱼群 统一 事件驱动) ----
-    // soundPulse: 节律脉冲 — beat→0.75 / bassBurst→1.0 触发, 攻击 25/s, 衰减 τ≈0.25s
+    // soundPulse: 节律脉冲 — beat→0.75 / bassBurst→1.0 事件帧瞬时攻顶(标志仅持续
+    //   1~2帧, 若按攻击率积分只到目标~40%=脉冲减半), 衰减 τ≈0.3s
     //   (120~150BPM 下每拍一个独立脉冲 → 粒子 随机转向+短加速 跟随节律)
     // disperseDrive: 超重低音驱散 — 仅 bassBurst 事件触发, 幅度=音量滑条×大音量权重
     //   (绝对低频能量 smoothstep(1.5e-3,1.2e-2): WASAPI回采含系统音量 → 大音量才满档;
     //    底0.35保证安静环境仍有弱驱散), 衰减 τ≈0.3s; 方向=声浪力度(directWind)
     {
         float pulseT = m_analysis.bassBurstFlag ? 1.0f : (m_analysis.beatFlag ? 0.75f : 0.0f);
-        if (pulseT > m_soundPulse) {
-            m_soundPulse += (pulseT - m_soundPulse) * std::min(1.0f, 25.0f * dt);
-        } else {
-            m_soundPulse *= std::exp(-4.0f * dt);
-        }
+        if (pulseT > 0.0f) m_soundPulse = std::max(m_soundPulse, pulseT);
+        else m_soundPulse *= std::exp(-3.3f * dt);
         float disperseT = 0.0f;
         if (m_analysis.bassBurstFlag) {
             float loud = std::clamp((m_analysis.bassEnergy * m_volume - 1.5e-3f) / 1.05e-2f, 0.0f, 1.0f);
             loud = loud * loud * (3.0f - 2.0f * loud);
             disperseT = std::clamp(m_volume, 0.0f, 1.0f) * (0.35f + 0.65f * loud);
         }
-        if (disperseT > m_disperseDrive) {
-            m_disperseDrive += (disperseT - m_disperseDrive) * std::min(1.0f, 25.0f * dt);
-        } else {
-            m_disperseDrive *= std::exp(-3.3f * dt);
-        }
+        if (disperseT > 0.0f) m_disperseDrive = std::max(m_disperseDrive, disperseT);
+        else m_disperseDrive *= std::exp(-3.3f * dt);
     }
 
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
