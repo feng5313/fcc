@@ -317,3 +317,4 @@ curl "http://127.0.0.1:8620/perf/idle?seconds=10&mask=42"
 - screenshot 只截 fcc 自渲染内容(非屏幕DC), 默认抓图片区域, 带 x/y/w/h 抓任意渲染区(像素=渲染分辨率); **默认不含ImGui UI层, 验证UI内容必须 `?layer=all`** (详见上方"截图端点详解")。#1839起默认返回PNG(RGB24), `?fmt=bmp`为兼容24bpp BMP; 编码在HTTP连接线程, 渲染线程仅做像素转储。
 - 安全边界: 调试模式显式开启; `fcc.exit()` / `fcc.rpc('app','exit')` / `ui.trigger('exit')` / exit action 会真实退出程序。
 - 相对路径 lua 文件: fcc.exe 把子进程 cwd 固定为 exe 目录, 但会通过 `FCC_CLI_CWD` 环境变量透传调用者 cwd — 相对路径先按进程 cwd 探测、未命中按调用者 cwd 解析。
+- 如果发现本技能或API不够好用，应该主动完善而非放弃！
