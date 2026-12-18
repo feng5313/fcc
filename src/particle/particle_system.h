@@ -1491,8 +1491,8 @@ public:
     /// 只D3DCompile产blob, Create*Shader归主线程)。主线程帧驱动入口
     /// (runParticleFrameDX首部)每帧调用: pendingAdoptInit_ 非空→adopt
     /// (Create×23+swap, 毫秒级一次性); 已消费/未就绪零成本查询返回。
-    /// 返回true=CS已就绪(或换装成功); false=blob仍在途/换装失败
-    /// (本帧跳过粒子dispatch)。
+    /// 返回true=有就绪程序集(含换装期仍在役的旧集); false=无就绪集(首次
+    /// init换装中/换装失败且无旧集, 本帧跳过粒子dispatch)。
     bool ensureAdoptInitProgs();
 
     /// (#2669) 烟雾3D体积云资源幂等重建(aq档位/域尺寸变化触发; 失败置

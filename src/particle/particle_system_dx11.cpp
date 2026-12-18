@@ -5861,7 +5861,8 @@ void ParticleSystem::adoptAbortCreate() {
 }
 
 // 推进≤budget个Create。返回true=全部完成且Phase2换装已执行(或本就无
-// active); false=进行中/失败放弃(内部已上报, 调用方本帧跳过粒子dispatch)。
+// active); false=进行中/失败放弃(内部已上报)。进行中旧程序集仍在役,
+// 调用方按physUnitsReady(旧集)决定是否跑粒子帧, 不以本返回值门控。
 // (#2517) WARP软件适配器: Create阶段(DXBC→WARP内部软表示JIT, 单个秒级)
 // 挪后台线程全量执行, 主线程零阻塞轮询 — 分帧限额(真GPU~11ms/个)对WARP
 // 无意义(3个/帧×秒级=每帧长卡)。budget=INT_MAX(gen暖机同步语义)保持同步。
@@ -6259,7 +6260,8 @@ void ParticleSystem::ensureAdoptReloadProgs() {
 // init线程只D3DCompile)。主线程帧驱动入口每帧调用: pending就绪→入列
 // adopt分帧状态机(#2233: 22×Create*每帧限额推进, 不再一次性挤单帧240ms);
 // 未就绪/已消费零成本查询。
-// 返回true=CS已就绪可跑粒子帧; false=换装未完成(调用方本帧跳过粒子)。
+// 返回true=有就绪程序集可跑粒子帧(换装期=仍在役的旧集); false=无就绪集
+// (首次init换装中, 调用方本帧跳过粒子)。
 bool ParticleSystem::ensureAdoptInitProgs() {
     if (!gpu_) return false;
     if (pendingInitReady_.load(std::memory_order_acquire)) {
@@ -6277,12 +6279,17 @@ bool ParticleSystem::ensureAdoptInitProgs() {
         }
         adoptBegin(std::move(pendingAdoptInit_));   // 入列分帧(#2233)
     }
+    // 换装推进(Phase1逐帧≤3个Create / WARP后台Create)不门控粒子帧: 换装期
+    // 旧程序集仍在役(Phase2全成才指针换装), 已就绪系统本帧照跑 — 若按
+    // adoptStep进行中false整帧跳过, runParticleFrameDX早退 → FS全屏层consume
+    // 判fsRendered=false即隐藏overlay = 启动后热重载换装时全屏粒子闪烁消失
+    // 一次(#3522)。首次init无旧集: physUnitsReady=false照旧门控。
     if (adopt_.active)
-        return adoptStep(kAdoptCreatePerFrame);   // 每帧限额3个Create
+        adoptStep(kAdoptCreatePerFrame);   // 每帧限额3个Create
     // (#2517风主令) 出图速度优先: 粒子帧绝不等待任何预热 — 预热线程
     // 独立device后台付费, 主线程该跑就跑(JIT HIT多少算多少), 图片/UI
     // 出图路径完全不受影响。
-    return physUnitsReady(gpu_->csPhys);   // (#2595 D6) 9单元就绪判定
+    return physUnitsReady(gpu_->csPhys);   // (#2595 D6) 8单元就绪判定(换装期=旧集)
 }
 
 // 本系统是否正持有该program对象 — GL版供热重载adopt/cleanup互查

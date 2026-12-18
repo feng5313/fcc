@@ -272,8 +272,9 @@ public:
   // 基准重建发射器(含面板成员采纳持久化值, 不回写)。显示立刻更新
   // (pendingKillAll清屏+按恢复列表重发射)。
   void restoreFromPersisted();
-  // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
-  void clearPendingKillAll() { pendingKillAll_ = false; }
+  // 清除双系统 pendingKillAll 标志 (异步首帧应用时, 粒子系统刚init无需killAll;
+  // FS标志不清会在首个FS帧killAllParticles — 已在全屏发射期间=粒子清场消失)
+  void clearPendingKillAll() { pendingKillAll_ = pendingKillAllFs_ = false; }
   // 请求清空全部粒子(下一帧GL context内执行; 特效级别切"无"等)
   void requestKillAll() { pendingKillAll_ = true; }
   // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
