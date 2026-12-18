@@ -1518,6 +1518,23 @@ static void svgJsDynToCurveData(NSVGimage* img, int W, int H,
     sigOut = h ? h : 1;
 }
 
+// (#3505) dyn元素子树隐藏判定: 自身或任一动态祖先 display:none/hidden 即隐藏。
+// 物化剪枝/命中收集/文字烘焙三处同口径(旧实现仅查自身: 隐藏g的子元素被重新
+// 挂根照常物化渲染与命中 — 车灯白天可见、控制面板折叠无效根因)。
+static bool svgJsDynHidden(const ViewerVecCacheEntry& ve, const std::string& id) {
+    std::string cur = id;
+    for (int guard = 0; !cur.empty() && guard < 64; guard++) {
+        auto de = ve.dynElems.find(cur);
+        if (de == ve.dynElems.end()) break;
+        auto it = de->second.attrs.find("display");
+        if (it != de->second.attrs.end() &&
+            (it->second == "none" || it->second == "hidden"))
+            return true;
+        cur = de->second.parent;
+    }
+    return false;
+}
+
 // (#3406) JS动态层overlay帧: 拼mini-SVG→nsvgParse→GPU矢量管线dyn槽(渲染时
 // 调用, 区域/文档时间参数齐备)。dreg=显示区域(槽RT域口径), docTime=帧时间。
 static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
@@ -1539,22 +1556,16 @@ static void svgJsDynOverlayFrame(ViewerVecCacheEntry& ve,
         return;
     }
     // 子列表(创建序) — 仅动态父; 根=父为静态/脱挂(带静态祖先transform包装)。
-    // display=none 子树剪枝(不物化, 不占命中)。
-    auto hidden = [](const ViewerVecCacheEntry::DynElem* e) {
-        auto it = e->attrs.find("display");
-        return it != e->attrs.end() &&
-               (it->second == "none" || it->second == "hidden");
-    };
+    // display=none 子树剪枝(不物化, 不占命中): 自身或任一动态祖先隐藏即整枝剪除。
     std::unordered_map<std::string, int> ordOf;
     for (int k = 0; k < (int)ve.dynOrder.size(); k++) ordOf[ve.dynOrder[k]] = k;
     std::map<std::string, std::vector<std::pair<int, std::string>>> kidsOf;
     std::vector<std::pair<int, std::string>> roots;
     for (const auto& id : ve.dynOrder) {
         auto de = ve.dynElems.find(id);
-        if (de == ve.dynElems.end() || hidden(&de->second)) continue;
+        if (de == ve.dynElems.end() || svgJsDynHidden(ve, id)) continue;
         const ViewerVecCacheEntry::DynElem* e = &de->second;
-        if (!e->parent.empty() && ve.dynElems.count(e->parent) &&
-            !hidden(&ve.dynElems[e->parent]))
+        if (!e->parent.empty() && ve.dynElems.count(e->parent))
             kidsOf[e->parent].push_back({ordOf[id], id});
         else
             roots.push_back({ordOf[id], id});
@@ -1718,17 +1729,12 @@ static void svgJsBakeDynTextAtScale(ViewerVecCacheEntry& ve, float ts, int cw, i
                         ? fccedit::FontFaceRef{}
                         : fccedit::ftResolveFontFace(s_dynFaceFor, 400, false);
     }
-    auto hidden = [](const ViewerVecCacheEntry::DynElem* e) {
-        auto it = e->attrs.find("display");
-        return it != e->attrs.end() &&
-               (it->second == "none" || it->second == "hidden");
-    };
     std::vector<fccedit::TextItem> titems;
     for (const auto& id : ve.dynOrder) {
         auto de = ve.dynElems.find(id);
         if (de == ve.dynElems.end() || de->second.tag != "text") continue;
         const auto& at = de->second.attrs;
-        if (hidden(&de->second)) continue;
+        if (svgJsDynHidden(ve, id)) continue;
         auto tit = at.find("textContent");
         if (tit == at.end() || tit->second.empty()) continue;
         float fs = (float)atof(at.count("font-size") ? at.at("font-size").c_str() : "16");
@@ -2476,6 +2482,13 @@ static void svgJsDrive(ViewerVecCacheEntry& ve) {
             }
             continue;
         }
+        // (#3505) 根<svg> playbackRate: JS调节文档时钟倍速(svganim::setSpeed, 与控制面板
+        // 倍速同一接口) — SMIL/JS文档时间/rAF时间戳同步缩放, 供内嵌脚本做骑行速度调节。
+        if (ch.attr == "playbackRate") {
+            double rate = atof(ch.value.c_str());
+            if (rate > 0.0) svganim::setSpeed(rate);
+            continue;
+        }
         static const char* const kJsAttrs[] = {
             "fill", "stroke", "opacity", "fill-opacity", "stroke-opacity",
             "stroke-width", "stroke-dashoffset", "transform",
@@ -2849,9 +2862,7 @@ static void svgJsCollectDynHits(const ViewerVecCacheEntry& ve,
         auto de = ve.dynElems.find(id);
         if (de == ve.dynElems.end()) continue;
         const auto& e = de->second;
-        {   auto it = e.attrs.find("display");
-            if (it != e.attrs.end() && (it->second == "none" || it->second == "hidden"))
-                continue; }
+        if (svgJsDynHidden(ve, id)) continue;
         {   auto it = e.attrs.find("pointer-events");
             if (it != e.attrs.end() && it->second == "none") continue; }
         ViewerVecCacheEntry::JsHit h;

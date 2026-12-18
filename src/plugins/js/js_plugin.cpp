@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <deque>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -154,13 +155,27 @@ struct Task {
 
 std::mutex g_taskMutex;
 std::condition_variable g_taskCv;
-std::queue<Task> g_tasks;
+std::deque<Task> g_tasks;
 std::thread g_worker;
 std::atomic<bool> g_running{false};
 std::atomic<int64_t> g_nextTaskId{1};
 
 void enqueue(Task t) {
-    { std::lock_guard<std::mutex> lk(g_taskMutex); g_tasks.push(std::move(t)); }
+    {
+        std::lock_guard<std::mutex> lk(g_taskMutex);
+        // (#3505) tick合并: 同上下文已有待处理tick时仅刷新其时间(保留最新文档时间)。
+        // 宿主每帧入队而worker处理不及(重场景/宿主低帧)时旧实现tick积压→rAF回调
+        // 滞后于最新文档时间且越积越多(动画卡顿/延迟累积); 合并后JS循与宿主帧率同步。
+        if (t.kind == TK_TICK) {
+            for (auto& q : g_tasks) {
+                if (q.kind == TK_TICK && q.contextId == t.contextId) {
+                    q.time = t.time;
+                    return;
+                }
+            }
+        }
+        g_tasks.push_back(std::move(t));
+    }
     g_taskCv.notify_one();
 }
 
@@ -700,8 +715,10 @@ JSValue jsGetElementById(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
 
 JSValue jsRequestAnimationFrame(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JsContext* st = stateForCtx(ctx);
+    // (#3505) 截止=lastT+ε: 任一tick有文档时间推进即触发(每帧一次, 浏览器rAF语义)。
+    // 旧值 lastT+1/60 为文档秒, 文档时钟倍速<1时rAF被节流(0.25x→15Hz, JS驱动动画卡顿)。
     if (st && argc > 0 && JS_IsFunction(ctx, argv[0]))
-        st->timers.push_back({JS_DupValue(ctx, argv[0]), st->lastT + 1.0 / 60.0});
+        st->timers.push_back({JS_DupValue(ctx, argv[0]), st->lastT + 1e-6});
     return JS_UNDEFINED;
 }
 
@@ -891,7 +908,7 @@ void handleTick(const Task& t) {
     JsContext* st = it->second;
     JSContext* ctx = st->ctx;
     // (#3363风主) 时钟倒退检测(动画面板进度条回跳seek): timer全部注册在未来
-    // docTime域(rAF deadline=lastT+16.7ms), 宿主docTime倒退→全部永不到期→
+    // docTime域(rAF deadline=lastT+ε每帧), 宿主docTime倒退→全部永不到期→
     // 画面卡死直到docTime自然追回旧播放点。倒退帧平移全部deadline同差值,
     // 到期语义与连续播放一致(过期限timer当帧立即执行)。
     if (t.time < st->lastT - 1e-4) {
@@ -1100,7 +1117,7 @@ void workerLoop() {
             });
             if (g_tasks.empty()) break;   // 关停且队列空
             t = std::move(g_tasks.front());
-            g_tasks.pop();
+            g_tasks.pop_front();
         }
         JS_UpdateStackTop(g_rt);   // 栈顶=本线程当前帧(与执行点一致)
         try {
