@@ -225,9 +225,6 @@ private:
 
     // 声浪行为脉冲 (#3500): beat/bassBurst 触发→1, 指数衰减; 禁用/无捕获时归零
     float m_soundPulse = 0.0f;
-    int m_histFilled = 0;        // 能量历史预热计数(#3500): 未满256前整缓冲区跟随当前采样
-    float m_bassFast = 0.0f;     // 低频快速均值 τ≈0.35s (节律脉冲参考值, #3500)
-    float m_totalFast = 0.0f;    // 全频快速均值 τ≈0.35s
     int m_soundEventIdx = 0;    // 声浪事件计数(节律桶)
     float m_disperseDrive = 0.0f;  // 超重低音驱散驱动 (bassBurst×大音量, 指数衰减)
     bool m_disperseEnabled = false; // 驱散开关(默认关, #17048)

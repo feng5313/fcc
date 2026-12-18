@@ -184,7 +184,8 @@
         float4 sndA = soundBehaviorAmp(int(p.extra.y), type);
         if(sndA.z > 0.0 && (sndA.x > 0.002 || sndA.y > 0.002)){
             float sndW = min(sndA.x * 1.0 + sndA.y, 1.0);
-            float3 dirS = soundRandDir(seed, sndA.w, 0.35);
+            float3 hdS = vel / max(length(vel), 1e-3);
+            float3 dirS = soundTurnDir(hdS, seed, 1.2, 0.35, sndA.w);
             float3 disS = soundForceDirP();
             if(sndA.y > 0.0 && dot(disS, disS) > 0.5){
                 dirS = normalize(lerp(dirS, disS, min(sndA.y * 1.5, 1.0)));

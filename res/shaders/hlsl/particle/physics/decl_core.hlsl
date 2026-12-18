@@ -260,15 +260,23 @@ float3 soundForceDirP() {
     float l = length(d);
     return l > 1e-7 ? d / l : float3(0.0, 0.0, 0.0);
 }
-// 随机转向方向: 由 seed 与节拍事件索引 bucket hash 出**世界绝对**水平角 + 小幅俯仰,
-// 同一事件内恒定。不能用"相对当前航向旋转": 航向转动时目标随之转动 → 持续追逐移动
-// 目标再被 seek 拉回 = 来回乱晃(#17062)。近垂直航向无关(不依赖航向)。
-float3 soundRandDir(float seed, float bucket, float pitchRange) {
-    float h1 = frac(sin((seed * 1.37 + bucket * 7.31) * 12.9898) * 43758.5453);
-    float h2 = frac(sin((seed * 2.11 + bucket * 3.17) * 78.233 + 1.0) * 43758.5453);
-    float ang = h1 * 6.2831853;
-    float pit = (h2 * 2.0 - 1.0) * pitchRange;
-    return float3(sin(ang) * cos(pit), sin(pit), cos(ang) * cos(pit));
+// 随机转向: 以航向hd的**水平分量**为基准绕世界Y轴转 ±yawRange, 俯仰仅小幅±pitchRange。
+// 近垂直/近零航向(昆虫悬停)→按seed取随机水平基准: 绕Y旋转对垂直向量无效会把velDes
+// 永久钉在垂直方向(昆虫只会上下飞的根源, #17051)。bucket=节律时间桶(每拍换向),
+// 与seed合成hash → 同一拍内方向稳定、拍与拍之间不同(惊群散乱+跟随节律)
+float3 soundTurnDir(float3 hd, float seed, float yawRange, float pitchRange, float bucket) {
+    float h1 = frac(sin((seed + bucket * 7.31) * 12.9898) * 43758.5453);
+    float h2 = frac(sin((seed + bucket * 3.17) * 78.233 + 1.0) * 43758.5453);
+    float ya = (h1 * 2.0 - 1.0) * yawRange;
+    float3 hh = float3(hd.x, 0.0, hd.z);
+    float hl = length(hh);
+    float phR = seed * 7.0 + h2 * 6.2832;
+    float3 base = hl > 0.2 ? hh / hl : float3(sin(phR), 0.0, cos(phR));
+    float c = cos(ya), s = sin(ya);
+    float3 turned = float3(base.x * c + base.z * s, (h2 * 2.0 - 1.0) * pitchRange,
+                           -base.x * s + base.z * c);
+    float l = length(turned);
+    return l > 1e-6 ? turned / l : base;
 }
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)
