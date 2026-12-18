@@ -607,6 +607,7 @@ struct Environment {
     // uAirwaveWind.w / uBreezeWind.w (复用原未用槽, cbuffer布局不变)
     float soundPulse = 0.0f;
     float disperseDrive = 0.0f;
+    float soundEventIdx = 0.0f;   // 声浪事件索引(节律桶, GPU随机转向hash源; 与pulse打包进 uAirwaveWind.w)
 
     // 全局风 (微风+声浪合成; 粒子面板风废除后所有形态学消费的统一风源)
     // 等效换算对齐 sway/水波: 微风~0.1N→tanh(×10)×6, 声浪~1e-4N→tanh(×2.5)×10

@@ -17,7 +17,7 @@
         // 驱散期声浪力度方向。作用域(#17042): 仅 未入群鱼(单鱼S分支/无头自巡游L分支)
         // 与 头鱼(H分支) 并入各自事件, 已入群成员(M分支/J2链)不响应=随头鱼整体转向。
         // 不并入 fleeAll6: 逃离体态(ω地板/摆尾弯曲)随节拍通断会颤抖
-        float3 sndAF = soundBehaviorAmp(int(p.extra.y), type);
+        float4 sndAF = soundBehaviorAmp(int(p.extra.y), type);
         bool soundEvtW = sndAF.z > 0.0 && (sndAF.x > 0.35 || sndAF.y > 0.35);
         bool mouseEvtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
         // 统一逃离模式: 鼠标驱离(attract<0)/点击散开/大鱼威胁 — 同一惊吓
@@ -101,7 +101,7 @@
         } else if(soundEvtW){
             // 声浪惊逃方向: 以基准航向(dirWpW=速度向/慢速头朝向)为基准每鱼随机水平
             // 转向(惊群散乱); 驱散期偏向声浪力度方向(俯仰由下方pitEvtW统一施加)
-            dirWpW = soundTurnDir(normalize(dirWpW + float3(1e-6, 0.0, 1e-6)), seed, 1.1, 0.0, floor(time * 2.0));
+            dirWpW = soundTurnDir(normalize(dirWpW + float3(1e-6, 0.0, 1e-6)), seed, 0.4, 0.0, sndAF.w);
             float3 disSF = soundForceDirP();
             if(sndAF.y > 0.0 && dot(disSF, disSF) > 0.5){
                 dirWpW = normalize(lerp(dirWpW, disSF, min(sndAF.y * 1.5, 1.0)));

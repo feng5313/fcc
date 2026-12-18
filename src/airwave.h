@@ -112,6 +112,9 @@ public:
     // 声浪行为脉冲 0~1 (#3500): 节拍/重低音事件包络(快攻慢衰 τ≈0.25s), 供粒子
     // 昆虫/飞鸟/鱼群 惊响应(随机转向+短加速); 事件驱动而非连续强度 → 低音持续不会一直驱散
     float getSoundPulse() const { return m_soundPulse; }
+    // 声浪事件索引(每新节拍/爆发+1, 取模64): GPU 随机转向按事件取hash → 同一脉冲内方向
+    // 稳定(按墙钟时间分桶会在脉冲中途换向→昆虫/鸟冲量正负抵消=无响应, #17056)
+    int getSoundEventIdx() const { return m_soundEventIdx; }
     // 超重低音驱散驱动 0~1 (#3500): bassBurst 事件 × 大音量(绝对低频能量×音量滑条),
     // 衰减 τ≈0.3s; 粒子沿声浪力度方向(directWind)被驱散
     float getDisperseDrive() const { return m_disperseDrive; }
@@ -222,6 +225,7 @@ private:
 
     // 声浪行为脉冲 (#3500): beat/bassBurst 触发→1, 指数衰减; 禁用/无捕获时归零
     float m_soundPulse = 0.0f;
+    int m_soundEventIdx = 0;    // 声浪事件计数(节律桶)
     float m_disperseDrive = 0.0f;  // 超重低音驱散驱动 (bassBurst×大音量, 指数衰减)
     bool m_disperseEnabled = false; // 驱散开关(默认关, #17048)
 

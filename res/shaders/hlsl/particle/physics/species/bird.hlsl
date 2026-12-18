@@ -1009,15 +1009,15 @@
         // 事件驱动(脉冲τ≈0.25s), 冲量直接入vel; 群seek(0.9~4/s)在脉冲后拉回编队;
         // 受声浪系数节制(0=不响应); 鸟转向惯性大→冲量小于昆虫
         float soundSpdMulB = 1.0;
-        float3 sndAB = soundBehaviorAmp(int(p.extra.y), type);
+        float4 sndAB = soundBehaviorAmp(int(p.extra.y), type);
         if(sndAB.z > 0.0 && (sndAB.x > 0.002 || sndAB.y > 0.002)){
             float3 hdSB = vel / max(length(vel), 1e-3);
-            float3 dirSB = soundTurnDir(hdSB, seed, 1.0, 0.3, floor(time * 2.0));
+            float3 dirSB = soundTurnDir(hdSB, seed, 1.0, 0.3, sndAB.w);
             float3 disSB = soundForceDirP();
             if(sndAB.y > 0.0 && dot(disSB, disSB) > 0.5){
                 dirSB = normalize(lerp(dirSB, disSB, min(sndAB.y * 1.5, 1.0)));
             }
-            vel += dirSB * (sndAB.x * 800.0 + sndAB.y * 1800.0) * dt;
+            vel += dirSB * (sndAB.x * 1200.0 + sndAB.y * 1800.0) * dt;
             soundSpdMulB = 1.0 + sndAB.x * 0.5 + sndAB.y * 1.0;
         }
 
