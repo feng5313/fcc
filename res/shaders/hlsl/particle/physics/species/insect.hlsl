@@ -181,11 +181,11 @@
         // ×(1+3w)让转向跟上节拍; 驱散期方向偏向声浪力度方向; 受声浪系数节制;
         // 脉冲衰减(τ0.25s)→权重→0 自动回位巡逻; 速度上限同步放宽(见钳制块)
         float soundSpdMul = 1.0;
-        float4 sndA = soundBehaviorAmp(int(p.extra.y), type);
+        float3 sndA = soundBehaviorAmp(int(p.extra.y), type);
         if(sndA.z > 0.0 && (sndA.x > 0.002 || sndA.y > 0.002)){
             float sndW = min(sndA.x * 1.0 + sndA.y, 1.0);
             float3 hdS = vel / max(length(vel), 1e-3);
-            float3 dirS = soundTurnDir(hdS, seed, 1.2, 0.35, sndA.w);
+            float3 dirS = soundTurnDir(hdS, seed, 1.2, 0.35, floor(time * 2.0));
             float3 disS = soundForceDirP();
             if(sndA.y > 0.0 && dot(disS, disS) > 0.5){
                 dirS = normalize(lerp(dirS, disS, min(sndA.y * 1.5, 1.0)));

@@ -430,12 +430,8 @@ void AirWaveSystem::computeIntensity(float dt) {
     //    底0.35保证安静环境仍有弱驱散), 衰减 τ≈0.3s; 方向=声浪力度(directWind)
     {
         float pulseT = m_analysis.bassBurstFlag ? 1.0f : (m_analysis.beatFlag ? 0.75f : 0.0f);
-        if (pulseT > 0.0f) {
-            m_soundPulse = std::max(m_soundPulse, pulseT);
-            m_soundEventIdx++;  // 新事件=新节律桶(GPU随机转向按事件索引取hash, 同一脉冲内方向稳定)
-        } else {
-            m_soundPulse *= std::exp(-3.3f * dt);
-        }
+        if (pulseT > 0.0f) m_soundPulse = std::max(m_soundPulse, pulseT);
+        else m_soundPulse *= std::exp(-3.3f * dt);
         float disperseT = 0.0f;
         if (m_disperseEnabled && m_analysis.bassBurstFlag) {
             float loud = std::clamp((m_analysis.bassEnergy * m_volume - 1.5e-3f) / 1.05e-2f, 0.0f, 1.0f);

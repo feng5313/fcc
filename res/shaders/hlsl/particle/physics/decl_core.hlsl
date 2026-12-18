@@ -238,10 +238,8 @@ float glslMod(float a, float b){ return a - b * floor(a / b); }
 //   uAirwaveWind.w = 节律事件脉冲(beat/bassBurst→1, τ≈0.25s): 每拍 随机转向+短加速
 //   uBreezeWind.w  = 超重低音驱散驱动(bassBurst×大音量, τ≈0.3s): 沿声浪力度方向驱散
 //   强度受 per-emitter 声浪系数节制: amp=clamp(airwaveScale/15000,0,2), 系数0=不响应
-// 返回 float4(节律脉冲×amp, 驱散驱动×amp, 系数门0/1, 事件索引): uAirwaveWind.w 打包为
-// 事件索引(整数, 每新节拍+1=节律桶)+脉冲(小数) — 随机转向按事件索引取hash, 同一脉冲内
-// 方向稳定(按墙钟分桶会在脉冲中途换向→冲量正负抵消=无响应, #17056)
-float4 soundBehaviorAmp(int emId, uint type) {
+// 返回 (节律脉冲×amp, 驱散驱动×amp, 系数门0/1); 系数取法与 b3 微风/声浪通道同源
+float3 soundBehaviorAmp(int emId, uint type) {
     float airwaveScale;
     if (emId >= 0 && emId < uEmitterWindCount) {
         airwaveScale = emitters[emId].normalWind.w;
@@ -249,10 +247,9 @@ float4 soundBehaviorAmp(int emId, uint type) {
         uint pairIdx = (type % 2u) * 2u;
         airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
     }
-    float raw = uAirwaveWind.w;
-    if (airwaveScale <= 0.0) return float4(0.0, 0.0, 0.0, floor(raw));
+    if (airwaveScale <= 0.0) return float3(0.0, 0.0, 0.0);
     float amp = clamp(airwaveScale / 15000.0, 0.0, 2.0);
-    return float4(frac(raw) * amp, uBreezeWind.w * amp, 1.0, floor(raw));
+    return float3(uAirwaveWind.w * amp, uBreezeWind.w * amp, 1.0);
 }
 // 声浪力度方向(粒子域单位向量, 世界z反平行取负 与 b3 风力域换算同构); 无风力→0向量
 float3 soundForceDirP() {

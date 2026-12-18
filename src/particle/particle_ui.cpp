@@ -2869,7 +2869,6 @@ void ParticleUI::updateAndRender(float dt) {
     // 声浪行为 (#3500): 节律事件脉冲 / 超重低音驱散驱动 (事件驱动, 禁用时g_airwave归零)
     env.soundPulse = airwave::g_airwave.getSoundPulse();
     env.disperseDrive = airwave::g_airwave.getDisperseDrive();
-    env.soundEventIdx = (float)(airwave::g_airwave.getSoundEventIdx() & 63);
     // 全局风等效向量+全局湍流+风向角缓存
     updateGlobalWindEnv(env, 1.0f);
   }
@@ -7767,7 +7766,6 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     // 声浪行为 (#3500): 节律事件脉冲 / 超重低音驱散驱动 (与主系统同源, 禁用时为0)
     env.soundPulse = airwave::g_airwave.getSoundPulse();
     env.disperseDrive = airwave::g_airwave.getDisperseDrive();
-    env.soundEventIdx = (float)(airwave::g_airwave.getSoundEventIdx() & 63);
     // 全局风等效向量+全局湍流(×k同域) — FS发射域/洄游方向与主系统同源
     updateGlobalWindEnv(env, k);
 

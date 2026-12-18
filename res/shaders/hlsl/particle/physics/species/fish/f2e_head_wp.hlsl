@@ -20,9 +20,9 @@
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
                     } else if(soundEvtW){
-                        // 头鱼节律响应=保持航向(±0.2rad微抖)+惊逃档短冲刺: 群随头鱼同向加速,
-                        // 不散群(#17056); 驱散期偏向声浪力度方向(俯仰由下方pitEvtW施加)
-                        dirWpH = soundTurnDir(normalize(dirWpH + float3(1e-6, 0.0, 1e-6)), seed, 0.2, 0.0, sndAF.w);
+                        // 声浪惊逃方向: 基准航向每鱼随机水平转向(惊群散乱);
+                        // 驱散期偏向声浪力度方向(俯仰由下方pitEvtW统一施加)
+                        dirWpH = soundTurnDir(normalize(dirWpH + float3(1e-6, 0.0, 1e-6)), seed, 1.1, 0.0, floor(time * 2.0));
                         float3 disSH = soundForceDirP();
                         if(sndAF.y > 0.0 && dot(disSH, disSH) > 0.5){
                             dirWpH = normalize(lerp(dirWpH, disSH, min(sndAF.y * 1.5, 1.0)));
