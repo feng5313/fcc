@@ -2731,6 +2731,7 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   // 随之消失, 用户即刻看到"已退出"), 释放输入焦点与键鼠绑定, 后续清理
   // 在后台进行不再造成视觉卡死。
   if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+  platformFsOverlayHide();   // FS全屏粒子overlay(独立topmost窗)同步隐藏, 防冻结帧滞留屏幕
   ReleaseCapture();   // 释放鼠标捕获(拖拽中退出时必达)
   { extern void unregisterScreenshotHotkey(int hotkeyId);
     unregisterScreenshotHotkey(0xFCC1); }   // 解除截屏全局热键绑定
@@ -2784,6 +2785,7 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   watchdog::armExitGuard(exitCode, 15000);   // (#3335) 退出守卫(ExitProcess路径)
   // (#3335风主令#16519) 退出第一步: 立即隐藏窗口+释放输入焦点与键鼠绑定
   if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+  platformFsOverlayHide();   // FS全屏粒子overlay(独立topmost窗)同步隐藏, 防冻结帧滞留屏幕
   ReleaseCapture();
   { extern void unregisterScreenshotHotkey(int hotkeyId);
     unregisterScreenshotHotkey(0xFCC1); }
