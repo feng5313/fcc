@@ -1557,8 +1557,18 @@ void showImage(int idx) {
         media::musicLyricsBuild(v.currentSource);
         syncMusicOverlayKey();
     }
-    if (v.isMusic && !v.firstFit) {
-        // 音乐模式切歌：保持用户的缩放和拖拽位置，面板不跳动
+    if (v.isMusic) {
+        // 音乐模式切歌：保持用户的缩放和拖拽位置，面板不跳动。
+        // 音乐封面不走calcBaseSize，firstFit无法在那消费；必须在此消费，否则遗留
+        // firstFit=true令每次切歌落入下方firstFit分支把offset清零→位置跳回居中。
+        if (v.firstFit) {
+            // 启动首图：重置缩放和中心（与原firstFit分支口径一致）
+            v.scale = 1.0f;
+            v.targetScale = 1.0f;
+            v.offsetX = 0;
+            v.offsetY = 0;
+            v.firstFit = false;
+        }
         // 软重置水波：衰减速度1.5维持0.3秒后恢复
         dx11ripples::requestSoftReset(0.3f, 1.5f);
     } else if (v.firstFit) {

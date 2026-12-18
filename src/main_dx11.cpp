@@ -748,6 +748,7 @@ static void syncDisplayOverrideToViewer() {
     static uint32_t s_ovrTexId = 0;
     static int s_ovrTexW = 0, s_ovrTexH = 0;
     static double s_lastSyncTime = 0.0;
+    static std::string s_lastMusicSrc;   // 上次封面时的音乐文件源(切歌检测)
 
     bool displayOverridden = plugins().isDisplayOverridden();
     if (displayOverridden) {
@@ -755,6 +756,7 @@ static void syncDisplayOverrideToViewer() {
         int ovW = 0, ovH = 0;
         const uint8_t* ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
         if (ovPixels && ovW > 0 && ovH > 0) {
+            bool skipDYComp = false;   // 本次调用: 切歌跳过dY补偿(保持用户拖动位置)
             if (curVer != s_lastOvrVer) {
                 // ── 新封面推送: 主体判定显示形式（一次性, 非每帧查询）──
                 covAnimStop();
@@ -795,6 +797,14 @@ static void syncDisplayOverrideToViewer() {
                 s_ovrTexW = ovW;
                 s_ovrTexH = ovH;
                 s_lastOvrVer = curVer;
+                // 切歌检测：音乐文件源变化 → 本次新封面跳过dY补偿，保持用户拖动位置
+                if (vacc::isMusic()) {
+                    const std::string& curSrc = vacc::currentSource();
+                    if (curSrc != s_lastMusicSrc) {
+                        skipDYComp = true;
+                        s_lastMusicSrc = curSrc;
+                    }
+                }
                 if (oldTexId) dx11DestroyTexture(oldTexId);
                 if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
                 if (!vacc::isMusic() && oldTexW > 0 && oldTexH > 0) {
@@ -825,9 +835,11 @@ static void syncDisplayOverrideToViewer() {
                         vacc::setBaseW(wantW);
                     float newBaseH = vacc::baseW() * (float)s_covAnimH / (float)s_covAnimW;
                     if (vacc::baseH() > 0 && std::abs(newBaseH - vacc::baseH()) > 0.01f) {
-                        float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
-                        vacc::nudgeOffsetY(dY);
-                        resetClothDragTracking();
+                        if (!skipDYComp) {
+                            float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
+                            vacc::nudgeOffsetY(dY);
+                            resetClothDragTracking();
+                        }
                     }
                     vacc::setBaseH(newBaseH);
                 }
@@ -846,9 +858,11 @@ static void syncDisplayOverrideToViewer() {
                         vacc::setBaseW(wantW);
                     float newBaseH = vacc::baseW() * (float)s_ovrTexH / (float)s_ovrTexW;
                     if (vacc::baseH() > 0 && std::abs(newBaseH - vacc::baseH()) > 0.01f) {
-                        float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
-                        vacc::nudgeOffsetY(dY);
-                        resetClothDragTracking();
+                        if (!skipDYComp) {
+                            float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
+                            vacc::nudgeOffsetY(dY);
+                            resetClothDragTracking();
+                        }
                     }
                     vacc::setBaseH(newBaseH);
                 }
@@ -861,6 +875,7 @@ static void syncDisplayOverrideToViewer() {
         s_ovrTexW = 0;
         s_ovrTexH = 0;
         s_lastOvrVer = 0;
+        s_lastMusicSrc.clear();   // 封面释放→清空切歌检测源(音乐A→图片→音乐A往返仍判切歌)
         covAnimStop();
         vacc::markNeedsUpdate();
     }
