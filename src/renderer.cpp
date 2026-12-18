@@ -5451,9 +5451,9 @@ static void rfInfoBarPrepare(ViewerState& v, InfoBarCtx& c) {
     // 覆盖(settingsActive)优先，否则全局，与窗口实际z-order一致）
     snprintf(topmostHint, sizeof(topmostHint), "%s",
              _(imageAlwaysOnTop() ? "顶置: 开" : "顶置: 关"));
-    // 速退模式文字（可点击切换）
+    // 速退开关文字（可点击切换；与隐藏/顶置/多实例同款「名: 开/关」口径）
     snprintf(residentHint, sizeof(residentHint), "%s",
-             _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
+             _(v.residentMode ? "速退: 关" : "速退: 开"));
     // 多实例开关文字（可点击切换设置窗口"允许多开"）
     snprintf(multiInstHint, sizeof(multiInstHint), "%s",
              _(g_config.allowMultiInstance ? "多实例: 开" : "多实例: 关"));
@@ -5951,18 +5951,22 @@ static void rfInfoBarDrawSwitches(ViewerState& v, InfoBarCtx& c, float& curX) {
     }
     curX += c.topmostW + c.kSwGap;
 
-    // 速退模式部分（可点击，hover 变色）
+    // 速退开关部分（可点击切换；开启=橙色，关闭=白色，hover 黄色；
+    // hover 提示"鼠标离开图片即退出"）
     // (#17069) 音乐模式永不速退(启动强制驻留), 开关无意义 → 整段隐藏, 热区不发布
     if (!c.hideResident) {
         float rx1 = curX, ry1 = 4.0f, rx2 = curX + c.residentW, ry2 = 4.0f + centerFontH;
         bool resHov = (mousePos.x >= rx1 && mousePos.x <= rx2 && mousePos.y >= ry1 && mousePos.y <= ry2);
         ImU32 resCol = resHov
             ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-            : IM_COL32(255, 255, 255, (int)(255 * alpha));
+            : (v.residentMode
+                   ? IM_COL32(255, 255, 255, (int)(255 * alpha))
+                   : IM_COL32(255, 165, 30, (int)(255 * alpha)));
         if (resHov) {
             ImGui::GetForegroundDrawList()->AddRectFilled(
                 ImVec2(rx1, ry1), ImVec2(rx2, ry2),
                 IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            infoBarTooltip(_("鼠标离开图片即退出"));
         }
         ImGui::GetForegroundDrawList()->AddText(
             ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),

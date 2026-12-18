@@ -404,6 +404,10 @@ static bool isIndependentPanelWindow(const ImGuiWindow *window) {
   if (strcmp(name, "##vpanel") == 0 || strcmp(name, "##mpanel") == 0)
     return false;   // 视频/音乐控制面板: 常驻且自动淡入淡出, 其速退语义
                     // 由 mouseInPanel 矩形豁免承担(保持"鼠标离视频区即退")
+  if (strcmp(name, "##fbx3dpanel") == 0)
+    return false;   // FBX 3D查看模式常驻调节面板(#2055, 锚定图片左上角随图
+                    // 常驻, 不可关闭): 同 ##vpanel 语义, 其速退豁免由
+                    // isMouseOnFbx3DPanel 矩形承担 — 否则面板常驻=速退永久失效
   if (strcmp(name, "###PayBadgeWin") == 0)
     return false;   // 图片右下角常驻徽章隐形热区(非交互面板, 常驻会令
                     // 速退永久失效)
@@ -3717,11 +3721,23 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   const bool onUiPanel = mouseOnAnyUiWindow(s.cursorPos);
   mousesample::setPointerDomain(fccOnTop, onUiPanel);
 
-  double newMouseX = (double)s.cursorPos.x;
-  double newMouseY = (double)s.cursorPos.y;
-  s.mouseMoveDist =
-      std::sqrt((newMouseX - v.lastMouseX) * (newMouseX - v.lastMouseX) +
-                (newMouseY - v.lastMouseY) * (newMouseY - v.lastMouseY));
+  // 位移基准 = 上次 trackCursor 看到的光标位置。不能用 v.lastMouseX/Y 作基准:
+  // mousesample::stepOnce 每采样步把 lastMouseX/Y 回写成本步 rawX/Y(#2703),
+  // 而本函数光标正是读 ms.rawX → 差值恒 0 → 速退 mouseMoveDist>1 / 光标自动
+  // 唤醒 / toast 拖动位移累计全部失效(#3519)。
+  static double s_prevTrackX = 0.0, s_prevTrackY = 0.0;
+  static bool s_prevTrackValid = false;
+  const double newMouseX = (double)s.cursorPos.x;
+  const double newMouseY = (double)s.cursorPos.y;
+  s.mouseMoveDist = s_prevTrackValid
+                        ? std::sqrt((newMouseX - s_prevTrackX) *
+                                        (newMouseX - s_prevTrackX) +
+                                    (newMouseY - s_prevTrackY) *
+                                        (newMouseY - s_prevTrackY))
+                        : 0.0;
+  s_prevTrackX = newMouseX;
+  s_prevTrackY = newMouseY;
+  s_prevTrackValid = true;
 
   if (g_config.cursorHideDelay < 10.0f) {
     if (s.mouseMoveDist > 1.0) {
@@ -4123,19 +4139,37 @@ static void pmFastExitHover(ViewerState &v, const POINT &cursorPos, bool onImg,
                    cursorPos.y >= (long)triggerTop &&
                    cursorPos.y <= (long)(panelY + panelH);
   }
+  // 离图位移累计(#3519): 光标由采样器按 mouseFps 离散步进提供, 单次迭代位移
+  // 可≤1px(慢速移出/空闲期), "单帧位移>1px"永不成立 → 速退死区; 改为离图期间
+  // 累计位移>1px 即确认"鼠标真的动了"(图动鼠标不动: 累计恒0 不误退)。
+  // 回到图上/任一豁免态(面板/拖拽/隐藏…)期间清零。
+  static double s_offImgMove = 0.0;
+  const bool fastExitAllowed =
+      !g_noExit && !v.residentMode && !v.isMusic && !settingsActive &&
+      !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
+      !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
+      !g_overlay.isDraggingCurve && !editor::isEditorActive() &&
+      !v.imageHidden; // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
+  // FBX 3D查看模式常驻调节面板(锚定图片左上角)上不算"离开图片"(与视频面板同款)
+  const bool onMouseMediaPanel =
+      mouseInPanel || (v.fbxPlayer.isLoaded() &&
+                       isMouseOnFbx3DPanel((float)cursorPos.x, (float)cursorPos.y));
   if (ctrlDown) {
     v.mouseWasOnImage = false;
-  } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
+    s_offImgMove = 0.0;
+  } else if ((onImg || onMouseMediaPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
-  } else if (!g_noExit && !v.residentMode && !v.isMusic &&
-             !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
-             !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
-             !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
-              !editor::isEditorActive() &&
-              !v.imageHidden) { // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
-    dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
-    if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
-      v.shouldExit = true;
+    s_offImgMove = 0.0;
+  } else if (fastExitAllowed) {
+    s_offImgMove += mouseMoveDist;
+    if (s_offImgMove > 1.0) {
+      dbgPrint("[退出] 鼠标移出图片区域触发退出(离图累计位移 %.1fpx)\n",
+               s_offImgMove);
+      if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
+        v.shouldExit = true;
+    }
+  } else {
+    s_offImgMove = 0.0;
   }
 }
 
