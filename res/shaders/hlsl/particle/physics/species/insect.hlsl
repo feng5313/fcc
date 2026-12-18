@@ -175,28 +175,6 @@
             alignK = alignK * (1.0 + 5.0 * fishSteerW);
         }
 
-        // === 声浪行为 (#3500 风主#17025/17034): 节律 随机转向+短加速 — 期望速度层注入 ===
-        // 与鼠标steer同构(行为层主导权; 速度冲量会被seek中和→昆虫无响应的根源):
-        // 脉冲期把velDes混向 每粒子随机转向×惊飞速度(2.0×, 驱散2.5×), 对齐刚度
-        // ×(1+3w)让转向跟上节拍; 驱散期方向偏向声浪力度方向; 受声浪系数节制;
-        // 脉冲衰减(τ0.25s)→权重→0 自动回位巡逻; 速度上限同步放宽(见钳制块)
-        float soundSpdMul = 1.0;
-        float3 sndA = soundBehaviorAmp(int(p.extra.y), type);
-        if(sndA.z > 0.0 && (sndA.x > 0.002 || sndA.y > 0.002)){
-            float sndW = min(sndA.x * 0.85 + sndA.y, 1.0);
-            float3 hdS = vel / max(length(vel), 1e-3);
-            float3 dirS = soundTurnDir(hdS, seed, 1.2, 0.35);
-            float3 disS = soundForceDirP();
-            if(sndA.y > 0.0 && dot(disS, disS) > 0.5){
-                dirS = normalize(lerp(dirS, disS, min(sndA.y * 1.5, 1.0)));
-            }
-            float spdS = maxSpeed * (sndA.y > 0.5 ? 2.5 : 2.0)
-                                  * (0.6 + 0.4 * min(sndA.x + sndA.y, 1.0));
-            velDes = lerp(velDes, dirS * spdS, sndW);
-            alignK = alignK * (1.0 + 3.0 * sndW);
-            soundSpdMul = 1.0 + sndA.x * 0.6 + sndA.y * 1.0;
-        }
-
         // === 刚性稳定钳(显式欧拉) ===
         // seek/hover均为∝速度力, 收敛速率 rate=(alignK+hoverTend*2)*massInv;
         // 显式积分稳定域 rate·dt≤1, 超出则逐帧过冲=速度方向隔帧左右翻转,
@@ -257,6 +235,22 @@
         float3 flightAccel = accel - basicAccel;
         vel += flightAccel * dt;
         pos += flightAccel * dt * dt * 0.5;
+
+        // === 声浪行为 (#3500): 节律 随机转向+短加速 / 超重低音沿力度方向驱散 ===
+        // 事件驱动(脉冲τ≈0.25s), 速度冲量直接入vel; seek回正(8~20/s)使脉冲后自然归位,
+        // 受声浪系数节制(0=不响应); 驱散期转向偏向声浪力度方向
+        float soundSpdMul = 1.0;
+        float3 sndA = soundBehaviorAmp(int(p.extra.y), type);
+        if(sndA.z > 0.0 && (sndA.x > 0.002 || sndA.y > 0.002)){
+            float3 hdS = vel / max(length(vel), 1e-3);
+            float3 dirS = soundTurnDir(hdS, seed, 1.2, 0.35);
+            float3 disS = soundForceDirP();
+            if(sndA.y > 0.0 && dot(disS, disS) > 0.5){
+                dirS = normalize(lerp(dirS, disS, min(sndA.y * 1.5, 1.0)));
+            }
+            vel += dirS * (sndA.x * 1200.0 + sndA.y * 2500.0) * dt;
+            soundSpdMul = 1.0 + sndA.x * 0.6 + sndA.y * 1.0;
+        }
 
         // 速度上限: per-species
         // 鼠标点击驱散速度加倍 — 散开冲量期间速度上限临时×2

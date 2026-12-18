@@ -411,15 +411,15 @@ inline float getDefaultAirwave(ParticleType t) {
     // #2720 风主令: 天气粒子声浪系数默认 — 雪(雹家族)1000 / 雨500
     if (t == ParticleType::SnowHail) return 1000.0f;
     if (t == ParticleType::Rain) return 500.0f;
-    // 昆虫/飞鸟/鱼群 声浪系数默认0.5档=15000 (#3500 风主#17025/17026/17036): 三类统一
-    // 受声浪系数节制(节律随机转向+短加速 / 超重低音驱散; 滑条满档kAirwaveScaleMax=30000);
-    // 水下鱼风力漂移仍由 b3_forces t6 硬禁(#1699)
+    // 鱼群声浪系数15000 (#3500 风主#17025/17026): 昆虫/飞鸟/鱼群 统一受声浪系数节制
+    // (节律随机转向+短加速 / 超重低音驱散); 水下鱼风力漂移仍由 b3_forces t6 硬禁(#1699)
     if (t == ParticleType::Fish) return 15000.0f;
     // 烟雾/火焰默认声浪系数: 烟雾1000→8576(轻飘物族值, #2857同微风系数
     // 修复; 火焰保持1000: 喷口锚定不动, 声浪仅供VS倾斜形态)
     if (t == ParticleType::Smoke) return 8576.0f;
     if (t == ParticleType::Fire) return 1000.0f;
-    if (t == ParticleType::Bird) return 15000.0f;
+    // 飞鸟默认声浪系数8000 (风主#10670追加)
+    if (t == ParticleType::Bird) return 8000.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal || t == ParticleType::Paper)
         return 8576.0f;
