@@ -86,6 +86,7 @@
 #include "dx11_ripples.h"   // ripples域 — 注入链路统计 (#2527)
 #include "dx11_sky.h"       // sky域 — 云轨迹笔迹注入/状态取证 (#2730)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
+#include "airwave.h"        // airwave域 — 声浪行为开关/状态, 无UI仅RPC (#3500)
 #include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
 
@@ -1826,6 +1827,34 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ============================================================================
+// airwave 域 (#3500 风主#17048): 声浪行为开关 — 无UI, 仅设置文件+RPC
+//   disperse {on?=toggle}  大音量超重低音驱散(昆虫/飞鸟/鱼群 沿声浪力度方向驱散)开关, 默认关
+//   info                  声浪行为实时状态(节律脉冲/驱散驱动/强度)
+// ============================================================================
+static bool rpcAirwave(const char* op, const nlohmann::json& args,
+                       nlohmann::json& out) {
+    if (!strcmp(op, "disperse")) {
+        bool was = g_config.airwaveDisperse;
+        bool on = args.contains("on") ? args["on"].get<bool>() : !was;
+        g_config.airwaveDisperse = on;                       // 设置文件字段 airwave/disperse
+        airwave::g_airwave.setDisperseEnabled(on);           // 立即生效(帧同步亦写同值)
+        out["ok"] = true;
+        out["was"] = was;
+        out["on"] = on;
+        return true;
+    }
+    if (!strcmp(op, "info")) {
+        out["disperse"] = g_config.airwaveDisperse;
+        out["enabled"] = g_config.airwaveEnabled;
+        out["soundPulse"] = airwave::g_airwave.getSoundPulse();
+        out["disperseDrive"] = airwave::g_airwave.getDisperseDrive();
+        out["intensity"] = airwave::g_airwave.getAnalysis().intensity;
+        return true;
+    }
+    return false;
+}
+
 static bool rpcOcean(const char* op, const nlohmann::json& args,
                      nlohmann::json& out) {
     // ① 切换海洋 grid 线框叠加 ({on?=toggle} — 与海洋面板 mesh线框同字段)
@@ -2604,6 +2633,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
             {"log", rpcLog}, {"debug", rpcDebug}, {"llm", fccrpc::rpcLlm},
             {"cursor", fccrpc::rpcCursor}, {"net", fccrpc::rpcNet}, {"hotreload", rpcHotreload},
             {"plugin", rpcPlugin}, {"ocean", rpcOcean}, {"ripples", rpcRipples},
+            {"airwave", rpcAirwave},   // (#3500) 声浪行为开关/状态, 无UI仅RPC
             {"sky", rpcSky},   // #2730
             {"perf", rpcPerf},
             {"tray", rpcTray},   // (#3415) 系统托盘+桌面快捷方式

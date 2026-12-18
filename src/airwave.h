@@ -117,6 +117,9 @@ public:
     float getDisperseDrive() const { return m_disperseDrive; }
     // 行为包络归零 (声浪不活跃/禁用时调用, 防止残留脉冲持续驱动粒子)
     void resetBehaviorEnvelopes() { m_soundPulse = 0.0f; m_disperseDrive = 0.0f; }
+    // 超重低音驱散开关 (#3500 风主#17048): 默认关, config.airwaveDisperse(设置文件/RPC)控制
+    void setDisperseEnabled(bool v) { m_disperseEnabled = v; if (!v) m_disperseDrive = 0.0f; }
+    bool isDisperseEnabled() const { return m_disperseEnabled; }
 
     // ---- 实时监控数据 (供声浪面板绘制曲线) ----
     static constexpr int HISTORY_LEN = 256;
@@ -220,6 +223,7 @@ private:
     // 声浪行为脉冲 (#3500): beat/bassBurst 触发→1, 指数衰减; 禁用/无捕获时归零
     float m_soundPulse = 0.0f;
     float m_disperseDrive = 0.0f;  // 超重低音驱散驱动 (bassBurst×大音量, 指数衰减)
+    bool m_disperseEnabled = false; // 驱散开关(默认关, #17048)
 
     // 律动检测历史采样累加器 (fps解耦, 固定60采样/秒)
     float m_beatAccumulator = 0;

@@ -433,7 +433,7 @@ void AirWaveSystem::computeIntensity(float dt) {
         if (pulseT > 0.0f) m_soundPulse = std::max(m_soundPulse, pulseT);
         else m_soundPulse *= std::exp(-3.3f * dt);
         float disperseT = 0.0f;
-        if (m_analysis.bassBurstFlag) {
+        if (m_disperseEnabled && m_analysis.bassBurstFlag) {
             float loud = std::clamp((m_analysis.bassEnergy * m_volume - 1.5e-3f) / 1.05e-2f, 0.0f, 1.0f);
             loud = loud * loud * (3.0f - 2.0f * loud);
             disperseT = std::clamp(m_volume, 0.0f, 1.0f) * (0.35f + 0.65f * loud);
@@ -701,6 +701,7 @@ void frameUpdateAirwave() {
     // 面板UI每帧从g_config初始化显示, 面板关闭时参数仍来自g_config。
     g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
     g_airwave.setSoundField(g_config.airwaveSoundField);
+    g_airwave.setDisperseEnabled(g_config.airwaveDisperse);  // #3500 驱散开关(默认关)
     g_airwave.setVolume(g_config.airwaveVolume);
     g_airwave.setDuration(g_config.airwaveDuration);
     g_airwave.setWavelength(g_config.airwaveWavelength);
