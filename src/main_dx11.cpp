@@ -2151,7 +2151,7 @@ void kickParticleInitAsync(bool openPanel, bool wantWater, int fbW, int fbH) {
                 ~FxGenGuard() { shareprog::fxGenEnd(); }
             } fxGenGuard;
             // #2108: 启动关键链提权 — init(shader D3DCompile+程序构建)在编译
-            // 风暴(多python/cl满载)下按默认继承优先级可能被调度饿死。
+            // 风暴(多cl满载)下按默认继承优先级可能被调度饿死。
             // 风主#9621b: 启动即视频时降为NORMAL — 视频模式不需要粒子特效,
             // 粒子链CPU让位视频软解(dav1d多线程)与mpv缓冲建立。
             SetThreadPriority(GetCurrentThread(),
