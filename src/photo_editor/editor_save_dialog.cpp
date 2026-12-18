@@ -17,6 +17,7 @@
 #include "editor.h"
 #include "../watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
 #include "../plugins/plugin_host.h"  // editProviderFormats(): 插件可写回源格式(PDF 等)
+#include "../platform_win32.h"       // g_hwnd: 对话框owner(顶置模式不被主窗盖住)
 
 #ifdef _WIN32
 #include <windows.h>
@@ -215,7 +216,8 @@ SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt, // 默认
 
     // 模态期间帧循环暂停: 守卫代打主线程心跳(用户慢慢选路径不误报"卡死")
     watchdog::ModalDialogGuard modalGuard;
-    bool confirmed = SUCCEEDED(dlg->Show(nullptr));
+    // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
+    bool confirmed = SUCCEEDED(dlg->Show(g_hwnd));
 
     if (timer) KillTimer(nullptr, timer);
     s_activeSaveDlg = nullptr;

@@ -25,6 +25,7 @@
 #endif
 #include <windows.h>
 #include <commdlg.h>      // GetSaveFileNameW
+#include "platform_win32.h"  // g_hwnd: 对话框owner(顶置模式不被主窗盖住)
 #endif
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -1620,7 +1621,7 @@ bool showSaveAsDialog() {
 
     OPENFILENAMEW ofn = {};
     ofn.lStructSize    = sizeof(ofn);
-    ofn.hwndOwner      = GetActiveWindow();
+    ofn.hwndOwner      = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住(GetActiveWindow可能为NULL)
     ofn.lpstrFilter    = filter;
     ofn.nFilterIndex   = 1;
     ofn.lpstrFile      = fileBuf;

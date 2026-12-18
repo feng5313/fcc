@@ -558,7 +558,8 @@ static void startupEarlyBoot(int& argc, char** argv) {
                 if (err && err != INVALID_HANDLE_VALUE)
                     WriteConsoleW(err, msg, (DWORD)wcslen(msg), &w, nullptr);
             }
-            MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK);
+            // MB_TOPMOST: 其他fcc实例顶置时本消息框不被盖住(本进程尚无窗口)
+            MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK | MB_TOPMOST);
             ExitProcess(1);
         }
         LOGI("[selfseal] 自校验通过 %.1fms\n", sealMs);

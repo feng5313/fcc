@@ -42,6 +42,7 @@
 #include <objbase.h>
 #include <shobjidl.h>  // IFileOpenDialog(FOS_PICKFOLDERS, 现代选目录方式)
 #include "watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
+#include "platform_win32.h"  // g_hwnd: 对话框owner(顶置模式不被主窗盖住)
 
 namespace capture {
 namespace {
@@ -74,7 +75,8 @@ bool browseFolder(std::string& outUtf8) {
     fd->GetOptions(&opts);
     fd->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
     bool ok = false;
-    if (SUCCEEDED(fd->Show(nullptr))) {
+    // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
+    if (SUCCEEDED(fd->Show(g_hwnd))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(fd->GetResult(&item))) {
             PWSTR pathW = nullptr;

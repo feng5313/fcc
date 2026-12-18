@@ -57,7 +57,8 @@ static void fail(const wchar_t* msg) {
         }
         return;
     }
-    MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK);
+    // MB_TOPMOST: 其他fcc实例顶置时本消息框不被盖住(本进程尚无窗口)
+    MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK | MB_TOPMOST);
 }
 
 static bool readSelf(std::vector<uint8_t>& out) {

@@ -5252,6 +5252,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
         }
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
         ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
@@ -5362,6 +5363,7 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
         }
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
         ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
@@ -6250,6 +6252,7 @@ static void importTextFileIntoBuf(std::vector<char>& buf, codeedit::PanelState& 
     }
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();

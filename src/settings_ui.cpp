@@ -2961,7 +2961,7 @@ void openFileDialogPicker() {
     }
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
+    ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
@@ -3041,7 +3041,7 @@ void openAsLayerPickerDialog() {
     }
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
+    ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
@@ -6981,6 +6981,7 @@ static void renderPluginsInstallSection() {
             std::wstring titleW =
                 fcc::utf8ToWide(_("选择要添加的本地插件/扩展目录"));
             BROWSEINFOW bi = {};
+            bi.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
             bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
             bi.lpszTitle = titleW.c_str();
             // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
@@ -7820,6 +7821,7 @@ void renderPhysicsParamsWindow() {
         }
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
         ofn.lpstrFilter =

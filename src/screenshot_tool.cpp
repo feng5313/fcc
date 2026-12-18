@@ -2603,7 +2603,8 @@ int runScreenshotMode() {
 
     if (!captureScreen()) {
         dbgPrint("[screenshot] 截屏失败!\n");
-        MessageBoxW(nullptr, L"截屏失败", L"错误", MB_ICONERROR);
+        // MB_TOPMOST: 本进程尚无窗口; 主查看器实例顶置时不被盖住
+        MessageBoxW(nullptr, L"截屏失败", L"错误", MB_ICONERROR | MB_TOPMOST);
         return 1;
     }
     dbgPrint("[screenshot] 截屏成功: %dx%d\n", g_ctx.screenW, g_ctx.screenH);
@@ -2652,7 +2653,8 @@ int runScreenshotMode() {
             dx11WaitDevice();
         }
         if (!g_dx11.device) {
-            MessageBoxW(nullptr, L"D3D11设备创建失败", L"截屏错误", MB_ICONERROR);
+            // owner=截屏topmost窗: 对话框共享topmost band不被盖住
+            MessageBoxW(hwnd, L"D3D11设备创建失败", L"截屏错误", MB_ICONERROR);
             return 1;
         }
 
@@ -2683,7 +2685,8 @@ int runScreenshotMode() {
         HRESULT hr = factory2->CreateSwapChainForHwnd(
             (IUnknown*)g_dx11.device, hwnd, &scd, nullptr, nullptr, &g_dx11.swapChain);
         if (FAILED(hr)) {
-            MessageBoxW(nullptr, L"SwapChain创建失败", L"截屏错误", MB_ICONERROR);
+            // owner=截屏topmost窗: 对话框共享topmost band不被盖住
+            MessageBoxW(hwnd, L"SwapChain创建失败", L"截屏错误", MB_ICONERROR);
             return 1;
         }
 

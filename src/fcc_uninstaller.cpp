@@ -766,7 +766,8 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     {
         const char* why = nullptr;
         if (!selfseal::verifySelfPath(nullptr, &why)) {
-            MessageBoxW(0, L(S_SealFail), L"fcc", MB_ICONERROR | MB_OK);
+            // MB_TOPMOST: 其他fcc实例顶置时本消息框不被盖住(本进程尚无窗口)
+            MessageBoxW(0, L(S_SealFail), L"fcc", MB_ICONERROR | MB_OK | MB_TOPMOST);
             return 1;
         }
     }
@@ -836,7 +837,8 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         if(RegReadMsixFamily(fam))
             uc+=L(S_Msix);
     }
-    if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION)==IDYES){
+    // MB_TOPMOST: 其他fcc实例顶置时本确认框不被盖住(本进程尚无窗口)
+    if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION|MB_TOPMOST)==IDYES){
         DoUninstall();
         // NOTE: Do NOT show success MessageBox here!
         // The uninstaller process must exit ASAP so cleanup.exe can delete uninstall.exe.

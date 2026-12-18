@@ -15,6 +15,7 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include "../platform_win32.h"  // g_hwnd: 对话框owner(顶置模式不被主窗盖住)
 
 #include <algorithm>
 #include <atomic>
@@ -287,7 +288,7 @@ static void dialogThread() {
     wchar_t szFile[MAX_PATH] = L"";
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
+    ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrFilter =

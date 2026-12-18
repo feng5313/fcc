@@ -2959,7 +2959,7 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
 
     OPENFILENAMEW ofn = {};
     ofn.lStructSize    = sizeof(ofn);
-    ofn.hwndOwner      = GetActiveWindow();
+    ofn.hwndOwner      = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住(GetActiveWindow可能为NULL)
     ofn.lpstrFile      = szFile;
     ofn.nMaxFile       = MAX_PATH;
     ofn.lpstrFilter    = filterW.c_str();
@@ -2986,7 +2986,7 @@ static const char* cb_file_open_dialog(const char* filter) {
 
     OPENFILENAMEW ofn = {};
     ofn.lStructSize    = sizeof(ofn);
-    ofn.hwndOwner      = GetActiveWindow();
+    ofn.hwndOwner      = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住(GetActiveWindow可能为NULL)
     ofn.lpstrFile      = szFile;
     ofn.nMaxFile       = MAX_PATH;
     ofn.lpstrFilter    = filterW.c_str();

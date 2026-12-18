@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <shlobj.h>   // SHBrowseForFolderW(工作目录浏览)
+#include "../platform_win32.h"  // g_hwnd: 对话框owner(顶置模式不被主窗盖住)
 
 #include <imgui.h>
 #include "../keybind_system.h"  // consumesKey: BIND_MOD_*修饰键位(input_handler mods格式)
@@ -992,18 +993,16 @@ void renderChatWindow() {
     if (ImGui::SmallButton(_("浏览"))) {
 #ifdef _WIN32
         BROWSEINFOW bi = {};
-        bi.hwndOwner = nullptr;
+        bi.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
         bi.lpszTitle = L"AI assistant work directory";
-        // 默认定位当前工作目录 + 对话框置顶(BFFM_INITIALIZED; 模态期间局部缓冲有效)
+        // 默认定位当前工作目录(BFFM_INITIALIZED; 模态期间局部缓冲有效)
         wchar_t wdW[MAX_PATH] = {};
         std::string wd0 = st.value("work_dir", "");
         if (!wd0.empty())
             MultiByteToWideChar(CP_UTF8, 0, wd0.c_str(), -1, wdW, MAX_PATH);
         bi.lpfn = [](HWND hwnd, UINT msg, LPARAM, LPARAM data) -> int {
             if (msg == BFFM_INITIALIZED) {
-                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                 SetForegroundWindow(hwnd);
                 if (data) SendMessageW(hwnd, BFFM_SETSELECTIONW, TRUE, data);
             }
