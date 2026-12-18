@@ -1005,22 +1005,6 @@
         vel += flightAccelB * dt;
         pos += flightAccelB * dt * dt * 0.5;
 
-        // === 声浪行为 (#3500): 节律 随机转向+短加速 / 超重低音沿力度方向驱散 ===
-        // 事件驱动(脉冲τ≈0.25s), 冲量直接入vel; 群seek(0.9~4/s)在脉冲后拉回编队;
-        // 受声浪系数节制(0=不响应); 鸟转向惯性大→冲量小于昆虫
-        float soundSpdMulB = 1.0;
-        float3 sndAB = soundBehaviorAmp(int(p.extra.y), type);
-        if(sndAB.z > 0.0 && (sndAB.x > 0.002 || sndAB.y > 0.002)){
-            float3 hdSB = vel / max(length(vel), 1e-3);
-            float3 dirSB = soundTurnDir(hdSB, seed, 1.0, 0.3);
-            float3 disSB = soundForceDirP();
-            if(sndAB.y > 0.0 && dot(disSB, disSB) > 0.5){
-                dirSB = normalize(lerp(dirSB, disSB, min(sndAB.y * 1.5, 1.0)));
-            }
-            vel += dirSB * (sndAB.x * 800.0 + sndAB.y * 1800.0) * dt;
-            soundSpdMulB = 1.0 + sndAB.x * 0.5 + sndAB.y * 1.0;
-        }
-
         // 速度上限 (散开冲量临时×2) + 巡航速度下限 (活鸟不停滞)
         {
             float scatterBoostB = clamp(uMouse.w * 2.0, 0.0, 1.0);
@@ -1029,7 +1013,7 @@
             float steerBoostB = clamp(fishSteerW * 1.2, 0.0, 0.6);
             // 链式横穿群末级钳1.45× — 与seek cap对齐(入群追赶余量, 稳态恒速)
             float maxSpdEffB = maxSpdB * (((isFlock && (emitModeB==3 || isCrossB)) ? 1.45 : 1.0)
-                                           + scatterBoostB + steerBoostB) * soundSpdMulB;
+                                           + scatterBoostB + steerBoostB);
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
             // 巡航下限: 群成员0.55(移动编队下槽位跟踪不减速停悬);

@@ -421,32 +421,6 @@ void AirWaveSystem::computeIntensity(float dt) {
     // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
     m_currentMult = eventBoost;
 
-    // ---- 声浪行为事件包络 (#3500, 风主#17025: 昆虫/飞鸟/鱼群 统一 事件驱动) ----
-    // soundPulse: 节律脉冲 — beat→0.75 / bassBurst→1.0 触发, 攻击 25/s, 衰减 τ≈0.25s
-    //   (120~150BPM 下每拍一个独立脉冲 → 粒子 随机转向+短加速 跟随节律)
-    // disperseDrive: 超重低音驱散 — 仅 bassBurst 事件触发, 幅度=音量滑条×大音量权重
-    //   (绝对低频能量 smoothstep(1.5e-3,1.2e-2): WASAPI回采含系统音量 → 大音量才满档;
-    //    底0.35保证安静环境仍有弱驱散), 衰减 τ≈0.3s; 方向=声浪力度(directWind)
-    {
-        float pulseT = m_analysis.bassBurstFlag ? 1.0f : (m_analysis.beatFlag ? 0.75f : 0.0f);
-        if (pulseT > m_soundPulse) {
-            m_soundPulse += (pulseT - m_soundPulse) * std::min(1.0f, 25.0f * dt);
-        } else {
-            m_soundPulse *= std::exp(-4.0f * dt);
-        }
-        float disperseT = 0.0f;
-        if (m_analysis.bassBurstFlag) {
-            float loud = std::clamp((m_analysis.bassEnergy * m_volume - 1.5e-3f) / 1.05e-2f, 0.0f, 1.0f);
-            loud = loud * loud * (3.0f - 2.0f * loud);
-            disperseT = std::clamp(m_volume, 0.0f, 1.0f) * (0.35f + 0.65f * loud);
-        }
-        if (disperseT > m_disperseDrive) {
-            m_disperseDrive += (disperseT - m_disperseDrive) * std::min(1.0f, 25.0f * dt);
-        } else {
-            m_disperseDrive *= std::exp(-3.3f * dt);
-        }
-    }
-
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
     // t = clamp((bassRatio - burstDriveBase) / burstDriveRange, 0, 1)
     // 仅在窗口开着或需要清零时回调，避免每帧冗余写 0
@@ -553,8 +527,6 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     if (!m_enabled) {
         setDirectWind(false, 0, 0, 0, 0);
         setClothWind(false, 0, 0);
-        m_soundPulse = 0.0f;
-        m_disperseDrive = 0.0f;
         if (m_bassDrivePushed) {
             plugins().setBassBurstDrive(0.0f, 0.0f);
             m_bassDrivePushed = false;
@@ -804,7 +776,6 @@ void frameUpdateAirwave() {
         // 声浪不活跃: 关闭直接风力+布料风力, 恢复布料override和forceDisable
         setDirectWind(false, 0, 0, 0, 0);
         setClothWind(false, 0, 0);
-        g_airwave.resetBehaviorEnvelopes();  // #3500 残留脉冲不得持续驱动粒子行为
         g_airwave.restoreClothOverride();
         setClothForceDisable(false);
         // 清低音爆发驱动残留(视频模式切入/声浪关闭瞬间,

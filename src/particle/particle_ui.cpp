@@ -29,7 +29,6 @@
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "../media_gate.h"       // #2654 媒体前台期让路判定
-#include "../airwave.h"          // #3500 声浪行为: 节律脉冲/驱散驱动 → 昆虫/飞鸟/鱼群
 #include <deque>                 // #2654 媒体期延后重活队列
 #include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
 #include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
@@ -2866,9 +2865,6 @@ void ParticleUI::updateAndRender(float dt) {
     env.breezeWindZ = bz;
     env.airwaveWindX = ax;
     env.airwaveWindZ = az;
-    // 声浪行为 (#3500): 节律事件脉冲 / 超重低音驱散驱动 (事件驱动, 禁用时g_airwave归零)
-    env.soundPulse = airwave::g_airwave.getSoundPulse();
-    env.disperseDrive = airwave::g_airwave.getDisperseDrive();
     // 全局风等效向量+全局湍流+风向角缓存
     updateGlobalWindEnv(env, 1.0f);
   }
@@ -7761,9 +7757,6 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.breezeWindZ = bz;
     env.airwaveWindX = ax;
     env.airwaveWindZ = az;
-    // 声浪行为 (#3500): 节律事件脉冲 / 超重低音驱散驱动 (与主系统同源, 禁用时为0)
-    env.soundPulse = airwave::g_airwave.getSoundPulse();
-    env.disperseDrive = airwave::g_airwave.getDisperseDrive();
     // 全局风等效向量+全局湍流(×k同域) — FS发射域/洄游方向与主系统同源
     updateGlobalWindEnv(env, k);
 

@@ -4628,11 +4628,9 @@ dxb::EnvParams ParticleSystem::physEnvFill(float dt, int csRange) {
 
     // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大
     // 3D水平风(#11549): (X=右, 0, Z=画面深处), Y槽恒0=无垂直风
-    // .w槽复用(#3500): uBreezeWind.w=超重低音驱散驱动0~1, uAirwaveWind.w=节律事件脉冲0~1
-    // (声浪行为: 昆虫/飞鸟/鱼群 随机转向+短加速 / 沿声浪力度方向驱散)
-    envU.uBreezeWind = {env_.breezeWindX, 0.0f, env_.breezeWindZ, env_.disperseDrive};
+    envU.uBreezeWind = {env_.breezeWindX, 0.0f, env_.breezeWindZ, 0};
     // 声浪风力: directWind + clothWind (同上3D语义, Z=深处)
-    envU.uAirwaveWind = {env_.airwaveWindX, 0.0f, env_.airwaveWindZ, env_.soundPulse};
+    envU.uAirwaveWind = {env_.airwaveWindX, 0.0f, env_.airwaveWindZ, 0};
     // per-type 风力系数: [type*2]=breeze, [type*2+1]=airwave (GL 2types/vec4同字节)
     for (int i = 0; i < 17; i++) {
         envU.uTypeWindScale[i * 2]     = typeNormalWind_[i][2]; // breezeScale

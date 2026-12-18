@@ -540,27 +540,8 @@
             bool velDirOkF = length(vel) > 1.0;
             float spd0F = velDirOkF ? length(vel) : 0.0;
             if(velDirOkF) velDir0F = normalize(vel);
-             vel += flightAccelF * dt;
-             pos += flightAccelF * dt * dt * 0.5;
-
-             // === 声浪行为 (#3500): 节律 随机转向+短加速 / 超重低音沿力度方向驱散 ===
-             // 事件驱动(脉冲τ≈0.25s), 冲量直接入vel后经下方ω限幅平滑转向;
-             // 驱散期 soundFleeF 放行C-start地板+大角豁免(与鼠标逃离同构); 受声浪系数节制
-             float soundSpdMulF = 1.0;
-             bool soundFleeF = false;
-             float3 sndAF = soundBehaviorAmp(int(p.extra.y), type);
-             if(sndAF.z > 0.0 && (sndAF.x > 0.002 || sndAF.y > 0.002)){
-                 float3 hdSF = vel / max(length(vel), 1e-3);
-                 float3 dirSF = soundTurnDir(hdSF, seed, 1.1, 0.3);
-                 float3 disSF = soundForceDirP();
-                 soundFleeF = sndAF.y > 0.5;
-                 if(sndAF.y > 0.0 && dot(disSF, disSF) > 0.5){
-                     dirSF = normalize(lerp(dirSF, disSF, min(sndAF.y * 1.5, 1.0)));
-                 }
-                 vel += dirSF * (sndAF.x * 700.0 + sndAF.y * 1600.0) * dt;
-                 soundSpdMulF = 1.0 + sndAF.x * 0.6 + sndAF.y * 1.0;
-             }
-
+            vel += flightAccelF * dt;
+            pos += flightAccelF * dt * dt * 0.5;
              // 角速度与实际游速成正比: 6×(v/慢游基准) — 巡航速π掉头约0.5s,
              // 慢鱼更慢(弧度建立时间与游速匹配).
              // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.
@@ -582,7 +563,7 @@
                  // (≥0.30×巡航)且当前腿非idle/低速腿时放行 — idle腿
                  // (paceSp<1)残留巡航速度也不放行, ω回落速度耦合
                  // 6×v/slowRef, 低速不原地转向。
-                 if(fleeAll6 || fishSteerW > 0.001 || soundFleeF
+                 if(fleeAll6 || fishSteerW > 0.001
                     || (paceSp >= 1.0 && vl > 0.30 * max(cruiseBaseF, 1.0)))
                      wMax = max(wMax, 6.0 + 26.0 * turnSeekF);
                 float3 vn = vel / vl;
@@ -626,7 +607,7 @@
                 if(abs(ang) > 0.20) vl = max(vl, spd0F);
                 // 限幅: 超出ω上限时旋转回lim (Rodrigues); 逃离期大角差豁免
                 // (初掉头一帧跳变; 对准后恢复限幅=velDes微变不透传=防抖)
-                bool scareSkip = (fleeAll6 || soundFleeF) && abs(ang) > 0.5;
+                bool scareSkip = fleeAll6 && abs(ang) > 0.5;
                 if(!scareSkip && dAng > lim && dot(axisW, axisW) > 1e-12){
                     float3 axN = normalize(axisW);
                     float ca = cos(lim), sa = sin(lim);
@@ -657,7 +638,7 @@
                 // mode3鼠标boost系数1.0=飞鸟同款×2 — boost是0.5s瞬发冲量
                 // 非渐涨源(速度渐涨由cap钳另行根治)
                 float scatterBoostF = clamp(uMouse.w * 2.0, 0.0, 1.0);
-                float maxSpdEffF = max(maxSpdF * (1.0 + scatterBoostF) * soundSpdMulF,
+                float maxSpdEffF = max(maxSpdF * (1.0 + scatterBoostF),
                                        max(paceSp, escRun6 ? escSpdF : 0.0));
                 float spd3F = length(vel);
                 // 交互期上限钳下行软化 — 吸引穿掠→回转段切换

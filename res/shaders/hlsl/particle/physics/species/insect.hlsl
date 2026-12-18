@@ -236,22 +236,6 @@
         vel += flightAccel * dt;
         pos += flightAccel * dt * dt * 0.5;
 
-        // === 声浪行为 (#3500): 节律 随机转向+短加速 / 超重低音沿力度方向驱散 ===
-        // 事件驱动(脉冲τ≈0.25s), 速度冲量直接入vel; seek回正(8~20/s)使脉冲后自然归位,
-        // 受声浪系数节制(0=不响应); 驱散期转向偏向声浪力度方向
-        float soundSpdMul = 1.0;
-        float3 sndA = soundBehaviorAmp(int(p.extra.y), type);
-        if(sndA.z > 0.0 && (sndA.x > 0.002 || sndA.y > 0.002)){
-            float3 hdS = vel / max(length(vel), 1e-3);
-            float3 dirS = soundTurnDir(hdS, seed, 1.2, 0.35);
-            float3 disS = soundForceDirP();
-            if(sndA.y > 0.0 && dot(disS, disS) > 0.5){
-                dirS = normalize(lerp(dirS, disS, min(sndA.y * 1.5, 1.0)));
-            }
-            vel += dirS * (sndA.x * 1200.0 + sndA.y * 2500.0) * dt;
-            soundSpdMul = 1.0 + sndA.x * 0.6 + sndA.y * 1.0;
-        }
-
         // 速度上限: per-species
         // 鼠标点击驱散速度加倍 — 散开冲量期间速度上限临时×2
         //   (scatter峰值0.5 → clamp(uMouse.w*2)=1 → maxSpeed×2), 随冲量衰减平滑回落
@@ -262,7 +246,7 @@
             // 吸引环绕(orbit>2)期望0.8×沿用+0.6; 驱离逃离3.0×需+2.0(#15665加倍)
             float steerCap = (fishSteerOrbit > 2.0) ? 0.6 : 2.0;
             float steerBoost = clamp(fishSteerW, 0.0, 1.0) * steerCap;
-            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost + steerBoost) * soundSpdMul;
+            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost + steerBoost);
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
         }
