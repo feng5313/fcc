@@ -6,18 +6,11 @@
                 if(schoolToHead && haveGoal){
                     float3 toG = goalP - pos;
                     float dG = length(toG);
-                    // 声浪响应=先找群入群(#3500 风主#17045): 未入群(有头鱼)鱼遇声浪事件
-                    // 不随机转向, 而是朝头鱼航点加速追赶入群 — 追赶档1.5×群速→
-                    // 按脉冲/驱散权重提升到惊逃档(escSpdF), 无群(无头鱼)才普通响应(f2f L分支)
-                    float sndJoinF = (sndAF.z > 0.0) ? min(max(sndAF.x, sndAF.y), 1.0) : 0.0;
                     float spdG = schoolPace * 1.5;
-                    if(sndJoinF > 0.0) spdG = lerp(spdG, max(spdG, escSpdF), sndJoinF);
                     float3 dirS = (dG > 1.0) ? (toG / dG) : vel;
                     float dlS = length(dirS);
                     anchorVelF = (dlS > 0.5) ? (dirS / dlS) * spdG : float3(0.0, 0.0, 0.0);
                     anchorF = goalP;
-                    // 追赶提速需 paceSp 同步抬高(f4 巡航下限/速度钳按 paceSp 消费)
-                    if(sndJoinF > 0.0) paceSp = max(paceSp, spdG);
                 } else if(haveGoal){
                     // 目标=航点(逐帧seek朝航点自然转向; 无航向锁定)
                     float3 toG = goalP - pos;
