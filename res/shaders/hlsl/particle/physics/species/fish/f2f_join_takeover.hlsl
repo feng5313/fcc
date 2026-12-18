@@ -231,6 +231,10 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
+                    // 声浪事件重决策门(同单鱼S/头鱼H): 无头鱼自巡游遇声浪事件转向
+                    bool sndReL = soundEvtW && cellWpL && length(wpL - pos) > 1.0
+                                  && length(dirWpW) > 0.5
+                                  && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3;
                     // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
                     bool wpBadW_L = (wmOn6 && cellWpL
                                      && !evtW
@@ -243,7 +247,7 @@
                       // #2225 存量idle腿作废(游速≥1, 同S分支)
                       bool idleInvL = (noIdle6 && p.extra3.y > 3.5
                                        && p.extra3.y < 4.5);
-                      if(!cellWpL || evtReL || wpBadW_L || idleInvL
+                      if(!cellWpL || evtReL || sndReL || wpBadW_L || idleInvL
                          || ((restLegL || length(wpL - pos) < reachRL)
                              && !holdWpL)){
                          int3 ccL = bioCellXYZ(myCellBg);
@@ -262,7 +266,7 @@
                            // #12342 出生首决策强制巡航(同S/H分支)
                            bool firstWpL = !haveWpL;
                            int restL = 0;
-                            if(restGate6 && !evtW && !firstWpL){
+                            if(restGate6 && !evtW && !soundEvtW && !firstWpL){
                                // #12181 慢游期满必巡航(单向链, 同S)
                                if(restLegL && p.extra3.y > 4.4){
                                    restL = 0;
@@ -275,7 +279,7 @@
                                else if(diceL < 0.40) restL = 5;
                                else if(fromIdleL) restL = 5;
                                }
-                            } else if(!evtW && fromIdleL && !firstWpL){
+                            } else if(!evtW && !soundEvtW && fromIdleL && !firstWpL){
                                 // #12170/#12176 idle出口约束覆盖掷骰跳过
                                 // 路径(同S分支)
                                 restL = 5;
@@ -288,7 +292,7 @@
                             int pickL;
                             float3 wpExL = pos;   // #10478 意图精确点
                             // #12342 首决策不走自身格(同S/H分支)
-                            if((restL == 4 || fromIdleL) && !firstWpL){
+                            if((restL == 4 || (fromIdleL && !soundEvtW)) && !firstWpL){
                                pickL = int(bioCellIndex(clamp(ccL,
                                         int3(1, 1, 1),
                                         int3(bioDim()) - int3(2, 2, 2))));

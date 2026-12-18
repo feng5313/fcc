@@ -86,6 +86,7 @@
 #include "dx11_ripples.h"   // ripples域 — 注入链路统计 (#2527)
 #include "dx11_sky.h"       // sky域 — 云轨迹笔迹注入/状态取证 (#2730)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
+#include "airwave.h"        // airwave域 — 声浪事件/驱散开关(无UI, 仅RPC)
 #include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
 
@@ -1657,6 +1658,69 @@ bool oceanWritePgm(const std::string& path, int N, const std::vector<uint8_t>& p
 
 } // namespace
 
+// airwave 域: 声浪事件(节律/大音量重低音)与驱散开关 — 无UI, 仅RPC控制
+//   disperse {on?}  大音量重低音对 昆虫/飞鸟/鱼群 的驱散效果开关; 缺省 on=切换
+//   info            声浪事件实时状态(脉冲/事件序号/声浪力度方向/偏航/起音诊断)
+//   events {n?}     最近触发的事件记录(墙钟时刻/类型/强度/响度) — 实测核对音乐节律
+static bool rpcAirwave(const char* op, const nlohmann::json& args,
+                       nlohmann::json& out) {
+    if (!strcmp(op, "disperse")) {
+        bool ok = fcc::mainThreadSync<bool>([&args] {
+            bool on = args.contains("on") ? args.value("on", false)
+                                          : !g_config.airwaveDisperse;
+            g_config.airwaveDisperse = on;
+            airwave::g_airwave.setDisperseEnabled(on);
+            return true;
+        }, false);
+        out["ok"] = ok;
+        out["disperse"] = g_config.airwaveDisperse;
+        return true;
+    }
+    if (!strcmp(op, "info")) {
+        auto st = airwave::g_airwave.getSoundEventStats();
+        out["ok"] = true;
+        out["rhythmPulse"] = airwave::g_airwave.getRhythmPulse();
+        out["dispersePulse"] = airwave::g_airwave.getDispersePulse();
+        out["rhythmIdx"] = airwave::g_airwave.getRhythmEventIdx();
+        out["disperseIdx"] = airwave::g_airwave.getDisperseEventIdx();
+        out["flockYaw"] = airwave::g_airwave.getFlockYaw();
+        out["dirX"] = airwave::g_airwave.getForceDirX();
+        out["dirZ"] = airwave::g_airwave.getForceDirZ();
+        out["disperseEnabled"] = st.disperseEnabled;
+        out["rhythmCount"] = st.rhythmCount;
+        out["disperseCount"] = st.disperseCount;
+        out["onsetCount"] = st.onsetCount;
+        out["flux"] = st.flux;
+        out["thresh"] = st.thresh;
+        out["peak"] = st.peak;
+        out["period"] = st.period;
+        out["bass"] = st.bass;
+        out["loud"] = st.loud;
+        out["enabled"] = airwave::g_airwave.isEnabled();
+        out["sysMode"] = airwave::g_airwave.isSystemMode();
+        out["capReady"] = airwave::g_airwave.isSystemAudioReady();
+        return true;
+    }
+    if (!strcmp(op, "events")) {
+        std::vector<airwave::AirWaveSystem::SoundEventRec> recs;
+        airwave::g_airwave.getSoundEvents(recs);
+        int n = args.value("n", (int)recs.size());
+        if (n < 0) n = 0;
+        if (n > (int)recs.size()) n = (int)recs.size();
+        nlohmann::json arr = nlohmann::json::array();
+        for (size_t i = recs.size() - (size_t)n; i < recs.size(); i++) {
+            arr.push_back({{"t", recs[i].t}, {"type", recs[i].type},
+                           {"strength", recs[i].strength}, {"loud", recs[i].loud}});
+        }
+        out["ok"] = true;
+        out["total"] = airwave::g_airwave.getRhythmEventIdx()
+                     + airwave::g_airwave.getDisperseEventIdx();
+        out["events"] = arr;
+        return true;
+    }
+    return false;
+}
+
 // #2527 涟漪注入链路统计 (永久诊断: 实际触发的水波数量/速率/池状态)
 static bool rpcRipples(const char* op, const nlohmann::json& args,
                        nlohmann::json& out) {
@@ -2605,6 +2669,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
             {"cursor", fccrpc::rpcCursor}, {"net", fccrpc::rpcNet}, {"hotreload", rpcHotreload},
             {"plugin", rpcPlugin}, {"ocean", rpcOcean}, {"ripples", rpcRipples},
             {"sky", rpcSky},   // #2730
+            {"airwave", rpcAirwave},   // 声浪事件/驱散开关(无UI, 仅RPC)
             {"perf", rpcPerf},
             {"tray", rpcTray},   // (#3415) 系统托盘+桌面快捷方式
             {"autostart", rpcAutostart},   // (#16627) 登录自启动注册

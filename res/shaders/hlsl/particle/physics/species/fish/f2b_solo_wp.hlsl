@@ -25,6 +25,11 @@
                 int cellS = ipS - (ipS / 262144) * 262144;
                 bool cellWpS = haveWpS && cellS >= 0 && cellS < 262144;
                 float3 wpS = cellWpS ? wpExact(cellS, p.extra.x) : pos;
+                // 声浪事件重决策门: 航点方向与声浪转向向不符(dot<0.3)才重决策 —
+                // 同一事件脉冲内首次决策后方向即一致, 后续帧不再重复决策
+                bool sndReS = soundEvtW && cellWpS && length(wpS - pos) > 1.0
+                              && length(dirWpW) > 0.5
+                              && dot(normalize(wpS - pos), normalize(dirWpW)) < 0.3;
                 // #10478 航点=格内精确3D坐标(extra.x偏移编码)
                 // 到达判定: 距航点 < max(速度×0.6s, 30pxS) → 重新决策;
                 // 事件航点真到达60px — 逃离速284时170px半径对200~300px
@@ -94,7 +99,7 @@
                     // (防巡游档速度磨蹭邻格idle航点=绕点打磨)。
                     bool idleInvS = (noIdle6 && p.extra3.y > 3.5
                                      && p.extra3.y < 4.5);
-                    if(!cellWpS || evtReS || wpBadW_S || idleInvS
+                    if(!cellWpS || evtReS || sndReS || wpBadW_S || idleInvS
                        || (!bioInGrid && cellWpS)
                        || ((restLegS || length(wpS - pos) < reachRS)
                            && !holdWpS)){
@@ -129,7 +134,7 @@
                          // 决策)起正常掷骰。
                          bool firstWpS = !haveWpS;
                          int restS = 0;
-                         if(restGate6 && !evtW && !firstWpS){
+                         if(restGate6 && !evtW && !soundEvtW && !firstWpS){
                             // #12181 慢游期满必巡航(idle→慢游→巡航单向链):
                             // 慢速种慢游速度(1.5×baseNow≈20~30pxS)在低速锁
                             // 阈值20pxS附近(wobSp±30%个体差半数以下)→期满
@@ -148,7 +153,7 @@
                             else if(diceS < pIdlS + 0.30) restS = 5;
                             else if(fromIdleS) restS = 5;
                             }
-                         } else if(!evtW && fromIdleS && !firstWpS){
+                         } else if(!evtW && !soundEvtW && fromIdleS && !firstWpS){
                             // #12170/#12176 风主铁律: idle出口只能是idle续/
                             // 头前慢游, 无方向变化 — restGate6=false(威胁/
                             // 快速种/模式3等)掷骰被跳过时restS=0直达巡航=
@@ -175,7 +180,7 @@
                          // #12342 首决策不走低速fromIdle自身格(出生低速非
                          // idle醒来, 航点=正常扇区搜索; 方向基准低速时已由
                          // 上方dirWpW头朝向门承载)
-                         if((restS == 4 || fromIdleS) && !firstWpS){
+                         if((restS == 4 || (fromIdleS && !soundEvtW)) && !firstWpS){
                             pickS = int(bioCellIndex(clamp(ccS, int3(1, 1, 1),
                                      int3(bioDim()) - int3(2, 2, 2))));
                         } else {

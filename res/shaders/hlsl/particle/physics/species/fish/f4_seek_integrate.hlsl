@@ -3,6 +3,13 @@
 // (DX11译自 glsl/particle/physics/species/fish/f4_seek_integrate.glsl)
 // 管线位置: main()体
 // ============================================================================
+        // 声浪事件加速: 节律事件+30% / 大音量重低音驱散+50% (脉冲0.3s由CPU包络) —
+        // 期望速度与速度上限同步缩放 = 整群同步加速不散群(转向由头鱼航点决策承担)
+        {
+            float sndSpdF = soundSpeedMul(sndAF);
+            paceSp *= sndSpdF;
+            maxSpdF *= sndSpdF;
+        }
         // === Reynolds速度匹配转向 (飞鸟核心同构) ===
         // 期望速度=巡航×目标方向(单鱼arrive近目标减速) 或 锚速+槽位恢复(群),
         // 比例控制器alignK收敛 → 转向率有界=平滑弧线, 速度方向恒连续可微

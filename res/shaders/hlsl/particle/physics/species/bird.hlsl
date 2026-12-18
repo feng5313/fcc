@@ -125,6 +125,9 @@
         float3 flockAnchor = float3(0.0, 0.0, 0.0);
         float3 anchorVelB = float3(0.0, 0.0, 0.0);   // 锚速(群分支赋值) — seek块移动编队控制用
         bool isFlock = (flockB > 0.5);
+        // 声浪事件脉冲(节律/大音量重低音) — 强度受声浪系数节制(x=节律 y=驱散 z=事件序号)
+        float3 sndAB = soundEventAmp(int(p.extra.y), type);
+        float soundSpdMulB = soundSpeedMul(sndAB);
         // === 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式默认川流横穿 ===
         // (椋鸟7不横穿#2327 — murmuration整群域内盘旋涌动, 换向不频繁)
         // 方向一致(每鸟终身固定=出生批hash, extra.z承载), 出图销毁(d2前进出口),
@@ -401,6 +404,28 @@
                 }
                 anchor = routeP7[0];
                 anchorVel = (routeP7[1] - routeP7[2]) / 3.0;   // ±1.5s中心差分锚速
+            }
+            // === 声浪事件 → 群航点决策(行为驱动: 只改锚点航线, 不直接改成员速度方向) ===
+            // 节律事件: 锚点航线绕域垂直轴偏航(CPU平滑累计, 每拍±90°) → 全群整体转向;
+            // 大音量重低音: 锚点沿声浪力度方向前推(驱散) + 加速50%(0.3s脉冲)。
+            if(sndAB.z > 0.0){
+                if(abs(uSoundEvents2.x) > 1e-4){
+                    float fsB = frac(sin(flockSeed * 0.713 + 0.37) * 43758.5453);
+                    float yawB = uSoundEvents2.x * ((fsB > 0.5) ? 1.0 : -1.0);
+                    float cyB = cos(yawB), syB = sin(yawB);
+                    float3 offA = anchor - boundsCenterB;
+                    anchor = boundsCenterB + float3(offA.x * cyB + offA.z * syB, offA.y,
+                                                    -offA.x * syB + offA.z * cyB);
+                    anchorVel = float3(anchorVel.x * cyB + anchorVel.z * syB, anchorVel.y,
+                                       -anchorVel.x * syB + anchorVel.z * cyB);
+                }
+                float3 fdB = soundForceDir();
+                if(sndAB.y > 0.01 && dot(fdB, fdB) > 0.5){
+                    float dispR = max(boundsExtentB.x, boundsExtentB.y) * 0.35;
+                    anchor += fdB * (dispR * sndAB.y);
+                    anchorVel += fdB * (maxSpdB * 0.5 * sndAB.y);
+                }
+                anchorVel *= soundSpdMulB;   // 节律+30% / 驱散+50% (脉冲0.3s)
             }
             flockAnchor = anchor;
             anchorVelB = anchorVel;    // 传出锚速: 成员速度匹配=整体随群飞行(不停留)
@@ -750,6 +775,17 @@
             }
         }
 
+        // === 声浪事件 → 单鸟航点决策(群鸟已在群分支旋转锚点航线) ===
+        // 节律事件: 新航点=当前移动方向垂直平面随机90°方向前方(转向持久至下个航段);
+        // 大音量重低音: 新航点=声浪力度方向前方(驱散)。
+        if(!isFlock && sndAB.z > 0.0 && (sndAB.x > 0.01 || sndAB.y > 0.01)){
+            float3 hdB = normalize(vel + float3(1e-5, 0.0, 1e-5));
+            float3 dirB = soundPerpDir(hdB, seed, sndAB.z);
+            float3 fdB = soundForceDir();
+            if(sndAB.y > 0.01 && dot(fdB, fdB) > 0.5) dirB = fdB;
+            targetB = pos + dirB * (max(boundsExtentB.x, boundsExtentB.y) * 0.6);
+        }
+
         // === 水平近边回拉 (与鱼同构) ===
         // 边缘带(>0.70域)内目标xy向域心回拉0.35×ext(k²平滑) — 走廊自然弧线折返,
         // 防止小域"目标钳到边缘=直奔墙硬钳反弹"的左右来回; mode3恒向豁免(下块覆盖)
@@ -924,14 +960,15 @@
                             ? (chase7 ? 3.0
                                       : (boidsMemB7 ? 1.35
                                                     : (headSurgeB7 ? 2.0 : 1.15)))
-                            : (m3FlockB ? 1.45 : 1.12));
+                            : (m3FlockB ? 1.45 : 1.12)) * soundSpdMulB;
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
             } else {
                 // 单鸟: arrive-seek (近目标35%减速盘旋)
                 float3 seekDirB = toTargetB / distB;
                 float arriveB = smoothstep(0.0, 47.0 * m2pxB, distB);
-                velDesB = seekDirB * maxSpdB * (0.35 + 0.65 * arriveB);
+                // 声浪事件加速(单鸟自身, 脉冲0.3s): 节律+30% / 驱散+50%
+                velDesB = seekDirB * maxSpdB * (0.35 + 0.65 * arriveB) * soundSpdMulB;
             }
         }
         // === 鼠标交互转向强化(对齐鱼steer语义, b3鼠标块产出) ===
@@ -1013,7 +1050,7 @@
             float steerBoostB = clamp(fishSteerW * 1.2, 0.0, 0.6);
             // 链式横穿群末级钳1.45× — 与seek cap对齐(入群追赶余量, 稳态恒速)
             float maxSpdEffB = maxSpdB * (((isFlock && (emitModeB==3 || isCrossB)) ? 1.45 : 1.0)
-                                           + scatterBoostB + steerBoostB);
+                                           + scatterBoostB + steerBoostB) * soundSpdMulB;
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
             // 巡航下限: 群成员0.55(移动编队下槽位跟踪不减速停悬);

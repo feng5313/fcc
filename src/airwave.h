@@ -109,6 +109,47 @@ public:
     // 获取当前力度倍率
     float getCurrentMultiplier() const { return m_currentMult; }
 
+    // ---- 声浪事件驱动(节律事件/大音量重低音事件) ----
+    // 由低频谱通量起音过滤得到, 事件当帧即置脉冲(无平滑延迟), 0.3s保持后衰减。
+    //   节律事件 → 粒子 昆虫/飞鸟/鱼群: 垂直平面随机90°转向 + 加速30%
+    //   大音量重低音事件 → 沿声浪力度方向加速50%驱散(受 m_disperseEnabled 开关节制, 默认关)
+    float getRhythmPulse() const { return m_rhythmPulse; }
+    float getDispersePulse() const { return m_dispersePulse; }
+    int getRhythmEventIdx() const { return m_rhythmIdx; }
+    int getDisperseEventIdx() const { return m_disperseIdx; }
+    // 声浪力度方向(3D水平: X=右, Z=画面深处) — 驱散方向
+    float getForceDirX() const { return m_dirX; }
+    float getForceDirZ() const { return m_dirZ; }
+    // 群飞航向偏航累计角(rad): 每个节律事件 ±90°, 0.3s平滑过渡 — 群飞锚点航点旋转
+    float getFlockYaw() const { return m_yawCur; }
+    // 大音量重低音驱散开关(默认关; 无UI, RPC: airwave/disperse)
+    void setDisperseEnabled(bool v) {
+        m_disperseEnabled = v;
+        if (!v) { m_dispersePulse = 0.0f; m_disperseHold = 0.0f; }
+    }
+    bool isDisperseEnabled() const { return m_disperseEnabled; }
+    // 行为包络归零 (声浪不活跃/禁用时调用, 防止残留脉冲继续驱动粒子)
+    void resetBehaviorEnvelopes() {
+        m_rhythmPulse = 0.0f; m_rhythmHold = 0.0f;
+        m_dispersePulse = 0.0f; m_disperseHold = 0.0f;
+        m_yawCur = m_yawFrom = m_yawTarget = 0.0f; m_yawRamp = 1.0f;
+    }
+    // ---- 事件诊断 (RPC airwave/info: 实测记录核对音乐节律) ----
+    struct SoundEventRec {
+        double t = 0.0;      // 墙钟时刻(platformGetTime)
+        int type = 0;        // 0=节律事件 1=大音量重低音事件
+        float strength = 0;  // 起音通量
+        float loud = 0;      // 低频绝对响度(bassEnergy×volume)
+    };
+    struct SoundEventStats {
+        int rhythmCount = 0; int disperseCount = 0; int onsetCount = 0;
+        float flux = 0; float thresh = 0; float peak = 0;
+        float bass = 0; float loud = 0; float period = 0;
+        bool disperseEnabled = false;
+    };
+    SoundEventStats getSoundEventStats() const;
+    void getSoundEvents(std::vector<SoundEventRec>& out) const;
+
     // ---- 实时监控数据 (供声浪面板绘制曲线) ----
     static constexpr int HISTORY_LEN = 256;
     const float* getBassHistory() const { return m_bassHist; }
@@ -129,6 +170,7 @@ private:
     // ---- 分析逻辑 ----
     void runAnalysisSystemAudio();  // 从系统音频捕获获取最新窗口做 Goertzel 分析
     void computeIntensity(float dt);
+    void pushOnsetSample(const float* bandEnergy);  // 声浪事件过滤: 低频谱通量起音
     void applyForces(float dt);
     void detectSoundFieldEvents(float dt);
 
@@ -207,6 +249,46 @@ private:
     float m_bassBurstCooldown = 0;
     // 是否已推送过 bass drive（用于边沿清零，避免每帧写 0）
     bool m_bassDrivePushed = false;
+
+    // ---- 声浪事件驱动(节律/大音量重低音) ----
+    // 起音检测: 40~120Hz 六带 log 幅度正差分和(谱通量, 30Hz/样本) →
+    // 上穿 自适应阈值(K×最近45样本均值) 且 强度过门(≥0.45×近期峰值) → 节律事件;
+    // 同一起音若低频绝对响度 ≥ 大音量门 → 大音量重低音事件(驱散, 受开关门控)。
+    static constexpr float kOnsetDt = 1.0f / 60.0f;  // 起音分析采样间隔(与频谱分析同频)
+    static constexpr int kOnsetBands = 6;         // 40/50/60/80/100/120Hz
+    static constexpr int kOnsetHistN = 128;       // 通量历史环(≈2.1s)
+    static constexpr int kOnsetThreshWin = 90;    // 阈值窗口(≈1.5s)
+    static constexpr int kOnsetWarmSamples = 120; // 预热(2s): 各带参考均值未稳不入环
+    float m_bandRef[kOnsetBands] = {};   // 各带能量运行均值(τ≈2s, log 参考)
+    float m_bandLog[kOnsetBands] = {};   // 上次各带 log 幅度
+    float m_onsetHist[kOnsetHistN] = {};
+    int m_onsetHistIdx = 0; int m_onsetHistCount = 0;
+    int m_onsetWarm = 0;
+    double m_onsetClock = 0.0;           // 起音分析时钟(每分析样本 +1/30s)
+    float m_onsetFlux = 0.0f;            // 最近通量(诊断)
+    float m_onsetThresh = 0.0f;          // 最近起音阈值(诊断)
+    float m_rhythmPeak = 0.0f;           // 近期最强起音(强度门参考, τ≈2s衰减)
+    float m_rhythmPeriod = 0.70f;        // 节律周期估计(EMA, 起点0.7s) → 不应期=0.5×周期
+    int m_onsetCount = 0;
+    double m_lastRhythmT = -1.0;         // 上次节律事件时刻(限速)
+    double m_lastDisperseT = -1.0;       // 上次重低音事件时刻(限速)
+    float m_rhythmPulse = 0.0f;          // 节律事件脉冲 0~1
+    float m_rhythmHold = 0.0f;           // 节律脉冲高电平保持计时(0.3s)
+    float m_dispersePulse = 0.0f;        // 大音量重低音驱散脉冲 0~1
+    float m_disperseHold = 0.0f;
+    int m_rhythmIdx = 0;                 // 节律事件序号(GPU 随机转向 hash 源)
+    int m_disperseIdx = 0;               // 重低音事件序号
+    bool m_disperseEnabled = false;      // 驱散开关(默认关, config.airwaveDisperse/RPC)
+    // 群飞航向偏航: 每节律事件 ±90°, 0.3s 平滑过渡累计角(rad)
+    float m_yawCur = 0.0f;
+    float m_yawFrom = 0.0f;
+    float m_yawTarget = 0.0f;
+    float m_yawRamp = 1.0f;
+    // 事件记录环(诊断/RPC airwave/events)
+    static constexpr int kEventRecN = 64;
+    SoundEventRec m_eventRec[kEventRecN] = {};
+    int m_eventRecIdx = 0; int m_eventRecCount = 0;
+    void recordSoundEvent(int type, float strength, float loud);
 
     // 律动检测历史采样累加器 (fps解耦, 固定60采样/秒)
     float m_beatAccumulator = 0;

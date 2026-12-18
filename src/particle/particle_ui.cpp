@@ -26,6 +26,7 @@
 #include "plugins/plugin_host.h" // display override (music cover)
 #include "shader_manager.h"      // markGroupDirty (#2547 首帧就绪事件重派)
 #include "softbody_render.h"     // getBreezeForceX/Y, getDirectWindForceX/Y
+#include "airwave.h"             // g_airwave 声浪事件(节律/大音量重低音) → 粒子行为
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "../media_gate.h"       // #2654 媒体前台期让路判定
@@ -2865,6 +2866,14 @@ void ParticleUI::updateAndRender(float dt) {
     env.breezeWindZ = bz;
     env.airwaveWindX = ax;
     env.airwaveWindZ = az;
+    // 声浪事件驱动(节律/大音量重低音): 事件当帧置脉冲 → 同帧上传 GPU(行为层响应)
+    env.soundRhythmPulse = airwave::g_airwave.getRhythmPulse();
+    env.soundDispersePulse = airwave::g_airwave.getDispersePulse();
+    env.soundRhythmIdx = (float)(airwave::g_airwave.getRhythmEventIdx() & 0xFFFF);
+    env.soundDisperseIdx = (float)(airwave::g_airwave.getDisperseEventIdx() & 0xFFFF);
+    env.soundFlockYaw = airwave::g_airwave.getFlockYaw();
+    env.soundDirX = airwave::g_airwave.getForceDirX();
+    env.soundDirZ = airwave::g_airwave.getForceDirZ();
     // 全局风等效向量+全局湍流+风向角缓存
     updateGlobalWindEnv(env, 1.0f);
   }
@@ -7757,6 +7766,14 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.breezeWindZ = bz;
     env.airwaveWindX = ax;
     env.airwaveWindZ = az;
+    // 声浪事件驱动(与主系统同源; FS 粒子集合同样消费节律/驱散脉冲)
+    env.soundRhythmPulse = airwave::g_airwave.getRhythmPulse();
+    env.soundDispersePulse = airwave::g_airwave.getDispersePulse();
+    env.soundRhythmIdx = (float)(airwave::g_airwave.getRhythmEventIdx() & 0xFFFF);
+    env.soundDisperseIdx = (float)(airwave::g_airwave.getDisperseEventIdx() & 0xFFFF);
+    env.soundFlockYaw = airwave::g_airwave.getFlockYaw();
+    env.soundDirX = airwave::g_airwave.getForceDirX();
+    env.soundDirZ = airwave::g_airwave.getForceDirZ();
     // 全局风等效向量+全局湍流(×k同域) — FS发射域/洄游方向与主系统同源
     updateGlobalWindEnv(env, k);
 

@@ -411,14 +411,14 @@ inline float getDefaultAirwave(ParticleType t) {
     // #2720 风主令: 天气粒子声浪系数默认 — 雪(雹家族)1000 / 雨500
     if (t == ParticleType::SnowHail) return 1000.0f;
     if (t == ParticleType::Rain) return 500.0f;
-    // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
-    if (t == ParticleType::Fish) return 0.0f;
+    // 鱼群/飞鸟/昆虫: 声浪响应走行为通道(节律转向/重低音驱散), 默认0.5档
+    if (t == ParticleType::Fish) return 15000.0f;
+    if (t == ParticleType::Bird) return 15000.0f;
+    if (t == ParticleType::Insect) return 15000.0f;
     // 烟雾/火焰默认声浪系数: 烟雾1000→8576(轻飘物族值, #2857同微风系数
     // 修复; 火焰保持1000: 喷口锚定不动, 声浪仅供VS倾斜形态)
     if (t == ParticleType::Smoke) return 8576.0f;
     if (t == ParticleType::Fire) return 1000.0f;
-    // 飞鸟默认声浪系数8000 (风主#10670追加)
-    if (t == ParticleType::Bird) return 8000.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal || t == ParticleType::Paper)
         return 8576.0f;
@@ -601,6 +601,14 @@ struct Environment {
     // 声浪叠加风力 (directWind + clothWind, GPU端按per-type airwaveScale放大) — 同上3D语义
     float airwaveWindX = 0.0f;
     float airwaveWindZ = 0.0f;
+    // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群行为层响应源
+    float soundRhythmPulse = 0.0f;    // 节律事件脉冲 0~1 (0.3s保持)
+    float soundDispersePulse = 0.0f;  // 大音量重低音驱散脉冲 0~1 (0.3s保持)
+    float soundRhythmIdx = 0.0f;      // 节律事件序号(随机转向 hash 源)
+    float soundDisperseIdx = 0.0f;    // 重低音事件序号
+    float soundFlockYaw = 0.0f;       // 群飞航向偏航累计角(rad, 每节律事件±90°)
+    float soundDirX = 0.0f;           // 声浪力度方向单位向量 (X=右)
+    float soundDirZ = 0.0f;           // 声浪力度方向单位向量 (Z=画面深处)
 
     // 全局风 (微风+声浪合成; 粒子面板风废除后所有形态学消费的统一风源)
     // 等效换算对齐 sway/水波: 微风~0.1N→tanh(×10)×6, 声浪~1e-4N→tanh(×2.5)×10

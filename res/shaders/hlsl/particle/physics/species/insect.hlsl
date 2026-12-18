@@ -175,6 +175,28 @@
             alignK = alignK * (1.0 + 5.0 * fishSteerW);
         }
 
+        // === 声浪事件驱动响应(节律/大音量重低音) ===
+        // 期望速度层注入(行为驱动, 与鼠标steer同构): 节律事件 = 移动方向垂直平面
+        // 随机90°转向 + 加速30%; 大音量重低音 = 沿声浪力度方向加速50%驱散;
+        // 头虫决策方向=每发射器共享随机源(全群同向转向=群体响应, 不各自乱飞);
+        // 强度受声浪系数节制; 脉冲0.3s(CPU包络)后 seek 自然回位。
+        float soundSpdMul16 = 1.0;
+        {
+            float3 sndA = soundEventAmp(int(p.extra.y), type);
+            if(sndA.z > 0.0 && (sndA.x > 0.01 || sndA.y > 0.01)){
+                float sndW = min(sndA.x + sndA.y, 1.0);
+                float3 hdS = normalize(vel + float3(1e-5, 0.0, 1e-5));
+                int emIdS = int(p.extra.y);
+                float leadSeed = (emIdS >= 0) ? (float(emIdS) * 0.731 + 0.37) : frac(seed);
+                float3 dirS = soundPerpDir(hdS, leadSeed, sndA.z);
+                float3 fdS = soundForceDir();
+                if(sndA.y > 0.01 && dot(fdS, fdS) > 0.5) dirS = fdS;   // 驱散: 声浪力度方向
+                soundSpdMul16 = soundSpeedMul(sndA);
+                velDes = lerp(velDes, dirS * (maxSpeed * soundSpdMul16), sndW);
+                alignK = alignK * (1.0 + 3.0 * sndW);
+            }
+        }
+
         // === 刚性稳定钳(显式欧拉) ===
         // seek/hover均为∝速度力, 收敛速率 rate=(alignK+hoverTend*2)*massInv;
         // 显式积分稳定域 rate·dt≤1, 超出则逐帧过冲=速度方向隔帧左右翻转,
@@ -246,7 +268,8 @@
             // 吸引环绕(orbit>2)期望0.8×沿用+0.6; 驱离逃离3.0×需+2.0(#15665加倍)
             float steerCap = (fishSteerOrbit > 2.0) ? 0.6 : 2.0;
             float steerBoost = clamp(fishSteerW, 0.0, 1.0) * steerCap;
-            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost + steerBoost);
+            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost + steerBoost)
+                              * soundSpdMul16;   // 声浪事件加速上限同步放宽
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
         }

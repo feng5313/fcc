@@ -132,6 +132,130 @@ void AirWaveSystem::runAnalysisSystemAudio() {
     m_analysis.midEnergy = (std::isfinite(mid)) ? mid : 0;
     m_analysis.trebleEnergy = (std::isfinite(treble)) ? treble : 0;
     m_analysis.totalEnergy = m_analysis.bassEnergy + m_analysis.midEnergy + m_analysis.trebleEnergy;
+    pushOnsetSample(bandEnergy);  // 声浪事件过滤: 低频谱通量起音(节律/大音量重低音)
+}
+
+// ============================================================================
+// 声浪事件过滤: 40~120Hz 六带 log 幅度正差分和 = 谱通量(鼓点攻击沿; 持续低音
+// 不产生通量) → 自适应阈值上穿=起音 → 过滤成两类事件:
+//   节律事件     : 起音强度 ≥ 0.5×近期最强起音(滤掉贝斯16分/杂音),
+//                  且距上次节律事件 ≥ 0.5×节律周期估计(拍内重复起音不重复触发) → 0.3s 脉冲
+//   大音量重低音 : 同一起音 且 低频绝对响度(bass×volume) ≥ 大音量门 → 0.3s 脉冲
+//                  (驱散用, 受 m_disperseEnabled 门控, 默认关)
+// 事件当帧置脉冲 → 同帧传到粒子 uniform(延迟=1渲染帧);
+// 检测端延迟=1分析步(1/60s)+捕获窗。
+// ============================================================================
+void AirWaveSystem::pushOnsetSample(const float* bandEnergy) {
+    // 六带中心频率 40/50/60/80/100/120Hz (runAnalysisSystemAudio 的 freqs[7..12])
+    static const int kBands[kOnsetBands] = {7, 8, 9, 10, 11, 12};
+    float flux = 0.0f;
+    for (int b = 0; b < kOnsetBands; b++) {
+        float e = bandEnergy[kBands[b]];
+        if (!std::isfinite(e) || e < 0.0f) e = 0.0f;
+        // 各带能量运行均值(τ≈2s)作 log 参考; 相对参考的 log 幅度增量=攻击沿
+        if (m_onsetWarm == 0) m_bandRef[b] = e;
+        else m_bandRef[b] += (e - m_bandRef[b]) * (kOnsetDt / 2.0f);
+        float lg = std::log1p(10.0f * e / (m_bandRef[b] + 1e-12f));
+        if (m_onsetWarm > 0) {
+            float d = lg - m_bandLog[b];
+            if (d > 0.0f) flux += d;
+        }
+        m_bandLog[b] = lg;
+    }
+    if (!std::isfinite(flux)) flux = 0.0f;
+    if (m_onsetWarm < kOnsetWarmSamples) { m_onsetWarm++; return; }
+    flux = std::min(flux, 40.0f);
+    m_onsetClock += kOnsetDt;
+    m_onsetFlux = flux;
+
+    // 通量历史环
+    m_onsetHist[m_onsetHistIdx] = flux;
+    m_onsetHistIdx = (m_onsetHistIdx + 1) % kOnsetHistN;
+    if (m_onsetHistCount < kOnsetHistN) m_onsetHistCount++;
+    if (m_onsetHistCount < kOnsetThreshWin) return;
+
+    // 自适应阈值 = 2.0 × 前 kOnsetThreshWin 样本均值; 上穿=起音
+    float sum = 0.0f;
+    for (int k = 1; k <= kOnsetThreshWin; k++)
+        sum += m_onsetHist[(m_onsetHistIdx - 1 - k + 2 * kOnsetHistN) % kOnsetHistN];
+    m_onsetThresh = 2.0f * sum / float(kOnsetThreshWin);
+    float prev = m_onsetHist[(m_onsetHistIdx - 2 + 2 * kOnsetHistN) % kOnsetHistN];
+    bool onset = (flux >= m_onsetThresh) && (prev < m_onsetThresh);
+    if (!onset) return;
+    m_onsetCount++;
+
+    // 近期最强起音(τ≈2s 衰减): 弱起音不算节律事件
+    m_rhythmPeak *= std::exp(-kOnsetDt / 2.0f);
+    constexpr float kOnsetPeakFrac = 0.50f;
+    constexpr float kEventHold = 0.30f;           // 事件脉冲保持时长(需求: 0.3s)
+    float loud = m_analysis.bassEnergy * m_volume;
+    if (!std::isfinite(loud) || loud < 0.0f) loud = 0.0f;
+    bool strong = (m_rhythmPeak <= 0.0f) || (flux >= kOnsetPeakFrac * m_rhythmPeak);
+    if (flux > m_rhythmPeak) m_rhythmPeak = flux;
+    // 节律事件不应期 = 0.5×节律周期估计(滤掉拍内贝斯16分/双踩的重复起音)
+    float refr = std::clamp(0.5f * m_rhythmPeriod, 0.18f, 0.50f);
+
+    // ---- 节律事件 ----
+    if (strong && (m_onsetClock - m_lastRhythmT) >= refr) {
+        float iv = float(m_onsetClock - m_lastRhythmT);
+        if (m_lastRhythmT >= 0.0 && iv >= 0.20f && iv <= 1.80f)
+            m_rhythmPeriod += (iv - m_rhythmPeriod) * 0.25f;
+        m_lastRhythmT = m_onsetClock;
+        m_rhythmIdx++;
+        m_rhythmHold = kEventHold;
+        m_rhythmPulse = 1.0f;
+        // 群飞航向偏航: 每节律事件 ±90°, 0.3s 平滑过渡(群飞锚点航点旋转)
+        m_yawFrom = m_yawCur;
+        m_yawTarget = m_yawFrom + ((frand::u32() & 1u) ? 1.5707963f : -1.5707963f);
+        m_yawRamp = 0.0f;
+        recordSoundEvent(0, flux, loud);
+    }
+    // ---- 大音量重低音事件(驱散, 默认关) ----
+    if (m_disperseEnabled && (m_onsetClock - m_lastDisperseT) >= 0.25) {
+        constexpr float kLoudMin = 7.0e-4f;     // 大音量门(实测低频 p94 附近)
+        constexpr float kLoudRange = 1.8e-3f;   // 满幅区间(实测峰值 ≈2.5e-3)
+        float amp = std::clamp((loud - kLoudMin) / kLoudRange, 0.0f, 1.0f);
+        if (amp > 0.0f) {
+            m_lastDisperseT = m_onsetClock;
+            m_disperseIdx++;
+            m_disperseHold = kEventHold;
+            m_dispersePulse = 1.0f;
+            recordSoundEvent(1, flux, loud);
+        }
+    }
+}
+
+void AirWaveSystem::recordSoundEvent(int type, float strength, float loud) {
+    SoundEventRec& r = m_eventRec[m_eventRecIdx];
+    r.t = platformGetTime();
+    r.type = type;
+    r.strength = strength;
+    r.loud = loud;
+    m_eventRecIdx = (m_eventRecIdx + 1) % kEventRecN;
+    if (m_eventRecCount < kEventRecN) m_eventRecCount++;
+}
+
+AirWaveSystem::SoundEventStats AirWaveSystem::getSoundEventStats() const {
+    SoundEventStats s;
+    s.rhythmCount = m_rhythmIdx;
+    s.disperseCount = m_disperseIdx;
+    s.onsetCount = m_onsetCount;
+    s.flux = m_onsetFlux;
+    s.thresh = m_onsetThresh;
+    s.peak = m_rhythmPeak;
+    s.bass = m_analysis.bassEnergy;
+    s.loud = m_analysis.bassEnergy * m_volume;
+    s.period = m_rhythmPeriod;
+    s.disperseEnabled = m_disperseEnabled;
+    return s;
+}
+
+void AirWaveSystem::getSoundEvents(std::vector<SoundEventRec>& out) const {
+    out.clear();
+    for (int i = 0; i < m_eventRecCount; i++) {
+        int src = (m_eventRecIdx - m_eventRecCount + i + kEventRecN) % kEventRecN;
+        out.push_back(m_eventRec[src]);
+    }
 }
 
 // ============================================================================
@@ -421,6 +545,25 @@ void AirWaveSystem::computeIntensity(float dt) {
     // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
     m_currentMult = eventBoost;
 
+    // ---- 声浪事件脉冲包络: 事件触发→1, 0.3s 高电平后 τ=0.12s 衰减 ----
+    // (事件本体的触发/限速在 pushOnsetSample; 此处只做包络时间推进)
+    m_rhythmHold = std::max(m_rhythmHold - dt, 0.0f);
+    if (m_rhythmHold > 0.0f) m_rhythmPulse = 1.0f;
+    else m_rhythmPulse *= std::exp(-dt / 0.12f);
+    if (m_rhythmPulse < 1e-3f) m_rhythmPulse = 0.0f;
+    m_disperseHold = std::max(m_disperseHold - dt, 0.0f);
+    if (m_disperseHold > 0.0f) m_dispersePulse = 1.0f;
+    else m_dispersePulse *= std::exp(-dt / 0.12f);
+    if (m_dispersePulse < 1e-3f) m_dispersePulse = 0.0f;
+    // 群飞航向偏航: 0.3s 平滑过渡到新目标角(每节律事件 ±90°)
+    if (m_yawRamp < 1.0f) {
+        m_yawRamp = std::min(1.0f, m_yawRamp + dt / 0.30f);
+        float e = m_yawRamp * m_yawRamp * (3.0f - 2.0f * m_yawRamp);  // smoothstep
+        m_yawCur = m_yawFrom + (m_yawTarget - m_yawFrom) * e;
+    } else {
+        m_yawCur = m_yawTarget;
+    }
+
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
     // t = clamp((bassRatio - burstDriveBase) / burstDriveRange, 0, 1)
     // 仅在窗口开着或需要清零时回调，避免每帧冗余写 0
@@ -527,6 +670,7 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     if (!m_enabled) {
         setDirectWind(false, 0, 0, 0, 0);
         setClothWind(false, 0, 0);
+        resetBehaviorEnvelopes();   // 残留声浪事件脉冲不得继续驱动粒子行为
         if (m_bassDrivePushed) {
             plugins().setBassBurstDrive(0.0f, 0.0f);
             m_bassDrivePushed = false;
@@ -555,12 +699,23 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     // ============================================================
     if (dt > 0.0f && m_sysCapture.isReady()) {
         m_analysisAccumulator += dt;
-        constexpr float ANALYSIS_INTERVAL = 1.0f / 30.0f;
+        // 频谱分析 60Hz: 声浪事件(节律/重低音)检测延迟 = 1分析步(16.7ms)+捕获窗,
+        // 保证事件到粒子行为 < 50ms
+        constexpr float ANALYSIS_INTERVAL = 1.0f / 60.0f;
+        bool analysed = false;
         if (m_analysisAccumulator >= ANALYSIS_INTERVAL) {
             m_analysisAccumulator = std::fmod(m_analysisAccumulator, ANALYSIS_INTERVAL);
             runAnalysisSystemAudio();
-            if (m_soundFieldEnabled)
+            analysed = true;
+        }
+        // 声场冲击事件仍按 30Hz 节拍(与原行为一致)
+        if (analysed && m_soundFieldEnabled) {
+            m_sfAccumulator += dt;
+            constexpr float SF_INTERVAL = 1.0f / 30.0f;
+            if (m_sfAccumulator >= SF_INTERVAL) {
+                m_sfAccumulator = std::fmod(m_sfAccumulator, SF_INTERVAL);
                 detectSoundFieldEvents(dt);
+            }
         }
     }
     computeIntensity(dt);
@@ -678,6 +833,7 @@ void frameUpdateAirwave() {
     // 面板UI每帧从g_config初始化显示, 面板关闭时参数仍来自g_config。
     g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
     g_airwave.setSoundField(g_config.airwaveSoundField);
+    g_airwave.setDisperseEnabled(g_config.airwaveDisperse);  // 大音量重低音驱散(默认关)
     g_airwave.setVolume(g_config.airwaveVolume);
     g_airwave.setDuration(g_config.airwaveDuration);
     g_airwave.setWavelength(g_config.airwaveWavelength);
@@ -776,6 +932,7 @@ void frameUpdateAirwave() {
         // 声浪不活跃: 关闭直接风力+布料风力, 恢复布料override和forceDisable
         setDirectWind(false, 0, 0, 0, 0);
         setClothWind(false, 0, 0);
+        g_airwave.resetBehaviorEnvelopes();  // 残留事件脉冲不得持续驱动粒子行为
         g_airwave.restoreClothOverride();
         setClothForceDisable(false);
         // 清低音爆发驱动残留(视频模式切入/声浪关闭瞬间,

@@ -11,6 +11,8 @@
                     bool mouseEvtH = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
                     bool fleeEvtH = (bioThreatD < 1e8);
                     bool evtH = mouseEvtH || fleeEvtH;
+                    // 头鱼声浪事件(节律/驱散): 航点重决策 — 成员随头鱼航点整体转向,
+                    // 不各自响应(成员M分支/J2链不吃声浪事件)
                     float3 dirWpH = vel;
                     if(mouseEvtH){
                         // 事件航点方向=3D背离向(同单鱼dirWpW; 混速向
@@ -18,6 +20,15 @@
                         dirWpH = fleeDirStable(float3(fishSteerDir2, fishSteerDirZ), vel);
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
+                    } else if(soundEvtW){
+                        // 声浪事件方向: 移动方向垂直平面随机90°转向(同单鱼);
+                        // 大音量重低音驱散期 = 声浪力度方向
+                        float3 hdSH = normalize(dirWpH + float3(1e-6, 0.0, 1e-6));
+                        dirWpH = soundPerpDir(hdSH, seed, sndAF.z);
+                        float3 fdSH = soundForceDir();
+                        if(sndAF.y > 0.01 && dot(fdSH, fdSH) > 0.5) dirWpH = fdSH;
+                        dirWpH.y *= 0.35;
+                        dirWpH = normalize(dirWpH + float3(1e-6, 0.0, 1e-6));
                     }
                      // 事件俯仰同dirWpW(均匀[-60°,+60°]含0°, 无轴向偏好)
                      if(evtH && length(dirWpH) > 0.5){
@@ -71,6 +82,11 @@
                            && length(dirWpH) > 0.5
                            && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
                             evtReH = true;
+                        // 声浪事件重决策门(同单鱼S分支): 航点方向与声浪转向向不符才重决策
+                        if(soundEvtW && cellWp && length(headWp - pos) > 1.0
+                           && length(dirWpH) > 0.5
+                           && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
+                            evtReH = true;
                          // 存储航点水值复检(#2079, 同S分支; 头鱼航点被成员拷贝)
                          // #2225: wmOn6(全屏mode5=false)旁路。
                          bool wpBadW_H = (wmOn6 && cellWp
@@ -112,7 +128,7 @@
                                    // 头鱼出生idle=整群出生即悬停)
                                    bool firstWpH = !haveWp;
                                    int restH = 0;
-                                    if(restGate6 && !evtH && !firstWpH){
+                                     if(restGate6 && !evtH && !soundEvtW && !firstWpH){
                                        // #12181 慢游期满必巡航(单向链, 同S)
                                        if(restLegH && p.extra3.y > 4.4){
                                            restH = 0;
@@ -126,7 +142,7 @@
                                        else if(diceH < 0.40) restH = 5;
                                        else if(fromIdleH) restH = 5;
                                        }
-                                    } else if(!evtH && fromIdleH && !firstWpH){
+                                    } else if(!evtH && !soundEvtW && fromIdleH && !firstWpH){
                                         // #12170/#12176 idle出口约束覆盖掷骰
                                         // 跳过路径(同S分支)
                                         restH = 5;
@@ -157,7 +173,7 @@
                                      int bestCell;
                                      float3 wpExH = pos;   // #10478 意图精确点
                                      // #12342 首决策不走自身格(同S分支)
-                                     if((restH == 4 || fromIdleH) && !firstWpH){
+                                     if((restH == 4 || (fromIdleH && !soundEvtW)) && !firstWpH){
                                         bestCell = int(bioCellIndex(clamp(ccH,
                                                  int3(1, 1, 1),
                                                  int3(bioDim()) - int3(2, 2, 2))));
