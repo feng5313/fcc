@@ -86,7 +86,7 @@
 #include "dx11_ripples.h"   // ripples域 — 注入链路统计 (#2527)
 #include "dx11_sky.h"       // sky域 — 云轨迹笔迹注入/状态取证 (#2730)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
-#include "airwave.h"        // airwave域 — 声浪行为开关/状态, 无UI仅RPC
+#include "airwave.h"        // airwave域 — 声浪行为开关/状态, 无UI仅RPC (#3500)
 #include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
 
@@ -1828,7 +1828,7 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
 }
 
 // ============================================================================
-// airwave 域: 声浪行为开关 — 无UI, 仅设置文件+RPC
+// airwave 域 (#3500 风主#17048): 声浪行为开关 — 无UI, 仅设置文件+RPC
 //   disperse {on?=toggle}  大音量超重低音驱散(昆虫/飞鸟/鱼群 沿声浪力度方向驱散)开关, 默认关
 //   info                  声浪行为实时状态(节律脉冲/驱散驱动/强度)
 // ============================================================================
@@ -1850,24 +1850,6 @@ static bool rpcAirwave(const char* op, const nlohmann::json& args,
         out["soundPulse"] = airwave::g_airwave.getSoundPulse();
         out["disperseDrive"] = airwave::g_airwave.getDisperseDrive();
         out["intensity"] = airwave::g_airwave.getAnalysis().intensity;
-        out["bass"] = airwave::g_airwave.getAnalysis().bassEnergy;
-        // 节律跟踪诊断: 事件数/起音数/最近起音触发响应/锁定/周期一致次数/周期s/周期性强度AC(T)/AC(0)/
-        // 当前拍段/近期段最强通量/起音阈值/最近通量/最近起音间隔s/限速剩余s; fluxHist=最近120样本[时刻,通量]
-        auto sd = airwave::g_airwave.getSoundDebug();
-        out["events"] = sd.events;     out["onsets"] = sd.onsets;
-        out["rhythmOk"] = sd.rhythmOk; out["locked"] = sd.locked;
-        out["tCons"] = sd.tConsistent; out["period"] = sd.period;
-        out["acRatio"] = sd.acRatio;   out["segLast"] = sd.segLast;
-        out["runMax"] = sd.runMax;     out["fluxThresh"] = sd.fluxThresh;
-        out["flux"] = sd.fluxLast;     out["lastIntv"] = sd.lastIntv;
-        out["eventCd"] = sd.eventCd;
-        std::vector<airwave::AirWaveSystem::FluxRec> hist;
-        airwave::g_airwave.getFluxHistory(hist);
-        nlohmann::json fh = nlohmann::json::array();
-        size_t from = hist.size() > 120 ? hist.size() - 120 : 0;
-        for (size_t i = from; i < hist.size(); i++) fh.push_back({hist[i].t, hist[i].v});
-        out["fluxHist"] = fh;
-        out["fluxClock"] = airwave::g_airwave.getFluxClock();
         return true;
     }
     return false;
@@ -2651,7 +2633,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
             {"log", rpcLog}, {"debug", rpcDebug}, {"llm", fccrpc::rpcLlm},
             {"cursor", fccrpc::rpcCursor}, {"net", fccrpc::rpcNet}, {"hotreload", rpcHotreload},
             {"plugin", rpcPlugin}, {"ocean", rpcOcean}, {"ripples", rpcRipples},
-            {"airwave", rpcAirwave},   // 声浪行为开关/状态, 无UI仅RPC
+            {"airwave", rpcAirwave},   // (#3500) 声浪行为开关/状态, 无UI仅RPC
             {"sky", rpcSky},   // #2730
             {"perf", rpcPerf},
             {"tray", rpcTray},   // (#3415) 系统托盘+桌面快捷方式

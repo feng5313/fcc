@@ -109,40 +109,18 @@ public:
     // 获取当前力度倍率
     float getCurrentMultiplier() const { return m_currentMult; }
 
-    // 声浪节律脉冲 0~1: 节律事件(起音间隔过滤)触发, 0.2s高电平后指数衰减 τ≈0.15s,
-    // 供粒子 昆虫/飞鸟/鱼群 节律响应(垂直平面随机转向+短加速); 事件驱动而非连续强度
+    // 声浪行为脉冲 0~1 (#3500): 节拍/重低音事件包络(快攻慢衰 τ≈0.25s), 供粒子
+    // 昆虫/飞鸟/鱼群 惊响应(随机转向+短加速); 事件驱动而非连续强度 → 低音持续不会一直驱散
     float getSoundPulse() const { return m_soundPulse; }
-    // 声浪事件索引(每个放行的节律事件+1, 取模64): GPU 随机转向按事件取hash → 同一脉冲内方向
-    // 稳定(按墙钟时间分桶会在脉冲中途换向→昆虫/鸟冲量正负抵消=无响应)
+    // 声浪事件索引(每新节拍/爆发+1, 取模64): GPU 随机转向按事件取hash → 同一脉冲内方向
+    // 稳定(按墙钟时间分桶会在脉冲中途换向→昆虫/鸟冲量正负抵消=无响应, #17056)
     int getSoundEventIdx() const { return m_soundEventIdx; }
-    // 节律跟踪诊断(RPC airwave/info): 事件数/起音数/最近起音触发响应/锁定/周期一致次数/
-    // 周期/周期性强度/当前拍段/近期最强通量/起音阈值/最近通量/最近起音间隔/限速剩余
-    struct SoundDebug {
-        int events; int onsets; int rhythmOk; int locked; int tConsistent;
-        float period; float acRatio; int segLast; float runMax;
-        float fluxThresh; float fluxLast; float lastIntv; float eventCd;
-    };
-    SoundDebug getSoundDebug() const {
-        return SoundDebug{m_soundEventIdx, m_onsetCount, m_rhythmOk, m_beatLocked ? 1 : 0, m_TConsistent,
-                          m_periodT, m_acRatio, m_segLast, m_runMax,
-                          m_fluxThresh, m_fluxLast, m_lastIntv, m_soundEventCd};
-    }
-    // 通量历史(时间有序 [时刻, 通量], 最早→最新) 与采样时钟 — 供RPC离线验证对齐
-    struct FluxRec { double t; float v; };
-    void getFluxHistory(std::vector<FluxRec>& out) const {
-        out.clear();
-        for (int i = 0; i < m_fluxN; i++) {
-            int src = (m_fluxIdx - m_fluxN + i + FLUX_N) % FLUX_N;
-            out.push_back(FluxRec{m_fluxClock - (m_fluxN - i) / 30.0, m_flux[src]});
-        }
-    }
-    double getFluxClock() const { return m_fluxClock; }
-    // 超重低音驱散驱动 0~1: bassBurst 事件 × 大音量(绝对低频能量×音量滑条),
+    // 超重低音驱散驱动 0~1 (#3500): bassBurst 事件 × 大音量(绝对低频能量×音量滑条),
     // 衰减 τ≈0.3s; 粒子沿声浪力度方向(directWind)被驱散
     float getDisperseDrive() const { return m_disperseDrive; }
     // 行为包络归零 (声浪不活跃/禁用时调用, 防止残留脉冲持续驱动粒子)
-    void resetBehaviorEnvelopes() { m_soundPulse = 0.0f; m_soundHold = 0.0f; m_disperseDrive = 0.0f; }
-    // 超重低音驱散开关: 默认关, config.airwaveDisperse(设置文件/RPC)控制
+    void resetBehaviorEnvelopes() { m_soundPulse = 0.0f; m_disperseDrive = 0.0f; }
+    // 超重低音驱散开关 (#3500 风主#17048): 默认关, config.airwaveDisperse(设置文件/RPC)控制
     void setDisperseEnabled(bool v) { m_disperseEnabled = v; if (!v) m_disperseDrive = 0.0f; }
     bool isDisperseEnabled() const { return m_disperseEnabled; }
 
@@ -166,10 +144,6 @@ private:
     // ---- 分析逻辑 ----
     void runAnalysisSystemAudio();  // 从系统音频捕获获取最新窗口做 Goertzel 分析
     void computeIntensity(float dt);
-    // 节律跟踪: pushFluxSample 由 runAnalysisSystemAudio 每次分析调用(30Hz) — 低频谱通量样本
-    // 入环 + 自适应阈值起音检测 + 拍段内响应; updateBeatLock 每15样本 — 通量自相关周期/锁定/相位
-    void pushFluxSample(const float* bandEnergy);
-    void updateBeatLock();
     void applyForces(float dt);
     void detectSoundFieldEvents(float dt);
 
@@ -249,46 +223,14 @@ private:
     // 是否已推送过 bass drive（用于边沿清零，避免每帧写 0）
     bool m_bassDrivePushed = false;
 
-    // 声浪节律脉冲: 节律事件(通量跟踪放行)触发→1, 0.2s高电平后指数衰减; 禁用/无捕获时归零
+    // 声浪行为脉冲 (#3500): beat/bassBurst 触发→1, 指数衰减; 禁用/无捕获时归零
     float m_soundPulse = 0.0f;
-    float m_soundHold = 0.0f;    // 节律脉冲高电平保持计时(0.2s)
-    float m_soundEventCd = 0.0f; // 节律响应限速(1秒内最多一次)
-    double m_lastOnsetT = -1.0;  // 上次起音时刻(通量时钟, 间隔诊断)
-    int m_fireSeg = -1;          // 上次响应所在拍段(每拍段最多响应一次)
-    float m_fireFlux = 0.0f;     // 上次响应的起音强度(同段内≥2×才允许再响应)
-
-
-    // ---- 声浪节律跟踪: 低频谱通量 + 通量自相关周期锁定 + 拍段内最强起音响应 ----
-    // 起音 = 30~120Hz 六带 log 幅度正差分和(谱通量)首次上穿 自适应阈值(K×局部均值);
-    // 周期 = 通量自相关谐波和 AC(L)+0.5AC(2L) 最大滞后(0.33~1.2s), AC(T)/AC(0)≥阈值且
-    // 连续一致 → 锁定; 相位 = 拍均通量最大的网格起点; 响应 = 每拍段首个 ≥0.5×近期最强 的起音.
-    // 原能量比起音(低频/快速均值施密特)在流行乐上仅18%落在鼓点±80ms且晚100ms, 无法跟踪节律
-    static constexpr int FLUX_N = 480;         // 通量历史(30Hz × 16s)
-    static constexpr int FLUX_BANDS = 6;       // 40/50/60/80/100/120Hz
-    float m_flux[FLUX_N] = {};                 // 低频谱通量样本
-    double m_fluxClock = 0.0;                  // 通量采样时钟(每样本+1/30s)
-    int m_fluxIdx = 0; int m_fluxN = 0;        // 环形写指针 / 已填样本数
-    int m_fluxWarm = 0;                        // 预热计数(前60样本=2s不入环: 各带参考均值未稳)
-    float m_bandRef[FLUX_BANDS] = {};          // 各带能量运行均值(τ≈2s, log 参考)
-    float m_bandLog[FLUX_BANDS] = {};          // 上次各带 log 值
-    int m_fluxSinceAc = 0;                     // 距上次自相关更新的样本数
-    float m_periodT = 0.0f;                    // 节律周期(0=未知)
-    float m_acRatio = 0.0f;                    // 周期性强度 AC(T)/AC(0)
-    int m_TConsistent = 0;                     // 周期连续一致(±4%)次数
-    bool m_beatLocked = false;                 // 节律锁定
-    double m_gridT0 = 0.0;                     // 拍段网格起点: 拍段k = [T0+kT, T0+(k+1)T)
-    bool m_gridT0Valid = false;                // 网格起点是否已锚定(相位粘滞)
-    int m_segLast = -1; float m_segMax = 0.0f; // 当前拍段内最强通量
-    float m_runMax = 0.0f;                     // 近期各拍段最强通量(段切换时按0.5衰减更新)
-    float m_fluxThresh = 0.0f;                 // 最近起音阈值 K×局部均值(诊断)
-    float m_fluxLast = 0.0f;                   // 最近通量样本(诊断)
-    int m_onsetCount = 0;                      // 起音总数(诊断)
-    int m_rhythmOk = 0;                        // 最近起音是否触发了响应(诊断)
-    float m_lastIntv = 0.0f;                   // 最近起音间隔(诊断)
-    int m_histFilled = 0;        // 能量历史预热计数: 未满256前整缓冲区跟随当前采样
+    int m_histFilled = 0;        // 能量历史预热计数(#3500): 未满256前整缓冲区跟随当前采样
+    float m_bassFast = 0.0f;     // 低频快速均值 τ≈0.35s (节律脉冲参考值, #3500)
+    float m_totalFast = 0.0f;    // 全频快速均值 τ≈0.35s
     int m_soundEventIdx = 0;    // 声浪事件计数(节律桶)
     float m_disperseDrive = 0.0f;  // 超重低音驱散驱动 (bassBurst×大音量, 指数衰减)
-    bool m_disperseEnabled = false; // 驱散开关(默认关)
+    bool m_disperseEnabled = false; // 驱散开关(默认关, #17048)
 
     // 律动检测历史采样累加器 (fps解耦, 固定60采样/秒)
     float m_beatAccumulator = 0;

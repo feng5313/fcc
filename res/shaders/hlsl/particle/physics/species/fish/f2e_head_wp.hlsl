@@ -10,9 +10,8 @@
                     schoolJoin = true;
                     bool mouseEvtH = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
                     bool fleeEvtH = (bioThreatD < 1e8);
-        // 头鱼: 声浪事件并入 — 成员随头鱼航点整体转向, 不各自响应
-        bool evtH = mouseEvtH || fleeEvtH;          // 逃离事件(驱离/威胁): 全速档+事件航点
-        bool sndH = soundEvtW && !evtH;             // 纯声浪节律: 普通档航点重决策(90°转向)
+        // 头鱼: 声浪事件并入(#3500 #17042) — 成员随头鱼航点整体转向, 不各自响应
+        bool evtH = mouseEvtH || fleeEvtH || soundEvtW;
         float3 dirWpH = vel;
                     if(mouseEvtH){
                         // 事件航点方向=3D背离向(同单鱼dirWpW; 混速向
@@ -21,14 +20,12 @@
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
                     } else if(soundEvtW){
-                        // 头鱼节律响应: 移动方向垂直平面随机90°转向(偏水平),
-                        // 成员随头鱼航点整体转向; 驱散期偏向声浪力度方向
-                        float3 hdSH = normalize(dirWpH + float3(1e-6, 0.0, 1e-6));
-                        dirWpH = soundPerpDir(hdSH, seed, sndAF.w);
+                        // 头鱼节律响应=保持航向(dirWpH=当前速度/头朝向)+惊逃档短冲刺:
+                        // 群随头鱼同向加速, 不散群(#17056); 驱散期偏向声浪力度方向
                         float3 disSH = soundForceDirP();
-                        if(sndAF.y > 0.5 && dot(disSH, disSH) > 0.5) dirWpH = disSH;
-                        dirWpH.y *= 0.3;
-                        dirWpH = normalize(dirWpH);
+                        if(sndAF.y > 0.0 && dot(disSH, disSH) > 0.5){
+                            dirWpH = normalize(lerp(normalize(dirWpH + float3(1e-6, 0.0, 1e-6)), disSH, min(sndAF.y * 1.5, 1.0)));
+                        }
                     }
                      // 事件俯仰同dirWpW(均匀[-60°,+60°]含0°, 无轴向偏好)
                      if(evtH && length(dirWpH) > 0.5){
@@ -76,7 +73,7 @@
                         }
                     } else {
                         // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
-                         bool evtReH = ((evtH || sndH) && !isEvtWpH);   // 声浪节律亦触发重决策(普通档)
+                        bool evtReH = (evtH && !isEvtWpH);
                         if(evtH && isEvtWpH && cellWp
                            && length(headWp - pos) > 1.0
                            && length(dirWpH) > 0.5

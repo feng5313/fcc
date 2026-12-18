@@ -132,7 +132,6 @@ void AirWaveSystem::runAnalysisSystemAudio() {
     m_analysis.midEnergy = (std::isfinite(mid)) ? mid : 0;
     m_analysis.trebleEnergy = (std::isfinite(treble)) ? treble : 0;
     m_analysis.totalEnergy = m_analysis.bassEnergy + m_analysis.midEnergy + m_analysis.trebleEnergy;
-    pushFluxSample(bandEnergy);   // 节律跟踪: 低频谱通量样本(30Hz)
 }
 
 // ============================================================================
@@ -324,125 +323,6 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
     }
 }
 
-
-// ============================================================================
-// 节律跟踪: 低频谱通量 → 起音 → 周期锁定 → 拍段内响应
-//   通量 = 40~120Hz 六带 log 幅度正差分和(鼓点攻击沿, 持续低音不产生通量), 每次分析一样本(30Hz)
-//   起音 = 通量首次上穿 自适应阈值 K×局部均值(±1.5s)
-//   周期 = 16s 窗通量自相关 谐波和 AC(L)+0.5AC(2L) 最大滞后(0.33~1.2s, 抛物线细化);
-//          AC(T)/AC(0) ≥ 0.17 且周期连续一致(±4%) → 锁定(迟滞: 低于0.7倍才解锁)
-//   相位 = 拍均通量最大的网格起点(段起点落在最强击点上)
-//   响应 = 锁定时每拍段首个 ≥0.5×近期段最强 的起音, 且距上次响应≥1s
-// ============================================================================
-void AirWaveSystem::pushFluxSample(const float* bandEnergy) {
-    static const int bandIdx[FLUX_BANDS] = {7, 8, 9, 10, 11, 12};   // freqs[] 40/50/60/80/100/120Hz
-    float flux = 0.0f;
-    constexpr float kRef = (1.0f / 30.0f) / 2.0f;   // 各带参考均值 τ≈2s
-    for (int b = 0; b < FLUX_BANDS; b++) {
-        float e = bandEnergy[bandIdx[b]];
-        if (!std::isfinite(e) || e < 0.0f) e = 0.0f;
-        if (m_fluxN < 1) m_bandRef[b] = e; else m_bandRef[b] += (e - m_bandRef[b]) * kRef;
-        float v = std::log1p(10.0f * e / (m_bandRef[b] + 1e-12f));
-        if (m_fluxN >= 1) { float d = v - m_bandLog[b]; if (d > 0.0f) flux += d; }
-        m_bandLog[b] = v;
-    }
-    if (!std::isfinite(flux)) flux = 0.0f;
-    // 预热: 前2s各带参考均值未稳(起步瞬态产生巨型通量→误锁), 不入环
-    if (m_fluxWarm < 60) { m_fluxWarm++; return; }
-    flux = std::min(flux, 40.0f);
-    m_fluxClock += 1.0 / 30.0;
-    m_flux[m_fluxIdx] = flux; m_fluxIdx = (m_fluxIdx + 1) % FLUX_N;
-    if (m_fluxN < FLUX_N) m_fluxN++;
-    m_fluxLast = flux;
-    if (++m_fluxSinceAc >= 15) { m_fluxSinceAc = 0; updateBeatLock(); }
-    if (m_fluxN < 91) return;
-
-    // 自适应阈值: 局部均值(±1.5s) × K
-    float sum = 0.0f;
-    for (int k = 45; k >= -45; k--) sum += m_flux[(m_fluxIdx - 1 + k + FLUX_N) % FLUX_N];
-    m_fluxThresh = 2.5f * sum / 91.0f;
-    float prev = m_flux[(m_fluxIdx - 2 + FLUX_N) % FLUX_N];
-    bool onset = (flux >= m_fluxThresh) && (prev < m_fluxThresh) && (flux >= prev);
-
-    // 拍段统计(每样本): 段长=T(T>1.25s时减半, 半速感段落仍可每~1s响应一次); 段切换时 近期段最强 按切换段数减半衰减后与上段最强取大
-    float segT = m_periodT;
-    while (segT > 1.25f) segT *= 0.5f;
-    int seg = (m_beatLocked && m_periodT > 0.0f) ? (int)std::floor((m_fluxClock - m_gridT0) / segT) : -1;
-    if (seg >= 0 && seg != m_segLast) {
-        if (m_segLast >= 0 && seg > m_segLast)
-            m_runMax = std::max(m_runMax * std::pow(0.5f, float(seg - m_segLast)), m_segMax);
-        else if (m_segLast >= 0) m_fireSeg = -1;   // 相位重锚导致段号回跳: 不再用旧段号拦截
-        m_segMax = 0.0f; m_segLast = seg;
-    }
-    if (seg >= 0) m_segMax = std::max(m_segMax, flux);
-    m_rhythmOk = 0;
-    if (!onset) return;
-    m_onsetCount++;
-    if (m_lastOnsetT >= 0.0) m_lastIntv = float(m_fluxClock - m_lastOnsetT);
-    m_lastOnsetT = m_fluxClock;
-
-    // 响应: 锁定时每拍段首个 ≥0.5×近期段最强 的起音; 同段内更强(≥2×已响应强度)的击点可再响应(仍受1s限速)
-    if (seg < 0 || flux < 0.5f * m_runMax || m_soundEventCd > (1.0f / 30.0f)) return;
-    if (seg == m_fireSeg && flux < 2.0f * m_fireFlux) return;
-    m_fireSeg = seg; m_fireFlux = flux; m_rhythmOk = 1;
-    m_soundEventIdx++; m_soundHold = 0.20f; m_soundEventCd = 1.0f;
-    m_soundPulse = 1.0f;   // 0.2s高电平后衰减
-}
-
-void AirWaveSystem::updateBeatLock() {
-    int W = std::min(m_fluxN, FLUX_N);
-    if (W < 240) return;   // 至少8s
-    static float x[FLUX_N];
-    float mean = 0.0f;
-    for (int i = 0; i < W; i++) { x[i] = m_flux[(m_fluxIdx - W + i + FLUX_N) % FLUX_N]; mean += x[i]; }
-    mean /= float(W);
-    float ac0 = 0.0f;
-    for (int i = 0; i < W; i++) { x[i] -= mean; ac0 += x[i] * x[i]; }
-    ac0 = ac0 / float(W) + 1e-12f;
-    constexpr int L0 = 10, L1 = 72;   // 0.33~2.4s(含半速感2拍周期, 段长按上式减半)
-    float ac[2 * 72 + 1];
-    for (int L = L0; L <= 2 * L1; L++) {
-        float s = 0.0f;
-        for (int i = 0; i + L < W; i++) s += x[i] * x[i + L];
-        ac[L] = s / float(W - L);
-    }
-    auto S = [&](int L) { return ac[L] + 0.5f * ac[2 * L]; };   // 谐波和: 偏好基频而非半拍
-    float bestS = -1e30f; int bestL = L0;
-    for (int L = L0; L <= L1; L++) if (S(L) > bestS) { bestS = S(L); bestL = L; }
-    float ym = S(std::max(L0, bestL - 1)), y0 = bestS, yp = S(std::min(L1, bestL + 1));
-    float den = ym - 2.0f * y0 + yp;
-    float frac = (std::fabs(den) > 1e-12f) ? std::clamp(0.5f * (ym - yp) / den, -0.5f, 0.5f) : 0.0f;
-    float Tn = (float(bestL) + frac) / 30.0f;
-    m_acRatio = ac[bestL] / ac0;
-    m_TConsistent = (m_periodT > 0.0f && std::fabs(Tn - m_periodT) <= 0.04f * m_periodT) ? m_TConsistent + 1 : 1;
-    m_periodT = (m_periodT > 0.0f && m_TConsistent > 1) ? 0.7f * m_periodT + 0.3f * Tn : Tn;
-    constexpr float R = 0.17f;
-    m_beatLocked = m_beatLocked ? (m_acRatio >= 0.7f * R && m_TConsistent >= 2)
-                                : (m_acRatio >= R && m_TConsistent >= 3);
-    if (!m_beatLocked) return;
-    // 相位: 拍均通量最大的网格起点
-    float Lf = m_periodT * 30.0f; int Lp = std::max(1, (int)Lf);
-    float bestSum = -1e30f; int bestP = 0;
-    for (int p = 0; p < Lp; p++) {
-        float s = 0.0f;
-        for (float pos = float(p); int(pos) + 1 < W; pos += Lf) {
-            int i = int(pos);
-            s += x[i] + 0.5f * (x[std::max(0, i - 1)] + x[std::min(W - 1, i + 1)]);
-        }
-        if (s > bestSum) { bestSum = s; bestP = p; }
-    }
-    // 相位粘滞: 新估计与当前网格起点模T比较, 偏差≤0.1T 时缓慢跟随(保持段号连续), 否则重锚
-    double phNew = (m_fluxClock - double(W) / 30.0) + double(bestP) / 30.0;
-    if (m_gridT0Valid) {
-        double dph = std::fmod(phNew - m_gridT0, double(m_periodT));
-        if (dph > 0.5 * m_periodT) dph -= m_periodT; else if (dph < -0.5 * m_periodT) dph += m_periodT;
-        if (std::fabs(dph) <= 0.1 * m_periodT) m_gridT0 += 0.25 * dph;
-        else { m_gridT0 = phNew; m_segLast = -1; m_fireSeg = -1; }
-    } else {
-        m_gridT0 = phNew; m_gridT0Valid = true; m_segLast = -1; m_fireSeg = -1;
-    }
-}
-
 // ============================================================================
 // 分析逻辑: 律动检测 + 力度计算
 // ============================================================================
@@ -550,15 +430,28 @@ void AirWaveSystem::computeIntensity(float dt) {
     // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
     m_currentMult = eventBoost;
 
-    // ---- 声浪节律脉冲包络: 事件由 pushFluxSample(谱通量节律跟踪)触发 → 1, 0.2s高电平后指数衰减 ----
+    // ---- 声浪节律脉冲 (#3500 风主#17056): 低频包络跟随器, 不用离散拍点标志 ----
+    // beatFlag 冷却仅0.15s, 大音量音乐每0.15~0.3s连续触发 → 脉冲永不回落 = 持续驱动
+    // (无节律感; 鱼群航点连续重决策散群)。参考值用快速均值(τ≈0.35s)而非4.3s均值:
+    // 持续响的低音段落0.5s内被均值追平→脉冲归零, 只有鼓点瞬时超出均值的部分产生脉冲
+    // (实测4.3s均值版在响度段落出现3~4s高台)。攻顶瞬时, 释放 τ≈0.15s;
+    // 上升沿(跨0.5)计一次新节拍=新方向桶(GPU hash 源); 静音归零。
     {
-        m_soundEventCd -= dt;
-        if (m_soundHold > 0.0f) {
-            m_soundHold -= dt;
-            m_soundPulse = std::max(m_soundPulse * std::exp(-6.7f * dt), 0.6f);   // 0.2s高电平
-        } else {
-            m_soundPulse *= std::exp(-6.7f * dt);
+        float bassE = std::isfinite(m_analysis.bassEnergy) ? m_analysis.bassEnergy : 0.0f;
+        float totalE = std::isfinite(m_analysis.totalEnergy) ? m_analysis.totalEnergy : 0.0f;
+        float kF = std::min(1.0f, dt / 0.35f);
+        if (m_histFilled <= 1) { m_bassFast = bassE; m_totalFast = totalE; }
+        else {
+            m_bassFast += (bassE - m_bassFast) * kF;
+            m_totalFast += (totalE - m_totalFast) * kF;
         }
+        float bassPulse = std::clamp((bassE - m_bassFast * 1.10f) / (m_bassFast * 1.20f + 1e-7f), 0.0f, 1.0f);
+        float totPulse  = std::clamp((totalE - m_totalFast * 1.10f) / (m_totalFast * 1.20f + 1e-7f), 0.0f, 1.0f);
+        float pulseT = std::max(bassPulse, totPulse);
+        if (!std::isfinite(pulseT) || bassE < 5e-5f) pulseT = 0.0f;
+        if (pulseT >= 0.5f && m_soundPulse < 0.5f) m_soundEventIdx++;
+        if (pulseT > m_soundPulse) m_soundPulse = pulseT;
+        else m_soundPulse *= std::exp(-6.7f * dt);
         float disperseT = 0.0f;
         if (m_disperseEnabled && m_analysis.bassBurstFlag) {
             float loud = std::clamp((m_analysis.bassEnergy * m_volume - 1.5e-3f) / 1.05e-2f, 0.0f, 1.0f);
@@ -676,15 +569,7 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         setDirectWind(false, 0, 0, 0, 0);
         setClothWind(false, 0, 0);
         m_soundPulse = 0.0f;
-        m_soundHold = 0.0f;
         m_disperseDrive = 0.0f;
-        // 节律跟踪复位: 停用期间通量历史过期, 解锁并清拍段状态(通量环保留, 重新启用后按窗重估)
-        m_lastOnsetT = -1.0;
-        m_rhythmOk = 0;
-        m_beatLocked = false;
-        m_TConsistent = 0;
-        m_segLast = -1; m_fireSeg = -1; m_runMax = 0.0f; m_segMax = 0.0f;
-        m_gridT0Valid = false; m_fireFlux = 0.0f;
         if (m_bassDrivePushed) {
             plugins().setBassBurstDrive(0.0f, 0.0f);
             m_bassDrivePushed = false;
@@ -836,7 +721,7 @@ void frameUpdateAirwave() {
     // 面板UI每帧从g_config初始化显示, 面板关闭时参数仍来自g_config。
     g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
     g_airwave.setSoundField(g_config.airwaveSoundField);
-    g_airwave.setDisperseEnabled(g_config.airwaveDisperse);  // 驱散开关(默认关)
+    g_airwave.setDisperseEnabled(g_config.airwaveDisperse);  // #3500 驱散开关(默认关)
     g_airwave.setVolume(g_config.airwaveVolume);
     g_airwave.setDuration(g_config.airwaveDuration);
     g_airwave.setWavelength(g_config.airwaveWavelength);
@@ -935,7 +820,7 @@ void frameUpdateAirwave() {
         // 声浪不活跃: 关闭直接风力+布料风力, 恢复布料override和forceDisable
         setDirectWind(false, 0, 0, 0, 0);
         setClothWind(false, 0, 0);
-        g_airwave.resetBehaviorEnvelopes();  // 残留脉冲不得持续驱动粒子行为
+        g_airwave.resetBehaviorEnvelopes();  // #3500 残留脉冲不得持续驱动粒子行为
         g_airwave.restoreClothOverride();
         setClothForceDisable(false);
         // 清低音爆发驱动残留(视频模式切入/声浪关闭瞬间,
