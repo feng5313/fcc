@@ -76,6 +76,7 @@ bool browseFolder(std::string& outUtf8) {
     fd->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
     bool ok = false;
     // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     if (SUCCEEDED(fd->Show(g_hwnd))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(fd->GetResult(&item))) {

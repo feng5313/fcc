@@ -1651,6 +1651,7 @@ bool showSaveAsDialog() {
     wchar_t fileBuf[MAX_PATH];
     wcsncpy_s(fileBuf, MAX_PATH, defaultPathW.c_str(), _TRUNCATE);
 
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     OPENFILENAMEW ofn = {};
     ofn.lStructSize    = sizeof(ofn);
     ofn.hwndOwner      = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住(GetActiveWindow可能为NULL)

@@ -286,6 +286,7 @@ static void parseThread(std::string path) {
 static void dialogThread() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     wchar_t szFile[MAX_PATH] = L"";
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住

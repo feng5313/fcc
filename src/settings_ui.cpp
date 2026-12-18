@@ -2961,6 +2961,7 @@ void openFileDialogPicker() {
         if (wl > 1) { initDirW.resize(wl - 1);
             MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
     }
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
@@ -3041,6 +3042,7 @@ void openAsLayerPickerDialog() {
         if (wl > 1) { initDirW.resize(wl - 1);
             MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
     }
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
@@ -6988,6 +6990,7 @@ static void renderPluginsInstallSection() {
 #ifdef _WIN32
             std::wstring titleW =
                 fcc::utf8ToWide(_("选择要添加的本地插件/扩展目录"));
+            OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
             BROWSEINFOW bi = {};
             bi.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
             bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
@@ -7827,6 +7830,7 @@ void renderPhysicsParamsWindow() {
             MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl);
           }
         }
+        OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住

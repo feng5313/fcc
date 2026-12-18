@@ -992,6 +992,7 @@ void renderChatWindow() {
     ImGui::SameLine();
     if (ImGui::SmallButton(_("浏览"))) {
 #ifdef _WIN32
+        OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
         BROWSEINFOW bi = {};
         bi.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;

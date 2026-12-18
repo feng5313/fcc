@@ -158,6 +158,19 @@ bool platformWindowIsForeground();
 /// 勾选设置"始终置顶"、插件 window_set_always_on_top、启动初始化均走此统一入口。
 void applyAlwaysOnTop();
 
+/// owned 系统模态对话框(hwndOwner=g_hwnd)期间的 RAII 守卫: Win32 owned 链共享
+/// topmost band, 对话框内部的 z-order 操作可能把 owner 一并迁出 topmost band;
+/// 析构时按进入前快照恢复。仅用 Win32 查询/设置, 主线程与 worker 线程均可构造。
+class OwnedDialogTopmostGuard {
+public:
+    OwnedDialogTopmostGuard();
+    ~OwnedDialogTopmostGuard();
+    OwnedDialogTopmostGuard(const OwnedDialogTopmostGuard&) = delete;
+    OwnedDialogTopmostGuard& operator=(const OwnedDialogTopmostGuard&) = delete;
+private:
+    bool m_wantTopmost;
+};
+
 /// 将文件同时以 CF_HDROP（资源管理器粘贴文件）和 CF_UNICODETEXT（编辑器粘贴路径）放入剪贴板
 bool copyFileToClipboard(const std::string& utf8Path);
 

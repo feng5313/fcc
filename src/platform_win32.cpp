@@ -1494,10 +1494,26 @@ void applyAlwaysOnTop() {
     bool topmost = imageAlwaysOnTop();
     HWND insertAfter = topmost ? HWND_TOPMOST : HWND_NOTOPMOST;
     if (!SetWindowPos(g_hwnd, insertAfter, 0, 0, 0, 0,
-                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
         dbgPrint("[fcc] applyAlwaysOnTop(%d) SetWindowPos 失败: %lu\n",
                  (int)topmost, GetLastError());
     }
+}
+
+static bool hwndInTopmostBand(HWND h) {
+    return h && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST);
+}
+
+OwnedDialogTopmostGuard::OwnedDialogTopmostGuard()
+    : m_wantTopmost(hwndInTopmostBand(g_hwnd)) {}
+
+OwnedDialogTopmostGuard::~OwnedDialogTopmostGuard() {
+    if (hwndInTopmostBand(g_hwnd) == m_wantTopmost)
+        return;
+    SetWindowPos(g_hwnd, m_wantTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    dbgPrint("[fcc] owned 对话框后主窗 topmost band 被迁移(期望%d), 已恢复\n",
+             (int)m_wantTopmost);
 }
 
 // ============================================================================

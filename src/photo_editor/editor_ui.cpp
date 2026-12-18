@@ -5250,6 +5250,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
             if (wl > 1) { initDirW.resize(wl - 1);
                 MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
         }
+        OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
@@ -5361,6 +5362,7 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
             if (wl > 1) { initDirW.resize(wl - 1);
                 MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
         }
+        OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
@@ -6250,6 +6252,7 @@ static void importTextFileIntoBuf(std::vector<char>& buf, codeedit::PanelState& 
             MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl);
         }
     }
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;  // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住

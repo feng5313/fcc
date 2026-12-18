@@ -216,6 +216,7 @@ SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt, // 默认
 
     // 模态期间帧循环暂停: 守卫代打主线程心跳(用户慢慢选路径不误报"卡死")
     watchdog::ModalDialogGuard modalGuard;
+    OwnedDialogTopmostGuard topmostGuard;  // 对话框后主窗 band 被迁移则恢复
     // owner=主窗: 顶置模式下对话框共享topmost band不被主窗盖住
     bool confirmed = SUCCEEDED(dlg->Show(g_hwnd));
 
