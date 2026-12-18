@@ -1737,8 +1737,10 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
 
 // ============================================================================
 // 全屏粒子(发射位置=5)专用呈现层 — 全穿透 DComp overlay 窗口
-// 本模块只负责窗口生命周期/样式/层级/抠洞; 像素呈现由 dx11FsOverlayEnsure/
+// 本模块只负责窗口生命周期/样式/层级; 像素呈现由 dx11FsOverlayEnsure/
 // Present (dx11_context.cpp) 在同设备 DComp 合成交换链上 GPU 完成。
+// 层级: overlay整窗覆盖(不设窗口区域) — 全屏粒子必须铺满整屏, 特效编辑面板
+// (主窗ImGui)之上同样有粒子; overlay命中全穿透, 面板照常可交互。
 // 为什么独立窗口: SetWindowRgn在DComp窗口同时裁剪渲染+命中(区域=可见性=
 // 命中), 单窗口无法"粒子可见且鼠标穿透" — 区域方案粒子拦截鼠标且
 // tile未覆盖处闪烁。WS_EX_TRANSPARENT = 整窗点击/悬停穿透直达桌面,
@@ -1751,7 +1753,6 @@ namespace {
 HWND s_fsOvlHwnd = nullptr;
 bool s_fsOvlShown = false;
 bool s_fsOvlFailed = false; // 创建持续失败→永久停用(防每帧刷错误日志)
-float s_fsOvlLastHole[4] = {-1, -1, -1, -1};
 
 // overlay命中穿透机制 — WS_EX_LAYERED|WS_EX_TRANSPARENT+SLWA(255)。
 // ① WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP窗口无命中穿透(WindowFromPoint
@@ -1816,35 +1817,9 @@ bool fsOvlCreate() {
 //    (MSCTFIME UI/ThumbnailDeviceHelperWnd等)会插在两窗之间, 精确匹配
 //    GetWindow(ovl,GW_HWNDPREV)==主窗会每帧误判抖动。
 
-// 粒子面板打开时从overlay抠洞 (视觉层级=面板在鱼上; 洞内点击穿透到主窗面板)
-void fsOvlUpdateHole() {
-    float hole[4] = {-1, -1, -1, -1};
-    // 图片隐藏模式面板冻结(isPanelOpen保持隐藏前状态) → 不抠洞,
-    // 否则隐藏期间粒子仍被不存在的面板矩形裁剪(与updateWindowHitRegion
-    // 的面板矩形排除同款条件)
-    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen() &&
-        !g_viewer.imageHidden && particles::g_particleUI->isPanelRectValid()) {
-        float pl, pt, pr, pb;
-        particles::g_particleUI->getPanelRect(pl, pt, pr, pb);
-        if (pr > pl && pb > pt) {
-            hole[0] = pl; hole[1] = pt; hole[2] = pr; hole[3] = pb;
-        }
-    }
-    if (memcmp(hole, s_fsOvlLastHole, sizeof(hole)) == 0)
-        return; // 未变化跳过 (防每帧SetWindowRgn的DWM重组合)
-    RECT mr = {0, 0, 0, 0};
-    GetWindowRect(s_fsOvlHwnd, &mr);
-    int sw = mr.right - mr.left, sh = mr.bottom - mr.top;
-    HRGN ovlRgn = CreateRectRgn(0, 0, sw, sh);
-    if (hole[2] > hole[0] && hole[3] > hole[1]) {
-        HRGN panelRgn = CreateRectRgn((int)hole[0], (int)hole[1],
-                                      (int)hole[2] + 1, (int)hole[3] + 1);
-        CombineRgn(ovlRgn, ovlRgn, panelRgn, RGN_DIFF);
-        DeleteObject(panelRgn);
-    }
-    SetWindowRgn(s_fsOvlHwnd, ovlRgn, FALSE); // 调用后系统持有ovlRgn
-    memcpy(s_fsOvlLastHole, hole, sizeof(hole));
-}
+// 不对overlay设窗口区域(不按粒子面板矩形抠洞): 抠洞=面板矩形内粒子被裁掉
+// = "特效编辑面板遮挡全屏粒子"(风主实锤), 且逐帧SetWindowRgn触发DWM重组。
+// 面板与粒子同屏时粒子在上、面板经穿透层照常可交互。
 } // namespace
 
 /// 确保overlay窗口存在且可见, 返回hwnd (主线程consume每帧调用, 幂等轻量)。
@@ -1858,7 +1833,6 @@ HWND platformFsOverlayAcquire() {
     }
     if (!s_fsOvlHwnd || !IsWindow(s_fsOvlHwnd)) {
         s_fsOvlShown = false;
-        s_fsOvlLastHole[0] = -1;
         if (!fsOvlCreate()) {
             s_fsOvlFailed = true;
             return nullptr;
@@ -1870,7 +1844,7 @@ HWND platformFsOverlayAcquire() {
             GetWindow(s_fsOvlHwnd, GW_OWNER) != g_hwnd)
             SetWindowLongPtrW(s_fsOvlHwnd, GWLP_HWNDPARENT, (LONG_PTR)g_hwnd);
         // 跟随主窗移动/缩放 (1:1像素映射前提=overlay rect≡主窗客户区;
-        // 主窗WS_POPUP无边框→GetWindowRect即客户区)。位置变化→抠洞缓存失效。
+        // 主窗WS_POPUP无边框→GetWindowRect即客户区)。
         // 最小化时owner机制已自动隐藏overlay, 跳过同步(rect=-32000无意义,
         // 恢复时顺序/位置由系统与下帧检测恢复)。
         RECT mr = {0, 0, 0, 0}, or_ = {0, 0, 0, 0};
@@ -1899,12 +1873,9 @@ HWND platformFsOverlayAcquire() {
                 SetWindowPos(s_fsOvlHwnd, g_hwnd, mr.left, mr.top,
                              mr.right - mr.left, mr.bottom - mr.top,
                              SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                if (posChanged)
-                    s_fsOvlLastHole[0] = -1; // 窗口坐标域变了, 抠洞重算
             }
         }
     }
-    fsOvlUpdateHole();
     if (!s_fsOvlShown) {
         // (#2595) FCC_HEADLESS=1: FS overlay显示同样抑制(无人值守跑批零桌面干扰)
         static const bool s_headless =

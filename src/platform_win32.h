@@ -232,7 +232,7 @@ bool fccHiddenImageRestoreMsg(UINT msg, WPARAM wParam);
 // 开关, 见platform_win32.cpp fsOvlCreate注释)+GPU呈现(零CPU拉伸)。
 // 鼠标吸引/驱离由GetCursorPos全局轮询驱动, 穿透与交互共存。
 // 像素呈现: dx11FsOverlayEnsure/Present (dx11_context.h)。
-/// 确保overlay窗口存在且可见(含面板抠洞), 返回hwnd; 壁纸模式/失败→nullptr
+/// 确保overlay窗口存在且可见(整窗覆盖, 不按面板抠洞), 返回hwnd; 壁纸模式/失败→nullptr
 HWND platformFsOverlayAcquire();
 /// 隐藏overlay (FS未渲染/粒子关闭/切视频; 隐藏后呈现调用方跳过)
 void platformFsOverlayHide();
