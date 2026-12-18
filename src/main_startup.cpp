@@ -188,8 +188,9 @@ using namespace fcc;
 // (.fcc = FCC多层动画格式)
 // 返回进程退出码（0=成功）
 // ============================================================================
-static int runBuiltinSubcommand(int argc, char** argv) {
-    const char* cmd = argv[1];
+// base: 子命令词在 argv 中的下标(代理前置 --allow-multi 等选项时 ≠1)
+static int runBuiltinSubcommand(int argc, char** argv, int base) {
+    const char* cmd = argv[base];
 
     auto usage = [&]() {
         if (!strcmp(cmd, "convert")) {
@@ -201,17 +202,38 @@ static int runBuiltinSubcommand(int argc, char** argv) {
         }
     };
 
-    if (argc < 4) {
+    if (argc < base + 3) {
         cliPrint(_("错误: 参数不足\n"));
         usage();
         return 1;
     }
-    std::string src = argv[2];
-    std::string dst = argv[3];
+    std::string src = argv[base + 1];
+    std::string dst = argv[base + 2];
+
+    // 相对路径解析: 代理 fcc.exe 把子进程 cwd 设为 exe 目录(丢失用户 shell cwd),
+    // 经 FCC_CLI_CWD(调用者cwd)还原。src 须存在(进程cwd优先, 再FCC_CLI_CWD);
+    // dst 为输出(相对路径一律落调用者cwd)。直跑主程序时无 FCC_CLI_CWD, 原样保留。
+    const char* cliCwd = fcc::envGet("FCC_CLI_CWD");
+    auto resolveSrc = [&](const std::string& p) -> std::string {
+        fs::path fp = utf8ToPath(p);
+        if (fp.is_absolute()) return p;
+        std::error_code ec;
+        if (fs::exists(fp, ec)) return p;
+        if (!cliCwd || !*cliCwd) return p;
+        return pathToUtf8(fs::path(utf8ToPath(cliCwd)) / fp);
+    };
+    auto resolveDst = [&](const std::string& p) -> std::string {
+        fs::path fp = utf8ToPath(p);
+        if (fp.is_absolute()) return p;
+        if (!cliCwd || !*cliCwd) return p;
+        return pathToUtf8(fs::path(utf8ToPath(cliCwd)) / fp);
+    };
+    src = resolveSrc(src);
+    dst = resolveDst(dst);
 
     // 公共选项解析: --quality N
     int quality = 0;
-    for (int i = 4; i < argc - 1; i++) {
+    for (int i = base + 3; i < argc - 1; i++) {
         if (!strcmp(argv[i], "--quality")) {
             quality = std::atoi(argv[i + 1]);
             if (quality < 1 || quality > 100) {
@@ -233,12 +255,12 @@ static int runBuiltinSubcommand(int argc, char** argv) {
 
     // ---- resize: 解析尺寸规格 ----
     if (!strcmp(cmd, "resize")) {
-        if (argc < 5) {
+        if (argc < base + 4) {
             cliPrint(_("错误: 缺少尺寸参数\n"));
             usage();
             return 1;
         }
-        std::string spec = argv[4];
+        std::string spec = argv[base + 3];
 
         // 逐帧变换lambda: 由首帧源尺寸计算目标, 后续帧缓存复用
         // (动画源所有帧尺寸一致, 变换确定)
@@ -329,23 +351,23 @@ static int runBuiltinSubcommand(int argc, char** argv) {
 
     // ---- rotate: 解析角度与背景色 ----
     {
-        // argc==4 时 argv[4] 是 NULL(argv[argc]) — strtod(NULL) 未定义行为,
+        // 缺角度参数时 argv[base+3] 越界 — strtod(NULL) 未定义行为,
         // 必须先按缺参数报错(usage), 不能直接解析
-        if (argc < 5) {
+        if (argc < base + 4) {
             cliPrint(_("错误: 缺少角度参数\n"));
             usage();
             return 1;
         }
         double deg = 0.0;
         char* endp = nullptr;
-        deg = std::strtod(argv[4], &endp);
-        if (endp == argv[4] || *endp != '\0') {
-            cliPrint(_("错误: 无效角度: %s\n"), argv[4]);
+        deg = std::strtod(argv[base + 3], &endp);
+        if (endp == argv[base + 3] || *endp != '\0') {
+            cliPrint(_("错误: 无效角度: %s\n"), argv[base + 3]);
             usage();
             return 1;
         }
         uint8_t bg[3] = {0, 0, 0};
-        for (int i = 5; i < argc - 1; i++) {
+        for (int i = base + 4; i < argc - 1; i++) {
             if (!strcmp(argv[i], "--bg")) {
                 std::string c = argv[i + 1];
                 if (c.size() == 7 && c[0] == '#') {
@@ -2018,15 +2040,29 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 语法: fcc convert <in> <out> [--quality N]
     //       fcc resize <in> <out> <WxH|N%|Wx|xH>
     //       fcc rotate <in> <out> <deg> [--bg #RRGGBB]
-    // 位置: 在插件子命令(lua等)之前 — 内建词优先; 插件扫描开销也省了
-    if (argc >= 2 && argv[1][0] != '-' && !strchr(argv[1], '\\') && !strchr(argv[1], '/') &&
-        !strchr(argv[1], '.')) {
-        std::string sub = argv[1];
-        bool isBuiltin = (sub == "convert" || sub == "resize" || sub == "rotate");
-        if (isBuiltin) {
-            int rc = runBuiltinSubcommand(argc, argv);
-            fccForceExitNow(rc);
+    // 位置: 在插件子命令(lua等)之前 — 内建词优先。
+    // 代理 fcc.exe 恒前置 --allow-multi, 子命令词未必在 argv[1]; 扫描全部
+    // 参数取首个精确匹配词为子命令(base 索引), 直跑主程序时 base=1。
+    int subBase = -1;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "convert") || !strcmp(argv[i], "resize") ||
+            !strcmp(argv[i], "rotate")) { subBase = i; break; }
+    }
+    if (subBase >= 0) {
+        // 插件格式自动识别: 转换前加载配置+插件并等扫描完成 — 输入/输出格式
+        // 由内置 ∪ 插件登记决定(PDF 等插件格式可作输入, encode_image 插件可作输出)
+        {
+            wchar_t exePathBufW[MAX_PATH];
+            GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH);
+            fs::path exeDirPathW(exePathBufW);
+            exeDirPathW = exeDirPathW.parent_path();
+            settingsInit(pathToUtf8(exeDirPathW));
         }
+        plugins().setCommandLine(argc, argv);
+        plugins().load(g_config.mpvPluginEnabled);
+        plugins().waitForScanDone(5000);
+        int rc = runBuiltinSubcommand(argc, argv, subBase);
+        fccForceExitNow(rc);
     }
 
     // ---- Plugin subcommand dispatch ----
@@ -2086,6 +2122,8 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     g_noExit = noExit;
     // 强制多开标志(单实例检查前消费, 见下方单实例块)
     bool allowMultiCli = ap.get<bool>("--allow-multi");
+    // (#17066) 代理实例标记: 窗口创建后置 fcc_cli_proxy 属性, killExistingInstance 据此跳过(不杀也不被杀)
+    { extern bool g_cliProxyInstance; g_cliProxyInstance = allowMultiCli; }
     int exitSec = ap.get<int>("--exit-sec");
     g_debugExitSec = exitSec;  // 调试/自动测试模式: input_handler驻留门旁路(允许后台键盘注入)
     // (#2925) 启动前台激活策略解析(STARTUPINFO/--foreground, 见 platform_win32.h)
@@ -2317,21 +2355,26 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 须在配置加载后：读取"允许多开"(interaction.allow_multi_instance)决定
     // 是否跳过；须在 debug-server 启动/截屏热键注册之前：替换旧实例后
     // 端口/全局热键才能注册成功。
+    // (#3509) 音乐模式不共享单实例判定：音乐启动跳过通用互杀，仅由
+    // killMusicInstances(窗口创建后)终止其他音乐实例，与非音乐实例并存；
+    // 非音乐启动的 killExistingInstance 亦跳过 fcc_music_mode 实例。
     // 未勾选"允许多开"=严格单实例：保留新的关闭老的 — 连驻留实例一并替换
     // (killResident=true)；壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
     // 勾选"允许多开"：本实例以驻留(速退关)模式启动 → 不杀已有实例（多开）；
     // 本实例速退启动 → 仅替换旧速退实例（速退模式只允许单实例）。
-    // 驻留判定与下方 applyResidentMode 启动逻辑一致：音乐始终驻留、
-    // 无参数启动(embeddedDisplay)固定驻留、否则由 defaultResidentMode 决定。
+    // 驻留判定与下方 applyResidentMode 启动逻辑一致：无参数启动(embeddedDisplay)
+    // 固定驻留、否则由 defaultResidentMode 决定（音乐恒驻留已单独分支）。
     if (diagMode) {
         LOGD("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
     } else if (allowMultiCli) {
         // --allow-multi 强制多开 — fcc_cli代理恒附加本参数,
         //   调试/多实例场景并存(不杀已有实例, 端口须显式区分防8620撞车)
         LOGD("[fcc] --allow-multi: 强制跳过单实例检查(多开并存)\n");
+    } else if (ImageList::isMusicFile(utf8ToPath(pathArg))) {
+        // (#3509) 音乐模式：跳过通用单实例互杀，仅与其他音乐实例互杀
+        LOGD("[fcc] 音乐模式: 跳过通用单实例检查(仅与音乐实例互杀)\n");
     } else {
         bool startupResident = vacc::embeddedDisplay() ||
-                               ImageList::isMusicFile(utf8ToPath(pathArg)) ||
                                !g_config.defaultResidentMode;
         if (g_config.allowMultiInstance && startupResident) {
             LOGD("[fcc] 允许多开: 跳过单实例检查(驻留模式启动)\n");

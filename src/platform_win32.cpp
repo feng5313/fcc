@@ -216,6 +216,8 @@ const char* fccWineVersion() {
 // 单实例强制（速退开启实例总是被终止；驻留实例仅在 killResident=false 时受保护）
 // killResident=true = 严格单实例（未勾选"允许多开"）— 驻留实例一并终止,
 //        保留新的关闭老的; 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
+// (#3509) 音乐模式实例(fcc_music_mode)不共享判定：非音乐启动不杀之
+//        （音乐互杀由 killMusicInstances 承担）。调用方均为非音乐启动。
 // 注意：仅当目标进程与本进程的 exe 完整路径相同时才视为"同一实例"。
 //       不同路径（例如 D:\work\fcc\build\debug\FanSeeSee.exe 与发布版安装路径）互不影响。
 // ============================================================================
@@ -285,12 +287,16 @@ void killExistingInstance(bool killResident) {
                         if (wndPid != pe.th32ProcessID) continue;
                         // 速退关闭(驻留): killResident=true(严格单实例)时不再受保护
                         if (!killResident && GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
+                        // (#3509) 音乐模式实例不共享单实例判定：非音乐启动不杀音乐实例
+                        if (GetPropW(hw, L"fcc_music_mode")) { isProtected = true; break; }
                         // 插件忙碌（任意 fcc_plugin_* 属性）
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
                         // 桌面背景模式：不被其他 fcc 进程替代/杀死（任何模式下保护）
                         if (GetPropW(hw, L"fcc_desktop_mode")) { isProtected = true; break; }
                         // (#3415) 托盘模式：缩小为托盘图标的实例任何模式下保护
                         if (GetPropW(hw, L"fcc_tray_mode")) { isProtected = true; break; }
+                        // (#17066) fcc 代理实例(--allow-multi): 不参与多实例判定, 不杀也不被杀
+                        if (GetPropW(hw, L"fcc_cli_proxy")) { isProtected = true; break; }
                     }
                     if (isProtected) {
                         dbgPrint("[fcc] 跳过受保护实例 PID=%lu\n", pe.th32ProcessID);
@@ -639,6 +645,10 @@ void setHitRgnDeferred(bool) {}
 void invalidateHitRegionCache() {
     if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
 }
+
+// (#17066) fcc 代理实例标记(--allow-multi): main_startup 设置, 窗口创建后置
+// fcc_cli_proxy 属性, killExistingInstance 据此跳过(不杀也不被杀)。
+bool g_cliProxyInstance = false;
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
@@ -1430,6 +1440,8 @@ HWND createLayeredWindow(int width, int height) {
     } else {
         // 看图窗口不是文本框：默认断开 IME，避免快捷键被输入法吞掉
         ImmAssociateContextEx(g_hwnd, nullptr, 0);
+        // (#17066) fcc 代理实例(--allow-multi): 置保护属性, killExistingInstance 据此跳过(不杀也不被杀)
+        if (g_cliProxyInstance) SetPropW(g_hwnd, L"fcc_cli_proxy", (HANDLE)1);
     }
     return g_hwnd;
 }

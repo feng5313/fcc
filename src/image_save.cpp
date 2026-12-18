@@ -41,6 +41,7 @@
 #include "psd_codec.h"    // PSD→FCP 图层保留转码(psd_sdk)
 #include "webm_facade.h"
 // audioc::AudioTrig / mixAudioToOpusTrack 由 webm_facade.h 提供(插件门面)
+#include "plugins/plugin_host.h"  // plugins().findFileFormatPlugin(插件输出格式编码)
 
 #include <filesystem>
 #include <algorithm>
@@ -1022,9 +1023,14 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
     }
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
+    // 插件输出格式自动识别: 内置不识别的扩展名查文件登记插件(encode_image)
+    const FccFileFormatPluginFuncs* pluginEnc = nullptr;
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint(_("错误: 不支持编码此格式（仅 %s）: %s\n"), kEncodableFormats, dstPath.c_str());
-        return false;
+        pluginEnc = plugins().findFileFormatPlugin(dstFs.extension().string().c_str());
+        if (!pluginEnc || !pluginEnc->encode_image) {
+            cliPrint(_("错误: 不支持编码此格式（仅 %s）: %s\n"), kEncodableFormats, dstPath.c_str());
+            return false;
+        }
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
 
@@ -1045,6 +1051,32 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
         return true;
     };
 
+
+    // 插件输出格式(单帧): 动画源取首帧(decodeFile静态解码), 与内置静态输出语义一致
+    if (fmt == Fmt::UNSUPPORTED) {
+        PixelData pd = decodeFile(srcPath);
+        if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+            cliPrint(_("错误: 解码失败: %s\n"), srcPath.c_str());
+            return false;
+        }
+        std::vector<uint8_t> tf;
+        int ow = 0, oh = 0;
+        if (!applyTransform(pd.pixels->data(), pd.w, pd.h, tf, ow, oh)) return false;
+        const uint8_t* px = tf.empty() ? pd.pixels->data() : tf.data();
+        int W = ow > 0 ? ow : pd.w, H = oh > 0 ? oh : pd.h;
+        if (!tf.empty())
+            cliPrint(_("  解码完成: %dx%d → %dx%d\n"), pd.w, pd.h, ow, oh);
+        else
+            cliPrint(_("  解码完成: %dx%d\n"), pd.w, pd.h);
+        if (!pluginEnc->encode_image(dstPath.c_str(), px, W, H, q)) {
+            cliPrint(_("错误: 插件编码失败: %s\n"), dstPath.c_str());
+            return false;
+        }
+        auto sz = fs::file_size(dstFs);
+        cliPrint(_("  编码完成: %s (%lld bytes, 插件格式)\n"), dstPath.c_str(), (long long)sz);
+        cliPrint("OK\n");
+        return true;
+    }
 
     // ANI 输出：从任意源读取帧（动画源全帧/静态源单帧）
     if (fmt == Fmt::ANI) {
