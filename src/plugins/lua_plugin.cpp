@@ -4139,11 +4139,12 @@ static int l_rpc(lua_State* L) {
                    strcmp(domain, "shader") == 0) && args.size() >= 2) {
         std::string src = cbCallerSrc(L);
         if (!src.empty()) {
+            // JSON字符串转义(含控制字符/换行) — 手写只转 \ " 会让多行脚本的
+            // args JSON 非法→宿主解析失败→本域 rpc 参数全部丢失(静默空args)
             std::string esc;
-            for (char c : src) {
-                if (c == '\\' || c == '"') esc.push_back('\\');
-                esc.push_back(c);
-            }
+            json_encode_string(src.c_str(), src.size(), esc);
+            if (esc.size() >= 2 && esc.front() == '"' && esc.back() == '"')
+                esc = esc.substr(1, esc.size() - 2);
             if (args == "{}") args = "{\"_caller\":\"" + esc + "\"}";
             else args.insert(args.size() - 1, ",\"_caller\":\"" + esc + "\"");
         }

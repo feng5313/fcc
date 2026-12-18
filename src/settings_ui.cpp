@@ -1027,7 +1027,6 @@ static std::string decryptLlmApiKey(const std::string &s) { return s; }
     /* airwave 混合源字段(其余写侧 gp + 版本迁移, 手写区) */ \
     F("airwave", "base_force", airwaveBaseForce) \
     F("airwave", "sound_field", airwaveSoundField) \
-    F("airwave", "disperse", airwaveDisperse) \
     F("airwave", "cloth_boost", airwaveClothBoost) \
     /* cloth 右键交互(其余 cloth 字段 gp/getRanged 手写区) */ \
     F("cloth", "rmb_drag_break", sbClothRmbDragBreak) \

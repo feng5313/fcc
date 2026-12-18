@@ -192,15 +192,24 @@ void AirWaveSystem::pushOnsetSample(const float* bandEnergy) {
     if (!std::isfinite(loud) || loud < 0.0f) loud = 0.0f;
     bool strong = (m_rhythmPeak <= 0.0f) || (flux >= kOnsetPeakFrac * m_rhythmPeak);
     if (flux > m_rhythmPeak) m_rhythmPeak = flux;
-    // 节律事件不应期 = 0.5×节律周期估计(滤掉拍内贝斯16分/双踩的重复起音)
-    float refr = std::clamp(0.5f * m_rhythmPeriod, 0.18f, 0.50f);
+    // 绝对门: 静音/极弱段落(低频 < 8e-6 ≈ -51dB)与微弱通量不算节律事件
+    // (否则噪声起伏会被相对阈值判成起音, 静音段落持续误报)
+    constexpr float kRhythmLoudFloor = 8.0e-6f;
+    constexpr float kFluxAbsMin = 1.0f;
+    if (loud < kRhythmLoudFloor || flux < kFluxAbsMin) return;
+    // 节律响应冷却 1s(风主令): 距上次节律事件不足1秒的起音不响应
+    // ⚠冷却用墙钟(platformGetTime)而非 m_onsetClock: 后者按 1/60 分析步累加,
+    // 实际泵步数偏离60Hz时冷却秒数会缩水(实测3s冷却跑成2.0s墙钟)
+    constexpr float kRhythmCooldown = 1.0f;
+    double nowT = platformGetTime();
+    float refr = kRhythmCooldown;
 
     // ---- 节律事件 ----
-    if (strong && (m_onsetClock - m_lastRhythmT) >= refr) {
-        float iv = float(m_onsetClock - m_lastRhythmT);
+    if (strong && (nowT - m_lastRhythmT) >= refr) {
+        float iv = float(nowT - m_lastRhythmT);
         if (m_lastRhythmT >= 0.0 && iv >= 0.20f && iv <= 1.80f)
             m_rhythmPeriod += (iv - m_rhythmPeriod) * 0.25f;
-        m_lastRhythmT = m_onsetClock;
+        m_lastRhythmT = nowT;
         m_rhythmIdx++;
         m_rhythmHold = kEventHold;
         m_rhythmPulse = 1.0f;
@@ -211,12 +220,14 @@ void AirWaveSystem::pushOnsetSample(const float* bandEnergy) {
         recordSoundEvent(0, flux, loud);
     }
     // ---- 大音量重低音事件(驱散, 默认关) ----
-    if (m_disperseEnabled && (m_onsetClock - m_lastDisperseT) >= 0.25) {
+    // 冷却 3s(风主令): 重低音响应不连续触发, 每3秒最多一次(墙钟)
+    constexpr float kDisperseCooldown = 3.0f;
+    if (m_disperseEnabled && (nowT - m_lastDisperseT) >= kDisperseCooldown) {
         constexpr float kLoudMin = 7.0e-4f;     // 大音量门(实测低频 p94 附近)
         constexpr float kLoudRange = 1.8e-3f;   // 满幅区间(实测峰值 ≈2.5e-3)
         float amp = std::clamp((loud - kLoudMin) / kLoudRange, 0.0f, 1.0f);
         if (amp > 0.0f) {
-            m_lastDisperseT = m_onsetClock;
+            m_lastDisperseT = nowT;
             m_disperseIdx++;
             m_disperseHold = kEventHold;
             m_dispersePulse = 1.0f;

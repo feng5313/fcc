@@ -9,7 +9,7 @@
                     float spdG = schoolPace * 1.5;
                     // 声浪事件: 未入群(有头鱼)鱼先找群入群 — 朝头鱼航点加速追赶入群
                     // (追赶档1.5×群速 → 按事件强度提到惊逃档, 不超群速1.9×)
-                    float sndJoinF = (sndAF.z > 0.0) ? sndPulseF : 0.0;
+                    float sndJoinF = sndPulseF;
                     if(sndJoinF > 0.0)
                         spdG = lerp(spdG, min(max(spdG, escSpdF), schoolPace * 1.9),
                                     sndJoinF);

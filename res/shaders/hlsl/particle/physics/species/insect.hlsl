@@ -183,7 +183,7 @@
         float soundSpdMul16 = 1.0;
         {
             float3 sndA = soundEventAmp(int(p.extra.y), type);
-            if(sndA.z > 0.0 && (sndA.x > 0.01 || sndA.y > 0.01)){
+            if(sndA.x > 0.01 || sndA.y > 0.01){
                 float sndW = min(sndA.x + sndA.y, 1.0);
                 float3 hdS = normalize(vel + float3(1e-5, 0.0, 1e-5));
                 int emIdS = int(p.extra.y);

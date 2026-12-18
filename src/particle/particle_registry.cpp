@@ -31,6 +31,8 @@
 #include <windows.h>   // #15669 dump_fish: GetTempPathA
 
 #include <future>
+#include <memory>
+#include <mutex>
 #include <map>
 #include <set>
 #include <thread>   // varRevive去抖legacy分片sleep
@@ -1073,9 +1075,16 @@ static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
     // #1929修复: f必须**值捕获** — 旧[&f]引用捕获在10s超时返回后, HTTP线程
     // 栈上的调用方lambda销毁 → owner线程迟到执行job=悬垂std::function调用
     // =UAF崩溃(实测粒子刷新线程c0000005, fish_dump大回读放大超时概率)。
-    // (注: f内部对调用方栈变量的引用捕获仍由各调用点自行保证安全 — 见
-    //  fish_dump的rows走shared_ptr)
-    particleRunOnOwner([pr, f] { pr->set_value(f()); });
+    // #3521: 超时取消门 — 调用方 lambda 内部普遍 [&] 捕获栈变量(ds/nCap/...),
+    // lua worker 250ms 短超时(owner忙=shader编译)返回后迟到 job 仍会执行 =
+    // dumpFishDiagnostics 悬垂引用崩溃(实测 c0000005 @dumpFishDiagnostics)。
+    // gate 互斥: 超时置 cancelled 与 job 开跑互斥, 迟到 job 直接丢弃。
+    auto gate = std::make_shared<std::mutex>();
+    auto cancelled = std::make_shared<bool>(false);
+    particleRunOnOwner([pr, f, gate, cancelled] {
+        std::lock_guard<std::mutex> lk(*gate);
+        if (!*cancelled) pr->set_value(f());
+    });
     // #2077: lua worker发起的RPC用短超时(250ms) — 10s阻塞会把lua worker
     // 整个冻结(tick/key/on_render全停, 实测tetris: 游戏冻结+HUD消失+棋盘
     // 缺行一体故障); owner忙(全粒子组shader编译0.3~7s)时每tick重试=每10s
@@ -1085,6 +1094,10 @@ static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
                                   : std::chrono::seconds(10);
     if (fut.wait_for(waitMs) == std::future_status::ready)
         return fut.get();
+    {
+        std::lock_guard<std::mutex> lk(*gate);
+        *cancelled = true;   // 尚未开跑的迟到 job 一律丢弃(防悬垂引用)
+    }
     dbgPrint("[particle] rpcOnOwnerSync timeout(%s) - owner not pumping, "
              "returning fail val\n",
              luaCaller ? "250ms/lua-worker" : "10s");

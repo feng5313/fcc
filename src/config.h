@@ -342,6 +342,7 @@ struct FccConfig {
     float airwaveClothBoost = 10.0f;  // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
     bool airwaveSoundField = true;    // 声场模式开关(默认开): 事件驱动的空间声场冲击
     // 大音量重低音对 昆虫/飞鸟/鱼群 的驱散效果开关(默认关; 无UI, RPC airwave/disperse 控制)
+    // 运行期开关: 不落盘(不进 fcc.json), 每次启动恒为关
     bool airwaveDisperse = false;
     // 注: 声浪分析统一使用系统音频模式(WASAPI Loopback捕获), 捕获窗口固定50ms,
     //     不分析MIDI产生物理冲击 (无需配置项)

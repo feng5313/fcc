@@ -82,10 +82,12 @@
                            && length(dirWpH) > 0.5
                            && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
                             evtReH = true;
-                        // 声浪事件重决策门(同单鱼S分支): 航点方向与声浪转向向不符才重决策
+                        // 声浪事件重决策门(同单鱼S分支): 航点方向与声浪转向向不符才重决策;
+                        // 大音量重低音驱散(声浪力度方向)要求立即改向 → 门放宽到 dot<0.95
                         if(soundEvtW && cellWp && length(headWp - pos) > 1.0
                            && length(dirWpH) > 0.5
-                           && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
+                           && dot(normalize(headWp - pos), normalize(dirWpH))
+                              < ((sndAF.y > 0.01) ? 0.95 : 0.3))
                             evtReH = true;
                          // 存储航点水值复检(#2079, 同S分支; 头鱼航点被成员拷贝)
                          // #2225: wmOn6(全屏mode5=false)旁路。
@@ -166,8 +168,9 @@
                                                * zStepW;
                                  float3 zExtW = float3(zStepW.x * 0.5, zStepW.y * 0.5,
                                                        (uBioGridMax.z - uBioGridMin.z) * 0.5);
-                                 float3 domCnW = evtH ? boundsCnF : zCnW;
-                                 float3 domExtW = evtH ? boundsExtF : zExtW;
+                                  // 声浪事件同事件域: 全(bounds)域=90°转向不受zone子域钳制
+                                  float3 domCnW = (evtH || soundEvtW) ? boundsCnF : zCnW;
+                                  float3 domExtW = (evtH || soundEvtW) ? boundsExtF : zExtW;
                                    // #10475/#10478 航点构造(同S): idle与
                                    // 原方向慢游=自身格标记/其余=bioStepWp。
                                      int bestCell;
@@ -178,11 +181,15 @@
                                                  int3(1, 1, 1),
                                                  int3(bioDim()) - int3(2, 2, 2))));
                                     } else {
+                                        // 声浪事件航点: 事件寻路(零偏转=精确90°/声浪力度方向, 航程1秒群速)
                                         bestCell = bioStepWp(ccH, dirWpH, saltH, pos, domCnW, domExtW,
-                                                                  diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                                  mouseWpP, inflR_W, spdWpH,
-                                                                  fishViewCe, fishViewSe, wmOn6,
-                                                                  wpExH);
+                                                                   diskWp, evtH ? escSpdF
+                                                                                : (soundEvtW ? spdWpH : 0.0),
+                                                                   evtH ? evtDurW
+                                                                        : (soundEvtW ? 1.0 : 0.0),
+                                                                   mouseWpP, inflR_W, spdWpH,
+                                                                   fishViewCe, fishViewSe, wmOn6,
+                                                                   wpExH);
                                     }
                                       // -1=无合规航点, 保持旧航点(同S)
                                       if(bestCell >= 0){

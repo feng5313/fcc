@@ -37,7 +37,7 @@
         // 不并入 evtW/fleeAll6: 逃离体态(ω地板/摆尾弯曲)随节拍通断会颤抖。
         float3 sndAF = soundEventAmp(int(p.extra.y), type);
         float sndPulseF = min(sndAF.x + sndAF.y, 1.0);
-        bool soundEvtW = (sndAF.z > 0.0) && (sndPulseF > 0.01)
+        bool soundEvtW = (sndPulseF > 0.01)
                          && !(fishSteerW > 0.001) && (bioThreatD >= 1e8) && !attOn;
         // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
         float imgW_W = uBoundsMax.x - uBoundsMin.x;

@@ -231,10 +231,12 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
-                    // 声浪事件重决策门(同单鱼S/头鱼H): 无头鱼自巡游遇声浪事件转向
+                    // 声浪事件重决策门(同单鱼S/头鱼H): 无头鱼自巡游遇声浪事件转向;
+                    // 大音量重低音驱散(声浪力度方向)要求立即改向 → 门放宽到 dot<0.95
                     bool sndReL = soundEvtW && cellWpL && length(wpL - pos) > 1.0
                                   && length(dirWpW) > 0.5
-                                  && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3;
+                                  && dot(normalize(wpL - pos), normalize(dirWpW))
+                                     < ((sndAF.y > 0.01) ? 0.95 : 0.3);
                     // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
                     bool wpBadW_L = (wmOn6 && cellWpL
                                      && !evtW
@@ -297,8 +299,12 @@
                                         int3(1, 1, 1),
                                         int3(bioDim()) - int3(2, 2, 2))));
                            } else {
+                               // 声浪事件航点: 事件寻路(零偏转=精确90°/声浪力度方向, 航程1秒群速)
                                pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                                  diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                  diskWp, evtW ? escSpdF
+                                                               : (soundEvtW ? spdWpL : 0.0),
+                                                  evtW ? evtDurW
+                                                       : (soundEvtW ? 1.0 : 0.0),
                                                   mouseWpP, inflR_W, spdWpL,
                                                   fishViewCe, fishViewSe, wmOn6,
                                                   wpExL);

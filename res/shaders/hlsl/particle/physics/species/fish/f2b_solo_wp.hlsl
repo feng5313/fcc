@@ -26,10 +26,12 @@
                 bool cellWpS = haveWpS && cellS >= 0 && cellS < 262144;
                 float3 wpS = cellWpS ? wpExact(cellS, p.extra.x) : pos;
                 // 声浪事件重决策门: 航点方向与声浪转向向不符(dot<0.3)才重决策 —
-                // 同一事件脉冲内首次决策后方向即一致, 后续帧不再重复决策
+                // 同一事件脉冲内首次决策后方向即一致, 后续帧不再重复决策;
+                // 大音量重低音驱散(声浪力度方向)要求立即改向 → 门放宽到 dot<0.95
                 bool sndReS = soundEvtW && cellWpS && length(wpS - pos) > 1.0
                               && length(dirWpW) > 0.5
-                              && dot(normalize(wpS - pos), normalize(dirWpW)) < 0.3;
+                              && dot(normalize(wpS - pos), normalize(dirWpW))
+                                 < ((sndAF.y > 0.01) ? 0.95 : 0.3);
                 // #10478 航点=格内精确3D坐标(extra.x偏移编码)
                 // 到达判定: 距航点 < max(速度×0.6s, 30pxS) → 重新决策;
                 // 事件航点真到达60px — 逃离速284时170px半径对200~300px
@@ -184,8 +186,13 @@
                             pickS = int(bioCellIndex(clamp(ccS, int3(1, 1, 1),
                                      int3(bioDim()) - int3(2, 2, 2))));
                         } else {
+                            // 声浪事件航点: 按事件寻路(零偏转=精确90°/声浪力度方向,
+                            // 航程=1秒群速) — 常规寻路±20~72°随机偏转会把90°转歪
                             pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
-                                              diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                              diskWp, evtW ? escSpdF
+                                                           : (soundEvtW ? spdWpS : 0.0),
+                                              evtW ? evtDurW
+                                                   : (soundEvtW ? 1.0 : 0.0),
                                               mouseWpP, inflR_W, spdWpS,
                                               fishViewCe, fishViewSe, wmOn6, wpExS);
                         }
