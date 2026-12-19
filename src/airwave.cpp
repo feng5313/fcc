@@ -237,7 +237,7 @@ void AirWaveSystem::pushLoudnessSample(float totalEnergy) {
     if (nowT - m_lastRhythmT < 1.0 - 1.5 * kOnsetDt) return;
     m_lastRhythmT = nowT;
     m_rhythmIdx++;
-    m_rhythmHold = 0.30f;
+    m_rhythmHold = kEventHoldS;
     m_rhythmPulse = 1.0f;
     // 共享转向方向: 每个节律事件相对上次方向旋转 ±90°(世界水平面) —
     // 全部鱼/鸟/虫同一事件转向同一方向(不区分个体/群体=群体同拍响应)
@@ -298,8 +298,7 @@ void AirWaveSystem::pushOnsetSample(const float* bandEnergy) {
     m_onsetCount++;
     if (!m_disperseEnabled) return;   // 驱散开关关: 低频起音无消费者
 
-    // ---- 大音量重低音事件(驱散, 默认关) ----
-    constexpr float kEventHold = 0.30f;           // 事件脉冲保持时长(需求: 0.3s)
+    // ---- 大音量重低音事件(驱散, 默认关; 脉冲保持 kEventHoldS) ----
     float loud = m_analysis.bassEnergy * m_volume;
     if (!std::isfinite(loud) || loud < 0.0f) loud = 0.0f;
     // 冷却 3s(风主令): 重低音响应不连续触发, 每3秒最多一次(墙钟;
@@ -313,7 +312,7 @@ void AirWaveSystem::pushOnsetSample(const float* bandEnergy) {
     if (amp <= 0.0f) return;
     m_lastDisperseT = nowT;
     m_disperseIdx++;
-    m_disperseHold = kEventHold;
+    m_disperseHold = kEventHoldS;
     m_dispersePulse = 1.0f;
     recordSoundEvent(1, flux, loud);
 }

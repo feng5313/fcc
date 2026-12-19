@@ -3,7 +3,7 @@
 // (DX11译自 glsl/particle/physics/species/fish/f4_seek_integrate.glsl)
 // 管线位置: main()体
 // ============================================================================
-        // 声浪事件加速: 节律事件+30% / 大音量重低音驱散+50% (脉冲0.3s由CPU包络) —
+        // 声浪事件加速: 节律事件+30% / 大音量重低音驱散+50% (脉冲0.15s由CPU包络) —
         // 期望速度/速度上限/群速档 同步缩放 = 整群同步加速不散群
         // (schoolPace 不缩放会经头鱼模锁(f4/f5)把整群压回巡游速=加速失效)
         {
@@ -12,9 +12,9 @@
             maxSpdF *= sndSpdF;
             schoolPace *= sndSpdF;
         }
-        // 声浪事件转向强化(0.3s脉冲内全体转向同一共享方向): seek刚度×(1+3w)
+        // 声浪事件转向强化(0.15s脉冲内全体转向同一共享方向): seek刚度×(1+3w)
         // (显式积分稳定域守卫同f1: k·dt≤0.85) — 鱼既有转向率低, 不强化则
-        // 0.3s内转不到位=同拍同向的群体响应看不见
+        // 0.15s内转不到位=同拍同向的群体响应看不见
         float sndTurnW = min(sndAF.x + sndAF.y, 1.0);
         float alignKFs = min(alignKF * (1.0 + 3.0 * sndTurnW),
                              0.85 / max(dt, 1e-4));
@@ -584,7 +584,7 @@
                     || (paceSp >= 1.0 && vl > 0.30 * max(cruiseBaseF, 1.0)))
                      wMax = max(wMax, 6.0 + 26.0 * turnSeekF);
                  // 声浪事件期(同拍同向转向): 速度方向转弯率地板 12rad/s(与航向
-                 // 块ω同值), 否则 vel 方向限幅 6×v/slowRef+角差衰减=0.3s 只转一半
+                 // 块ω同值), 否则 vel 方向限幅 6×v/slowRef+角差衰减=0.15s 只转一半
                  if(sndTurnW > 0.01) wMax = max(wMax, 12.0 * sndTurnW);
                 float3 vn = vel / vl;
                 // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
@@ -880,8 +880,8 @@
                     // 逃离豁免(C-start 32rad/s)。
                     if(!fleeAll6)
                         wMaxF *= saturate((spdHF - 24.0 * pxS) / (21.0 * pxS));
-                    // 声浪事件期转向ω上限抬到12rad/s(0.3s内完成90°共享转向;
-                    // 逃离32rad/s不变) — 鱼常规ω≤6rad/s=0.3s只能转一半
+                    // 声浪事件期转向ω上限抬到12rad/s(0.15s内完成90°共享转向;
+                    // 逃离32rad/s不变) — 鱼常规ω≤6rad/s=0.15s只能转一半
                     if(sndTurnW > 0.01)
                         wMaxF = max(wMaxF, 12.0 * sndTurnW);
                     wMaxF *= dt;

@@ -80,7 +80,7 @@ cbuffer Env : register(b0) {
                              //      imgRectFbo_单源CPU直传) y=渲染高px — 重力/坠速按k缩放
     // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群 行为层消费,
     // 强度受 per-emitter 声浪系数节制(soundCoeffAmp)
-    float4 uSoundEvents;     // x=节律脉冲0~1(0.3s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
+    float4 uSoundEvents;     // x=节律脉冲0~1(0.15s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
     float4 uSoundEvents2;    // xy=节律事件共享转向方向(世界水平单位向量 X=右/Z=深处)
     float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向
 };
@@ -240,8 +240,8 @@ float uTypeSizeScaleAt(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 float glslMod(float a, float b){ return a - b * floor(a / b); }
 // ============================================================================
 // 声浪事件驱动行为 — 昆虫/飞鸟/鱼群 统一逻辑(事件脉冲由CPU声浪事件过滤器产生):
-//   节律事件: 移动方向垂直平面随机90°转向 + 加速30% (脉冲0.3s)
-//   大音量重低音事件: 沿声浪力度方向加速50%驱散 (脉冲0.3s, 受RPC开关门控)
+//   节律事件: 全体转向同一共享方向(CPU每事件±90°) + 加速30% (脉冲0.15s)
+//   大音量重低音事件: 沿声浪力度方向加速50%驱散 (脉冲0.15s, 受RPC开关门控)
 //   强度受 per-emitter 声浪系数节制: 档位=airwaveScale/15000 (0=不响应, 0.5档=满幅)
 // ============================================================================
 float soundCoeffAmp(int emId, uint type) {

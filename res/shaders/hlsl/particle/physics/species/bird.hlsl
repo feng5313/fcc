@@ -964,7 +964,7 @@
                 // 单鸟: arrive-seek (近目标35%减速盘旋)
                 float3 seekDirB = toTargetB / distB;
                 float arriveB = smoothstep(0.0, 47.0 * m2pxB, distB);
-                // 声浪事件加速(单鸟自身, 脉冲0.3s): 节律+30% / 驱散+50%
+                // 声浪事件加速(单鸟自身, 脉冲0.15s): 节律+30% / 驱散+50%
                 velDesB = seekDirB * maxSpdB * (0.35 + 0.65 * arriveB) * soundSpdMulB;
             }
         }
@@ -973,8 +973,8 @@
         // 目标偏转不整体接管, 残留12%编队/航点导向), 刚度×(1+6w)=敏捷响应;
         // 期望速度1.5×巡航+速度上限放宽(见maxSpdEffB) — 惊逃/环飞快于巡航,
         // 原上限钳制把鼠标力中和="驱离环飞反应迟钝"根源。
-        // 声浪事件(节律/驱散)期转向刚度强化: 0.3s 脉冲内要把航点改动转成真实转向
-        // (鸟既有刚度 alignKB 仅0.9~4/s, 0.3s内转不动=驱散/转向不可见)
+        // 声浪事件(节律/驱散)期转向刚度强化: 0.15s 脉冲内要把航点改动转成真实转向
+        // (鸟既有刚度 alignKB 仅0.9~4/s, 0.15s内转不动=驱散/转向不可见)
         float sndWb = min(sndAB.x + sndAB.y, 1.0);
         float alignKBeff = alignKB * (1.0 + 5.0 * sndWb);
         if(fishSteerW > 0.001){

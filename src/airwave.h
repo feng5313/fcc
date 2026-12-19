@@ -110,11 +110,13 @@ public:
     float getCurrentMultiplier() const { return m_currentMult; }
 
     // ---- 声浪事件驱动(节律事件/大音量重低音事件) ----
-    // 由音频分析直接产生, 事件当帧即置脉冲(无平滑延迟), 0.3s保持后衰减。
-    //   节律事件: 整体音量节拍跟踪(滚动窗 DP 拍链, 新拍落在显著起音上)
+    // 由音频分析直接产生, 事件当帧即置脉冲(无平滑延迟), 保持后衰减。
+    //   节律事件: 整体音量节拍跟踪(起音函数自相关 tempo + 预测窗 onset 拍检测)
     //   节律事件 → 粒子 昆虫/飞鸟/鱼群: 全体转向同一方向(每事件相对上次方向
     //              ±90°) + 加速30% — 不区分个体/群体, 同拍同向=群体响应
     //   大音量重低音事件 → 沿声浪力度方向加速50%驱散(受 m_disperseEnabled 开关节制, 默认关)
+    //   脉冲保持时长 kEventHoldS(#17135 风主令 0.3s→0.15s)
+    static constexpr float kEventHoldS = 0.15f;
     float getRhythmPulse() const { return m_rhythmPulse; }
     float getDispersePulse() const { return m_dispersePulse; }
     int getRhythmEventIdx() const { return m_rhythmIdx; }
@@ -297,7 +299,7 @@ private:
     double m_lastRhythmT = -1.0;         // 上次节律事件时刻(冷却1s, 墙钟)
     double m_lastDisperseT = -1.0;       // 上次重低音事件时刻(冷却3s, 墙钟)
     float m_rhythmPulse = 0.0f;          // 节律事件脉冲 0~1
-    float m_rhythmHold = 0.0f;           // 节律脉冲高电平保持计时(0.3s)
+    float m_rhythmHold = 0.0f;           // 节律脉冲高电平保持计时(kEventHoldS)
     float m_dispersePulse = 0.0f;        // 大音量重低音驱散脉冲 0~1
     float m_disperseHold = 0.0f;
     int m_rhythmIdx = 0;                 // 节律事件序号(GPU 随机转向 hash 源)

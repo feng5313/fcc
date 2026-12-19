@@ -602,8 +602,8 @@ struct Environment {
     float airwaveWindX = 0.0f;
     float airwaveWindZ = 0.0f;
     // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群行为层响应源
-    float soundRhythmPulse = 0.0f;    // 节律事件脉冲 0~1 (0.3s保持)
-    float soundDispersePulse = 0.0f;  // 大音量重低音驱散脉冲 0~1 (0.3s保持)
+    float soundRhythmPulse = 0.0f;    // 节律事件脉冲 0~1 (0.15s保持)
+    float soundDispersePulse = 0.0f;  // 大音量重低音驱散脉冲 0~1 (0.15s保持)
     float soundRhythmIdx = 0.0f;      // 节律事件序号(随机转向 hash 源)
     float soundDisperseIdx = 0.0f;    // 重低音事件序号
     float soundTurnX = 1.0f;          // 节律事件共享转向方向(世界水平单位向量 X=右)
