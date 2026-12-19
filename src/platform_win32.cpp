@@ -671,8 +671,31 @@ void updateMousePassthrough(bool mouseOnImage) {
 //   裁剪渲染和命中), 图片矩形含阴影边距(软矩形)保住阴影渲染;
 //   s_interactiveRgn → fccIsPointInteractive: 真实可交互区域(图片硬矩形,
 //   不含阴影带), 同时驱动函数末尾的阴影带鼠标穿透开关(WS_EX_TRANSPARENT)。
+static bool hwndInTopmostBand(HWND h);  // 定义见 applyAlwaysOnTop 上方
+
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
+
+    // (#3535) 顶置 band 不变量: 窗口实际 band(WS_EX_TOPMOST 位)必须等于有效
+    // 开关 imageAlwaysOnTop()(信息栏显示/切换的同一真值)。置顶只在离散事件点
+    // 同步(启动/切换/换图), band 被外部迁移(owned 对话框、系统、启动期本图
+    // "设置"覆盖晚于启动同步生效等)后无任何回收 → "开关为开却未顶置"。
+    // 每帧核对, 仅失配时经统一入口归位一次(1s 限频: owned TOPMOST overlay
+    // 存在时 NOTOPMOST 对 owner 无效, 防逐帧空转); 隐藏/最小化/壁纸模式不动。
+    if (IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd) &&
+        !desktopWallpaperIsActive()) {
+        const bool wantTop = imageAlwaysOnTop();
+        const bool isTop = hwndInTopmostBand(g_hwnd);
+        if (wantTop != isTop) {
+            static DWORD s_lastTopHeal = 0;
+            const DWORD now = GetTickCount();
+            if (now - s_lastTopHeal >= 1000) {
+                s_lastTopHeal = now;
+                LOGI("[顶置] band失配自愈: 开关=%d 实际=%d\n", (int)wantTop, (int)isTop);
+                applyAlwaysOnTop();
+            }
+        }
+    }
 
     // (#2573闪烁根修) 媒体几何未就绪(dimsLoaded=false)时禁止提交窗口区域。
     // 根因(DWM级桌面复制帧级实锤): 此期区域=仅顶部条(8px)∪信息栏(40px),
@@ -1482,6 +1505,10 @@ int fccLaunchShowCmd() {
     return fccResolveLaunchShowCmd(false);
 }
 
+static bool hwndInTopmostBand(HWND h) {
+    return h && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST);
+}
+
 void applyAlwaysOnTop() {
     if (!g_hwnd)
         return;
@@ -1498,10 +1525,6 @@ void applyAlwaysOnTop() {
         dbgPrint("[fcc] applyAlwaysOnTop(%d) SetWindowPos 失败: %lu\n",
                  (int)topmost, GetLastError());
     }
-}
-
-static bool hwndInTopmostBand(HWND h) {
-    return h && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST);
 }
 
 OwnedDialogTopmostGuard::OwnedDialogTopmostGuard()
