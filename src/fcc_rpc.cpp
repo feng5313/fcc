@@ -1684,7 +1684,9 @@ static bool rpcAirwave(const char* op, const nlohmann::json& args,
         out["rhythmIdx"] = airwave::g_airwave.getRhythmEventIdx();
         out["disperseIdx"] = airwave::g_airwave.getDisperseEventIdx();
         out["turnX"] = airwave::g_airwave.getTurnDirX();
+        out["turnY"] = airwave::g_airwave.getTurnDirY();
         out["turnZ"] = airwave::g_airwave.getTurnDirZ();
+        out["turnHold"] = airwave::g_airwave.getTurnHold();
         out["dirX"] = airwave::g_airwave.getForceDirX();
         out["dirZ"] = airwave::g_airwave.getForceDirZ();
         out["disperseEnabled"] = st.disperseEnabled;

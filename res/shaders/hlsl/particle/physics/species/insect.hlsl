@@ -177,19 +177,25 @@
 
         // === 声浪事件驱动响应(节律/大音量重低音) ===
         // 期望速度层注入(行为驱动, 与鼠标steer同构): 节律事件 = 全部昆虫转向
-        // 同一共享方向(CPU每事件相对上次方向±90°, 不区分个体/群体) + 加速30%;
-        // 大音量重低音 = 沿声浪力度方向加速50%驱散;
-        // 强度受声浪系数节制; 脉冲0.15s(CPU包络)后 seek 自然回位。
+        // 同一共享方向(CPU每事件在上次方向垂直平面内随机90°) + 加速30% 0.15s;
+        // 大音量重低音 = 沿声浪力度方向加速50%驱散; 强度受声浪系数节制。
+        // 昆虫目标为无状态随机 seek(无持久航点), 航向由 uSoundEvents2.w 保持包络
+        // (事件后 0.8s 衰减)持续主导 — 原仅脉冲 0.15s 内替换 velDes, 结束即回原
+        // 巡游方向 = 来回抖一下(#17142)
         float soundSpdMul16 = 1.0;
         {
             float3 sndA = soundEventAmp(int(p.extra.y), type);
-            if(sndA.x > 0.01 || sndA.y > 0.01){
+            float holdW = saturate(uSoundEvents2.w);
+            if(sndA.x > 0.01 || sndA.y > 0.01 || holdW > 0.01){
                 float sndW = min(sndA.x + sndA.y, 1.0);
                 float3 dirS = soundTurnDir();
                 float3 fdS = soundForceDir();
                 if(sndA.y > 0.01 && dot(fdS, fdS) > 0.5) dirS = fdS;   // 驱散: 声浪力度方向
                 soundSpdMul16 = soundSpeedMul(sndA);
-                velDes = lerp(velDes, dirS * (maxSpeed * soundSpdMul16), sndW);
+                // 脉冲期: 满速×倍率; 保持期: 常态 seek 模长(悬停者给 0.5×满速起飞)
+                float spdHold = max(length(velDes), maxSpeed * 0.5);
+                float spdS = (sndW > 0.01) ? max(maxSpeed * soundSpdMul16, spdHold) : spdHold;
+                velDes = lerp(velDes, dirS * spdS, max(sndW, holdW));
                 alignK = alignK * (1.0 + 3.0 * sndW);
             }
         }

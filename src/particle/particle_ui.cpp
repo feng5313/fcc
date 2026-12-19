@@ -2872,7 +2872,9 @@ void ParticleUI::updateAndRender(float dt) {
     env.soundRhythmIdx = (float)(airwave::g_airwave.getRhythmEventIdx() & 0xFFFF);
     env.soundDisperseIdx = (float)(airwave::g_airwave.getDisperseEventIdx() & 0xFFFF);
     env.soundTurnX = airwave::g_airwave.getTurnDirX();
+    env.soundTurnY = airwave::g_airwave.getTurnDirY();
     env.soundTurnZ = airwave::g_airwave.getTurnDirZ();
+    env.soundTurnHold = airwave::g_airwave.getTurnHold();
     env.soundDirX = airwave::g_airwave.getForceDirX();
     env.soundDirZ = airwave::g_airwave.getForceDirZ();
     // 全局风等效向量+全局湍流+风向角缓存
@@ -7773,7 +7775,9 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.soundRhythmIdx = (float)(airwave::g_airwave.getRhythmEventIdx() & 0xFFFF);
     env.soundDisperseIdx = (float)(airwave::g_airwave.getDisperseEventIdx() & 0xFFFF);
     env.soundTurnX = airwave::g_airwave.getTurnDirX();
+    env.soundTurnY = airwave::g_airwave.getTurnDirY();
     env.soundTurnZ = airwave::g_airwave.getTurnDirZ();
+    env.soundTurnHold = airwave::g_airwave.getTurnHold();
     env.soundDirX = airwave::g_airwave.getForceDirX();
     env.soundDirZ = airwave::g_airwave.getForceDirZ();
     // 全局风等效向量+全局湍流(×k同域) — FS发射域/洄游方向与主系统同源
