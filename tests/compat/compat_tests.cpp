@@ -144,12 +144,13 @@ static void testConfigChain() {
         json beforeDisplay = j["display"];
 
         int r = compat::migrateConfigJson(j);
-        CHECK_EQ_I(r, 1);
-        CHECK(j.contains("config_version") && j["config_version"].get<int>() == 1);
+        CHECK_EQ_I(r, 2);
+        CHECK(j.contains("config_version") && j["config_version"].get<int>() == 2);
         CHECK(j.contains("update") && j["update"].contains("remind_enabled") &&
               j["update"]["remind_enabled"].get<bool>() == true);
+        // v2(#3550): auto_enabled 经 v0→v1 补 false 再经 v1→v2 迁为 true（静默后台自动更新）
         CHECK(j["update"].contains("auto_enabled") &&
-              j["update"]["auto_enabled"].get<bool>() == false);
+              j["update"]["auto_enabled"].get<bool>() == true);
         CHECK(j["update"].contains("last_check") &&
               j["update"]["last_check"].get<long long>() == 0);
         CHECK(j["user_future_thing"].dump() == beforeUnknown);           // 未知键保留
@@ -164,7 +165,7 @@ static void testConfigChain() {
         compat::migrateConfigJson(j);
         std::string once = j.dump();
         int r2 = compat::migrateConfigJson(j);
-        CHECK_EQ_I(r2, 1);
+        CHECK_EQ_I(r2, 2);
         CHECK(j.dump() == once);
     }
 
@@ -178,41 +179,68 @@ static void testConfigChain() {
     }
 
     // T4: 损坏版本号容错（负数/字符串/浮点 → 按 v0 迁移修复）
+    // T4: 损坏版本号容错（负数/字符串/浮点 → 按 v0 迁移修复，落章 v2）
     {
         json j = loadJsonFixture("fcc_json_v0.json");
         j["config_version"] = -5;
         int r = compat::migrateConfigJson(j);
-        CHECK_EQ_I(r, 1);
-        CHECK(j["config_version"].get<int>() == 1);
+        CHECK_EQ_I(r, 2);
+        CHECK(j["config_version"].get<int>() == 2);
 
         json j2 = loadJsonFixture("fcc_json_v0.json");
         j2["config_version"] = "one";
-        CHECK_EQ_I(compat::migrateConfigJson(j2), 1);
-        CHECK(j2["config_version"].get<int>() == 1);
+        CHECK_EQ_I(compat::migrateConfigJson(j2), 2);
+        CHECK(j2["config_version"].get<int>() == 2);
 
         json j3 = loadJsonFixture("fcc_json_v0.json");
         j3["config_version"] = 1.5; // 浮点非整数
-        CHECK_EQ_I(compat::migrateConfigJson(j3), 1);
+        CHECK_EQ_I(compat::migrateConfigJson(j3), 2);
     }
 
     // T5: 用户已自定义 update 子键 → 只补缺失键，不覆盖
+    //     （auto_enabled 例外：v1→v2 迁移 #3550 把 false 迁为 true — 旧默认值）
     {
         json j = json::object();
         j["update"]["remind_enabled"] = false;   // 用户自定义
         int r = compat::migrateConfigJson(j);
-        CHECK_EQ_I(r, 1);
+        CHECK_EQ_I(r, 2);
         CHECK(j["update"]["remind_enabled"].get<bool>() == false);      // 保留
-        CHECK(j["update"]["auto_enabled"].get<bool>() == false);        // 补默认
+        CHECK(j["update"]["auto_enabled"].get<bool>() == true);         // v0→v1 补 false → v1→v2 迁 true
         CHECK(j["update"]["last_check"].get<long long>() == 0);         // 补默认
     }
 
+    // T5b: v1→v2 迁移矩阵（#3550）：false→true；已是 true 不动；非布尔不动；
+    //      update 非对象不动；remind_enabled 不受影响
+    {
+        json j = json::object();
+        j["config_version"] = 1;
+        j["update"]["auto_enabled"] = false;
+        j["update"]["remind_enabled"] = false;
+        CHECK_EQ_I(compat::migrateConfigJson(j), 2);
+        CHECK(j["update"]["auto_enabled"].get<bool>() == true);
+        CHECK(j["update"]["remind_enabled"].get<bool>() == false);
+        CHECK_EQ_I(compat::migrateConfigJson(j), 2);  // 幂等
+        CHECK(j["update"]["auto_enabled"].get<bool>() == true);
+
+        json j2 = json::object();
+        j2["config_version"] = 1;
+        j2["update"]["auto_enabled"] = "weird";
+        CHECK_EQ_I(compat::migrateConfigJson(j2), 2);
+        CHECK(j2["update"]["auto_enabled"].get<std::string>() == "weird");
+
+        json j3 = json::object();
+        j3["config_version"] = 1;
+        j3["update"] = "oops";
+        CHECK_EQ_I(compat::migrateConfigJson(j3), 2);
+        CHECK(j3["update"].get<std::string>() == "oops");
+    }
     // T6: update 为非对象（用户误改）→ 不删不覆盖，仅落 config_version
     {
         json j = json::object();
         j["update"] = "oops";
         std::string before = j["update"].dump();
         int r = compat::migrateConfigJson(j);
-        CHECK_EQ_I(r, 1);
+        CHECK_EQ_I(r, 2);
         CHECK(j["update"].dump() == before);
     }
 
@@ -505,7 +533,7 @@ static void testLuaApiDecl() {
     // T28: 常量契约（与 docs/lua-api.md 同步维护）
     {
         CHECK_EQ_I(compat::kLuaApiVersion, 3);   // v3 #2400: i18n语种注册API族(add_language/load_language_file/languages/set_language)
-        CHECK_EQ_I(compat::kConfigVersion, 1);
+        CHECK_EQ_I(compat::kConfigVersion, 2);   // v2 #3550: update.auto_enabled 静默后台自动更新迁移
         CHECK_EQ_I(compat::kImageMetaVersion, 1);
         CHECK_EQ_I(compat::kFcpFormatVersion, 1);
     }
@@ -518,8 +546,8 @@ static void testLastConfigVersion() {
     banner("state");
     json j = json::object();
     j["config_version"] = 1;
-    CHECK_EQ_I(compat::migrateConfigJson(j), 1);
-    CHECK_EQ_I(compat::lastConfigVersion(), 1);
+    CHECK_EQ_I(compat::migrateConfigJson(j), 2);   // v1 → v2 链
+    CHECK_EQ_I(compat::lastConfigVersion(), 2);
 }
 
 // =====================================================================================

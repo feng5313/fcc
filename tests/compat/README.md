@@ -39,7 +39,7 @@ mimetype 恒首位；脚本在 temp/ 不入库，可随时重跑重建）。
 
 | 组 | 内容 |
 |----|------|
-| config chain | v0→v1 落章+update 默认值；未知键 `user_future_thing` 全程保留；airwave/sway 局部 version 不触碰；display 既有节不动；幂等（跑两遍 dump 一致）；v0 迁移结果==v1 fixture；损坏版本号（-5/字符串/浮点）容错按 v0 修复；用户自定义 update 子键只补缺不覆盖；update 非对象不删不覆盖；**注入失败步骤→-3+json 原样**；fromVer 负数→-1；链断裂→-2；未来版本(9)原样返回不降级；注册表完整性（单调/首 from=0/尾 to=kConfigVersion） |
+| config chain | v0→v1 update 默认值→v2（#3550）auto_enabled false→true 迁移矩阵（true 不动/非布尔不动/update 非对象不动/remind 不受影响/幂等）并落章 2；未知键 `user_future_thing` 全程保留；airwave/sway 局部 version 不触碰；display 既有节不动；幂等（跑两遍 dump 一致）；v0 迁移结果==v1 fixture（两者均迁至 v2）；损坏版本号（-5/字符串/浮点）容错按 v0 修复；用户自定义 update 子键只补缺不覆盖（auto_enabled 为 v2 迁移例外）；update 非对象不删不覆盖；**注入失败步骤→-3+json 原样**；fromVer 负数→-1；链断裂→-2；未来版本(9)原样返回不降级；注册表完整性（单调/首 from=0/尾 to=kConfigVersion） |
 | image meta | v0 推断=0→迁移落章 meta_version=1（未知键/curves 保留+幂等）；v1 推断=1 不变；损坏 meta_version（字符串/负数）容错；空对象合法落章；非对象原样返回 0；meta 链完整性（单步 0→1） |
 | fcp version | stack.xml 解析：缺失=v1/正常=1/更高=99/垃圾"abc"=v1/负数=v1/子串边界(`xffcc_version`)不命中/无根元素=v1；fcpReadOnly(0/1=false,2/99=true)；metadata.json format_version 落章（未知键保留/重复落章稳定/损坏/空/非对象透传 false）；真实 fixture ZIP 最小读取器逐条目断言（mimetype 首位+版本+未知键） |
 | lua api decl | 无声明 has=false；代码行之后的声明不生效；`>=1`/`>=2`；区间 `>=1 <=3`；只有 `<=2`；多行头部注释区+空行容忍；损坏声明（`>=abc`）malformed 放行；宿主版本判定矩阵（过旧跳过/命中/过新跳过/未声明恒满足）；版本常量契约 |

@@ -36,15 +36,17 @@ build_pay_tests\updater_tests.exe
 | 状态机 | http 注入三态：AVAILABLE / UP_TO_DATE / FAILED（网络失败、解析失败）；auto 链 DOWNLOADING→VERIFYING→READY（确定性 payload 落注入临时目录）；sha 不匹配→删产物→FAILED |
 | 备份/回滚 | 目录注入：fcc.json 备份→破坏→回滚恢复（#2624 起单文件，language.json 已废除）；空目录；回滚源缺失不崩溃 |
 | 24h 节流 | 0/负数不跳过；<24h 跳过；恰满 24h 检查 |
-| 失败不重试（#12500） | 检查发起即记录 last_check：网络失败/解析失败后 FAILED 且时刻已记录 → <24h 跳过（一天最多自动检查一次，链接等失败不重试）；恰满 24h 允许下次；成功路径语义不变 |
+| 失败不重试（#12500） | 检查发起即记录 last_check：网络失败/解析失败后 FAILED 且时刻已记录 → <24h 跳过（一天最多自动检查一次，检查失败不重试）；恰满 24h 允许下次；成功路径语义不变 |
+| 自动重试纯逻辑（#3550） | 失败后重试延迟 1/5/15/30/60 分钟、越界=0；`kMaxAutoRetries=5`（第 6 次失败耗尽）；注册表记录 `"<ver> <count> <nextFt>"` 编解码往返与非法输入拒绝；安装结果标记 `ok <ver>` / `rollback <reason> [<ver>]` 解析（旧格式无版本尾注→ver 空） |
 
 ## 未覆盖（设计取舍，说明）
 
-- `runUpdateStage`（独立下载进程编排：下载/校验/备份/安装/重启回滚）、
-  watcher（阶段镜像/取消/停滞 10 分钟自动取消 #13831）与注册表 `pay_upd`
-  结果标记：涉及真实子进程/注册表/进程存活监视，属集成层 — 由 mock env
-  （`FCC_UPD_MOCK=1`）+ debug-server 状态流转验证与真实更新演练覆盖
-  （docs/release-checklist.md）。
+- `runUpdateStage` 双模式（`--update-download`：下载/校验/就绪；`--update-install`：
+  等父退出/其他实例检测/复核/备份/安装/回滚/结果标记）、watcher（阶段镜像/取消/
+  停滞 10 分钟自动取消 #13831）、退出钩子 `onAppExit`、worker 定时重试唤醒与
+  注册表 `pay_upd` 结果/重试标记读写：涉及真实子进程/注册表/进程存活监视，属
+  集成层 — 由 mock env（`FCC_UPD_MOCK=1`）+ debug-server 状态流转验证与真实
+  更新演练覆盖（docs/release-checklist.md §4/§5）。
 - UI 渲染段（`renderAboutUpdateSection`）：交付形态编译，人工/debug-server
   截屏验证（P3 同款验收方式）。
 
@@ -61,6 +63,10 @@ curl http://127.0.0.1:8620/env?prefix=update.
 :: auto 链验证（config.* 全字段桥实时可写）：
 curl -X POST http://127.0.0.1:8620/env -d "{\"config.update.auto_enabled\":true}"
 curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('update.state')"
-:: 预期流转：CHECKING → AVAILABLE（remind Toast）→ DOWNLOADING → VERIFYING → READY（mock 停于此，无安装副作用）
+:: 预期流转：CHECKING → AVAILABLE（remind Toast）→ DOWNLOADING → VERIFYING → READY
+:: （#3550 静默模型：READY=安装包驻留，退出程序时由安装 stage 静默安装；mock 驻留包
+::  非真实安装器，READY 态不显示「重启以更新」且退出不安装，无副作用）
+:: 重试观测：注入失败后 curl http://127.0.0.1:8620/env?prefix=update. 可见
+::  update.autoRetries="<ver> <count> <nextFt>"；FAILED 态关于页显示「将自动重试（n/5）」
 :: 24h 节流：再次带文件启动 → update.last_check 已记录（config.update.last_check）→ 保持 IDLE 不再检查
 ```

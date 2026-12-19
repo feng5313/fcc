@@ -1477,16 +1477,18 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     }
 
 #ifdef _WIN32
-    // ---- P5 自动更新: --update-download <plan> 独立下载 stage 进程 ----
+    // ---- P5 自动更新: --update-download / --update-install <plan> 独立 stage 进程 ----
     // 更新发起进程复制自身到 %TEMP% 并以本参数拉起（见 updater.h 文件头）。
-    // 必须极早拦截：stage 以 %TEMP% 副本运行，无插件/shader/i18n 环境，
-    // 仅做「下载→校验→/S 静默安装→校验版本→重启/回滚」纯 Win32 编排，
-    // 不进任何 UI（父进程退出不影响下载，#13830）。
+    // 必须极早拦截：stage 以 %TEMP% 副本运行，无插件/shader/i18n 环境，仅做
+    // 纯 Win32 编排（下载→校验→ready / 等父退出→备份→/S 静默安装→结果标记），
+    // 不进任何 UI（父进程退出不影响下载，#13830；静默安装不重启，#3550）。
     // (#3476) stage 无 console 且日志未开(setDebugEnabled 在下方 CLI 段) —
     // 先开启使 runUpdateStage/net 诊断落 %TEMP%\fcc_log.txt；退出前同步排干
     // (TerminateProcess 不跑静态析构, LogShutdownGuard 失效)。
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--update-download") != 0) continue;
+        bool dlStage = strcmp(argv[i], "--update-download") == 0;
+        bool insStage = strcmp(argv[i], "--update-install") == 0;
+        if (!dlStage && !insStage) continue;
         setDebugEnabled(true);
         const char* plan = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1] : nullptr;
         if (!plan) {
@@ -1494,7 +1496,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             logFlushSync();
             fccForceExitNow(1);
         }
-        int rc = upd::runUpdateStage(plan);
+        int rc = upd::runUpdateStage(plan, insStage);
         logFlushSync();
         fccForceExitNow(rc);
     }
@@ -2337,11 +2339,12 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         bootMark("plugins.load已返回(应为µs级异步)");  // (#2345)
     }
 
-    // ---- P5 自动更新接线（docs/pay.md §4.5）：settingsInit 之后（读 update
-    // 配置与 last_check）、窗口创建之前；worker 纯事件驱动（#12500：用户
-    // 打开文件异步检查/关于页手动按钮，无定时首检），全部网络在 worker
-    // 线程，失败静默。----
-    upd::init();
+    // ---- P5 自动更新接线：settingsInit 之后（读 update 配置与 last_check）、
+    // 窗口创建之前；worker 事件驱动（用户打开文件异步检查/关于页手动按钮 +
+    // 更新失败定时重试 #3550），全部网络在 worker 线程，失败静默。
+    // uiProcess：壁纸工作进程等后台形态=false（不消费安装结果标记、退出时
+    // 不触发静默安装，交由 UI 主进程）。----
+    upd::init(!desktopWallpaperCli);
 
     // ---- P6 崩溃报告接线（docs/pay.md §4.6）：崩溃标记检测（有则 Toast +
     // 定位关于页反馈区块）/ MAP 符号化 / Env 注册 / 加星检测 worker（+5min 首检

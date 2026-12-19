@@ -8,7 +8,8 @@
 //
 // 版本常量（单一定义点，全部 inline constexpr 可被多目标免链接引用）：
 //   kConfigVersion   — fcc.json 顶层 config_version（v0=无字段的历史文件；
-//                      v1=引入 config_version 字段本身 + update 节默认值）
+//                      v1=引入 config_version 字段本身 + update 节默认值；
+//                      v2=update.auto_enabled 迁移为静默后台自动更新默认开 #3550）
 //   kImageMetaVersion— .fcc.json（sidecar / JPEG APP2 / PNG tEXt / FCP
 //                      metadata.json 内嵌同构）meta_version（v0=无字段）
 //   kFcpFormatVersion— FCP 容器（stack.xml 根元素 fcc_version 属性 /
@@ -26,7 +27,7 @@
 namespace compat {
 
 // ---- 版本常量 -------------------------------------------------------------
-inline constexpr int kConfigVersion = 1;
+inline constexpr int kConfigVersion = 2;
 inline constexpr int kImageMetaVersion = 1;
 // FCP 容器格式版本: v1=基线; v2(#3038)=加密体系特性(security.bin 安全头 +
 // FCE1 加密条目负载 + <layer fcc_enc> 属性)。写入端按是否启用加密取有效值。

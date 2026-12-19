@@ -2763,6 +2763,7 @@ void fccExitSilenceAudio() {
   { extern void unregisterScreenshotHotkey(int hotkeyId);
     unregisterScreenshotHotkey(0xFCC1); }   // 解除截屏全局热键绑定
   // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
+  upd::onAppExit();     // (#3550) 就绪更新 → 分离拉起安装 stage（本进程退出后静默安装）
   upd::requestCancel();
   // #9707: 冻结看门狗主线程卡死检测 — 排空钩子(--lua结果)/配置落盘可慢,
   // 不应误报"主线程卡死"弹窗(退出守卫独立于该静默, 恒生效)
@@ -2817,6 +2818,7 @@ void fccExitSilenceAudio() {
   fccExitSilenceAudio();   // (#3532) 同 force 路径: 先静音再后台清理
   { extern void unregisterScreenshotHotkey(int hotkeyId);
     unregisterScreenshotHotkey(0xFCC1); }
+  upd::onAppExit();     // (#3550) 就绪更新 → 分离拉起安装 stage（本进程退出后静默安装）
   upd::requestCancel();
   watchdog::suspendMainThreadCheck();
   if (g_fccPreExitHook) {

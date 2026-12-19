@@ -39,8 +39,24 @@ static bool stepConfigV0toV1(nlohmann::json& j) {
     return true;
 }
 
+// v1 → v2（#3550）：自动更新改为 VSCode 式静默后台模型（后台下载、退出时安装、
+// 不打断会话），auto_enabled 默认由 false 迁为 true。v1 的 auto_enabled=false
+// 既是旧默认值（全量写盘无法区分用户是否显式关闭），而旧 auto 语义是"下载后
+// 立即杀进程安装重启"——用户关闭它多半是拒绝被打断；新模型不打断，故统一
+// 迁为开启，用户可在关于页再次关闭（之后不再触碰：v2 起本步不再执行）。
+static bool stepConfigV1toV2(nlohmann::json& j) {
+    if (!j.is_object()) return false;
+    if (!j.contains("update") || !j["update"].is_object()) return true;  // 缺失/非对象：不补不改
+    nlohmann::json& u = j["update"];
+    if (u.contains("auto_enabled") && u["auto_enabled"].is_boolean() &&
+        !u["auto_enabled"].get<bool>())
+        u["auto_enabled"] = true;
+    return true;
+}
+
 static const Step kStepsArr[] = {
     {0, 1, &stepConfigV0toV1},
+    {1, 2, &stepConfigV1toV2},
 };
 
 const Step* kSteps() { return kStepsArr; }

@@ -12,6 +12,8 @@
 //   6. 备份/回滚（目录注入，绝不触碰真实 %LOCALAPPDATA%）
 //   7. 24h 节流（shouldSkipCheck 边界）
 //   8. 失败不重试（#12500）：网络/解析失败也记录 last_check → <24h 跳过
+//   9. 自动重试纯逻辑（#3550）：延迟表 1/5/15/30/60 分钟、上限 5 次、
+//      注册表记录编解码、安装结果标记 ok/rollback 解析
 //
 // 编译运行：见 tests/updater/README.md（cl 命令行，产物 build_pay_tests/）。
 // 测试工作目录全部位于 build_pay_tests\upd_work\（build_* 已 gitignore）。
@@ -551,6 +553,60 @@ static void testFailNoRetry() {
     upd::resetForTest();
 }
 
+// T9 自动重试纯逻辑（#3550）：延迟表 / 上限 / 记录编解码 / 安装结果标记解析
+static void testRetryLogic() {
+    banner("retry logic (#3550)");
+    // 延迟表：1/5/15/30/60 分钟；越界 → 0（不再重试）
+    CHECK_EQ_I(upd::retryDelayMsFor(1), 60 * 1000);
+    CHECK_EQ_I(upd::retryDelayMsFor(2), 5 * 60 * 1000);
+    CHECK_EQ_I(upd::retryDelayMsFor(3), 15 * 60 * 1000);
+    CHECK_EQ_I(upd::retryDelayMsFor(4), 30 * 60 * 1000);
+    CHECK_EQ_I(upd::retryDelayMsFor(5), 60 * 60 * 1000);
+    CHECK_EQ_I(upd::retryDelayMsFor(0), 0);
+    CHECK_EQ_I(upd::retryDelayMsFor(6), 0);
+    CHECK_EQ_I(upd::kMaxAutoRetries, 5);
+    // 上限：失败次数 ≤5 仍可安排重试；第 6 次失败（=第 5 次重试失败）耗尽
+    for (int n = 1; n <= 5; n++) CHECK(!upd::retriesExhausted(n));
+    CHECK(upd::retriesExhausted(6));
+    CHECK(upd::retriesExhausted(100));
+
+    // 记录编解码往返
+    upd::RetryRec r;
+    r.ver = "0.38.68";
+    r.count = 2;
+    r.nextFt = 133000000000000000LL;
+    std::string s = upd::formatRetryRec(r);
+    upd::RetryRec back;
+    CHECK(upd::parseRetryRec(s, back));
+    CHECK(back.ver == "0.38.68");
+    CHECK_EQ_I(back.count, 2);
+    CHECK(back.nextFt == r.nextFt);
+    // 非法输入：空串 / 缺字段 / 版本垃圾 / count<1 / 负时刻
+    upd::RetryRec bad;
+    CHECK(!upd::parseRetryRec("", bad));
+    CHECK(!upd::parseRetryRec("0.38.68 2", bad));
+    CHECK(!upd::parseRetryRec("garbage 2 100", bad));
+    CHECK(!upd::parseRetryRec("0.38.68 0 100", bad));
+    CHECK(!upd::parseRetryRec("0.38.68 2 -5", bad));
+    CHECK(upd::formatRetryRec(upd::RetryRec{}).empty());  // 无记录 → 空
+
+    // 安装结果标记：ok <ver>
+    std::string ver;
+    CHECK(upd::parseOkResult("ok 0.38.68", ver) && ver == "0.38.68");
+    CHECK(!upd::parseOkResult("ok not-a-version", ver) && ver.empty());
+    CHECK(!upd::parseOkResult("rollback x", ver));
+    CHECK(!upd::parseOkResult("", ver));
+    // rollback <reason...> [<ver>]：带版本尾注提取；旧格式无尾注 → ver 空
+    CHECK(upd::parseRollbackVer("rollback installer_exit_1 0.38.68", ver) &&
+          ver == "0.38.68");
+    CHECK(upd::parseRollbackVer("rollback installer_timeout 0.38.68", ver) &&
+          ver == "0.38.68");
+    CHECK(upd::parseRollbackVer("rollback installer_exit_1", ver) && ver.empty());
+    CHECK(upd::parseRollbackVer("rollback", ver) && ver.empty());
+    CHECK(!upd::parseRollbackVer("ok 0.38.68", ver));
+}
+
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     {
@@ -572,6 +628,7 @@ int main() {
     testBackupRollback();
     testThrottle();
     testFailNoRetry();
+    testRetryLogic();
 
     printf("\n=====================================================\n");
     printf("updater tests: %d passed, %d failed\n", g_pass, g_fail);

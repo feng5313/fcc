@@ -286,6 +286,8 @@ static std::vector<ActionDef> defaultActionDefs() {
        true},
       {"update_download", "下载并安装最新版本", "更新",
        false, true},
+      {"update_install", "重启以安装已就绪的更新", "更新",
+       false, true},
 
       // Debug / AI (热键可改; debug-server开启时同步开启日志文件)
       {"toggle_debug_server", "启动/关闭调试服务 debug-server", "调试",

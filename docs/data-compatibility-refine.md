@@ -22,7 +22,7 @@
 
 | 项 | 现状 |
 |---|---|
-| 版本号 | 顶层 `config_version`（kConfigVersion=1；v0=无字段历史文件，v1=引入字段本身+update 节默认值） |
+| 版本号 | 顶层 `config_version`（kConfigVersion=2；v0=无字段历史文件，v1=引入字段本身+update 节默认值，v2=update.auto_enabled 迁为静默后台自动更新默认开 #3550） |
 | 写入 | settings_ui.cpp:960 `configToJson` 恒写当前版本；写回经 `settingsSaveNow` 合并循环落入 s_userSettings → fcc.json |
 | 读取迁移 | settings_ui.cpp:2012 `compat::migrateConfigJson`（jsonToConfig 之前执行）；版本推进→settingsSave 置脏，经 500ms tick/退出 flush 落章；迁移失败(<0)原样保留不写回 |
 | 未知键 | 全程保留（s_userSettings 全量写回）——旧版可回滚读取 |

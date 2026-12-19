@@ -1802,8 +1802,11 @@ static bool duaSettingsSystemActions(const std::string &action, ViewerState &v) 
     // 关于页「立即检查」同款（debug-server 自动化入口，绕 24h 节流）
     upd::checkNow();
   } else if (action == "update_download") {
-    // 关于页「下载并安装」同款（仅在 AVAILABLE 状态生效）
-    upd::startDownload();
+    // 关于页「下载并安装」同款（仅在 AVAILABLE 状态生效；就绪后立即安装并重启）
+    upd::startDownload(true);
+  } else if (action == "update_install") {
+    // 关于页「重启以更新」同款（仅在 READY 状态生效；#3550）
+    upd::installNow();
   } else if (action == "toggle_keybind_settings") {
     toggleKeybindSettings();
   }
