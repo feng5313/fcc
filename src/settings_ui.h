@@ -55,6 +55,12 @@ void settingsFlushPending();
 /// gen 场景 mpv 等重 DLL 已禁用，无 detach 卡死顾虑。
 [[noreturn]] void fccGracefulExitNow(int exitCode = 0);
 
+/// #3532 退出首步：立即停止全部音频输出（媒体播放器 mpv/播放器MIDI、图片
+/// BGM、音效域 wav/ogg/MIDI），之后的后台清理链（落盘/线程回收，可达数秒）
+/// 期间不再有声音外放。所有退出路径（fccForceExitNow/fccGracefulExitNow/
+/// 主循环兜底链）在隐藏窗口后最先调用；幂等，仅首次执行。
+void fccExitSilenceAudio();
+
 /// 退出前置钩子 — fccForceExitNow 在任何动作前调用（可阻塞≤2s）。
 /// main_dx11 注册为 --lua 结果排水（所有退出路径统一: WM_CLOSE/WM_QUIT/
 /// shouldExit 检查/错误退出 全覆盖）。空指针=无钩子。

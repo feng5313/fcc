@@ -44,6 +44,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "cuda_device.h"  // NVML 枚举 CUDA 设备（CUDA可见设备下拉框）
 #include "str_convert.h"  // utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
 #include "media_api.h"
+#include "sfx_file.h"        // fccaudio::stopAll (退出首步静音: 音效域/MIDI)
 #include "particle/particle_ui.h"
 #include "particle/particle_registry.h" // 预设动态类型名持久化(getTypeMeta)
 #include "platform_time.h"
@@ -2722,6 +2723,29 @@ void onboardMenuHintTick() {
 // 退出前置钩子(main_dx11 注册 --lua 结果排水; 见 settings_ui.h)
 FccPreExitFn g_fccPreExitHook = nullptr;
 
+// #3532 风主令#17134: 退出首步 — 立即停止全部音频输出。旧版退出链直到
+// TerminateProcess 才断声, 中间落盘/线程回收(texUploadShutdown 1.5s +
+// joinAll 2s 等)可达数秒, 用户听感=窗口已消失音乐还在放。
+// 顺序: 媒体播放器(最常见的"音乐": mpv WASAPI + 播放器MIDI, 走切图同款
+// VideoPlayer::stop: 停渲染线程→pause+volume=0→mpv stop 拆ao) →
+// 图片BGM(置停止标志, 工作线程≤25ms轮询后 voice->Stop(0), join) →
+// 音效域(全部 XAudio2 voice 销毁 + MIDI 静音关设备)。各自独立 try/catch:
+// 任一源异常不得阻断其余源静音(进程终止兜底)。
+void fccExitSilenceAudio() {
+  static std::atomic<bool> s_done{false};
+  if (s_done.exchange(true, std::memory_order_acq_rel)) return;   // 多路径汇聚只跑一次
+  const double t0 = platformGetTime();
+  if (media::available()) {
+    try { media::stop(); }
+    catch (...) { LOGW("[退出] media::stop异常(媒体音频可能未停, 进程终止兜底)\n"); }
+  }
+  try { bgm::stop(); }
+  catch (...) { LOGW("[退出] bgm::stop异常(BGM可能未停, 进程终止兜底)\n"); }
+  try { fccaudio::stopAll(); }
+  catch (...) { LOGW("[退出] fccaudio::stopAll异常(音效可能未停, 进程终止兜底)\n"); }
+  LOGI("[退出] 音频已全部停止(媒体/BGM/音效) %.0fms\n", (platformGetTime() - t0) * 1000.0);
+}
+
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
   dbgPrint("[退出] fccForceExitNow exitCode=%d waitMs=%d\n", exitCode, waitMs);
   // (#3335) 退出守卫: 退出必须兑现 — 任一清理步骤挂死(写盘/驱动/锁)超
@@ -2733,6 +2757,9 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
   platformFsOverlayHide();   // FS全屏粒子overlay(独立topmost窗)同步隐藏, 防冻结帧滞留屏幕
   ReleaseCapture();   // 释放鼠标捕获(拖拽中退出时必达)
+  // (#3532 风主令#17134) 同步静音: 窗口消失与声音停止同步兑现"已退出",
+  // 后台清理链(可达数秒)期间不得再有音乐/音效外放。
+  fccExitSilenceAudio();
   { extern void unregisterScreenshotHotkey(int hotkeyId);
     unregisterScreenshotHotkey(0xFCC1); }   // 解除截屏全局热键绑定
   // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
@@ -2787,6 +2814,7 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
   platformFsOverlayHide();   // FS全屏粒子overlay(独立topmost窗)同步隐藏, 防冻结帧滞留屏幕
   ReleaseCapture();
+  fccExitSilenceAudio();   // (#3532) 同 force 路径: 先静音再后台清理
   { extern void unregisterScreenshotHotkey(int hotkeyId);
     unregisterScreenshotHotkey(0xFCC1); }
   upd::requestCancel();

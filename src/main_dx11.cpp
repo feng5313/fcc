@@ -7168,6 +7168,12 @@ static int mainImpl(int argc, char** argv) {
     // (#3335) 退出守卫: 主循环 break 后的串行收尾链最长可 ~40s(粒子排空30s
     // +热重载8s), 某步挂死时守卫兜底终止; 各步骤前 extend 续期合法预算。
     watchdog::armExitGuard(0, 45000);
+    // (#3532 风主令#17134) 兜底链(--exit-sec 等)与 fccForceExitNow 同款首步:
+    // 立即隐藏窗口 + 停止全部音频(音乐/音效), 用户即刻感知"已退出"; 下方
+    // 串行收尾(粒子init排空30s/热重载8s等)全在后台静默进行。
+    if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+    platformFsOverlayHide();
+    fccExitSilenceAudio();
     capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装), 避免半截MP4
     watchdog::extendExitGuard(6000);   // watchdog::stop: join ≤1s(守卫armed时线程detach保留)
     watchdog::stop();                // #9707 停看门狗线程(join≤1s; 此后主线程不再beat也不误报)
