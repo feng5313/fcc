@@ -274,6 +274,19 @@ float3 soundTurnDir() {
     float l = length(d);
     return (l > 1e-4) ? d / l : float3(1.0, 0.0, 0.0);
 }
+// 鱼节律转向方向(俯视 yaw 平面, z=0): 相对当前移动方向 vdir 转 angT=90°×UI声浪
+// 系数(amp=2×UI系数, UI 0.5→45°, #17147), 转侧=共享转向方向 soundTurnDir 在航向
+// 的左/右侧(全体同侧, 不区分个体/群体); 共享方向自身z分量折算会污染航向(偏大/跳变)
+float3 soundRhythmTurnDir(float3 vdir, float amp) {
+    float2 vxy = vdir.xy;
+    float vl = length(vxy);
+    vxy = (vl > 1e-3) ? vxy / vl : float2(0.0, 1.0);
+    float2 sxy = soundTurnDir().xy;
+    float side = ((vxy.x * sxy.y - vxy.y * sxy.x) >= 0.0) ? 1.0 : -1.0;
+    float angT = 1.5707963 * clamp(amp * 0.5, 0.0, 1.0);
+    float2 rxy = float2(-vxy.y, vxy.x) * side;
+    return float3(vxy * cos(angT) + rxy * sin(angT), 0.0);
+}
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)
 // ============================================================================

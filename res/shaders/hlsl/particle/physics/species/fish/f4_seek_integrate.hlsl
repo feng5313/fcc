@@ -259,7 +259,9 @@
             // 声浪事件脉冲期(sndTurnW>0)不制动: 短程声浪航点(小域距离递减)在制动
             // 距内会立即衰减 40~67%=加速30%被吃掉且转向不到位
             bool wpHoldA6 = (p.extra2.w < -0.5 && -p.extra2.w > time);
-            arrBrake6 = (wpHoldA6 && p.extra3.x < -1.5
+            // arrive制动: 声浪航点(extra3.y=-1)持有期全程不制动 — 航程1秒+头前幻影
+            // 距离均落在制动半径(0.8s行程)内, 脉冲后制动=速度凹陷到0.6×巡航
+            arrBrake6 = (wpHoldA6 && p.extra3.x < -1.5 && p.extra3.y > -0.5
                          && !escRun6 && fishSteerW <= 0.001 && sndTurnW <= 0.0)
                        ? clamp(distF / max(paceSp * 0.8, 1.0), 0.0, 1.0)
                        : 1.0;
@@ -559,6 +561,12 @@
             if(velDirOkF) velDir0F = normalize(vel);
             vel += flightAccelF * dt;
             pos += flightAccelF * dt * dt * 0.5;
+             // 声浪事件加速瞬间到位(#17146): paceSp 已含 ×1.3/×1.5, 力积分渐进
+             // 加速在0.15s脉冲内不可见 → 速度模长直接抬到 paceSp(方向不变)
+             if(sndTurnW > 0.01 && paceSp > 1.0){
+                 float vlSndF = length(vel);
+                 if(vlSndF < paceSp * 0.98) vel *= paceSp / max(vlSndF, 1.0);
+             }
              // 角速度与实际游速成正比: 6×(v/慢游基准) — 巡航速π掉头约0.5s,
              // 慢鱼更慢(弧度建立时间与游速匹配).
              // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.

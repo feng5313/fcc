@@ -96,20 +96,12 @@
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
         } else if(soundEvtW){
-            // 声浪事件方向: 全部鱼转向同一共享方向(CPU每事件相对上次方向±90°,
-            // 不区分个体/群体); 大音量重低音驱散期 = 声浪力度方向
-            dirWpW = soundTurnDir();
+            // 声浪事件方向: 节律=相对当前移动方向平面转 90°×声浪系数(0.5→45°),
+            // 转侧全体共享(见 soundRhythmTurnDir); 大音量重低音驱散期 = 声浪力度
+            // 方向(平面)
             float3 fdSF = soundForceDir();
-            if(sndAF.y > 0.01 && dot(fdSF, fdSF) > 0.5) dirWpW = fdSF;
-            // 鱼为俯视 yaw 航向(xy 平面体轴推进, 深度 z 受边缘带/网格 z 域钳制):
-            // 共享 3D 方向的深度 z 分量折算到 y(朝深处(−z)=屏幕 +y / 朝近处=−y),
-            // 去掉 z 分量(带 z 的候选会出 z 网格域/落 rim → 全败兜底乱向)
-            {
-                float3 dS = dirWpW;
-                float2 xyS = float2(dS.x, dS.y + ((dS.z < 0.0) ? abs(dS.z) : -abs(dS.z)));
-                float lS = length(xyS);
-                dirWpW = (lS > 1e-3) ? float3(xyS / lS, 0.0) : float3(0.0, 1.0, 0.0);
-            }
+            dirWpW = (sndAF.y > 0.01 && dot(fdSF, fdSF) > 0.5)
+                   ? fdSF : soundRhythmTurnDir(dirWpW, soundCoeffAmp(int(p.extra.y), type));
         }
         if(evtW && length(dirWpW) > 0.5){
             float3 upEw = (abs(dirWpW.z) < 0.9) ? float3(0.0, 0.0, 1.0)

@@ -76,8 +76,8 @@
                                                    && !(restLegJ2 && p.extra3.y > 4.4)
                                                    && dot(vel.xy, vel.xy)
                                                       < (20.0 * pxS) * (20.0 * pxS));
-                                        int restJ2 = 0;
-                                         if(restGate6 && !evtW){
+                                         int restJ2 = 0;
+                                          if(restGate6 && !evtW && !soundEvtW){
                                              // #12181 慢游期满必巡航(单向链, 同S)
                                              if(restLegJ2 && p.extra3.y > 4.4){
                                                  restJ2 = 0;
@@ -91,36 +91,39 @@
                                               else if(diceJ2 < 0.40) restJ2 = 5;
                                               else if(fromIdleJ2) restJ2 = 5;
                                              }
-                                         } else if(!evtW && fromIdleJ2){
-                                             // #12170/#12176 idle出口约束覆盖
-                                             // 掷骰跳过路径(同S分支)
-                                             restJ2 = 5;
+                                          } else if(!evtW && !soundEvtW && fromIdleJ2){
+                                              // #12170/#12176 idle出口约束覆盖
+                                              // 掷骰跳过路径(同S分支)
+                                              restJ2 = 5;
+                                          }
+                                         float spdWpJ2 = paceSp;
+                                         if(restJ2 == 4) spdWpJ2 = 1.0;
+                                         else if(restJ2 == 5) spdWpJ2 = baseNow * 1.75;
+                                         else if(paceSp < 1.0) spdWpJ2 = baseNow * 3.0;
+                                         // #10475/#10478 航点构造(同S/H)。
+                                         int pickJ2;
+                                         float3 wpExJ2 = pos;   // #10478 意图精确点
+                                         if(restJ2 == 4 || (fromIdleJ2 && !soundEvtW)){
+                                             pickJ2 = int(bioCellIndex(clamp(ccJ2,
+                                                      int3(1, 1, 1),
+                                                      int3(bioDim()) - int3(2, 2, 2))));
+                                         } else {
+                                             // 声浪事件期夺槽: 同声浪航点编码(零偏转, 航程1秒)
+                                             pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
+                                                                  boundsExtF, diskWp,
+                                                                  evtW ? escSpdF : (soundEvtW ? spdWpJ2 : 0.0),
+                                                                  evtW ? evtDurW : (soundEvtW ? sndDurOf(sndSideOf(vel, dirWpW), false) : 0.0),
+                                                                  mouseWpP, inflR_W, spdWpJ2,
+                                                                  fishViewCe, fishViewSe, wmOn6,
+                                                                  wpExJ2);
                                          }
-                                        float spdWpJ2 = paceSp;
-                                        if(restJ2 == 4) spdWpJ2 = 1.0;
-                                        else if(restJ2 == 5) spdWpJ2 = baseNow * 1.75;
-                                        else if(paceSp < 1.0) spdWpJ2 = baseNow * 3.0;
-                                        // #10475/#10478 航点构造(同S/H)。
-                                        int pickJ2;
-                                        float3 wpExJ2 = pos;   // #10478 意图精确点
-                                        if(restJ2 == 4 || fromIdleJ2){
-                                            pickJ2 = int(bioCellIndex(clamp(ccJ2,
-                                                     int3(1, 1, 1),
-                                                     int3(bioDim()) - int3(2, 2, 2))));
-                                        } else {
-                                            pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
-                                                                 boundsExtF, diskWp,
-                                                                 evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                                                 mouseWpP, inflR_W, spdWpJ2,
-                                                                 fishViewCe, fishViewSe, wmOn6,
-                                                                 wpExJ2);
-                                        }
                                             // -1=无合规航点, 保持旧航点(同S)
                                             if(pickJ2 >= 0){
                                             if(restJ2 != 4){
                                                 float3 wpExAvJ2;   // 哨兵1e9=未重决策
                                                 pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
-                                                                        evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                         evtW ? escSpdF : (soundEvtW ? spdWpJ2 : 0.0),
+                                                                         evtW ? evtDurW : (soundEvtW ? sndDurOf(sndSideOf(vel, dirWpW), false) : 0.0),
                                                                         bioSpecies, idx + 1u, pos, boundsCnF,
                                                                         boundsExtF, diskWp,
                                                                         mouseWpP, inflR_W, spdWpJ2,
@@ -140,16 +143,18 @@
                                         p.extra3.x = evtW ? -(float(pickJ2) + 262145.0)
                                                           : -(float(pickJ2) + 1.0);
                                          // #2212 新头鱼航段节律状态(同H)
-                                         // #10478 原方向慢游=4.5编码(同S/H)
-                                         p.extra3.y = evtW ? 0.0
-                                                   : ((restJ2 == 5 && fromIdleJ2) ? 4.5
-                                                                                  : float(restJ2));
-                                         // 持有期时间戳(同S/H; 夺槽一次性
-                                         // 决策后进入头鱼持有节律; idle
-                                         // 2.2~5.4s/慢游3.0~6.0s, 哈希避开
-                                         // salt大幅值sin)
-                                         p.extra2.w = evtW ? 0.0
-                                                  : (restJ2 == 4)
+                                          // #10478 原方向慢游=4.5编码(同S/H); 声浪航点=-1 标记
+                                          p.extra3.y = evtW ? 0.0
+                                                    : (soundEvtW ? sndMarkOf(sndSideOf(vel, dirWpW))
+                                                    : ((restJ2 == 5 && fromIdleJ2) ? 4.5
+                                                                                   : float(restJ2)));
+                                          // 持有期时间戳(同S/H; 夺槽一次性
+                                          // 决策后进入头鱼持有节律; idle
+                                          // 2.2~5.4s/慢游3.0~6.0s/声浪0.9s, 哈希避开
+                                          // salt大幅值sin)
+                                          p.extra2.w = evtW ? 0.0
+                                                   : (soundEvtW) ? -(time + 0.9)
+                                                   : (restJ2 == 4)
                                                     ? -(time + 2.2 + frac(seed * 2.17
                                                                         + time * 3.71) * 3.2)
                                                 : (restJ2 == 5)
@@ -184,11 +189,15 @@
                                             && waterAt3P(goalP, fishViewCe, fishViewSe) < 0.5; kOF++)
                                             goalP = lerp(goalP, wpH, 0.5);
                                     }
-                                    // 声浪事件: 成员目标=自身+共享转向方向×3s行程(航向块
-                                    // 朝共享方向转头=与头鱼同拍同向); 头鱼声浪航点短程
-                                    // (小域距离递减)时 wpH+offJ 近距散乱 → 成员各自朝向=混乱源
-                                    if(soundEvtW && length(dirWpW) > 0.5)
-                                        goalP = pos + normalize(dirWpW) * max(paceSp * 3.0, 100.0 * pxS);
+                                    // 声浪事件: 成员目标=自身+头鱼声浪航段方向×3s行程 — 方向取
+                                    // 头鱼航点(持有期内恒定); 按自身速度方向逐帧重算=目标随转向
+                                    // 追逐(转角超调/来回抖动); 头鱼无航段方向时退自身相对转向
+                                    if(soundEvtW && length(dirWpW) > 0.5){
+                                        float3 hLegJ = wpH - schoolHeadPos;
+                                        float3 dirJ = (dot(hLegJ.xy, hLegJ.xy) > 1.0)
+                                                    ? float3(normalize(hLegJ.xy), 0.0) : dirWpW;
+                                        goalP = pos + normalize(dirJ) * max(paceSp * 3.0, 100.0 * pxS);
+                                    }
                                     p.extra3.x = hqF.extra3.x;
                                     p.extra.x = hqF.extra.x;   // #10478 同步头鱼精确点
                                     // #2212 成员同步头鱼航段节律(idle/慢游
@@ -236,26 +245,35 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
-                    // 声浪事件重决策门(同单鱼S/头鱼H): 航点方向与声浪方向不符
-                    // (dot<0.95)即重决策 — 声浪航点零偏转, 同脉冲首次决策后不重复
-                    bool sndReL = soundEvtW && cellWpL && length(wpL - pos) > 1.0
-                                  && length(dirWpW) > 0.5
-                                  && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.95;
-                    // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
-                    bool wpBadW_L = (wmOn6 && cellWpL
-                                     && !evtW
-                                     && waterAt3P(wpL, fishViewCe,
-                                                  fishViewSe) < 0.85);
-                      // #2079 最小持有期(同S/H, 铁律#9497)
-                      bool holdWpL = (p.extra2.w < -0.5 && -p.extra2.w > time);
-                      // #2212 idle/慢游航段=持有期满即重决策(同S/H)
+                     // 声浪重决策门(事件驱动, 同S/H): 声浪航点标记 extra3.y=-1
+                     // 声浪航点腿(同S/H 三类): 持有期重决策保持本腿方向 / 新事件(事件驱动门) / 出口头前直行
+                     bool holdWpL = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                     bool sndWpL = (p.extra3.y < -0.5);
+                     bool sndKeepL = sndWpL && holdWpL;
+                     bool sndNewL = soundEvtW && !sndKeepL;
+                     bool sndExitL = sndWpL && !holdWpL && !soundEvtW && !evtW;
+                     bool sndLegL = sndKeepL || sndNewL;
+                     bool sndReL = sndNewL && cellWpL && length(wpL - pos) > 1.0
+                                   && length(dirWpW) > 0.5;
+                     float3 dirPickL = sndExitL ? float3(-sin(yawVel), cos(yawVel), 0.0)
+                                      : (sndKeepL && length(wpL - pos) > 1.0)
+                                        ? normalize(wpL - pos) : dirWpW;
+                     // 转向侧(同S/H): 新事件=航点方向相对速度; 重决策=标记编码
+                     float sndSideL = sndWpL ? ((p.extra3.y <= -1.25) ? -1.0 : 1.0)
+                                      : sndSideOf(vel, dirPickL);
+                     // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
+                     bool wpBadW_L = (wmOn6 && cellWpL
+                                      && !evtW
+                                      && waterAt3P(wpL, fishViewCe,
+                                                   fishViewSe) < 0.85);
+                       // #2212 idle/慢游航段=持有期满即重决策(同S/H)
                       bool restLegL = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
                       // #2225 存量idle腿作废(游速≥1, 同S分支)
                       bool idleInvL = (noIdle6 && p.extra3.y > 3.5
                                        && p.extra3.y < 4.5);
                       if(!cellWpL || evtReL || sndReL || wpBadW_L || idleInvL
                          || ((restLegL || length(wpL - pos) < reachRL)
-                             && !holdWpL)){
+                             && (!holdWpL || sndWpL))){
                          int3 ccL = bioCellXYZ(myCellBg);
                          float saltL = frac(sin((float(idx + 1u) * 17.13
                                                   + time * 1.7321) * 43758.5453))
@@ -272,7 +290,7 @@
                            // #12342 出生首决策强制巡航(同S/H分支)
                            bool firstWpL = !haveWpL;
                            int restL = 0;
-                            if(restGate6 && !evtW && !soundEvtW && !firstWpL){
+                             if(restGate6 && !evtW && !sndLegL && !sndExitL && !firstWpL){
                                // #12181 慢游期满必巡航(单向链, 同S)
                                if(restLegL && p.extra3.y > 4.4){
                                    restL = 0;
@@ -285,7 +303,7 @@
                                else if(diceL < 0.40) restL = 5;
                                else if(fromIdleL) restL = 5;
                                }
-                            } else if(!evtW && !soundEvtW && fromIdleL && !firstWpL){
+                             } else if(!evtW && !sndLegL && !sndExitL && fromIdleL && !firstWpL){
                                 // #12170/#12176 idle出口约束覆盖掷骰跳过
                                 // 路径(同S分支)
                                 restL = 5;
@@ -298,21 +316,23 @@
                             int pickL;
                             float3 wpExL = pos;   // #10478 意图精确点
                             // #12342 首决策不走自身格(同S/H分支)
-                            if((restL == 4 || (fromIdleL && !soundEvtW)) && !firstWpL){
-                               pickL = int(bioCellIndex(clamp(ccL,
-                                        int3(1, 1, 1),
-                                        int3(bioDim()) - int3(2, 2, 2))));
-                           } else {
-                               // 声浪事件航点: 零偏转(精确共享转向方向)+扇区搜索, 航程1秒群速
-                               pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                                  diskWp, evtW ? escSpdF
-                                                               : (soundEvtW ? spdWpL : 0.0),
-                                                  evtW ? evtDurW
-                                                       : (soundEvtW ? -1.0 : 0.0),
-                                                  mouseWpP, inflR_W, spdWpL,
-                                                  fishViewCe, fishViewSe, wmOn6,
-                                                  wpExL);
-                           }
+                             if((restL == 4 || (fromIdleL && !sndLegL)) && !firstWpL){
+                                pickL = int(bioCellIndex(clamp(ccL,
+                                         int3(1, 1, 1),
+                                         int3(bioDim()) - int3(2, 2, 2))));
+                            } else {
+                                // 声浪航点(新事件/持有期重决策): 零偏转+扇区搜索, 航程1秒群速;
+                                // 声浪腿出口直行: 头前零偏转+常规航段时长(durOv=-2-侧码)
+                                pickL = bioStepWp(ccL, dirPickL, saltL, pos, boundsCnF, boundsExtF,
+                                                   diskWp, evtW ? escSpdF
+                                                                : (sndLegL ? spdWpL : 0.0),
+                                                   evtW ? evtDurW
+                                                        : (sndLegL ? sndDurOf(sndSideL, false)
+                                                                   : (sndExitL ? sndDurOf(sndSideL, true) : 0.0)),
+                                                   mouseWpP, inflR_W, spdWpL,
+                                                   fishViewCe, fishViewSe, wmOn6,
+                                                   wpExL);
+                            }
                          // -1=无合规航点, 保持旧航点(同S)
                          if(pickL >= 0){
                              // 常规航点避驱离圈(无头鱼自巡游同避)
@@ -325,16 +345,19 @@
                              // 事件区段编码(逃离语义标记, 同S/H/J2)
                              p.extra3.x = evtW ? -(float(pickL) + 262145.0)
                                                : -(float(pickL) + 1.0);
-                              // #2212 航段节律状态(同S/H/J2)
-                              // #10478 原方向慢游=4.5编码(同S/H/J2)
-                              p.extra3.y = evtW ? 0.0
-                                        : ((restL == 5 && fromIdleL) ? 4.5
-                                                                     : float(restL));
-                               // 持有期时间戳(同S/H/J2; idle 2.2~5.4s/
-                               // 慢游3.0~6.0s, #2212 时长哈希避开salt
-                               // 大幅值sin)
-                               p.extra2.w = evtW ? 0.0
-                                        : (restL == 4)
+                               // #2212 航段节律状态(同S/H/J2)
+                               // #10478 原方向慢游=4.5编码(同S/H/J2); 声浪航点=-1 标记
+                               p.extra3.y = evtW ? 0.0
+                                         : (sndLegL ? sndMarkOf(sndSideL)
+                                         : ((restL == 5 && fromIdleL) ? 4.5
+                                                                      : float(restL)));
+                                // 持有期时间戳(同S/H/J2; idle 2.2~5.4s/
+                                // 慢游3.0~6.0s, 新声浪航点0.9s/持有期重决策沿用原截止,
+                                // #2212 时长哈希避开salt大幅值sin)
+                                p.extra2.w = evtW ? 0.0
+                                         : (sndNewL) ? -(time + 0.9)
+                                         : (sndKeepL) ? p.extra2.w
+                                         : (restL == 4)
                                           ? -(time + 2.2 + frac(seed * 2.17
                                                               + time * 3.71) * 3.2)
                                       : (restL == 5)
@@ -354,11 +377,15 @@
                      }
                     if(cellWpL){
                         // 持有期内已到达(非idle/慢游腿): 目标=头前方保持航向滑行,
-                        // 不朝身后航点掉头(同S分支; 声浪短程航点到达即反向=转向看不见)
+                        // 不朝身后航点掉头(同S分支); 声浪航点=沿航段方向前探(短程航点
+                        // 落在到达半径内时头前幻影=转向前旧航向=不转)
                         bool holdAL = (p.extra2.w < -0.5 && -p.extra2.w > time);
                         bool restLegAL = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+                        float3 hdAL = (sndWpL && length(wpL - pos) > 1.0)
+                                    ? normalize(wpL - pos)
+                                    : float3(-sin(yawVel), cos(yawVel), 0.0);
                         goalP = (holdAL && !restLegAL && length(wpL - pos) < reachRL)
-                                ? pos + float3(-sin(yawVel), cos(yawVel), 0.0) * reachRL
+                                ? pos + hdAL * reachRL
                                 : wpL;
                         haveGoal = true;
                     }

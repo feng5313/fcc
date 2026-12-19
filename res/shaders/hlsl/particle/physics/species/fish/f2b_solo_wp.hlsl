@@ -25,14 +25,32 @@
                 int cellS = ipS - (ipS / 262144) * 262144;
                 bool cellWpS = haveWpS && cellS >= 0 && cellS < 262144;
                 float3 wpS = cellWpS ? wpExact(cellS, p.extra.x) : pos;
-                // 声浪事件重决策门: 航点方向与声浪方向不符(dot<0.95)即重决策 —
-                // 声浪航点零偏转(f0 sndZ 方向硬约束) → 同一脉冲内首次决策后
-                // dot≈1 不重复; 新事件方向⊥旧方向 必重决策; 持有期满后的
-                // 随机巡游航点 97% 重决策(夹角<18° 的本就同向无需转)。
-                // ⚠原门 dot<0.3 是"方向门": 与新方向夹角<72° 的鱼不转=群体分裂
-                bool sndReS = soundEvtW && cellWpS && length(wpS - pos) > 1.0
-                              && length(dirWpW) > 0.5
-                              && dot(normalize(wpS - pos), normalize(dirWpW)) < 0.95;
+                // 持有期(#2079 铁律#9497): 常规1.3~2.2s/声浪航点0.9s(<节律事件冷却1s)
+                // extra2.w负区编码-(到期time); 夺食相位机用正time零冲突。
+                bool holdWpS = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                // 声浪航点标记(extra3.y=-1, f2决策写入; 其余状态域0~5.5/10~12不冲突)
+                bool sndWpS = (p.extra3.y < -0.5);
+                // 声浪航点腿(三类决策, 均写 -1 标记):
+                //  ① 持有期内重决策(出格事件航点/水值复检等其他触发): 保持本腿方向,
+                //     不按当前速度方向重新旋转(脉冲包络期多次重决策累计超转根因)
+                //  ② 新事件(事件驱动门, 非方向门): 当前航点非声浪航点→事件当帧接管;
+                //     已是声浪航点→仅持有期满后的新事件再决策。⚠方向门(dot<0.95/0.3)
+                //     在转向途中恒失配 = 同一脉冲内逐帧重决策 = 来回抖动
+                //  ③ 腿出口(到达/期满后首次常规决策): 头前直行(零偏转, 巡航档)
+                bool sndKeepS = sndWpS && holdWpS;
+                bool sndNewS = soundEvtW && !sndKeepS;
+                bool sndReS = sndNewS && cellWpS && length(wpS - pos) > 1.0
+                              && length(dirWpW) > 0.5;
+                bool sndExitS = sndWpS && !holdWpS && !soundEvtW && !evtW;
+                bool sndLegS = sndKeepS || sndNewS;
+                // 航点方向: 出口=头朝向(方向权威, 零噪声); 持有期重决策=本腿方向
+                // (到达后沿航段方向重放1秒航程=转向后直行, 不回头朝向)
+                float3 dirPickS = sndExitS ? float3(-sin(yawVel), cos(yawVel), 0.0)
+                                 : (sndKeepS && length(wpS - pos) > 1.0)
+                                   ? normalize(wpS - pos) : dirWpW;
+                // 转向侧: 声浪航点(保持/出口)=标记编码; 新事件=航点方向相对速度的左/右
+                float sndSideS = sndWpS ? ((p.extra3.y <= -1.25) ? -1.0 : 1.0)
+                                : sndSideOf(vel, dirPickS);
                 // #10478 航点=格内精确3D坐标(extra.x偏移编码)
                 // 到达判定: 距航点 < max(速度×0.6s, 30pxS) → 重新决策;
                 // 事件航点真到达60px — 逃离速284时170px半径对200~300px
@@ -93,8 +111,6 @@
                     // 重决策需持有≥1.3~2.2s — 小池航点收敛同格时防帧级
                     // 重决策(到达→当帧重决策同结果→再到达=钉死循环)。
                     // 事件接管/wpBad/出格/无航点豁免(安全优先于节律)。
-                    // extra2.w负区编码-(到期time); 夺食相位机用正time零冲突。
-                    bool holdWpS = (p.extra2.w < -0.5 && -p.extra2.w > time);
                     // #2212 idle/慢游航段: 持有期承载航段时长(idle鱼不位移
                     // 无到达, 慢游半速到达可超时) — 持有期满即重决策。
                     bool restLegS = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
@@ -103,9 +119,12 @@
                     bool idleInvS = (noIdle6 && p.extra3.y > 3.5
                                      && p.extra3.y < 4.5);
                     if(!cellWpS || evtReS || sndReS || wpBadW_S || idleInvS
-                       || (!bioInGrid && cellWpS)
+                       // 出格鱼强制重决策仅限事件航点(事件航点可在域外, 无人回域);
+                       // 常规/声浪航点恒在回域路径上, 逐帧强制重决策=掷骰逐帧翻转
+                       // (巡航/慢游速度逐帧闪烁)+声浪腿方向逐帧重旋转
+                       || (!bioInGrid && isEvtWpS)
                        || ((restLegS || length(wpS - pos) < reachRS)
-                           && !holdWpS)){
+                           && (!holdWpS || sndWpS))){
                         int3 ccS = bioCellXYZ(myCellBg);
                         float saltS = frac(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
@@ -137,7 +156,7 @@
                          // 决策)起正常掷骰。
                          bool firstWpS = !haveWpS;
                          int restS = 0;
-                         if(restGate6 && !evtW && !soundEvtW && !firstWpS){
+                         if(restGate6 && !evtW && !sndLegS && !sndExitS && !firstWpS){
                             // #12181 慢游期满必巡航(idle→慢游→巡航单向链):
                             // 慢速种慢游速度(1.5×baseNow≈20~30pxS)在低速锁
                             // 阈值20pxS附近(wobSp±30%个体差半数以下)→期满
@@ -156,7 +175,7 @@
                             else if(diceS < pIdlS + 0.30) restS = 5;
                             else if(fromIdleS) restS = 5;
                             }
-                         } else if(!evtW && !soundEvtW && fromIdleS && !firstWpS){
+                         } else if(!evtW && !sndLegS && !sndExitS && fromIdleS && !firstWpS){
                             // #12170/#12176 风主铁律: idle出口只能是idle续/
                             // 头前慢游, 无方向变化 — restGate6=false(威胁/
                             // 快速种/模式3等)掷骰被跳过时restS=0直达巡航=
@@ -183,19 +202,21 @@
                          // #12342 首决策不走低速fromIdle自身格(出生低速非
                          // idle醒来, 航点=正常扇区搜索; 方向基准低速时已由
                          // 上方dirWpW头朝向门承载)
-                         if((restS == 4 || (fromIdleS && !soundEvtW)) && !firstWpS){
+                         if((restS == 4 || (fromIdleS && !sndLegS)) && !firstWpS){
                             pickS = int(bioCellIndex(clamp(ccS, int3(1, 1, 1),
                                      int3(bioDim()) - int3(2, 2, 2))));
                         } else {
-                            // 声浪事件航点: 零偏转(精确共享转向方向)+扇区搜索(水域鲁棒),
-                            // 航程=1秒群速 — 常规寻路±20~72°随机偏转会把90°转歪
-                            pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
-                                              diskWp, evtW ? escSpdF
-                                                           : (soundEvtW ? spdWpS : 0.0),
-                                              evtW ? evtDurW
-                                                   : (soundEvtW ? -1.0 : 0.0),
-                                              mouseWpP, inflR_W, spdWpS,
-                                              fishViewCe, fishViewSe, wmOn6, wpExS);
+                            // 声浪事件航点: 零偏转(相对转向方向)+扇区搜索(水域鲁棒),
+                            // 航程=1秒群速 — 常规寻路±20~72°随机偏转会把转向转歪;
+                            // 声浪腿出口直行: 零偏转+常规航段时长(durOv=-2 编码)
+                            pickS = bioStepWp(ccS, dirPickS, saltS, pos, boundsCnF, boundsExtF,
+                                               diskWp, evtW ? escSpdF
+                                                            : (sndLegS ? spdWpS : 0.0),
+                                               evtW ? evtDurW
+                                                    : (sndLegS ? sndDurOf(sndSideS, false)
+                                                               : (sndExitS ? sndDurOf(sndSideS, true) : 0.0)),
+                                               mouseWpP, inflR_W, spdWpS,
+                                               fishViewCe, fishViewSe, wmOn6, wpExS);
                         }
                         // -1=无合规航点(极窄水域), 保持旧航点粘滞
                         if(pickS >= 0){
@@ -209,16 +230,20 @@
                             // 事件区段编码: 逃离语义标记(夺食抑制/锚点豁免消费)
                             p.extra3.x = evtW ? -(float(pickS) + 262145.0)
                                               : -(float(pickS) + 1.0);
-                            // #2212 航段节律状态(事件=全速语义, 清休游态);
+                            // #2212 航段节律状态(事件=全速语义, 清休游态; 声浪航点
+                            // =-1 标记, f1 节律域外=巡航档);
                             // #10478 原方向慢游=4.5编码(f4消费端幻影直行)
                             p.extra3.y = evtW ? 0.0
+                                      : (sndLegS ? sndMarkOf(sndSideS)
                                       : ((restS == 5 && fromIdleS) ? 4.5
-                                                                   : float(restS));
+                                                                   : float(restS)));
                             // 持有期时间戳: 常规1.3~2.2s; idle航段2.2~5.4s
                             // /慢游3.0~6.0s(三档腿时长近似=决策概率即时间
-                            // 占比, 30/30/40); 事件清0(到达即恢复)
-                            // (#2212 时长哈希避开saltS大幅值sin)
+                            // 占比, 30/30/40); 新声浪航点0.9s(<事件冷却1s), 持有期内
+                            // 重决策沿用原截止; 事件清0(到达即恢复) (#2212 时长哈希避开saltS大幅值sin)
                             p.extra2.w = evtW ? 0.0
+                                     : (sndNewS) ? -(time + 0.9)
+                                     : (sndKeepS) ? p.extra2.w
                                      : (restS == 4)
                                        ? -(time + 2.2 + frac(seed * 2.17
                                                              + time * 3.71) * 3.2)
@@ -241,12 +266,15 @@
                 }
                 if(cellWpS){
                     // 持有期内已到达(非idle/慢游腿): 目标=头前方保持航向滑行,
-                    // 不朝身后航点掉头 — 声浪短程航点(小域)0.15s 内即到达, 朝
-                    // 身后转头=刚转到位立即反向=节律转向看不见
+                    // 不朝身后航点掉头; 声浪航点=沿航段方向前探(短程航点落在
+                    // 到达半径内时头前幻影=转向前旧航向=不转)
                     bool holdA6 = (p.extra2.w < -0.5 && -p.extra2.w > time);
                     bool restLegA6 = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+                    float3 hdA6 = (sndWpS && length(wpS - pos) > 1.0)
+                                ? normalize(wpS - pos)
+                                : float3(-sin(yawVel), cos(yawVel), 0.0);
                     targetF = (holdA6 && !restLegA6 && length(wpS - pos) < reachRS)
-                             ? pos + float3(-sin(yawVel), cos(yawVel), 0.0) * reachRS
+                             ? pos + hdA6 * reachRS
                              : wpS;   // 目标=航点 → seek朝航点自然转向
                 }
             }

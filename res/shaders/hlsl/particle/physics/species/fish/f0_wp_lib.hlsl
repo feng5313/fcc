@@ -364,6 +364,20 @@ bool wpPathBlocked(float3 fromP, float3 toP, float ceW, float seW, bool wmOn){
 // #10478 wpExOut=决策意图精确点(扇区命中=fromPos+ndR×命中距离/兜底事件=
 // 连续点pB): 格修正链(rim内推/终审锥/z推离/水值复检)只改格锚(合法性),
 // 意图点保留(消费端extra.x编码存储)。
+// 声浪航点转向侧: dir 相对速度的左(+1)/右(−1)/不可判(0), 扇区偏差沿同侧先试;
+// 侧编码进声浪航点标记 extra3.y(−1.0 左/−1.5 右), 持有期内重决策沿用(速度已对齐
+// 航段时 cross≈0 不可判)
+float sndSideOf(float3 vel, float3 d){
+    float cr = vel.x * d.y - vel.y * d.x;
+    if(abs(cr) < 1e-3 || dot(vel.xy, vel.xy) < 1.0) return 0.0;
+    return (cr >= 0.0) ? 1.0 : -1.0;
+}
+float sndMarkOf(float side){ return (side < 0.0) ? -1.5 : -1.0; }
+// durOv 编码(见 bioStepWp): 腿 -1-侧码 / 出口 -2-侧码
+float sndDurOf(float side, bool exitZ){
+    float sc = (side > 0.0) ? 0.25 : ((side < 0.0) ? 0.5 : 0.0);
+    return -(1.0 + sc + (exitZ ? 1.0 : 0.0));
+}
 int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
               float3 domCn, float3 domExt, float diskR,
               float spdOv, float durOv, float2 mousePx, float inflR,
@@ -375,9 +389,17 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     d = normalize(d);
     wpExOut = fromPos;
     bool evtC = (spdOv > 0.5);   // 事件航点(逃离/躲避/捕食/驱离)
-    // 声浪事件航点(durOv<0 编码): 零偏转(精确共享转向方向)但仍走方向扇区搜索
-    // (水域/岸线/域界逐档回退=水面场景鲁棒; evtC 直线射线寻路在窄水域常失败)
-    bool sndZ = (durOv < -0.1);
+    // 声浪事件航点(durOv<0 编码): 零随机偏转但仍走方向搜索(水域/岸线/域界逐档回退
+    // =水面场景鲁棒; evtC 直线射线寻路在窄水域常失败)
+    // 编码 sOv=-durOv: 整数部 1=声浪腿(精确转向方向, 距离 wantD→0.4×wantD, 零角度
+    // 偏差 — 偏差链=到达重放沿偏差方向再被挡再偏=螺旋超转/回摆) 2=出口直行(常规时长,
+    // 允许同侧±20°展开); 小数部 0 对称 / .25 转向左侧先试 / .5 转向右侧先试
+    float sOv = -durOv;
+    bool sndZ = (sOv > 0.1);
+    bool sndExitZ = (sOv > 1.8);
+    float scOv = sOv - floor(sOv);
+    float sndSide = (abs(scOv - 0.25) < 0.05) ? 1.0
+                  : ((abs(scOv - 0.5) < 0.05) ? -1.0 : 0.0);
     // 航段偏转角: 常规巡游±20°~±72°; 事件/声浪航点零偏转
     float ang = (evtC || sndZ) ? 0.0
               : (frac(salt * 1.7) < 0.5 ? -1.0 : 1.0) * lerp(0.35, 1.25, frac(salt * 3.11));
@@ -423,8 +445,9 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 航点距离=速度×3~6s(巡航速度下限 — 掉头减速期不缩短航段);
     // 步进格向量=方向×距离/各轴格宽(长方格各轴独立换算)
     float spdWp = (spdOv > 0.5) ? spdOv : max(cruiseSpd, max(length(dir), 1.0));
+    // 声浪航点腿=航程1秒; 出口直行=零随机偏转+常规航段时长
     float durWp = (durOv > 0.1) ? durOv
-                : (sndZ ? 1.0 : (3.0 + frac(salt * 5.7) * 3.0));
+                : ((sndZ && !sndExitZ) ? 1.0 : (3.0 + frac(salt * 5.7) * 3.0));
     float wantD = spdWp * durWp;
     float3 gszW3 = max(bioGridStep(), float3(1e-3, 1e-3, 1e-3));
     // 巡游3D重瞄俯仰应用: 绕水平侧轴旋转nd(过航向的竖直面) — z位移与
@@ -507,24 +530,27 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
         int3 useS = cc;
         bool okS = false;
         const bool fromOutWp = sndZ && !bioWpInside(fromPos, domCn, domExt, diskR);
-        // 声浪事件航点(sndZ)=方向硬约束: 零随机偏转, 精确沿 dir 按距离逐档递减
-        // 找合法点(方向=全体同向转向, 距离只是航程); 巡游=方向软约束扇区展开
+        // 声浪航点腿(sndZ 非出口)=方向硬约束: 零角度偏差, 精确方向按距离 wantD→0.4×wantD
+        // 逐档(下限2.5格) — 方向被域界挡住时短程航点+沿航段方向前探仍完成转向;
+        // 出口直行(sndExitZ)=零随机偏转, 转向同侧 ±20° 对称展开(至±80°)重试;
+        // 巡游=方向软约束扇区展开
         float rotOff = sndZ ? 0.0 : (frac(salt * 13.7) - 0.5) * 1.0472;  // ±30°
         [loop] for(int kR = 0; kR < 19 && !okS; kR++){
-            float angR = sndZ ? 0.0
-                       : rotOff
-                       + ((kR == 0) ? 0.0
-                          : ((kR % 2 == 1) ? 1.0 : -1.0)
-                            * float((kR + 1) / 2) * 0.3491);   // 20°对称展开
+            if(sndZ && !sndExitZ && kR > 0) break;   // 声浪腿: 零角度偏差
+            if(sndExitZ && kR > 8) break;             // 出口: 角度展开至±80° 止
+            float sgnR = (kR == 0) ? 0.0
+                       : (((kR % 2 == 1) ? 1.0 : -1.0) * float((kR + 1) / 2) * 0.3491);
+            if(sndExitZ && sndSide < 0.0) sgnR = -sgnR;   // 右转: 同侧(−角)先试
+            float angR = sndZ ? sgnR : (rotOff + sgnR);
             float caR = cos(angR), saR = sin(angR);
             float3 ndR = float3(nd.x * caR - nd.y * saR,
                                 nd.x * saR + nd.y * caR, nd.z);
-            // 声浪: 距离 wantD→0.12×wantD(下限2.5格) 单调递减; 巡游: 前8档
-            // wantD 方向展开, 后档收缩至0.35×wantD
-            float dK = sndZ ? max(max(wantD * (1.0 - 0.05 * float(kR)), 0.12 * wantD),
-                                  2.5 * gszW3.x)
-                     : ((kR < 8) ? wantD
-                        : wantD * max(1.0 - 0.09 * float(kR - 7), 0.35));
+            // 声浪腿: 距离 wantD→0.4×wantD(13档); 巡游/出口: 前8档 wantD 方向展开,
+            // 后档收缩至0.35×wantD
+            float dC = (kR < 8) ? wantD : wantD * max(1.0 - 0.09 * float(kR - 7), 0.35);
+            [loop] for(int kD = 0; kD < ((sndZ && !sndExitZ) ? 13 : 1) && !okS; kD++){
+            float dK = (sndZ && !sndExitZ) ? max(wantD * (1.0 - 0.05 * float(kD)), 2.5 * gszW3.x)
+                                           : dC;
             int3 stR = int3(int(round(ndR.x * dK / gszW3.x)),
                             int(round(ndR.y * dK / gszW3.y)),
                             int(round(ndR.z * dK / gszW3.z)));
@@ -542,6 +568,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             if(wpPathBlocked(fromPos, ctrC, ceW, seW, wmOn)) continue;
             useS = cand; okS = true; dAccW = dK;
             wpExOut = fromPos + ndR * dK;   // #10478 命中档意图点
+            }
         }
         use = useS;
         if(!okS){

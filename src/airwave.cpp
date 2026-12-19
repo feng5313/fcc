@@ -239,6 +239,7 @@ void AirWaveSystem::pushLoudnessSample(float totalEnergy) {
     m_rhythmIdx++;
     m_rhythmHold = kEventHoldS;
     m_rhythmPulse = 1.0f;
+    recordSoundEvent(0, o, m_analysis.bassEnergy * m_volume);   // 引擎侧事件记录(debug-server airwave events)
     m_turnHold = 1.0f;                    // 航向保持包络(昆虫等无持久航点物种)
     m_turnHoldT = 0.0f;
     // 共享转向方向(3D): 在上次方向 d 的垂直平面内随机取新方向 — 相对 d 恒为
