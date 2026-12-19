@@ -263,8 +263,9 @@
         // (seekFF=b0.y)全鱼同源生效; 交互期×(1+9w)同基放大, kGuard 0.85
         // 守卫保发散安全。
         float alignKF = seekFF * 0.010;
-        // 巡航按图片/FBO尺度 (1080 为 1): ImageArea缩小时不相对图面游太快
-        float pxS = max(screenScale, 0.05);
+        // 巡航按RT(FBO)尺度 (1080 为 1): ImageArea缩小时不相对图面游太快
+        // (uCollision.w/uCollision2.x=RT宽高; screenScale=窗口基准, 4K窗口下主系统会放大数倍)
+        float pxS = max(max(uCollision.w, uCollision2.x) / 1080.0, 0.05);
         maxSpdF *= flyMulF * pxS;
 
         // === #2210 水流: 世界3D恒定向量(海洋系流向/流速 uOceanAlignD双模式
