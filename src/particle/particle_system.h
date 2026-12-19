@@ -612,6 +612,7 @@ struct Environment {
     float soundTurnHold = 0.0f;       // 共享航向保持包络 0~1(事件后0.8s衰减, 昆虫持久转向)
     float soundDirX = 0.0f;           // 声浪力度方向单位向量 (X=右)
     float soundDirZ = 0.0f;           // 声浪力度方向单位向量 (Z=画面深处)
+    float soundRhythmLive = 0.0f;     // 节律活跃 0/1(5s内有节律事件): 鱼群声浪系数非0禁休游(#3543)
 
     // 全局风 (微风+声浪合成; 粒子面板风废除后所有形态学消费的统一风源)
     // 等效换算对齐 sway/水波: 微风~0.1N→tanh(×10)×6, 声浪~1e-4N→tanh(×2.5)×10

@@ -82,7 +82,7 @@ cbuffer Env : register(b0) {
     // 强度受 per-emitter 声浪系数节制(soundCoeffAmp)
     float4 uSoundEvents;     // x=节律脉冲0~1(0.15s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
     float4 uSoundEvents2;    // xy=节律共享转向(X=右,y=Z深处) z=竖直Y(爬升/俯仰) w=航向保持包络(事件后0.8s衰减)
-    float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向
+    float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向; w=节律活跃0/1(5s内有节律事件)
 };
 // per-emitter 风 (粒子面板风已废除)
 // windEnv.xy=外部系统注入风(天气云风/RPC; 普通粒子恒0), .z=全局湍流,
@@ -259,6 +259,10 @@ float3 soundEventAmp(int emId, uint type) {
 }
 // 事件速度倍率: 节律 +30% / 重低音驱散 +50%
 float soundSpeedMul(float3 sndA) { return 1.0 + 0.3 * sndA.x + 0.5 * sndA.y; }
+// 禁休游: 节律活跃期(uSoundDir.w)且声浪系数非0 → 鱼群禁idle/慢游(#3543)
+bool soundRestBlock(int emId, uint type) {
+    return (uSoundDir.w > 0.5) && (soundCoeffAmp(emId, type) > 0.0);
+}
 // 声浪力度方向(世界: x右, z深处 → 粒子域 z取反, 与风力同构); 无方向=0
 float3 soundForceDir() {
     float3 d = float3(uSoundDir.x, 0.0, -uSoundDir.z);

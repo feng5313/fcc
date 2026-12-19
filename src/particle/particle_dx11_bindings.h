@@ -290,7 +290,7 @@ struct alignas(16) EnvParams {
     // 声浪事件驱动(节律事件/大音量重低音事件) — 昆虫/飞鸟/鱼群 行为层消费
     F4 uSoundEvents;         // +976 (节律脉冲, 驱散脉冲, 节律事件序号, 驱散事件序号)
     F4 uSoundEvents2;        // +992 (节律共享转向 X, Z, Y(竖直), 0)
-    F4 uSoundDir;            // +1008 (声浪力度方向x, 0, 声浪力度方向z深处, 0)
+    F4 uSoundDir;            // +1008 (声浪力度方向x, 0, 声浪力度方向z深处, 节律活跃0/1)
 };
 static_assert(sizeof(EnvParams) == 1024, "Env=64×float4(+uSoundEvents/SoundDir尾部追加)");
 

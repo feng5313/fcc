@@ -98,9 +98,9 @@
                     // #2212 idle/慢游航段: 持有期承载航段时长(idle鱼不位移
                     // 无到达, 慢游半速到达可超时) — 持有期满即重决策。
                     bool restLegS = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
-                    // #2225 存量idle腿作废(游速≥1): 强制重决策绕过持有期
-                    // (防巡游档速度磨蹭邻格idle航点=绕点打磨)。
-                    bool idleInvS = (noIdle6 && p.extra3.y > 3.5
+                    // #2225/#3543 存量idle腿作废(游速≥1 或 声浪节律活跃): 强制重决策
+                    // 绕过持有期(防巡游档速度磨蹭邻格idle航点=绕点打磨)。
+                    bool idleInvS = ((noIdle6 || soundLive6) && p.extra3.y > 3.5
                                      && p.extra3.y < 4.5);
                     if(!cellWpS || evtReS || sndReS || wpBadW_S || idleInvS
                        || (!bioInGrid && cellWpS)

@@ -97,9 +97,9 @@
                           // #2212 idle/慢游航段=持有期满即重决策(同S; 头鱼
                           // 节律即全群节律)
                           bool restLegH = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
-                          // #2225 存量idle腿作废(游速≥1, 同S分支)
-                          bool idleInvH = (noIdle6 && p.extra3.y > 3.5
-                                           && p.extra3.y < 4.5);
+                           // #2225/#3543 存量idle腿作废(游速≥1 或 节律活跃, 同S分支)
+                           bool idleInvH = ((noIdle6 || soundLive6) && p.extra3.y > 3.5
+                                            && p.extra3.y < 4.5);
                           if(!cellWp || evtReH || wpBadW_H || idleInvH
                              || (!bioInGrid && cellWp)
                              || ((restLegH || length(headWp - pos) < reachRH)

@@ -250,9 +250,9 @@
                       bool holdWpL = (p.extra2.w < -0.5 && -p.extra2.w > time);
                       // #2212 idle/慢游航段=持有期满即重决策(同S/H)
                       bool restLegL = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
-                      // #2225 存量idle腿作废(游速≥1, 同S分支)
-                      bool idleInvL = (noIdle6 && p.extra3.y > 3.5
-                                       && p.extra3.y < 4.5);
+                       // #2225/#3543 存量idle腿作废(游速≥1 或 节律活跃, 同S分支)
+                       bool idleInvL = ((noIdle6 || soundLive6) && p.extra3.y > 3.5
+                                        && p.extra3.y < 4.5);
                       if(!cellWpL || evtReL || sndReL || wpBadW_L || idleInvL
                          || ((restLegL || length(wpL - pos) < reachRL)
                              && !holdWpL)){

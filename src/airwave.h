@@ -136,6 +136,10 @@ public:
     // 状态的物种(昆虫, 目标为无状态随机 seek)在脉冲后继续朝共享方向飞,
     // 否则脉冲 0.15s 一结束即回原巡游方向=来回抖一下(#17142)
     float getTurnHold() const { return m_turnHold; }
+    // 节律活跃 0/1: 距最近节律事件 < kRhythmLiveS(声浪不活跃时包络归零 → 恒 0)
+    // 鱼群声浪系数非0的发射器在活跃期禁休游(idle/慢游), 期满恢复 (#3543)
+    static constexpr float kRhythmLiveS = 5.0f;
+    float getRhythmLive() const { return (m_turnHoldT < kRhythmLiveS) ? 1.0f : 0.0f; }
     // 大音量重低音驱散开关(默认关; 无UI, RPC: airwave/disperse)
     void setDisperseEnabled(bool v) {
         m_disperseEnabled = v;

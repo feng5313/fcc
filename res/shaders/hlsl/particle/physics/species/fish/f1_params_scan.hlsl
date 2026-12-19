@@ -705,8 +705,13 @@
             float stL6 = p.extra3.y;
             if(stL6 > 3.5 && stL6 < 5.5) legState6 = stL6;
         }
+        // #3543 声浪节律活跃期(5s内有节律事件)且本发射器声浪系数非0: 禁休游
+        // (idle+慢游)=restGate6关门(全部决策点掷骰失效), 存量idle腿作废
+        // (f2决策点 idleInv, 同#2225); 5s无节律事件门自动恢复
+        bool soundLive6 = soundRestBlock(int(p.extra.y), type);
         bool restGate6 = (fishCruiseF <= 115.0)
                       && (fishNoRestF < 0.5)
+                      && !soundLive6
                       && (!flowOnF || uOceanAlignD.z < 0.5)
                       && fishSteerW <= 0.001 && bioThreatD >= 1e8
                       && condT >= 0.0 && p.extra3.x >= -262144.5
