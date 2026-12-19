@@ -609,6 +609,7 @@ struct Environment {
     float soundTurnX = 1.0f;          // 节律事件共享转向方向(世界3D单位向量 X=右)
     float soundTurnY = 0.0f;          // 同上 Y=竖直(爬升/俯仰分量, 限±0.6)
     float soundTurnZ = 0.0f;          // 同上 Z=画面深处(每事件在上次方向垂直平面内随机90°)
+    float soundTurnHold = 0.0f;       // 共享航向保持包络 0~1(事件后0.8s衰减, 昆虫持久转向)
     float soundDirX = 0.0f;           // 声浪力度方向单位向量 (X=右)
     float soundDirZ = 0.0f;           // 声浪力度方向单位向量 (Z=画面深处)
 

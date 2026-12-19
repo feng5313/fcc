@@ -766,8 +766,10 @@
             float3 dirB = soundTurnDir();
             float3 fdB = soundForceDir();
             if(sndAB.y > 0.01 && dot(fdB, fdB) > 0.5) dirB = fdB;
-            float legB = max(boundsExtentB.x, boundsExtentB.y)
-                       * (isFlock ? 0.45 : 0.6);
+            // 航程=常态航点同量级(L207 legLenB 0.30~0.75×基准, 取中值): seek 速度
+            // 由 arriveB(distB) 决定, 远航程会使 arriveB=1 以 maxSpdB 全速飞 =
+            // 加速幅度远超 +30% 设计(#17140); 同量级航程 → 速度基准与常态一致
+            float legB = 0.5 * min(boundsExtentB.x * 1.6, boundsExtentB.y * 2.2);
             targetB = pos + dirB * legB;
         }
 
@@ -929,13 +931,14 @@
                     // =整群转向/逃散, boids 对齐链自然维持群形
                     if(sndAB.x > 0.01 || sndAB.y > 0.01){
                         float sndW7 = min(sndAB.x + sndAB.y, 1.0);
+                        // 声浪转向只替换方向, 模长=本帧 boids 常态期望速度(boidsSpdB7
+                        // 已含 soundSpdMulB 的 +30%) — 原 dir7×spd7(spd7=2.4×maxSpd 钳
+                        // capB 1.755×) 远高于常态 boids 期望(≈0.9×maxSpd)=实测加速
+                        // ×1.5~2.3 远超 +30% 设计(#17140)
                         float3 dir7 = soundTurnDir();
                         float3 fd7 = soundForceDir();
                         if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
-                        // boidsSpdB7 已含 soundSpdMulB(L714) 不再二次相乘(原 ×1.3²=×1.69,
-                        // 脉冲后速度回落拖长=加速观感远超 0.15s #17136)
-                        float spd7 = max(boidsSpdB7, maxSpdB * 0.6 * soundSpdMulB);
-                        velDesB = lerp(velDesB, dir7 * spd7, sndW7);
+                        velDesB = lerp(velDesB, dir7 * length(velDesB), sndW7);
                     }
                 } else {
                     // #2336入群加速: x/z恢复1.0快速咬合槽位; y分量×0.3温和
@@ -1056,6 +1059,29 @@
                                            + scatterBoostB + steerBoostB) * soundSpdMulB;
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
+            // 声浪脉冲期速度硬窗: |vel| ≤ 常态基准×soundSpdMulB(严格 +30%/+50%) —
+            // boids 群转向的密度伺服/槽位追赶加速不得叠加(实测峰 ×1.5~2.3 远超
+            // 设计 #17140); boids 基准=群速低通(extra2 emaDir 模长≈邻域均速),
+            // 非 boids 基准=去脉冲的 seek 期望模长
+            if(sndWb > 0.5 && soundSpdMulB > 1.001){
+                float emaLenB = length(float3(p.extra2.x, p.extra2.y, p.extra2.w));
+                float vBaseB = (bsv==7 && emaLenB > 1.0) ? emaLenB
+                               : length(velDesB) / soundSpdMulB;
+                float vLenB = length(vel);
+                if(vLenB > vBaseB * soundSpdMulB) vel *= vBaseB * soundSpdMulB / vLenB;
+            }
+            // 声浪加速回收: 脉冲回落段(sndWb 0.001~0.5)把 |vel| 超过常态基准的部分以
+            // τ=0.04s 快速拉回 — 否则靠 alignKB(0.9~4/s, τ0.25~1.1s)=观感远超 0.15s
+            if(sndWb > 0.001 && sndWb < 0.5 && soundSpdMulB > 1.001){
+                float emaLenR = length(float3(p.extra2.x, p.extra2.y, p.extra2.w));
+                float vdNormB = (bsv==7 && emaLenR > 1.0) ? emaLenR
+                                : length(velDesB) / soundSpdMulB;
+                float vLenR = length(vel);
+                if(vLenR > vdNormB * 1.02){
+                    float overB = (vLenR - vdNormB) * exp(-dt / 0.04);
+                    vel *= (vdNormB + overB) / vLenR;
+                }
+            }
             // 巡航下限: 群成员0.55(移动编队下槽位跟踪不减速停悬);
             // maxSpdB=0(vfxF=0特写)时下限同为0 → 与上限钳0不冲突
             // 椋鸟7例外(#2327): 巡游锚速0.32×<通用下限0.55×, 若下限仍0.55×则

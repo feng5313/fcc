@@ -132,6 +132,10 @@ public:
     float getTurnDirX() const { return m_turnX; }
     float getTurnDirY() const { return m_turnY; }
     float getTurnDirZ() const { return m_turnZ; }
+    // 共享航向保持包络 0~1: 节律事件置 1, 之后 0.8s 线性衰减到 0 — 无持久航点
+    // 状态的物种(昆虫, 目标为无状态随机 seek)在脉冲后继续朝共享方向飞,
+    // 否则脉冲 0.15s 一结束即回原巡游方向=来回抖一下(#17142)
+    float getTurnHold() const { return m_turnHold; }
     // 大音量重低音驱散开关(默认关; 无UI, RPC: airwave/disperse)
     void setDisperseEnabled(bool v) {
         m_disperseEnabled = v;
@@ -140,7 +144,7 @@ public:
     bool isDisperseEnabled() const { return m_disperseEnabled; }
     // 行为包络归零 (声浪不活跃/禁用时调用, 防止残留脉冲继续驱动粒子)
     void resetBehaviorEnvelopes() {
-        m_rhythmPulse = 0.0f; m_rhythmHold = 0.0f;
+        m_rhythmPulse = 0.0f; m_rhythmHold = 0.0f; m_turnHold = 0.0f; m_turnHoldT = 1e9f;
         m_dispersePulse = 0.0f; m_disperseHold = 0.0f;
     }
     // ---- 事件诊断 (RPC airwave/info: 实测记录核对音乐节律) ----
@@ -313,6 +317,8 @@ private:
     float m_turnX = 1.0f;
     float m_turnY = 0.0f;
     float m_turnZ = 0.0f;
+    float m_turnHold = 0.0f;              // 航向保持包络(事件后平台0.65s, 再0.3s线性衰减)
+    float m_turnHoldT = 1e9f;             // 距最近节律事件秒数(包络计时)
     // 事件记录环(诊断/RPC airwave/events)
     static constexpr int kEventRecN = 64;
     SoundEventRec m_eventRec[kEventRecN] = {};

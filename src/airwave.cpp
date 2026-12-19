@@ -239,6 +239,8 @@ void AirWaveSystem::pushLoudnessSample(float totalEnergy) {
     m_rhythmIdx++;
     m_rhythmHold = kEventHoldS;
     m_rhythmPulse = 1.0f;
+    m_turnHold = 1.0f;                    // 航向保持包络(昆虫等无持久航点物种)
+    m_turnHoldT = 0.0f;
     // 共享转向方向(3D): 在上次方向 d 的垂直平面内随机取新方向 — 相对 d 恒为
     // 90° 转向(飞行方向垂直平面, 含爬升/俯仰; #17136 风主令, 非仅水平左右),
     // 俯仰 |y| ≤ 0.6(±37°, 防撞顶/地); 全部鱼/鸟/虫同一事件转向同一方向
@@ -667,6 +669,11 @@ void AirWaveSystem::computeIntensity(float dt) {
     if (m_disperseHold > 0.0f) m_dispersePulse = 1.0f;
     else m_dispersePulse *= std::exp(-dt / 0.04f);
     if (m_dispersePulse < 1e-3f) m_dispersePulse = 0.0f;
+    // 航向保持包络: 平台 0.65s(昆虫稳定飞新方向) 后 0.3s 线性衰减(总 ~0.95s≈
+    // 冷却期, 下一事件重置); 原纯线性 0.8s 在 0.35s 后权重<0.56 即被巡游 seek 混回
+    m_turnHoldT += dt;
+    m_turnHold = (m_turnHoldT < 0.65f) ? 1.0f
+                : std::max(1.0f - (m_turnHoldT - 0.65f) / 0.3f, 0.0f);
 
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
     // t = clamp((bassRatio - burstDriveBase) / burstDriveRange, 0, 1)

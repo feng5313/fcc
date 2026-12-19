@@ -81,7 +81,7 @@ cbuffer Env : register(b0) {
     // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群 行为层消费,
     // 强度受 per-emitter 声浪系数节制(soundCoeffAmp)
     float4 uSoundEvents;     // x=节律脉冲0~1(0.15s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
-    float4 uSoundEvents2;    // xy=节律事件共享转向方向(X=右, y=Z深处) z=竖直分量Y(爬升/俯仰) — 3D 单位向量
+    float4 uSoundEvents2;    // xy=节律共享转向(X=右,y=Z深处) z=竖直Y(爬升/俯仰) w=航向保持包络(事件后0.8s衰减)
     float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向
 };
 // per-emitter 风 (粒子面板风已废除)
