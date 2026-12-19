@@ -78,6 +78,11 @@ cbuffer Env : register(b0) {
     float4 uMouseTrail[8];
     float4 uWorldScale;      // +960 #2720 世界尺度: x=k(图片渲染高/1000, 图片高=100m;
                              //      imgRectFbo_单源CPU直传) y=渲染高px — 重力/坠速按k缩放
+    // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群 行为层消费,
+    // 强度受 per-emitter 声浪系数节制(soundCoeffAmp)
+    float4 uSoundEvents;     // x=节律脉冲0~1(0.15s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
+    float4 uSoundEvents2;    // xy=节律事件共享转向方向(世界水平单位向量 X=右/Z=深处)
+    float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向
 };
 // per-emitter 风 (粒子面板风已废除)
 // windEnv.xy=外部系统注入风(天气云风/RPC; 普通粒子恒0), .z=全局湍流,
@@ -233,6 +238,41 @@ float uTypeSizeScaleAt(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 // GLSL mod为floor语义(HLSL fmod是截断语义, 负数结果不同) — 规范§4: a-b*floor(a/b)
 // (main()体内各片段的 mod(...) 统一经此翻译)
 float glslMod(float a, float b){ return a - b * floor(a / b); }
+// ============================================================================
+// 声浪事件驱动行为 — 昆虫/飞鸟/鱼群 统一逻辑(事件脉冲由CPU声浪事件过滤器产生):
+//   节律事件: 全体转向同一共享方向(CPU每事件±90°) + 加速30% (脉冲0.15s)
+//   大音量重低音事件: 沿声浪力度方向加速50%驱散 (脉冲0.15s, 受RPC开关门控)
+//   强度受 per-emitter 声浪系数节制: 档位=airwaveScale/15000 (0=不响应, 0.5档=满幅)
+// ============================================================================
+float soundCoeffAmp(int emId, uint type) {
+    float s = 0.0;
+    if (emId >= 0 && emId < uEmitterWindCount) s = emitters[emId].normalWind.w;
+    else { uint pairIdx = (type % 2u) * 2u; s = uTypeWindScale[type/2u][pairIdx + 1u]; }
+    return clamp(s / 15000.0, 0.0, 2.0);
+}
+// 声浪事件脉冲×档位: x=节律脉冲, y=驱散脉冲, z=节律事件序号
+float3 soundEventAmp(int emId, uint type) {
+    float amp = soundCoeffAmp(emId, type);
+    if (amp <= 0.0) return float3(0.0, 0.0, 0.0);
+    return float3(min(uSoundEvents.x * amp, 1.0), min(uSoundEvents.y * amp, 1.0),
+                  uSoundEvents.z);
+}
+// 事件速度倍率: 节律 +30% / 重低音驱散 +50%
+float soundSpeedMul(float3 sndA) { return 1.0 + 0.3 * sndA.x + 0.5 * sndA.y; }
+// 声浪力度方向(世界: x右, z深处 → 粒子域 z取反, 与风力同构); 无方向=0
+float3 soundForceDir() {
+    float3 d = float3(uSoundDir.x, 0.0, -uSoundDir.z);
+    float l = length(d);
+    return (l > 1e-4) ? d / l : float3(0.0, 0.0, 0.0);
+}
+// 节律事件共享转向方向(世界水平单位向量, 粒子域 z 取反与风力同构):
+// CPU 每个节律事件相对上次方向旋转 ±90° — 全部鱼/鸟/虫同一事件转向
+// 同一方向(不区分个体/群体; 逐粒子各自随机转向=效果混乱根因)
+float3 soundTurnDir() {
+    float3 d = float3(uSoundEvents2.x, 0.0, -uSoundEvents2.y);
+    float l = length(d);
+    return (l > 1e-4) ? d / l : float3(1.0, 0.0, 0.0);
+}
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)
 // ============================================================================

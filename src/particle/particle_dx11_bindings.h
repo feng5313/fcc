@@ -287,8 +287,12 @@ struct alignas(16) EnvParams {
                              //      主系统每帧从mousesample统一层记点, FS/无鼠标恒零
     F4 uWorldScale;          // +960 #2720 世界尺度: x=k(图片渲染高px/1000, 图片高=100m)
                              //      y=图片渲染高px(imgRectFbo_[3]单源); FS/无图=回退屏幕高
+    // 声浪事件驱动(节律事件/大音量重低音事件) — 昆虫/飞鸟/鱼群 行为层消费
+    F4 uSoundEvents;         // +976 (节律脉冲, 驱散脉冲, 节律事件序号, 驱散事件序号)
+    F4 uSoundEvents2;        // +992 (群飞航向偏航累计角rad, 0, 0, 0)
+    F4 uSoundDir;            // +1008 (声浪力度方向x, 0, 声浪力度方向z深处, 0)
 };
-static_assert(sizeof(EnvParams) == 976, "Env=61×float4(+uWorldScale尾部追加#2720)");
+static_assert(sizeof(EnvParams) == 1024, "Env=64×float4(+uSoundEvents/SoundDir尾部追加)");
 
 // ----------------------------------------------------------------------------
 // b1 — 每 shader 松散 uniform 参数块 (规范§2C; 布局=反射实测)

@@ -31,6 +31,14 @@
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
         bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
                     || (bioThreatD < 1e8);
+        // 声浪事件(节律事件/大音量重低音事件): 事件刺激 → 触发**航点决策**(鱼行为驱动),
+        // 强度受声浪系数节制。作用域: 未入群鱼(单鱼S分支/无头自巡游L分支, 有头鱼则先
+        // 追赶入群=f2g) 与 头鱼(H分支); 已入群成员不各自响应(随头鱼航点整体转向)。
+        // 不并入 evtW/fleeAll6: 逃离体态(ω地板/摆尾弯曲)随节拍通断会颤抖。
+        float3 sndAF = soundEventAmp(int(p.extra.y), type);
+        float sndPulseF = min(sndAF.x + sndAF.y, 1.0);
+        bool soundEvtW = (sndPulseF > 0.01)
+                         && !(fishSteerW > 0.001) && (bioThreatD >= 1e8) && !attOn;
         // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
         float imgW_W = uBoundsMax.x - uBoundsMin.x;
         float inflR_W = abs(fishMouseAttract) * imgW_W * 0.5
@@ -87,6 +95,17 @@
             dirWpW = fleeDirStable(float3(fishSteerDir2, fishSteerDirZ), vel);
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
+        } else if(soundEvtW){
+            // 声浪事件方向: 全部鱼转向同一共享方向(CPU每事件相对上次方向±90°,
+            // 不区分个体/群体); 大音量重低音驱散期 = 声浪力度方向
+            dirWpW = soundTurnDir();
+            float3 fdSF = soundForceDir();
+            if(sndAF.y > 0.01 && dot(fdSF, fdSF) > 0.5) dirWpW = fdSF;
+            // 鱼为俯视 yaw 航向(xy 平面体轴推进, 深度 z 受边缘带/网格 z 域钳制):
+            // 共享方向为纯深度(z)时折算到 y — 朝深处(−z)=屏幕 +y / 朝近处(+z)=
+            // 屏幕 −y, 不保留 z 分量(带 z 的候选会出 z 网格域/落 rim → 全败兜底乱向)
+            if(dot(dirWpW.xy, dirWpW.xy) < 0.25 && abs(dirWpW.z) > 0.5)
+                dirWpW = float3(0.0, (dirWpW.z < 0.0) ? 1.0 : -1.0, 0.0);
         }
         if(evtW && length(dirWpW) > 0.5){
             float3 upEw = (abs(dirWpW.z) < 0.9) ? float3(0.0, 0.0, 1.0)

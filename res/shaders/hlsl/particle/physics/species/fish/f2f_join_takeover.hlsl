@@ -184,6 +184,11 @@
                                             && waterAt3P(goalP, fishViewCe, fishViewSe) < 0.5; kOF++)
                                             goalP = lerp(goalP, wpH, 0.5);
                                     }
+                                    // 声浪事件: 成员目标=自身+共享转向方向×3s行程(航向块
+                                    // 朝共享方向转头=与头鱼同拍同向); 头鱼声浪航点短程
+                                    // (小域距离递减)时 wpH+offJ 近距散乱 → 成员各自朝向=混乱源
+                                    if(soundEvtW && length(dirWpW) > 0.5)
+                                        goalP = pos + normalize(dirWpW) * max(paceSp * 3.0, 100.0 * pxS);
                                     p.extra3.x = hqF.extra3.x;
                                     p.extra.x = hqF.extra.x;   // #10478 同步头鱼精确点
                                     // #2212 成员同步头鱼航段节律(idle/慢游
@@ -231,6 +236,11 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
+                    // 声浪事件重决策门(同单鱼S/头鱼H): 航点方向与声浪方向不符
+                    // (dot<0.95)即重决策 — 声浪航点零偏转, 同脉冲首次决策后不重复
+                    bool sndReL = soundEvtW && cellWpL && length(wpL - pos) > 1.0
+                                  && length(dirWpW) > 0.5
+                                  && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.95;
                     // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
                     bool wpBadW_L = (wmOn6 && cellWpL
                                      && !evtW
@@ -243,7 +253,7 @@
                       // #2225 存量idle腿作废(游速≥1, 同S分支)
                       bool idleInvL = (noIdle6 && p.extra3.y > 3.5
                                        && p.extra3.y < 4.5);
-                      if(!cellWpL || evtReL || wpBadW_L || idleInvL
+                      if(!cellWpL || evtReL || sndReL || wpBadW_L || idleInvL
                          || ((restLegL || length(wpL - pos) < reachRL)
                              && !holdWpL)){
                          int3 ccL = bioCellXYZ(myCellBg);
@@ -262,7 +272,7 @@
                            // #12342 出生首决策强制巡航(同S/H分支)
                            bool firstWpL = !haveWpL;
                            int restL = 0;
-                            if(restGate6 && !evtW && !firstWpL){
+                            if(restGate6 && !evtW && !soundEvtW && !firstWpL){
                                // #12181 慢游期满必巡航(单向链, 同S)
                                if(restLegL && p.extra3.y > 4.4){
                                    restL = 0;
@@ -275,7 +285,7 @@
                                else if(diceL < 0.40) restL = 5;
                                else if(fromIdleL) restL = 5;
                                }
-                            } else if(!evtW && fromIdleL && !firstWpL){
+                            } else if(!evtW && !soundEvtW && fromIdleL && !firstWpL){
                                 // #12170/#12176 idle出口约束覆盖掷骰跳过
                                 // 路径(同S分支)
                                 restL = 5;
@@ -288,13 +298,17 @@
                             int pickL;
                             float3 wpExL = pos;   // #10478 意图精确点
                             // #12342 首决策不走自身格(同S/H分支)
-                            if((restL == 4 || fromIdleL) && !firstWpL){
+                            if((restL == 4 || (fromIdleL && !soundEvtW)) && !firstWpL){
                                pickL = int(bioCellIndex(clamp(ccL,
                                         int3(1, 1, 1),
                                         int3(bioDim()) - int3(2, 2, 2))));
                            } else {
+                               // 声浪事件航点: 零偏转(精确共享转向方向)+扇区搜索, 航程1秒群速
                                pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                                  diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                  diskWp, evtW ? escSpdF
+                                                               : (soundEvtW ? spdWpL : 0.0),
+                                                  evtW ? evtDurW
+                                                       : (soundEvtW ? -1.0 : 0.0),
                                                   mouseWpP, inflR_W, spdWpL,
                                                   fishViewCe, fishViewSe, wmOn6,
                                                   wpExL);
@@ -339,7 +353,13 @@
                          }
                      }
                     if(cellWpL){
-                        goalP = wpL;
+                        // 持有期内已到达(非idle/慢游腿): 目标=头前方保持航向滑行,
+                        // 不朝身后航点掉头(同S分支; 声浪短程航点到达即反向=转向看不见)
+                        bool holdAL = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                        bool restLegAL = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+                        goalP = (holdAL && !restLegAL && length(wpL - pos) < reachRL)
+                                ? pos + float3(-sin(yawVel), cos(yawVel), 0.0) * reachRL
+                                : wpL;
                         haveGoal = true;
                     }
                 }

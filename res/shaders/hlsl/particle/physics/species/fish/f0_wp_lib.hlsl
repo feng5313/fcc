@@ -375,8 +375,11 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     d = normalize(d);
     wpExOut = fromPos;
     bool evtC = (spdOv > 0.5);   // 事件航点(逃离/躲避/捕食/驱离)
-    // 航段偏转角: 常规巡游±20°~±72°; 事件航点零偏转(直线逃离)
-    float ang = evtC ? 0.0
+    // 声浪事件航点(durOv<0 编码): 零偏转(精确共享转向方向)但仍走方向扇区搜索
+    // (水域/岸线/域界逐档回退=水面场景鲁棒; evtC 直线射线寻路在窄水域常失败)
+    bool sndZ = (durOv < -0.1);
+    // 航段偏转角: 常规巡游±20°~±72°; 事件/声浪航点零偏转
+    float ang = (evtC || sndZ) ? 0.0
               : (frac(salt * 1.7) < 0.5 ? -1.0 : 1.0) * lerp(0.35, 1.25, frac(salt * 3.11));
     float3 up = (abs(d.z) < 0.85) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
     float3 side = normalize(cross(d, up));
@@ -385,7 +388,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 巡游3D重瞄俯仰: 浅偏置分布(平方偏置) — 帽~30°/均值~12°,
     // 深俯仰(>45°)占比~0: 大角度俯仰腿=鱼正朝/背朝镜头游动(#10488
     // 镜头向实测~35%巡航腿俯仰>45°的根治); 事件航点保持逃离方向纯净
-    if(!evtC){
+    if(!evtC && !sndZ){
         float pwP = frac(salt * 3.11 + 0.37);
         pitR = (frac(salt * 7.31) < 0.5 ? -1.0 : 1.0)
              * lerp(0.06, 0.52, pwP * pwP);
@@ -396,7 +399,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 边缘附近2格内 → 常规航点决策避开边缘(方向改向内, 不选朝外);
     // 事件航点走fleeRayGoal射线几何(背离射线/威胁点, 无轴向特判)
     float edgeRW = 2.0 * gszW;
-    if(!evtC){
+    if(!evtC && !sndZ){
         if(diskR > 0.5){
             float2 rv = fromPos.xy - domCn.xy;
             float rl = length(rv);
@@ -420,13 +423,14 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 航点距离=速度×3~6s(巡航速度下限 — 掉头减速期不缩短航段);
     // 步进格向量=方向×距离/各轴格宽(长方格各轴独立换算)
     float spdWp = (spdOv > 0.5) ? spdOv : max(cruiseSpd, max(length(dir), 1.0));
-    float durWp = (durOv > 0.1) ? durOv : (3.0 + frac(salt * 5.7) * 3.0);
+    float durWp = (durOv > 0.1) ? durOv
+                : (sndZ ? 1.0 : (3.0 + frac(salt * 5.7) * 3.0));
     float wantD = spdWp * durWp;
     float3 gszW3 = max(bioGridStep(), float3(1e-3, 1e-3, 1e-3));
     // 巡游3D重瞄俯仰应用: 绕水平侧轴旋转nd(过航向的竖直面) — z位移与
     // xy位移同权进航点方向; z边缘带(上58格/下5格)俯仰强制朝内(钉边:
     // 朝外候选被拒+全败兜底随速度向贴边→钉死循环, 用户#9333顶底堆积)
-    if(!evtC){
+    if(!evtC && !sndZ){
         float zcF = (fromPos.z - uBioGridMin.z) / max(gszW3.z, 1e-3);
         if(zcF > 58.0) pitR = min(pitR, -0.25);
         else if(zcF < 5.0) pitR = max(pitR, 0.25);
@@ -441,7 +445,10 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 外推至8格并钳网格域内)。
     int3 use = cc;
     float dAccW = wantD;   // #2079: 扇区命中档实际距离(距离终检同步自适应)
-    if(evtC){
+    // 事件逃离(威胁/驱离)走射线寻路 fleePathGoal; 声浪事件航点(sndZ)虽传
+    // spdOv>0.5(evtC) 但方向=共享转向方向硬约束, 走 else 扇区搜索(精确方向
+    // 按距离递减) — 射线寻路会把航点方向改到背离射线/域内=节律转向失效根因
+    if(evtC && !sndZ){
         float durE = (durOv > 0.1) ? durOv : 2.0;
         float3 pB = fleePathGoal(fromPos, nd, max(spdOv, 1.0) * durE,
                                 mousePx, inflR, ceW, seW, wmOn);
@@ -499,17 +506,25 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
         // 调用方最小持有期承载)。
         int3 useS = cc;
         bool okS = false;
-        float rotOff = (frac(salt * 13.7) - 0.5) * 1.0472;  // ±30°
+        const bool fromOutWp = sndZ && !bioWpInside(fromPos, domCn, domExt, diskR);
+        // 声浪事件航点(sndZ)=方向硬约束: 零随机偏转, 精确沿 dir 按距离逐档递减
+        // 找合法点(方向=全体同向转向, 距离只是航程); 巡游=方向软约束扇区展开
+        float rotOff = sndZ ? 0.0 : (frac(salt * 13.7) - 0.5) * 1.0472;  // ±30°
         [loop] for(int kR = 0; kR < 19 && !okS; kR++){
-            float angR = rotOff
-                      + ((kR == 0) ? 0.0
-                         : ((kR % 2 == 1) ? 1.0 : -1.0)
-                           * float((kR + 1) / 2) * 0.3491);   // 20°对称展开
+            float angR = sndZ ? 0.0
+                       : rotOff
+                       + ((kR == 0) ? 0.0
+                          : ((kR % 2 == 1) ? 1.0 : -1.0)
+                            * float((kR + 1) / 2) * 0.3491);   // 20°对称展开
             float caR = cos(angR), saR = sin(angR);
             float3 ndR = float3(nd.x * caR - nd.y * saR,
                                 nd.x * saR + nd.y * caR, nd.z);
-            float dK = (kR < 8) ? wantD
-                     : wantD * max(1.0 - 0.09 * float(kR - 7), 0.35);
+            // 声浪: 距离 wantD→0.12×wantD(下限2.5格) 单调递减; 巡游: 前8档
+            // wantD 方向展开, 后档收缩至0.35×wantD
+            float dK = sndZ ? max(max(wantD * (1.0 - 0.05 * float(kR)), 0.12 * wantD),
+                                  2.5 * gszW3.x)
+                     : ((kR < 8) ? wantD
+                        : wantD * max(1.0 - 0.09 * float(kR - 7), 0.35));
             int3 stR = int3(int(round(ndR.x * dK / gszW3.x)),
                             int(round(ndR.y * dK / gszW3.y)),
                             int(round(ndR.z * dK / gszW3.z)));
@@ -519,8 +534,10 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             if(any(cand < int3(1, 1, 1)) || any(cand > dimC)) continue;
             float3 ctrC = bioCellCenter(int(bioCellIndex(cand)));
             if(length(ctrC - fromPos) < dK * 0.8) continue;
-            if(!bioWpInside(ctrC, domCn, domExt, diskR)) continue;
-            if(bioCellRim(cand, domCn, domExt, diskR)) continue;
+            // 声浪事件航点(sndZ)方向硬约束: 鱼已在活动域外时不要求候选在域内
+            // (越域回返由 f4 承载); 否则域外鱼候选全败→兜底拉回域内=方向偏转
+            if(!bioWpInside(ctrC, domCn, domExt, diskR) && !fromOutWp) continue;
+            if(bioCellRim(cand, domCn, domExt, diskR) && !fromOutWp) continue;
             if(wmOn && waterAt3P(ctrC, ceW, seW) < 0.85) continue;
             if(wpPathBlocked(fromPos, ctrC, ceW, seW, wmOn)) continue;
             useS = cand; okS = true; dAccW = dK;

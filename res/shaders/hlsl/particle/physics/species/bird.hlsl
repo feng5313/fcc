@@ -125,6 +125,9 @@
         float3 flockAnchor = float3(0.0, 0.0, 0.0);
         float3 anchorVelB = float3(0.0, 0.0, 0.0);   // 锚速(群分支赋值) — seek块移动编队控制用
         bool isFlock = (flockB > 0.5);
+        // 声浪事件脉冲(节律/大音量重低音) — 强度受声浪系数节制(x=节律 y=驱散 z=事件序号)
+        float3 sndAB = soundEventAmp(int(p.extra.y), type);
+        float soundSpdMulB = soundSpeedMul(sndAB);
         // === 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式默认川流横穿 ===
         // (椋鸟7不横穿#2327 — murmuration整群域内盘旋涌动, 换向不频繁)
         // 方向一致(每鸟终身固定=出生批hash, extra.z承载), 出图销毁(d2前进出口),
@@ -402,6 +405,9 @@
                 anchor = routeP7[0];
                 anchorVel = (routeP7[1] - routeP7[2]) / 3.0;   // ±1.5s中心差分锚速
             }
+            // 声浪事件群速: 锚速×(1+0.3节律/0.5驱散) — 成员速度匹配锚速=整群加速
+            // (转向/驱散航点改动在下方 targetB 统一施加, 见"声浪事件→航点决策")
+            anchorVel *= soundSpdMulB;
             flockAnchor = anchor;
             anchorVelB = anchorVel;    // 传出锚速: 成员速度匹配=整体随群飞行(不停留)
 
@@ -700,10 +706,12 @@
                 } else {
                     // 未入群(v13风主钦定): 3×速飞向头鸟(headT7群共享前缘位)
                     // — 追上即有邻居/进头区=自动入群; 删除惯性直飞分支
+                    // 声浪事件: 未入群先找群入群(加速追赶入群, 不改向) —
+                    // 无群(头鸟无效)时才走下面的普通响应
                     float3 toH7 = headT7 - pos;
                     float3 dirH7 = toH7 / max(length(toH7), 1.0);
                     boidsDirB7 = dirH7;
-                    boidsSpdB7 = cruiseB7 * 3.0;
+                    boidsSpdB7 = cruiseB7 * 3.0 * soundSpdMulB;
                     boidsMemB7 = true;
                     targetB = headT7;
                     chase7 = true;   // 走宽限幅(seek cap按chase7=3×maxSpd)
@@ -748,6 +756,19 @@
                     targetB.xz += float2(cos(mAng), sin(mAng)) * 22.0;
                 }
             }
+        }
+
+        // === 声浪事件 → 航点决策(行为驱动: 只改航点, 成员各自 seek 过去) ===
+        // 不区分个体/群体(风主令): 节律=全部鸟转向同一共享方向(CPU每事件
+        // 相对上次方向±90°), 单鸟/群飞成员目标点统一=pos+共享方向×航程
+        // (全体同向平移=编队自然保持); 驱散=声浪力度方向(同向逃散)。
+        if(sndAB.x > 0.01 || sndAB.y > 0.01){
+            float3 dirB = soundTurnDir();
+            float3 fdB = soundForceDir();
+            if(sndAB.y > 0.01 && dot(fdB, fdB) > 0.5) dirB = fdB;
+            float legB = max(boundsExtentB.x, boundsExtentB.y)
+                       * (isFlock ? 0.45 : 0.6);
+            targetB = pos + dirB * legB;
         }
 
         // === 水平近边回拉 (与鱼同构) ===
@@ -902,6 +923,18 @@
                     // 分离力真正产生净位移=群撑开(挤团锁死根治)
                     velDesB = boidsDirB7 * boidsSpdB7
                             + boidsSepB7 * (1.0 / max(alignKB, 0.5));
+                    // 椋鸟(boids群飞, 无航点槽位)声浪事件: 在"群期望速度"层注入 —
+                    // 节律=全部椋鸟转向同一共享方向(CPU每事件相对上次方向±90°);
+                    // 驱散=声浪力度方向。不区分已入群/未入群(风主令) — 同拍同向
+                    // =整群转向/逃散, boids 对齐链自然维持群形
+                    if(sndAB.x > 0.01 || sndAB.y > 0.01){
+                        float sndW7 = min(sndAB.x + sndAB.y, 1.0);
+                        float3 dir7 = soundTurnDir();
+                        float3 fd7 = soundForceDir();
+                        if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
+                        float spd7 = max(boidsSpdB7, maxSpdB * 0.6) * soundSpdMulB;
+                        velDesB = lerp(velDesB, dir7 * spd7, sndW7);
+                    }
                 } else {
                     // #2336入群加速: x/z恢复1.0快速咬合槽位; y分量×0.3温和
                     // (全增益y逐级放大=链式爬升斜向上出图)
@@ -924,14 +957,15 @@
                             ? (chase7 ? 3.0
                                       : (boidsMemB7 ? 1.35
                                                     : (headSurgeB7 ? 2.0 : 1.15)))
-                            : (m3FlockB ? 1.45 : 1.12));
+                            : (m3FlockB ? 1.45 : 1.12)) * soundSpdMulB;
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
             } else {
                 // 单鸟: arrive-seek (近目标35%减速盘旋)
                 float3 seekDirB = toTargetB / distB;
                 float arriveB = smoothstep(0.0, 47.0 * m2pxB, distB);
-                velDesB = seekDirB * maxSpdB * (0.35 + 0.65 * arriveB);
+                // 声浪事件加速(单鸟自身, 脉冲0.15s): 节律+30% / 驱散+50%
+                velDesB = seekDirB * maxSpdB * (0.35 + 0.65 * arriveB) * soundSpdMulB;
             }
         }
         // === 鼠标交互转向强化(对齐鱼steer语义, b3鼠标块产出) ===
@@ -939,15 +973,19 @@
         // 目标偏转不整体接管, 残留12%编队/航点导向), 刚度×(1+6w)=敏捷响应;
         // 期望速度1.5×巡航+速度上限放宽(见maxSpdEffB) — 惊逃/环飞快于巡航,
         // 原上限钳制把鼠标力中和="驱离环飞反应迟钝"根源。
+        // 声浪事件(节律/驱散)期转向刚度强化: 0.15s 脉冲内要把航点改动转成真实转向
+        // (鸟既有刚度 alignKB 仅0.9~4/s, 0.15s内转不动=驱散/转向不可见)
+        float sndWb = min(sndAB.x + sndAB.y, 1.0);
+        float alignKBeff = alignKB * (1.0 + 5.0 * sndWb);
         if(fishSteerW > 0.001){
             float3 steerDirB = normalize(float3(fishSteerDir2.x, fishSteerDir2.y,
                                                 fishSteerDirZ)
                                          + float3(1e-5, 0.0, 0.0));
             float3 velDesM = lerp(velDesB, steerDirB * maxSpdB * 1.5,
                                   fishSteerW * 0.88);
-            accel += (velDesM - vel) * alignKB * (1.0 + 6.0 * fishSteerW);
+            accel += (velDesM - vel) * alignKBeff * (1.0 + 6.0 * fishSteerW);
         } else {
-            accel += (velDesB - vel) * alignKB;
+            accel += (velDesB - vel) * alignKBeff;
         }
 
         // === 扇翅升力 + 滑翔 ===
@@ -1013,7 +1051,7 @@
             float steerBoostB = clamp(fishSteerW * 1.2, 0.0, 0.6);
             // 链式横穿群末级钳1.45× — 与seek cap对齐(入群追赶余量, 稳态恒速)
             float maxSpdEffB = maxSpdB * (((isFlock && (emitModeB==3 || isCrossB)) ? 1.45 : 1.0)
-                                           + scatterBoostB + steerBoostB);
+                                           + scatterBoostB + steerBoostB) * soundSpdMulB;
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
             // 巡航下限: 群成员0.55(移动编队下槽位跟踪不减速停悬);
