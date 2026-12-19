@@ -1683,7 +1683,8 @@ static bool rpcAirwave(const char* op, const nlohmann::json& args,
         out["dispersePulse"] = airwave::g_airwave.getDispersePulse();
         out["rhythmIdx"] = airwave::g_airwave.getRhythmEventIdx();
         out["disperseIdx"] = airwave::g_airwave.getDisperseEventIdx();
-        out["flockYaw"] = airwave::g_airwave.getFlockYaw();
+        out["turnX"] = airwave::g_airwave.getTurnDirX();
+        out["turnZ"] = airwave::g_airwave.getTurnDirZ();
         out["dirX"] = airwave::g_airwave.getForceDirX();
         out["dirZ"] = airwave::g_airwave.getForceDirZ();
         out["disperseEnabled"] = st.disperseEnabled;
@@ -1692,8 +1693,12 @@ static bool rpcAirwave(const char* op, const nlohmann::json& args,
         out["onsetCount"] = st.onsetCount;
         out["flux"] = st.flux;
         out["thresh"] = st.thresh;
-        out["peak"] = st.peak;
-        out["period"] = st.period;
+        out["period"] = st.period;      // 拍周期秒(节拍跟踪)
+        out["bpm"] = st.bpm;
+        out["beatCount"] = st.beatCount;
+        out["lastBeatT"] = st.lastBeatT;
+        out["beatOnset"] = st.beatOnset;
+        out["beatThresh"] = st.beatThresh;
         out["bass"] = st.bass;
         out["loud"] = st.loud;
         out["enabled"] = airwave::g_airwave.isEnabled();

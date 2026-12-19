@@ -81,7 +81,7 @@ cbuffer Env : register(b0) {
     // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群 行为层消费,
     // 强度受 per-emitter 声浪系数节制(soundCoeffAmp)
     float4 uSoundEvents;     // x=节律脉冲0~1(0.3s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
-    float4 uSoundEvents2;    // x=群飞航向偏航累计角rad(每节律事件±90°, 0.3s平滑)
+    float4 uSoundEvents2;    // xy=节律事件共享转向方向(世界水平单位向量 X=右/Z=深处)
     float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向
 };
 // per-emitter 风 (粒子面板风已废除)
@@ -265,23 +265,13 @@ float3 soundForceDir() {
     float l = length(d);
     return (l > 1e-4) ? d / l : float3(0.0, 0.0, 0.0);
 }
-// 垂直平面随机90°转向: 以移动方向 hd 为轴的垂直平面内随机方向(单位向量);
-// 随机向量由 事件序号+seed 哈希 = 同一事件内方向稳定, 不同粒子/事件各自独立
-float3 soundPerpDir(float3 hd, float seed, float idx) {
-    float h1 = frac(sin((seed * 1.37 + idx * 7.31) * 12.9898) * 43758.5453);
-    float h2 = frac(sin((seed * 2.11 + idx * 3.17) * 78.233 + 1.0) * 43758.5453);
-    float ang = h1 * 6.2831853;
-    float zc = h2 * 2.0 - 1.0;
-    float rc = sqrt(max(1.0 - zc * zc, 0.0));
-    float3 r = float3(cos(ang) * rc, zc, sin(ang) * rc);
-    float3 p = r - hd * dot(r, hd);
-    float l = length(p);
-    if (l < 0.1) {
-        float3 r2 = float3(rc, 0.0, -cos(ang));
-        p = r2 - hd * dot(r2, hd);
-        l = length(p);
-    }
-    return (l > 1e-4) ? p / l : float3(hd.z, 0.0, -hd.x);
+// 节律事件共享转向方向(世界水平单位向量, 粒子域 z 取反与风力同构):
+// CPU 每个节律事件相对上次方向旋转 ±90° — 全部鱼/鸟/虫同一事件转向
+// 同一方向(不区分个体/群体; 逐粒子各自随机转向=效果混乱根因)
+float3 soundTurnDir() {
+    float3 d = float3(uSoundEvents2.x, 0.0, -uSoundEvents2.y);
+    float l = length(d);
+    return (l > 1e-4) ? d / l : float3(1.0, 0.0, 0.0);
 }
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)

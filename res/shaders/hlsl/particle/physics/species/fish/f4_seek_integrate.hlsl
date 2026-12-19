@@ -12,6 +12,12 @@
             maxSpdF *= sndSpdF;
             schoolPace *= sndSpdF;
         }
+        // 声浪事件转向强化(0.3s脉冲内全体转向同一共享方向): seek刚度×(1+3w)
+        // (显式积分稳定域守卫同f1: k·dt≤0.85) — 鱼既有转向率低, 不强化则
+        // 0.3s内转不到位=同拍同向的群体响应看不见
+        float sndTurnW = min(sndAF.x + sndAF.y, 1.0);
+        float alignKFs = min(alignKF * (1.0 + 3.0 * sndTurnW),
+                             0.85 / max(dt, 1e-4));
         // === Reynolds速度匹配转向 (飞鸟核心同构) ===
         // 期望速度=巡航×目标方向(单鱼arrive近目标减速) 或 锚速+槽位恢复(群),
         // 比例控制器alignK收敛 → 转向率有界=平滑弧线, 速度方向恒连续可微
@@ -250,11 +256,13 @@
             // 行程)时期望速度按距离比例衰减, 减速滑入航点悬停等重决策,
             // 不满速穿越航点折返。常规航段行程3~6s>持有期1.3~2.2s到达即
             // 重决策, 制动恒1。arrBrake6/arrMem6声明在f1(f5消费)。
+            // 声浪事件脉冲期(sndTurnW>0)不制动: 短程声浪航点(小域距离递减)在制动
+            // 距内会立即衰减 40~67%=加速30%被吃掉且转向不到位
             bool wpHoldA6 = (p.extra2.w < -0.5 && -p.extra2.w > time);
             arrBrake6 = (wpHoldA6 && p.extra3.x < -1.5
-                         && !escRun6 && fishSteerW <= 0.001)
-                      ? clamp(distF / max(paceSp * 0.8, 1.0), 0.0, 1.0)
-                      : 1.0;
+                         && !escRun6 && fishSteerW <= 0.001 && sndTurnW <= 0.0)
+                       ? clamp(distF / max(paceSp * 0.8, 1.0), 0.0, 1.0)
+                       : 1.0;
             // velDes与vel夹角余弦 — 大夹角(掉头中)时减速转身+豁免vmin。
             // 高刚度seek+vmin钳恒拉会迫使鱼恒速小半径螺旋打转;
             // 真实鱼掉头=先减速→转身→加速。
@@ -337,7 +345,7 @@
                            && fishSteerOrbit > 1.5)
                             velDesF *= 0.30 + 0.70 * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
                     }
-                    accel += (velDesF - vel) * alignKF;
+                    accel += (velDesF - vel) * alignKFs;
                 } else {
                     // 单鱼: arrive-seek (近目标35%减速盘旋)
                     // arrive减速带统一120pxS固定(内置鱼群原语义)
@@ -395,7 +403,7 @@
                                          * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
                         }
                     }
-                    accel += (velDesiredF - vel) * alignKF;
+                    accel += (velDesiredF - vel) * alignKFs;
                     if(length(velDesiredF) > 1.0){
                         turnAim3D = normalize(velDesiredF);
                         turnAimOn = true;
@@ -575,6 +583,9 @@
                  if(fleeAll6 || fishSteerW > 0.001
                     || (paceSp >= 1.0 && vl > 0.30 * max(cruiseBaseF, 1.0)))
                      wMax = max(wMax, 6.0 + 26.0 * turnSeekF);
+                 // 声浪事件期(同拍同向转向): 速度方向转弯率地板 12rad/s(与航向
+                 // 块ω同值), 否则 vel 方向限幅 6×v/slowRef+角差衰减=0.3s 只转一半
+                 if(sndTurnW > 0.01) wMax = max(wMax, 12.0 * sndTurnW);
                 float3 vn = vel / vl;
                 // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
                 float3 axisW = cross(velDir0F, vn);
@@ -597,6 +608,8 @@
                 // 转向率随剩余角差衰减(防过冲回摆); 逃离期陡化(剩余>10°全速)
                 float decayW = fleeAll6 ? smoothstep(0.04, 0.16, abs(ang))
                                       : smoothstep(0.05, 0.50, abs(ang));
+                // 声浪事件期不按剩余角差衰减(接近目标方向也保持转弯率=准点到位)
+                decayW = max(decayW, sndTurnW);
                 wMax *= lerp(0.35, 1.0, decayW);
                 float lim = wMax * dt;
                 // 逃离期: 直接转向/掉头, 无转弯过程
@@ -867,6 +880,10 @@
                     // 逃离豁免(C-start 32rad/s)。
                     if(!fleeAll6)
                         wMaxF *= saturate((spdHF - 24.0 * pxS) / (21.0 * pxS));
+                    // 声浪事件期转向ω上限抬到12rad/s(0.3s内完成90°共享转向;
+                    // 逃离32rad/s不变) — 鱼常规ω≤6rad/s=0.3s只能转一半
+                    if(sndTurnW > 0.01)
+                        wMaxF = max(wMaxF, 12.0 * sndTurnW);
                     wMaxF *= dt;
                     dF = clamp(dF, -wMaxF, wMaxF);
                     yawCurF += dF;

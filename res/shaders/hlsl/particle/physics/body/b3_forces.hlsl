@@ -79,10 +79,12 @@
         // 流星(sv8)同禁 — 平流层陨石不受微风/声浪, 弹道直线
         // 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
         // 此处类型级硬禁=用户误调大系数也不破坏水下物理)
-        // 光影(sv0)固定位置同禁(#11605): 钉住的点光源不受任何环境力
-        // (#12796)烟雾全变体(含云组)受微风/声浪 — 天空云层豁免=dx11_sky
-        // 层级设计要求, 烟雾≠天空云层; ×windFactor=风感度控制最终影响强度
-        if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)){
+        // #3521: 动态鱼缸鱼(behavior alias→6)同禁 — 原硬禁只覆盖内置t6, 鱼缸
+        // 扩展被迫用 airwaveScale=0 抵御风力, 连带把声浪行为响应(节律/驱散)
+        // 一起关死=全屏霓虹脂鲤毫无声浪响应根因
+        uint tyW6 = min(type, 63u);
+        bool aliasFishW = (uBehaviorAliasAt(tyW6) == 6u) && (uBehaviorAliasAt(tyW6) != tyW6);
+        if(type != 10u && type != 6u && !aliasFishW && !sparkPin4 && !(type==4u && svSp4==8u)){
             // #2902风主令: 微风/声浪力统一×windFactor — 风感度全通道线性生效
             // (0=不受风, 1=基准效果=旧版观感, 2=加倍); 微风/声浪系数是per-emitter
             // 环境响应倍率, windFactor是粒子自身受风灵敏度, 两级独立控制

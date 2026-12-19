@@ -162,7 +162,6 @@
         float3 boidsDirB7 = float3(1.0, 0.0, 0.0);
         float  boidsSpdB7 = 0.0;
         bool   boidsMemB7 = false;
-        bool   boidsJoinedB7 = false;  // 已入群(vs 未入群3×追头鸟) — 声浪响应门
         float3 boidsSepB7 = float3(0.0, 0.0, 0.0);  // v10q: 分离稳态速度项
         float  headKbB7 = 2.6;   // v10b: 头鸟槽位恢复系数(默认=其他鸟群; 椋鸟段温和化)
         bool   headSurgeB7 = false;   // v13: 头鸟冲刺(前方有同类=2×速冲到最前)
@@ -666,7 +665,6 @@
                                 + cenD18 * (densK18 * ((densK18 < 0.0) ? 2.5 : 1.2)));
                     boidsSpdB7 = spdNB7;
                     boidsMemB7 = true;
-                    boidsJoinedB7 = true;
                     targetB = pos + emaDir7 * 400.0;
                     // 高度带锚定: 非全图才生效(风主钦定: 全图=不限活动范围); 顶部模式带内保留
                     if(emitModeB != 0){
@@ -761,30 +759,16 @@
         }
 
         // === 声浪事件 → 航点决策(行为驱动: 只改航点, 成员各自 seek 过去) ===
-        // 单鸟: 节律=移动方向垂直平面随机90°方向前方; 驱散=声浪力度方向前方。
-        // 群飞: 群航点(全体成员 targetB)绕域垂直轴随CPU偏航累计角旋转(节律, 每拍±90°),
-        //       并在驱散期沿声浪力度方向整体前移 — 全群同拍转向/逃散, 不散群。
-        if(!isFlock && (sndAB.x > 0.01 || sndAB.y > 0.01)){
-            float3 hdB = normalize(vel + float3(1e-5, 0.0, 1e-5));
-            float3 dirB = soundPerpDir(hdB, seed, sndAB.z);
+        // 不区分个体/群体(风主令): 节律=全部鸟转向同一共享方向(CPU每事件
+        // 相对上次方向±90°), 单鸟/群飞成员目标点统一=pos+共享方向×航程
+        // (全体同向平移=编队自然保持); 驱散=声浪力度方向(同向逃散)。
+        if(sndAB.x > 0.01 || sndAB.y > 0.01){
+            float3 dirB = soundTurnDir();
             float3 fdB = soundForceDir();
             if(sndAB.y > 0.01 && dot(fdB, fdB) > 0.5) dirB = fdB;
-            targetB = pos + dirB * (max(boundsExtentB.x, boundsExtentB.y) * 0.6);
-        }
-        if(isFlock && abs(uSoundEvents2.x) > 1e-4){
-            float fsB = frac(sin(flockSeed * 0.713 + 0.37) * 43758.5453);
-            float yawB = uSoundEvents2.x * ((fsB > 0.5) ? 1.0 : -1.0);
-            float cyB = cos(yawB), syB = sin(yawB);
-            float3 offT = targetB - boundsCenterB;
-            targetB = boundsCenterB + float3(offT.x * cyB + offT.z * syB, offT.y,
-                                             -offT.x * syB + offT.z * cyB);
-        }
-        if(isFlock && sndAB.y > 0.01){
-            float3 fdB2 = soundForceDir();
-            if(dot(fdB2, fdB2) > 0.5){
-                float dispR = max(boundsExtentB.x, boundsExtentB.y) * 0.45;
-                targetB += fdB2 * (dispR * sndAB.y);
-            }
+            float legB = max(boundsExtentB.x, boundsExtentB.y)
+                       * (isFlock ? 0.45 : 0.6);
+            targetB = pos + dirB * legB;
         }
 
         // === 水平近边回拉 (与鱼同构) ===
@@ -940,13 +924,12 @@
                     velDesB = boidsDirB7 * boidsSpdB7
                             + boidsSepB7 * (1.0 / max(alignKB, 0.5));
                     // 椋鸟(boids群飞, 无航点槽位)声浪事件: 在"群期望速度"层注入 —
-                    // 节律=移动方向垂直平面随机90°转向; 驱散=声浪力度方向; 全群共享
-                    // 同一目标向(flockSeed同源)+boids对齐 → 整群同拍转向/逃散不散群
-                    // 仅已入群成员响应(未入群=先入群, 见上分支)
-                    if(boidsJoinedB7 && (sndAB.x > 0.01 || sndAB.y > 0.01)){
+                    // 节律=全部椋鸟转向同一共享方向(CPU每事件相对上次方向±90°);
+                    // 驱散=声浪力度方向。不区分已入群/未入群(风主令) — 同拍同向
+                    // =整群转向/逃散, boids 对齐链自然维持群形
+                    if(sndAB.x > 0.01 || sndAB.y > 0.01){
                         float sndW7 = min(sndAB.x + sndAB.y, 1.0);
-                        float3 hd7 = normalize(vel + float3(1e-5, 0.0, 1e-5));
-                        float3 dir7 = soundPerpDir(hd7, flockSeed + 0.37, sndAB.z);
+                        float3 dir7 = soundTurnDir();
                         float3 fd7 = soundForceDir();
                         if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
                         float spd7 = max(boidsSpdB7, maxSpdB * 0.6) * soundSpdMulB;

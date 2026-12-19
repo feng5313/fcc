@@ -1974,6 +1974,10 @@ static bool rpcParticle_info(const char* op, const json& args, json& out) {
                         j["envAmbientCoef"] = e.envAmbientCoef; // #8729: 环境光(自愈旧档暗值)
                         // #2857: 像素碰撞读回 — info缺输出=勾选框/存档链路验证盲区
                         j["pixelCollision"] = e.pixelCollision;
+                        // #3521: 声浪系数读回 — 行为响应(节律/驱散)强度源,
+                        // info缺输出=声浪不响应排查盲区(发射器系数为0即不响应)
+                        j["airwave"] = e.airwaveScale;
+                        j["breeze"] = e.breezeScale;
                         // 光照三参数读回 — fsExitDefaults声明值验证
                         // (emitters.update已支持同名写入, info缺输出=验证盲区)
                         j["lightDirStr"] = e.lightDirStr;

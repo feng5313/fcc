@@ -176,19 +176,16 @@
         }
 
         // === 声浪事件驱动响应(节律/大音量重低音) ===
-        // 期望速度层注入(行为驱动, 与鼠标steer同构): 节律事件 = 移动方向垂直平面
-        // 随机90°转向 + 加速30%; 大音量重低音 = 沿声浪力度方向加速50%驱散;
-        // 头虫决策方向=每发射器共享随机源(全群同向转向=群体响应, 不各自乱飞);
+        // 期望速度层注入(行为驱动, 与鼠标steer同构): 节律事件 = 全部昆虫转向
+        // 同一共享方向(CPU每事件相对上次方向±90°, 不区分个体/群体) + 加速30%;
+        // 大音量重低音 = 沿声浪力度方向加速50%驱散;
         // 强度受声浪系数节制; 脉冲0.3s(CPU包络)后 seek 自然回位。
         float soundSpdMul16 = 1.0;
         {
             float3 sndA = soundEventAmp(int(p.extra.y), type);
             if(sndA.x > 0.01 || sndA.y > 0.01){
                 float sndW = min(sndA.x + sndA.y, 1.0);
-                float3 hdS = normalize(vel + float3(1e-5, 0.0, 1e-5));
-                int emIdS = int(p.extra.y);
-                float leadSeed = (emIdS >= 0) ? (float(emIdS) * 0.731 + 0.37) : frac(seed);
-                float3 dirS = soundPerpDir(hdS, leadSeed, sndA.z);
+                float3 dirS = soundTurnDir();
                 float3 fdS = soundForceDir();
                 if(sndA.y > 0.01 && dot(fdS, fdS) > 0.5) dirS = fdS;   // 驱散: 声浪力度方向
                 soundSpdMul16 = soundSpeedMul(sndA);
