@@ -81,7 +81,7 @@ cbuffer Env : register(b0) {
     // 声浪事件驱动(节律事件/大音量重低音事件): 昆虫/飞鸟/鱼群 行为层消费,
     // 强度受 per-emitter 声浪系数节制(soundCoeffAmp)
     float4 uSoundEvents;     // x=节律脉冲0~1(0.15s保持) y=驱散脉冲0~1 z=节律事件序号 w=驱散事件序号
-    float4 uSoundEvents2;    // xy=节律事件共享转向方向(世界水平单位向量 X=右/Z=深处)
+    float4 uSoundEvents2;    // xy=节律事件共享转向方向(X=右, y=Z深处) z=竖直分量Y(爬升/俯仰) — 3D 单位向量
     float4 uSoundDir;        // x=声浪力度方向x, z=声浪力度方向z(画面深处) — 驱散方向
 };
 // per-emitter 风 (粒子面板风已废除)
@@ -265,11 +265,12 @@ float3 soundForceDir() {
     float l = length(d);
     return (l > 1e-4) ? d / l : float3(0.0, 0.0, 0.0);
 }
-// 节律事件共享转向方向(世界水平单位向量, 粒子域 z 取反与风力同构):
-// CPU 每个节律事件相对上次方向旋转 ±90° — 全部鱼/鸟/虫同一事件转向
-// 同一方向(不区分个体/群体; 逐粒子各自随机转向=效果混乱根因)
+// 节律事件共享转向方向(世界 3D 单位向量, 粒子域 z 取反与风力同构):
+// CPU 每个节律事件在上次方向的垂直平面内随机取新方向(相对上次恒 90°, 含
+// 爬升/俯仰 y 分量限 ±0.6) — 全部鱼/鸟/虫同一事件转向同一方向(不区分个体/群体;
+// 逐粒子各自随机转向=效果混乱根因; #17136 非仅水平左右)
 float3 soundTurnDir() {
-    float3 d = float3(uSoundEvents2.x, 0.0, -uSoundEvents2.y);
+    float3 d = float3(uSoundEvents2.x, uSoundEvents2.z, -uSoundEvents2.y);
     float l = length(d);
     return (l > 1e-4) ? d / l : float3(1.0, 0.0, 0.0);
 }

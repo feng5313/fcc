@@ -124,10 +124,13 @@ public:
     // 声浪力度方向(3D水平: X=右, Z=画面深处) — 驱散方向
     float getForceDirX() const { return m_dirX; }
     float getForceDirZ() const { return m_dirZ; }
-    // 节律事件共享转向方向(世界水平单位向量, X=右, Z=画面深处): 每个节律事件
-    // 相对上次方向旋转 ±90° — 全部鱼/鸟/虫同一事件转向同一方向(风主令:
-    // 不再区分个体或群体, 效果混乱根因=逐粒子各自随机转向)
+    // 节律事件共享转向方向(世界 3D 单位向量, X=右, Y=上/下(屏幕竖直), Z=画面深处):
+    // 每个节律事件在上次方向的垂直平面内随机取新方向(相对上次方向恒为 90°
+    // 转向, 含爬升/俯仰分量, 俯仰限 ±37°) — 全部鱼/鸟/虫同一事件转向同一方向
+    // (风主令: 不再区分个体或群体; #17136 转向须为飞行方向垂直平面 90° 而非
+    // 仅水平左右)
     float getTurnDirX() const { return m_turnX; }
+    float getTurnDirY() const { return m_turnY; }
     float getTurnDirZ() const { return m_turnZ; }
     // 大音量重低音驱散开关(默认关; 无UI, RPC: airwave/disperse)
     void setDisperseEnabled(bool v) {
@@ -305,9 +308,10 @@ private:
     int m_rhythmIdx = 0;                 // 节律事件序号(GPU 随机转向 hash 源)
     int m_disperseIdx = 0;               // 重低音事件序号
     bool m_disperseEnabled = false;      // 驱散开关(默认关, config.airwaveDisperse/RPC)
-    // 节律事件共享转向方向(世界水平单位向量 X=右/Z=画面深处): 每事件相对
-    // 上次方向旋转±90°(全体鱼/鸟/虫同向转向, 不区分个体/群体)
+    // 节律事件共享转向方向(世界 3D 单位向量 X=右/Y=竖直/Z=深处): 每事件在
+    // 上次方向的垂直平面内随机(相对上次恒 90°, 俯仰限 ±37°), 全体鱼/鸟/虫同向
     float m_turnX = 1.0f;
+    float m_turnY = 0.0f;
     float m_turnZ = 0.0f;
     // 事件记录环(诊断/RPC airwave/events)
     static constexpr int kEventRecN = 64;

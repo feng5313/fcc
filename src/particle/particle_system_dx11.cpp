@@ -4634,7 +4634,7 @@ dxb::EnvParams ParticleSystem::physEnvFill(float dt, int csRange) {
     // 声浪事件驱动(节律/大音量重低音): 事件脉冲 + 事件序号 + 群飞偏航 + 力度方向
     envU.uSoundEvents = {env_.soundRhythmPulse, env_.soundDispersePulse,
                          env_.soundRhythmIdx, env_.soundDisperseIdx};
-    envU.uSoundEvents2 = {env_.soundTurnX, env_.soundTurnZ, 0.0f, 0.0f};
+    envU.uSoundEvents2 = {env_.soundTurnX, env_.soundTurnZ, env_.soundTurnY, 0.0f};
     envU.uSoundDir = {env_.soundDirX, 0.0f, env_.soundDirZ, 0.0f};
     // per-type 风力系数: [type*2]=breeze, [type*2+1]=airwave (GL 2types/vec4同字节)
     for (int i = 0; i < 17; i++) {

@@ -2872,6 +2872,7 @@ void ParticleUI::updateAndRender(float dt) {
     env.soundRhythmIdx = (float)(airwave::g_airwave.getRhythmEventIdx() & 0xFFFF);
     env.soundDisperseIdx = (float)(airwave::g_airwave.getDisperseEventIdx() & 0xFFFF);
     env.soundTurnX = airwave::g_airwave.getTurnDirX();
+    env.soundTurnY = airwave::g_airwave.getTurnDirY();
     env.soundTurnZ = airwave::g_airwave.getTurnDirZ();
     env.soundDirX = airwave::g_airwave.getForceDirX();
     env.soundDirZ = airwave::g_airwave.getForceDirZ();
@@ -7773,6 +7774,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.soundRhythmIdx = (float)(airwave::g_airwave.getRhythmEventIdx() & 0xFFFF);
     env.soundDisperseIdx = (float)(airwave::g_airwave.getDisperseEventIdx() & 0xFFFF);
     env.soundTurnX = airwave::g_airwave.getTurnDirX();
+    env.soundTurnY = airwave::g_airwave.getTurnDirY();
     env.soundTurnZ = airwave::g_airwave.getTurnDirZ();
     env.soundDirX = airwave::g_airwave.getForceDirX();
     env.soundDirZ = airwave::g_airwave.getForceDirZ();

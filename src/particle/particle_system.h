@@ -606,8 +606,9 @@ struct Environment {
     float soundDispersePulse = 0.0f;  // 大音量重低音驱散脉冲 0~1 (0.15s保持)
     float soundRhythmIdx = 0.0f;      // 节律事件序号(随机转向 hash 源)
     float soundDisperseIdx = 0.0f;    // 重低音事件序号
-    float soundTurnX = 1.0f;          // 节律事件共享转向方向(世界水平单位向量 X=右)
-    float soundTurnZ = 0.0f;          // 同上 Z=画面深处(每事件相对上次方向±90°)
+    float soundTurnX = 1.0f;          // 节律事件共享转向方向(世界3D单位向量 X=右)
+    float soundTurnY = 0.0f;          // 同上 Y=竖直(爬升/俯仰分量, 限±0.6)
+    float soundTurnZ = 0.0f;          // 同上 Z=画面深处(每事件在上次方向垂直平面内随机90°)
     float soundDirX = 0.0f;           // 声浪力度方向单位向量 (X=右)
     float soundDirZ = 0.0f;           // 声浪力度方向单位向量 (Z=画面深处)
 

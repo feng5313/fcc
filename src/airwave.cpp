@@ -239,14 +239,27 @@ void AirWaveSystem::pushLoudnessSample(float totalEnergy) {
     m_rhythmIdx++;
     m_rhythmHold = kEventHoldS;
     m_rhythmPulse = 1.0f;
-    // 共享转向方向: 每个节律事件相对上次方向旋转 ±90°(世界水平面) —
-    // 全部鱼/鸟/虫同一事件转向同一方向(不区分个体/群体=群体同拍响应)
+    // 共享转向方向(3D): 在上次方向 d 的垂直平面内随机取新方向 — 相对 d 恒为
+    // 90° 转向(飞行方向垂直平面, 含爬升/俯仰; #17136 风主令, 非仅水平左右),
+    // 俯仰 |y| ≤ 0.6(±37°, 防撞顶/地); 全部鱼/鸟/虫同一事件转向同一方向
     {
-        float s = (frand::u32() & 1u) ? 1.0f : -1.0f;
-        float nx = s * m_turnZ, nz = -s * m_turnX;
-        m_turnX = nx; m_turnZ = nz;
+        const float dx = m_turnX, dy = m_turnY, dz = m_turnZ;
+        // side = normalize(cross(d, 世界竖直(0,1,0))) = (dz, 0, -dx); up' = cross(side, d)
+        float sx = dz, sy = 0.0f, sz = -dx;
+        float sl = std::sqrt(sx * sx + sz * sz);
+        if (sl < 1e-4f) { sx = 1.0f; sz = 0.0f; sl = 1.0f; }   // d 近竖直退化
+        sx /= sl; sz /= sl;
+        const float ux = -sz * dy, uy = sz * dx - sx * dz, uz = sx * dy;
+        // 垂直平面内随机角 θ: 俯仰 |sinθ|≤0.6 → θ∈±asin(0.6) 或 π±asin(0.6)
+        const float thMax = std::asin(0.6f);
+        const float r01 = float(frand::u32() & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+        float th = (2.0f * r01 - 1.0f) * thMax;
+        if (frand::u32() & 1u) th += 3.14159265f;
+        const float c = std::cos(th), s = std::sin(th);
+        m_turnX = c * sx + s * ux;
+        m_turnY = c * sy + s * uy;
+        m_turnZ = c * sz + s * uz;
     }
-    recordSoundEvent(0, o, m_analysis.bassEnergy * m_volume);
 }
 
 // ============================================================================
@@ -644,13 +657,15 @@ void AirWaveSystem::computeIntensity(float dt) {
 
     // ---- 声浪事件脉冲包络: 事件触发→1, 0.3s 高电平后 τ=0.12s 衰减 ----
     // (事件本体的触发/限速在 pushOnsetSample; 此处只做包络时间推进)
+    // 保持期满后指数回落 τ=0.04s(#17136: 原 τ0.12 回落拖到 ~0.5s, 加速观感远超
+    // 0.15s 需求; 0.04s 回到 5% 仅 ~0.12s, 总观感 ≈0.25s 且速度不突变)
     m_rhythmHold = std::max(m_rhythmHold - dt, 0.0f);
     if (m_rhythmHold > 0.0f) m_rhythmPulse = 1.0f;
-    else m_rhythmPulse *= std::exp(-dt / 0.12f);
+    else m_rhythmPulse *= std::exp(-dt / 0.04f);
     if (m_rhythmPulse < 1e-3f) m_rhythmPulse = 0.0f;
     m_disperseHold = std::max(m_disperseHold - dt, 0.0f);
     if (m_disperseHold > 0.0f) m_dispersePulse = 1.0f;
-    else m_dispersePulse *= std::exp(-dt / 0.12f);
+    else m_dispersePulse *= std::exp(-dt / 0.04f);
     if (m_dispersePulse < 1e-3f) m_dispersePulse = 0.0f;
 
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01

@@ -932,7 +932,9 @@
                         float3 dir7 = soundTurnDir();
                         float3 fd7 = soundForceDir();
                         if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
-                        float spd7 = max(boidsSpdB7, maxSpdB * 0.6) * soundSpdMulB;
+                        // boidsSpdB7 已含 soundSpdMulB(L714) 不再二次相乘(原 ×1.3²=×1.69,
+                        // 脉冲后速度回落拖长=加速观感远超 0.15s #17136)
+                        float spd7 = max(boidsSpdB7, maxSpdB * 0.6 * soundSpdMulB);
                         velDesB = lerp(velDesB, dir7 * spd7, sndW7);
                     }
                 } else {

@@ -102,10 +102,14 @@
             float3 fdSF = soundForceDir();
             if(sndAF.y > 0.01 && dot(fdSF, fdSF) > 0.5) dirWpW = fdSF;
             // 鱼为俯视 yaw 航向(xy 平面体轴推进, 深度 z 受边缘带/网格 z 域钳制):
-            // 共享方向为纯深度(z)时折算到 y — 朝深处(−z)=屏幕 +y / 朝近处(+z)=
-            // 屏幕 −y, 不保留 z 分量(带 z 的候选会出 z 网格域/落 rim → 全败兜底乱向)
-            if(dot(dirWpW.xy, dirWpW.xy) < 0.25 && abs(dirWpW.z) > 0.5)
-                dirWpW = float3(0.0, (dirWpW.z < 0.0) ? 1.0 : -1.0, 0.0);
+            // 共享 3D 方向的深度 z 分量折算到 y(朝深处(−z)=屏幕 +y / 朝近处=−y),
+            // 去掉 z 分量(带 z 的候选会出 z 网格域/落 rim → 全败兜底乱向)
+            {
+                float3 dS = dirWpW;
+                float2 xyS = float2(dS.x, dS.y + ((dS.z < 0.0) ? abs(dS.z) : -abs(dS.z)));
+                float lS = length(xyS);
+                dirWpW = (lS > 1e-3) ? float3(xyS / lS, 0.0) : float3(0.0, 1.0, 0.0);
+            }
         }
         if(evtW && length(dirWpW) > 0.5){
             float3 upEw = (abs(dirWpW.z) < 0.9) ? float3(0.0, 0.0, 1.0)
