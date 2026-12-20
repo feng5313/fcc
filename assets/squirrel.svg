@@ -1,0 +1,635 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 1280 720" width="1280" height="720" preserveAspectRatio="xMidYMid meet">
+  <title>毛绒绒松鼠骑车 - SVG/JS 交互动画</title>
+  <desc>fur滤镜毛皮、JS脚本驱动的车轮/踩踏/昼夜/天气动画，含SMIL标准动画与可调控制面板</desc>
+
+  <style>
+    text { font-family: 'Segoe UI', system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+    .btn { cursor: pointer; }
+    .btn:hover rect { fill: #3b4a68; }
+    .knob { cursor: pointer; }
+    .track { cursor: pointer; }
+  </style>
+
+  <defs>
+    <!-- 天空渐变（JS按昼夜插值更新stop颜色） -->
+    <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop id="skyTop" offset="0" stop-color="#5a9be6"/>
+      <stop id="skyBot" offset="1" stop-color="#aee9ff"/>
+    </linearGradient>
+    <!-- 地面渐变（JS按昼夜插值） -->
+    <linearGradient id="groundGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop id="gTop" offset="0" stop-color="#6abf69"/>
+      <stop id="gBot" offset="1" stop-color="#4e9a51"/>
+    </linearGradient>
+    <radialGradient id="sunGrad">
+      <stop offset="0" stop-color="#fff7c0"/>
+      <stop offset="0.55" stop-color="#ffd75e"/>
+      <stop offset="1" stop-color="#ffb52e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="moonGrad">
+      <stop offset="0" stop-color="#fdfbe9"/>
+      <stop offset="0.7" stop-color="#f0ecd4"/>
+      <stop offset="1" stop-color="#e8e2c0" stop-opacity="0.6"/>
+    </radialGradient>
+    <!-- 真实感/立体感：径向光照渐变（光源左上） -->
+    <radialGradient id="bodyGrad" cx="0.38" cy="0.32" r="0.85">
+      <stop offset="0" stop-color="#dc9f5a"/>
+      <stop offset="0.55" stop-color="#a86e36"/>
+      <stop offset="1" stop-color="#744a22"/>
+    </radialGradient>
+    <radialGradient id="bellyRad" cx="0.4" cy="0.35" r="0.8">
+      <stop offset="0" stop-color="#f5e2b6"/>
+      <stop offset="1" stop-color="#d3ab72"/>
+    </radialGradient>
+    <radialGradient id="tailGrad" cx="0.62" cy="0.28" r="0.9">
+      <stop offset="0" stop-color="#f0c68c"/>
+      <stop offset="0.55" stop-color="#c78d4a"/>
+      <stop offset="1" stop-color="#7e5226"/>
+    </radialGradient>
+    <!-- 金属质感 -->
+    <linearGradient id="frameGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f06a55"/>
+      <stop offset="0.5" stop-color="#c0392b"/>
+      <stop offset="1" stop-color="#7b241c"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e3e6ea"/>
+      <stop offset="0.5" stop-color="#868d96"/>
+      <stop offset="1" stop-color="#c2c7cd"/>
+    </linearGradient>
+    <radialGradient id="hubGrad" cx="0.35" cy="0.35" r="0.8">
+      <stop offset="0" stop-color="#d9dde2"/>
+      <stop offset="1" stop-color="#5a6068"/>
+    </radialGradient>
+    <!-- 植被立体感 -->
+    <radialGradient id="foliageRad" cx="0.35" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#6cc06a"/>
+      <stop offset="0.6" stop-color="#3e8e41"/>
+      <stop offset="1" stop-color="#2a5e2d"/>
+    </radialGradient>
+    <linearGradient id="trunkGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8f6038"/>
+      <stop offset="0.5" stop-color="#7a5230"/>
+      <stop offset="1" stop-color="#54371e"/>
+    </linearGradient>
+    <linearGradient id="hillNear" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#63ab66"/>
+      <stop offset="1" stop-color="#3f7a45"/>
+    </linearGradient>
+    <linearGradient id="hillFar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fb4a0"/>
+      <stop offset="1" stop-color="#6d9a80"/>
+    </linearGradient>
+
+    <!-- 毛皮滤镜：feTurbulence噪声 + feDisplacementMap 位移制造绒毛边缘 -->
+    <filter id="fur" x="-40%" y="-40%" width="180%" height="180%">
+      <feTurbulence id="furTurb" type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="7" result="noise"/>
+      <feDisplacementMap id="furDisp" in="SourceGraphic" in2="noise" scale="7" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="furSoft" x="-40%" y="-40%" width="180%" height="180%">
+      <feTurbulence id="furTurb2" type="fractalNoise" baseFrequency="0.7" numOctaves="3" seed="11" result="noise2"/>
+      <feDisplacementMap id="furDisp2" in="SourceGraphic" in2="noise2" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+    <filter id="blurSoft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+  </defs>
+
+  <!-- ======================= 场景 ======================= -->
+  <g id="scene">
+    <rect id="sky" x="0" y="0" width="1280" height="640" fill="url(#skyGrad)"/>
+    <g id="stars" opacity="0"></g>
+
+    <circle id="sun" cx="640" cy="130" r="42" fill="url(#sunGrad)" filter="url(#glow)">
+      <!-- SMIL标准动画：阳光呼吸脉冲 -->
+      <animate attributeName="r" values="42;47;42" dur="4s" repeatCount="indefinite"/>
+    </circle>
+
+    <g id="moonG" opacity="0">
+      <circle id="moon" cx="0" cy="0" r="30" fill="url(#moonGrad)" filter="url(#glow)"/>
+      <circle cx="-9" cy="-6" r="5" fill="#d8d2b4" opacity="0.7"/>
+      <circle cx="8" cy="9" r="4" fill="#d8d2b4" opacity="0.6"/>
+      <circle cx="12" cy="-10" r="3" fill="#d8d2b4" opacity="0.5"/>
+    </g>
+
+    <g id="clouds">
+      <g class="cloud" transform="translate(150,92)">
+        <ellipse cx="0" cy="0" rx="56" ry="24" fill="#ffffff"/>
+        <ellipse cx="-40" cy="8" rx="34" ry="17" fill="#ffffff"/>
+        <ellipse cx="42" cy="8" rx="36" ry="17" fill="#ffffff"/>
+      </g>
+      <g class="cloud" transform="translate(480,60)">
+        <ellipse cx="0" cy="0" rx="48" ry="20" fill="#ffffff"/>
+        <ellipse cx="-34" cy="7" rx="28" ry="14" fill="#ffffff"/>
+        <ellipse cx="36" cy="7" rx="30" ry="14" fill="#ffffff"/>
+      </g>
+      <g class="cloud" transform="translate(820,120)">
+        <ellipse cx="0" cy="0" rx="60" ry="25" fill="#ffffff"/>
+        <ellipse cx="-44" cy="9" rx="36" ry="18" fill="#ffffff"/>
+        <ellipse cx="46" cy="9" rx="38" ry="18" fill="#ffffff"/>
+      </g>
+      <g class="cloud" transform="translate(1080,70)">
+        <ellipse cx="0" cy="0" rx="44" ry="18" fill="#ffffff"/>
+        <ellipse cx="-30" cy="6" rx="26" ry="13" fill="#ffffff"/>
+        <ellipse cx="32" cy="6" rx="27" ry="13" fill="#ffffff"/>
+      </g>
+      <g class="cloud" transform="translate(650,170)">
+        <ellipse cx="0" cy="0" rx="52" ry="21" fill="#ffffff"/>
+        <ellipse cx="-38" cy="7" rx="30" ry="15" fill="#ffffff"/>
+        <ellipse cx="40" cy="7" rx="32" ry="15" fill="#ffffff"/>
+      </g>
+    </g>
+
+    <!-- 远山（大气透视：更淡更灰） -->
+    <ellipse cx="620" cy="612" rx="420" ry="60" fill="#9db8ac" opacity="0.55"/>
+    <ellipse cx="1150" cy="614" rx="260" ry="46" fill="#a8c0b2" opacity="0.45"/>
+    <!-- 近山（立体渐变） -->
+    <ellipse cx="300" cy="614" rx="270" ry="48" fill="url(#hillFar)"/>
+    <ellipse cx="920" cy="616" rx="330" ry="54" fill="url(#hillNear)"/>
+
+    <rect id="ground" x="0" y="604" width="1280" height="116" fill="url(#groundGrad)"/>
+    <rect id="road" x="0" y="604" width="1280" height="26" fill="#6b6f76"/>
+    <g id="roadDash"></g>
+    <g id="scenery"></g>
+
+    <!-- ======================= 松鼠骑车 ======================= -->
+    <g id="rider" filter="url(#shadow)">
+      <!-- 自行车 -->
+      <!-- 地面接触投影（立体感） -->
+      <ellipse cx="662" cy="613" rx="150" ry="9" fill="#000000" opacity="0.30" filter="url(#blurSoft)"/>
+      <g id="bike">
+        <g id="wheelR" transform="translate(560,560)">
+          <circle r="52" fill="none" stroke="#1e2024" stroke-width="9"/>
+          <circle r="52" fill="none" stroke="#4a4e56" stroke-width="2" stroke-dasharray="6 7" opacity="0.7"/>
+          <circle r="45" fill="none" stroke="url(#rimGrad)" stroke-width="3.5"/>
+          <g stroke="#b9bec5" stroke-width="1.8">
+            <line x1="-44" y1="0" x2="44" y2="0"/>
+            <line x1="-38" y1="-22" x2="38" y2="22"/>
+            <line x1="-22" y1="-38" x2="22" y2="38"/>
+            <line x1="0" y1="-44" x2="0" y2="44"/>
+            <line x1="22" y1="-38" x2="-22" y2="38"/>
+            <line x1="38" y1="-22" x2="-38" y2="22"/>
+          </g>
+          <circle r="6" fill="url(#hubGrad)"/>
+        </g>
+        <g id="wheelF" transform="translate(762,560)">
+          <circle r="52" fill="none" stroke="#1e2024" stroke-width="9"/>
+          <circle r="52" fill="none" stroke="#4a4e56" stroke-width="2" stroke-dasharray="6 7" opacity="0.7"/>
+          <circle r="45" fill="none" stroke="url(#rimGrad)" stroke-width="3.5"/>
+          <g stroke="#b9bec5" stroke-width="1.8">
+            <line x1="-44" y1="0" x2="44" y2="0"/>
+            <line x1="-38" y1="-22" x2="38" y2="22"/>
+            <line x1="-22" y1="-38" x2="22" y2="38"/>
+            <line x1="0" y1="-44" x2="0" y2="44"/>
+            <line x1="22" y1="-38" x2="-22" y2="38"/>
+            <line x1="38" y1="-22" x2="-38" y2="22"/>
+          </g>
+          <circle r="6" fill="url(#hubGrad)"/>
+        </g>
+        <path d="M560,560 L662,558 M662,558 L610,468 M610,468 L742,486 M662,558 L742,486 M742,486 L762,560"
+              fill="none" stroke="url(#frameGrad)" stroke-width="8" stroke-linecap="round"/>
+        <path d="M560,560 L662,558 M662,558 L610,468 M610,468 L742,486 M662,558 L742,486 M742,486 L762,560"
+              fill="none" stroke="#ff9a85" stroke-width="2" stroke-linecap="round" opacity="0.55" transform="translate(0,-2.5)"/>
+        <ellipse cx="606" cy="462" rx="17" ry="6" fill="#33363c"/>
+        <path d="M742,486 L742,468 Q742,456 756,456" fill="none" stroke="#33363c" stroke-width="6" stroke-linecap="round"/>
+        <g id="crank" transform="translate(662,558)">
+          <line x1="-22" y1="0" x2="22" y2="0" stroke="url(#rimGrad)" stroke-width="6" stroke-linecap="round"/>
+          <rect x="-30" y="-4" width="16" height="8" rx="2" fill="#22242a"/>
+          <rect x="14" y="-4" width="16" height="8" rx="2" fill="#22242a"/>
+        </g>
+      </g>
+
+      <!-- 松鼠（JS施加起伏平移） -->
+      <g id="squirrel">
+        <!-- 远侧腿（曲柄对侧脚踏） -->
+        <path id="legR" d="M618,452 Q640,500 684,558" fill="none" stroke="#6e4520" stroke-width="11" stroke-linecap="round"/>
+        <!-- 大尾巴：fur滤镜毛皮，JS摇摆旋转 -->
+        <g id="tailG" transform="translate(585,440)">
+          <path filter="url(#fur)" fill="url(#tailGrad)"
+                d="M8,-10 C-28,2 -64,-22 -76,-62 C-88,-104 -66,-142 -30,-148 C-6,-152 14,-140 12,-126 C10,-114 -4,-110 -16,-116 C-38,-126 -54,-108 -50,-84 C-46,-58 -26,-38 4,-24 Z"/>
+          <path d="M-16,-34 C-44,-56 -58,-92 -46,-118" fill="none" stroke="#f5d9a6" stroke-width="8" stroke-linecap="round" opacity="0.5" filter="url(#furSoft)"/>
+          <path d="M-34,-44 C-58,-74 -62,-102 -50,-122" fill="none" stroke="#6e4520" stroke-width="7" stroke-linecap="round" opacity="0.4" filter="url(#furSoft)"/>
+        </g>
+        <!-- 身体：fur滤镜毛皮 + 立体光影（放大并向头部靠拢，颈部与头衔接） -->
+        <ellipse id="body" cx="636" cy="410" rx="56" ry="44" fill="url(#bodyGrad)" filter="url(#fur)" transform="rotate(-12 636 410)"/>
+        <ellipse cx="628" cy="428" rx="45" ry="19" fill="#5f3c1c" opacity="0.35" filter="url(#furSoft)" transform="rotate(-12 628 428)"/>
+        <path d="M598,389 Q622,370 650,374" fill="none" stroke="#f2c584" stroke-width="3.5" stroke-linecap="round" opacity="0.55" filter="url(#furSoft)"/>
+        <ellipse cx="653" cy="424" rx="32" ry="24" fill="url(#bellyRad)" filter="url(#furSoft)"/>
+        <!-- 头 -->
+        <g id="headG">
+          <g id="ears">
+            <!-- SMIL标准动画：耳朵抖动 -->
+            <animateTransform attributeName="transform" type="rotate"
+              values="0 686 336; -7 686 336; 0 686 336; 0 686 336" keyTimes="0;0.05;0.12;1" dur="7s" repeatCount="indefinite"/>
+            <path d="M672,342 Q668,318 682,312 Q692,318 690,340 Z" fill="#8a5a2c" filter="url(#furSoft)"/>
+            <path d="M675,338 Q673,324 682,319 Q688,324 686,337 Z" fill="#e8a7a0"/>
+            <path d="M694,340 Q695,316 707,312 Q713,320 704,340 Z" fill="#8a5a2c" filter="url(#furSoft)"/>
+          </g>
+          <circle cx="688" cy="362" r="30" fill="url(#bodyGrad)" filter="url(#furSoft)"/>
+          <ellipse cx="678" cy="348" rx="14" ry="9" fill="#e8b473" opacity="0.55" filter="url(#furSoft)"/>
+          <!-- 眼睛：SMIL标准动画眨眼 -->
+          <ellipse id="eye" cx="700" cy="354" rx="7" ry="7" fill="#2b1a0e">
+            <animate attributeName="ry" values="7;7;1;7;7" keyTimes="0;0.9;0.94;0.98;1" dur="5s" repeatCount="indefinite"/>
+          </ellipse>
+          <circle cx="702.5" cy="351.5" r="2.2" fill="#fff" opacity="0.9"/>
+          <circle cx="716" cy="364" r="4.5" fill="#5b3a24"/>
+          <path d="M712,374 Q716,378 721,374" fill="none" stroke="#5b3a24" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="694" cy="372" r="6" fill="#e88f7d" opacity="0.45"/>
+          <g stroke="#5b3a24" stroke-width="1.4" opacity="0.7">
+            <line x1="718" y1="362" x2="736" y2="356"/>
+            <line x1="718" y1="366" x2="737" y2="366"/>
+          </g>
+        </g>
+        <!-- 前肢搭车把 -->
+        <path id="arm" d="M668,398 Q708,422 748,458" fill="none" stroke="#8a5a33" stroke-width="11" stroke-linecap="round"/>
+        <!-- 近侧腿 -->
+        <path id="legL" d="M624,450 Q646,502 640,558" fill="none" stroke="#8a5a33" stroke-width="11" stroke-linecap="round"/>
+      </g>
+    </g>
+
+    <g id="weatherLayer"></g>
+    <rect id="ambient" x="0" y="0" width="1280" height="640" fill="#0b1236" opacity="0" pointer-events="none"/>
+    <rect id="lightning" x="0" y="0" width="1280" height="640" fill="#ffffff" opacity="0" pointer-events="none"/>
+  </g>
+
+  <!-- ======================= 控制面板 ======================= -->
+  <g id="panel">
+    <rect x="16" y="630" width="1248" height="88" rx="14" fill="#1c2333" opacity="0.94"/>
+    <text x="40" y="662" fill="#ffd75e" font-size="20" font-weight="bold">毛绒绒松鼠骑车</text>
+    <g id="ctrls"></g>
+  </g>
+
+  <script>//<![CDATA[
+(function(){
+"use strict";
+var svg = document.documentElement;
+var NS = "http://www.w3.org/2000/svg";
+function $(id){ return document.getElementById(id); }
+function el(tag, attrs, parent){
+  var e = document.createElementNS(NS, tag);
+  for (var k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function lerp(a,b,t){ return a+(b-a)*t; }
+function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+function mixc(c1,c2,t){
+  return "rgb("+Math.round(lerp(c1[0],c2[0],t))+","+Math.round(lerp(c1[1],c2[1],t))+","+Math.round(lerp(c1[2],c2[2],t))+")";
+}
+function toSVG(evt){
+  var p = svg.createSVGPoint();
+  p.x = evt.clientX; p.y = evt.clientY;
+  return p.matrixTransform(svg.getScreenCTM().inverse());
+}
+
+/* ---------------- 全局状态 ---------------- */
+var S = {
+  speed: 1.2,      // 骑行速度倍率 0~3
+  hour: 9.5,       // 时刻 0~24
+  auto: true,      // 自动昼夜循环
+  autoRate: 0.35,  // 每小时/秒
+  weather: "clear",
+  fur: 0.6,        // 毛绒密度 0~1
+  wag: 1.0,        // 摇尾速度倍率
+  paused: false
+};
+
+/* ---------------- 星空 ---------------- */
+var starsG = $("stars");
+for (var i=0;i<90;i++){
+  el("circle", {cx:(Math.random()*1280).toFixed(1), cy:(Math.random()*380).toFixed(1),
+    r:(Math.random()*1.6+0.5).toFixed(2), fill:"#ffffff",
+    opacity:(Math.random()*0.5+0.4).toFixed(2)}, starsG);
+}
+
+/* ---------------- 道路虚线（滚动） ---------------- */
+var dashG = $("roadDash");
+var dashes = [];
+for (var i=0;i<16;i++){
+  dashes.push(el("rect", {x:i*90, y:614, width:44, height:5, rx:2, fill:"#d9dde3", opacity:0.85}, dashG));
+}
+
+/* ----------------  scenery：树木（滚动） ---------------- */
+var scenG = $("scenery");
+var trees = [];
+function makeTree(x, scale){
+  var g = el("g", {transform:"translate("+x+",606) scale("+scale+")"}, scenG);
+  el("rect", {x:-7, y:-72, width:14, height:72, rx:4, fill:"url(#trunkGrad)"}, g);
+  el("circle", {cx:0, cy:-96, r:34, fill:"url(#foliageRad)"}, g);
+  el("circle", {cx:-25, cy:-74, r:24, fill:"url(#foliageRad)"}, g);
+  el("circle", {cx:25, cy:-74, r:24, fill:"url(#foliageRad)"}, g);
+  trees.push({g:g, x:x, s:scale});
+}
+makeTree(120,1); makeTree(430,0.8); makeTree(890,1.15); makeTree(1160,0.9);
+
+/* ---------------- 云（漂移+天气透明度） ---------------- */
+var cloudGs = document.querySelectorAll(".cloud");
+var clouds = [];
+for (var i=0;i<cloudGs.length;i++){
+  clouds.push({g:cloudGs[i], x:[150,480,820,1080,650][i], y:[92,60,120,70,170][i],
+               v:8+i*3, base:0.55+((i*37)%30)/100});
+}
+var cloudOp = 0.3; // 当前全局云透明度（向目标插值）
+
+/* ---------------- 昼夜系统 ---------------- */
+// 天空关键帧: [时刻, 顶部色, 底部色]
+var SKY = [
+  [0,  [8,10,32],    [22,26,58]],
+  [5,  [42,42,84],   [130,95,115]],
+  [7,  [120,170,220],[250,190,140]],
+  [12, [90,160,230], [175,215,245]],
+  [17, [110,150,210],[242,172,120]],
+  [19, [32,36,72],   [95,62,92]],
+  [24, [8,10,32],    [22,26,58]]
+];
+var GDAY = [[106,191,105],[78,154,81]];   // 白天地面
+var GNIGHT = [[24,48,34],[16,34,24]];     // 夜晚地面
+
+function daylight(h){
+  if (h>=7 && h<=17) return 1;
+  if (h>=5 && h<7)   return (h-5)/2;
+  if (h>17 && h<=19) return (19-h)/2;
+  return 0;
+}
+function skyColors(h){
+  for (var i=0;i<SKY.length-1;i++){
+    if (h>=SKY[i][0] && h<=SKY[i+1][0]){
+      var t=(h-SKY[i][0])/(SKY[i+1][0]-SKY[i][0]);
+      return [mixc(SKY[i][1],SKY[i+1][1],t), mixc(SKY[i][2],SKY[i+1][2],t)];
+    }
+  }
+  return ["rgb(8,10,32)","rgb(22,26,58)"];
+}
+var skyTop=$("skyTop"), skyBot=$("skyBot"), gTop=$("gTop"), gBot=$("gBot");
+var sunEl=$("sun"), moonG=$("moonG"), ambient=$("ambient");
+
+function updateDayNight(){
+  var h=S.hour, d=daylight(h);
+  var c=skyColors(h);
+  skyTop.setAttribute("stop-color", c[0]);
+  skyBot.setAttribute("stop-color", c[1]);
+  gTop.setAttribute("stop-color", mixc(GNIGHT[0],GDAY[0],d));
+  gBot.setAttribute("stop-color", mixc(GNIGHT[1],GDAY[1],d));
+  ambient.setAttribute("opacity", ((1-d)*0.38).toFixed(3));
+  starsG.setAttribute("opacity", clamp((0.35-d)*2.5,0,1).toFixed(3));
+  // 太阳弧线 5~19点
+  if (h>=5 && h<=19){
+    var p=(h-5)/14;
+    sunEl.setAttribute("cx", (80+p*1120).toFixed(1));
+    sunEl.setAttribute("cy", (560-Math.sin(p*Math.PI)*430).toFixed(1));
+    sunEl.setAttribute("opacity", clamp(d*3,0,1).toFixed(2));
+  } else {
+    sunEl.setAttribute("opacity","0");
+  }
+  // 月亮弧线 19~次日5点
+  var hn = (h>=19) ? h-19 : h+5;
+  if (hn<=10.5){
+    var p=hn/10.5;
+    moonG.setAttribute("transform","translate("+(80+p*1120).toFixed(1)+","+(560-Math.sin(p*Math.PI)*420).toFixed(1)+")");
+    moonG.setAttribute("opacity", clamp((0.5-d)*2,0,1).toFixed(2));
+  } else {
+    moonG.setAttribute("opacity","0");
+  }
+}
+
+/* ---------------- 天气粒子系统 ---------------- */
+var wLayer=$("weatherLayer");
+var RAIN_N=160, SNOW_N=90;
+var rain=[], snow=[];
+for (var i=0;i<RAIN_N;i++){
+  rain.push({e:el("line",{x1:0,y1:0,x2:-7,y2:-16,stroke:"#9fc7ee","stroke-width":2,opacity:0.7,display:"none"},wLayer),
+             x:Math.random()*1360-40, y:Math.random()*640, v:520+Math.random()*220});
+}
+for (var i=0;i<SNOW_N;i++){
+  snow.push({e:el("circle",{cx:0,cy:0,r:(1.5+Math.random()*2).toFixed(2),fill:"#ffffff",opacity:0.9,display:"none"},wLayer),
+             x:Math.random()*1280, y:Math.random()*640, v:60+Math.random()*70, ph:Math.random()*6.28});
+}
+var WEATHER = {
+  clear:  {rain:0,   snow:0,   cloud:0.3},
+  cloudy: {rain:0,   snow:0,   cloud:1.0},
+  rain:   {rain:110, snow:0,   cloud:1.0},
+  snow:   {rain:0,   snow:80,  cloud:0.8},
+  storm:  {rain:160, snow:0,   cloud:1.0}
+};
+var lightning=$("lightning"), flash=0;
+
+function updateWeather(dt, t){
+  var W=WEATHER[S.weather];
+  cloudOp += (W.cloud-cloudOp)*Math.min(1, dt*2);
+  for (var i=0;i<clouds.length;i++){
+    clouds[i].g.setAttribute("opacity", (clouds[i].base*cloudOp).toFixed(3));
+  }
+  // 雨
+  for (var i=0;i<RAIN_N;i++){
+    var r=rain[i];
+    if (i<W.rain){
+      r.e.removeAttribute("display");
+      r.y+=r.v*dt; r.x-=r.v*0.14*dt;
+      if (r.y>645){ r.y=-20-Math.random()*60; r.x=Math.random()*1400; }
+      r.e.setAttribute("x1",r.x.toFixed(1)); r.e.setAttribute("y1",r.y.toFixed(1));
+      r.e.setAttribute("x2",(r.x-7).toFixed(1)); r.e.setAttribute("y2",(r.y-16).toFixed(1));
+    } else if (r.e.getAttribute("display")!== "none"){
+      r.e.setAttribute("display","none");
+    }
+  }
+  // 雪
+  for (var i=0;i<SNOW_N;i++){
+    var s=snow[i];
+    if (i<W.snow){
+      s.e.removeAttribute("display");
+      s.y+=s.v*dt; s.x+=Math.sin(t*1.6+s.ph)*22*dt;
+      if (s.y>645){ s.y=-10-Math.random()*40; s.x=Math.random()*1280; }
+      s.e.setAttribute("cx",s.x.toFixed(1)); s.e.setAttribute("cy",s.y.toFixed(1));
+    } else if (s.e.getAttribute("display")!=="none"){
+      s.e.setAttribute("display","none");
+    }
+  }
+  // 雷暴闪电
+  if (S.weather==="storm"){
+    if (flash<=0 && Math.random()<dt*0.5) flash=0.85;
+    flash=Math.max(0, flash-dt*2.6);
+  } else flash=0;
+  lightning.setAttribute("opacity", flash.toFixed(3));
+}
+
+/* ---------------- 骑行运动 ---------------- */
+var wheelDeg=0, crankDeg=0, tAcc=0;
+var wheelR=$("wheelR"), wheelF=$("wheelF"), crank=$("crank");
+var squirrel=$("squirrel"), tailG=$("tailG");
+var legL=$("legL"), legR=$("legR");
+var BBx=662, BBy=558, CR=22; // 曲柄中心与半径
+
+function updateRider(dt){
+  var v = S.speed*420;                 // 线速度 px/s
+  wheelDeg = (wheelDeg + v/52*57.2958*dt) % 360;
+  crankDeg = (crankDeg + S.speed*160*dt) % 360;
+  wheelR.setAttribute("transform","translate(560,560) rotate("+wheelDeg.toFixed(1)+")");
+  wheelF.setAttribute("transform","translate(762,560) rotate("+wheelDeg.toFixed(1)+")");
+  crank.setAttribute("transform","translate("+BBx+","+BBy+") rotate("+crankDeg.toFixed(1)+")");
+  // 身体起伏（踩踏频率两倍频）
+  var bob = Math.sin(crankDeg*Math.PI/180*2)*2.5;
+  squirrel.setAttribute("transform","translate(0,"+bob.toFixed(2)+")");
+  // 尾巴摇摆
+  var wagA = Math.sin(tAcc*S.wag*4)*12;
+  tailG.setAttribute("transform","translate(585,440) rotate("+wagA.toFixed(1)+")");
+  // 腿部IK：髋部到脚踏的二次曲线
+  var a=crankDeg*Math.PI/180;
+  var f1x=BBx+CR*Math.cos(a),   f1y=BBy+CR*Math.sin(a);   // 近侧脚踏
+  var f2x=BBx-CR*Math.cos(a),   f2y=BBy-CR*Math.sin(a);   // 远侧脚踏
+  legL.setAttribute("d","M624,"+(450+bob).toFixed(1)+" Q"+((624+f1x)/2+20).toFixed(1)+","+((450+bob+f1y)/2+10).toFixed(1)+" "+f1x.toFixed(1)+","+f1y.toFixed(1));
+  legR.setAttribute("d","M618,"+(452+bob).toFixed(1)+" Q"+((618+f2x)/2+20).toFixed(1)+","+((452+bob+f2y)/2+10).toFixed(1)+" "+f2x.toFixed(1)+","+f2y.toFixed(1));
+}
+
+/* ---------------- 场景滚动 ---------------- */
+function updateScenery(dt){
+  var dx = S.speed*220*dt;
+  for (var i=0;i<dashes.length;i++){
+    var d=dashes[i];
+    var x=parseFloat(d.getAttribute("x"))-dx;
+    if (x<-50) x+=16*90;
+    d.setAttribute("x",x.toFixed(1));
+  }
+  for (var i=0;i<trees.length;i++){
+    var tr=trees[i];
+    tr.x -= S.speed*46*dt*tr.s;
+    if (tr.x<-160) tr.x+=1440;
+    tr.g.setAttribute("transform","translate("+tr.x.toFixed(1)+",606) scale("+tr.s+")");
+  }
+  for (var i=0;i<clouds.length;i++){
+    var c=clouds[i];
+    c.x -= (c.v + S.speed*5)*dt;
+    if (c.x<-120) c.x+=1400;
+    c.g.setAttribute("transform","translate("+c.x.toFixed(1)+","+c.y+")");
+  }
+}
+
+/* ---------------- 毛皮滤镜调节 ---------------- */
+var furTurb=$("furTurb"), furDisp=$("furDisp"), furTurb2=$("furTurb2"), furDisp2=$("furDisp2");
+function updateFur(){
+  var bf=0.4+S.fur*1.2, sc=3+S.fur*9;
+  furTurb.setAttribute("baseFrequency", bf.toFixed(3));
+  furDisp.setAttribute("scale", sc.toFixed(1));
+  furTurb2.setAttribute("baseFrequency", (bf*0.78).toFixed(3));
+  furDisp2.setAttribute("scale", (sc*0.6).toFixed(1));
+}
+
+/* ---------------- 控制面板组件 ---------------- */
+var ctrls=$("ctrls");
+
+function makeSlider(x, y, w, label, min, max, getV, setV, fmt){
+  var g=el("g", {}, ctrls);
+  el("text", {x:x, y:y-9, fill:"#cfe0ff", "font-size":"12"}, g).textContent=label;
+  var track=el("rect", {x:x, y:y, width:w, height:6, rx:3, fill:"#3a465e", "class":"track"}, g);
+  var fillBar=el("rect", {x:x, y:y, width:0, height:6, rx:3, fill:"#ffd75e", "pointer-events":"none"}, g);
+  var knob=el("circle", {cx:x, cy:y+3, r:9, fill:"#ffffff", stroke:"#ffd75e", "stroke-width":2, "class":"knob"}, g);
+  var valT=el("text", {x:x+w+10, y:y+7, fill:"#ffd75e", "font-size":"12"}, g);
+  function refresh(){
+    var t=(getV()-min)/(max-min);
+    knob.setAttribute("cx",(x+t*w).toFixed(1));
+    fillBar.setAttribute("width",(t*w).toFixed(1));
+    valT.textContent=fmt(getV());
+  }
+  var drag=false;
+  function move(e){
+    var p=toSVG(e);
+    var t=clamp((p.x-x)/w, 0, 1);
+    setV(min+t*(max-min));
+    refresh();
+  }
+  function down(e){ drag=true; try{knob.setPointerCapture(e.pointerId);}catch(err){} move(e); e.preventDefault(); }
+  knob.addEventListener("pointerdown", down);
+  track.addEventListener("pointerdown", down);
+  knob.addEventListener("pointermove", function(e){ if(drag) move(e); });
+  knob.addEventListener("pointerup", function(){ drag=false; });
+  knob.addEventListener("pointercancel", function(){ drag=false; });
+  refresh();
+  return refresh;
+}
+
+function fmtHour(h){
+  var hh=Math.floor(h)%24, mm=Math.floor((h-Math.floor(h))*60);
+  return (hh<10?"0":"")+hh+":"+(mm<10?"0":"")+mm;
+}
+
+var timeRefresh = makeSlider(230, 655, 140, "速度", 0, 3,
+  function(){return S.speed;}, function(v){S.speed=v;}, function(v){return v.toFixed(1)+"x";});
+timeRefresh = makeSlider(430, 655, 190, "时刻(昼夜)", 0, 24,
+  function(){return S.hour;}, function(v){S.hour=v;}, fmtHour);
+var furRefresh = makeSlider(690, 655, 120, "毛绒密度", 0, 1,
+  function(){return S.fur;}, function(v){S.fur=v; updateFur();}, function(v){return Math.round(v*100)+"%";});
+makeSlider(870, 655, 110, "摇尾速度", 0, 3,
+  function(){return S.wag;}, function(v){S.wag=v;}, function(v){return v.toFixed(1)+"x";});
+
+/* 按钮 */
+var btns=[];
+function makeButton(x, y, w, label, onclick){
+  var g=el("g", {"class":"btn"}, ctrls);
+  var r=el("rect", {x:x, y:y, width:w, height:26, rx:8, fill:"#2c3850", stroke:"#4a5a7a", "stroke-width":1}, g);
+  var t=el("text", {x:x+w/2, y:y+17, fill:"#cfe0ff", "font-size":"13", "text-anchor":"middle"}, g);
+  t.textContent=label;
+  g.addEventListener("click", function(){ onclick(); });
+  btns.push({g:g, r:r, t:t});
+  return btns[btns.length-1];
+}
+function setActive(b, on){
+  b.r.setAttribute("fill", on?"#ffd75e":"#2c3850");
+  b.t.setAttribute("fill", on?"#1c2333":"#cfe0ff");
+}
+
+var weatherNames={clear:"晴", cloudy:"多云", rain:"雨", snow:"雪", storm:"雷暴"};
+var wbtns={};
+var wx=230;
+for (var k in weatherNames){
+  (function(key){
+    wbtns[key]=makeButton(wx, 686, 66, weatherNames[key], function(){ setWeather(key); });
+    wx+=74;
+  })(k);
+}
+var autoBtn=makeButton(610, 686, 92, "自动昼夜", function(){ S.auto=!S.auto; setActive(autoBtn,S.auto); });
+var pauseBtn=makeButton(712, 686, 76, "暂停", function(){
+  S.paused=!S.paused;
+  pauseBtn.t.textContent=S.paused?"继续":"暂停";
+  setActive(pauseBtn,S.paused);
+});
+
+function setWeather(w){
+  S.weather=w;
+  for (var k in wbtns) setActive(wbtns[k], k===w);
+}
+
+/* ---------------- 主循环 ---------------- */
+updateFur();
+setWeather("clear");
+setActive(autoBtn, true);
+
+var last=performance.now();
+function frame(now){
+  var dt=Math.min((now-last)/1000, 0.05);
+  last=now;
+  if (!S.paused){
+    tAcc+=dt;
+    if (S.auto){
+      S.hour=(S.hour+S.autoRate*dt)%24;
+      timeRefresh(); // 同步时刻滑杆位置
+    }
+    updateDayNight();
+    updateWeather(dt, tAcc);
+    updateRider(dt);
+    updateScenery(dt);
+  }
+  requestAnimationFrame(frame);
+}
+updateDayNight();
+requestAnimationFrame(frame);
+})();
+]]></script>
+</svg>
