@@ -271,12 +271,28 @@ float3 soundForceDir() {
 }
 // 节律事件共享转向方向(世界 3D 单位向量, 粒子域 z 取反与风力同构):
 // CPU 每个节律事件在上次方向的垂直平面内随机取新方向(相对上次恒 90°, 含
-// 爬升/俯仰 y 分量限 ±0.6) — 全部鱼/鸟/虫同一事件转向同一方向(不区分个体/群体;
-// 逐粒子各自随机转向=效果混乱根因; #17136 非仅水平左右)
+// 爬升/俯仰 y 分量限 ±0.6) — 全部鱼/鸟/虫同一事件同一目标方向(不区分个体/
+// 群体; 逐粒子各自随机转向=效果混乱根因; #17136 非仅水平左右)。
+// 消费: 鸟/虫直达该方向; 鱼群经 soundTurnFrom 按自身声浪系数缩放转角
 float3 soundTurnDir() {
     float3 d = float3(uSoundEvents2.x, uSoundEvents2.z, -uSoundEvents2.y);
     float l = length(d);
     return (l > 1e-4) ? d / l : float3(1.0, 0.0, 0.0);
+}
+// 鱼群节律转向方向: 自当前航向 hd 朝共享方向转 θ = 声浪档位×45°(UI 系数
+// 0.5 → 45°, 满档 → 90°); 夹角 < θ 直达共享方向; hd 退化 → 共享方向(#3543)
+float3 soundTurnFrom(float3 hd, int emId, uint type) {
+    float3 d = soundTurnDir();
+    const float th = min(soundCoeffAmp(emId, type), 2.0) * 0.78539816;
+    if (th >= 1.5707) return d;
+    const float hl = length(hd);
+    if (hl < 1e-4) return d;
+    hd /= hl;
+    const float delta = acos(clamp(dot(hd, d), -1.0, 1.0));
+    if (delta < 1e-3) return d;
+    const float t = min(th / delta, 1.0);
+    const float sd = sin(delta);
+    return normalize((sin((1.0 - t) * delta) * hd + sin(t * delta) * d) / sd);
 }
 // ============================================================================
 // Counters 结构化缓冲 (u2; GL binding=2, uint单缓冲, 字段偏移与GL完全一致)

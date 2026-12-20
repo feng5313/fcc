@@ -96,9 +96,10 @@
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
         } else if(soundEvtW){
-            // 声浪事件方向: 全部鱼转向同一共享方向(CPU每事件相对上次方向±90°,
-            // 不区分个体/群体); 大音量重低音驱散期 = 声浪力度方向
-            dirWpW = soundTurnDir();
+            // 声浪事件方向: 全体鱼同一共享目标方向(CPU每事件相对上次方向±90°),
+            // 转角=自身声浪档位×45°(UI 0.5→45°, 满档→90°, #3543); 大音量重低音
+            // 驱散期 = 声浪力度方向
+            dirWpW = soundTurnFrom(dirWpW, int(p.extra.y), type);
             float3 fdSF = soundForceDir();
             if(sndAF.y > 0.01 && dot(fdSF, fdSF) > 0.5) dirWpW = fdSF;
             // 鱼为俯视 yaw 航向(xy 平面体轴推进, 深度 z 受边缘带/网格 z 域钳制):

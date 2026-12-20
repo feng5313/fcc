@@ -709,6 +709,18 @@
         // (idle+慢游)=restGate6关门(全部决策点掷骰失效), 存量idle腿作废
         // (f2决策点 idleInv, 同#2225); 5s无节律事件门自动恢复
         bool soundLive6 = soundRestBlock(int(p.extra.y), type);
+        // #3543 活跃期巡游速度下限: 速度/体长 ≥ RatioSL = 大鱼群默认巡游比值
+        // 0.9×115/(10×3.00×1.75) ≈ 1.97 体长/s(maxSpdF 95+20a 均值115,
+        // sizeBase 10, spScBg 3.0); 速度与体长同取 RT 基准(含 pxS)
+        const float kRatioSL = 1.9714;
+        // 体长取速度同域(RT基准): 内置 bioMyLen 已含 pxS; 扩展鱼 fishBioLenF 为
+        // 窗口基准(len1080F×screenScale, 4K窗口放大数倍) 需 ×pxS/screenScale 换算
+        float lenRt6 = bioMyLen;
+        if(fishBioLenF > 0.0){
+            float winS = max(uWorldScreen.x, uWorldScreen.y) / 1080.0;
+            lenRt6 = fishBioLenF * pxS / max(winS, 1e-3);
+        }
+        float soundFloor6 = soundLive6 ? kRatioSL * lenRt6 : 0.0;
         bool restGate6 = (fishCruiseF <= 115.0)
                       && (fishNoRestF < 0.5)
                       && !soundLive6
@@ -762,7 +774,8 @@
             if(restOn6)
                 paceSp = (legState6 < 4.5) ? 0.0 : schoolPace * 0.5;
         }
-        float schoolFloor = schoolPace * 0.30;
+        if(soundLive6) paceSp = max(paceSp, soundFloor6);
+        float schoolFloor = max(schoolPace * 0.30, soundFloor6 * 0.30);
         // 统一逃离执行态(#9337): 活信号(驱离/点击/威胁)或事件航点粘滞
         // 航段(extra3.x<-262144.5) — 下游速度钳/模锁/航点时长统一消费
         bool escRun6 = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)

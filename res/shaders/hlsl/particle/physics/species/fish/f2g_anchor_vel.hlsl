@@ -24,8 +24,8 @@
                     float3 dirS = (dG > 1.0) ? (toG / dG) : vel;
                     float dlS = length(dirS);
                     // #2212 群节律档锚速: idle=0(锚停, vmin地板/追赶力按
-                    // paceSp门豁免)/慢游=半速/巡航=schoolPace
-                    float paceAnc6 = schoolPace;
+                    // paceSp门豁免)/慢游=半速/巡航=schoolPace(#3543 活跃期≥soundFloor6)
+                    float paceAnc6 = max(schoolPace, soundFloor6);
                     if(restOn6)
                         paceAnc6 = (legState6 < 4.5) ? 0.0 : schoolPace * 0.5;
                     anchorVelF = (dlS > 0.5) ? (dirS / dlS) * paceAnc6
@@ -39,10 +39,11 @@
                     paceSp = max(paceSp, schoolPace * 1.5);
                 // 头鱼: 已入群, 不落群, 速度锁在巡游档.
                 // schoolPace已统一(去wobSp)=头鱼恒群速, 不领跑脱群
+                // (#3543 声浪活跃期头鱼速度≥RatioSL×体长, 全群随锚速同提)
                 if(amHead){
                     schoolJoin = true;
                     schoolToHead = false;
-                    paceSp = schoolPace;
+                    paceSp = max(schoolPace, soundFloor6);
                     // #2212 头鱼节律档: 整群idle(0)/慢游(半速) — f1已按
                     // restOn6设档, 此处防止巡游锁覆盖
                     if(restOn6)

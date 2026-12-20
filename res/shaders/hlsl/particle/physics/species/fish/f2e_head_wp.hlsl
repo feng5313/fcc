@@ -21,9 +21,12 @@
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
                     } else if(soundEvtW){
-                        // 声浪事件方向: 全部鱼转向同一共享方向(CPU每事件相对上次
-                        // 方向±90°, 不区分个体/群体); 驱散期 = 声浪力度方向
-                        dirWpH = soundTurnDir();
+                        // 声浪事件方向: 全群同一共享目标方向(CPU每事件相对上次方向
+                        // ±90°), 转角=头鱼声浪档位×45°(UI 0.5→45°, 满档→90°, #3543);
+                        // 驱散期 = 声浪力度方向; 低速航向基准=头朝向(同单鱼)
+                        float3 hdH = (dot(vel.xy, vel.xy) < (20.0 * pxS) * (20.0 * pxS))
+                                   ? float3(-sin(yawVel), cos(yawVel), 0.0) : vel;
+                        dirWpH = soundTurnFrom(hdH, int(p.extra.y), type);
                         float3 fdSH = soundForceDir();
                         if(sndAF.y > 0.01 && dot(fdSH, fdSH) > 0.5) dirWpH = fdSH;
                     }
