@@ -7,8 +7,8 @@
 //   2. 报告文本生成快照：ReportInput → 确定性文本（同输入逐字节一致）
 //   3. 指纹稳定性：同栈两次一致；异栈不同；空栈有定义值
 //   4. DPAPI 加解密往返；损坏 blob 拒绝（不崩）
-//   5. issue 201 响应 JSON 解析（html_url）；401/422 非 201 由状态机分支覆盖
-//   6. mock http 注入提交流：201→OK；401/422/传输失败→FAILED；file_raw
+//   5. issue 201 响应 JSON 解析（html_url）；429/400 非 201 由状态机分支覆盖
+//   6. mock http 注入提交流：201→OK；429/400/传输失败→FAILED；file_raw
 //      脱敏（不勾选剔除/勾选保留）；title=[crash] ver code；pending.flag 清理
 //      （奖励机制已按作者要求移除，提交成功即 Ok，无 pay 钩子）
 //   7. 实例归属：pending.flag exe= 行匹配当前 exe 目录才加载；不匹配跳过且
@@ -392,25 +392,25 @@ static void testParseIssueUrl() {
 
     std::string url;
     CHECK(crashrep::parseIssueUrl(
-        "{\"id\":1,\"html_url\":\"https://github.com/feng5313/fcc/issues/42\","
+        "{\"id\":1,\"html_url\":\"https://fcc.zyfun.com/feedback?id=42\","
         "\"title\":\"[crash] 1.2.13 c0000094\"}", url));
-    CHECK(url == "https://github.com/feng5313/fcc/issues/42");
+    CHECK(url == "https://fcc.zyfun.com/feedback?id=42");
 
     CHECK(crashrep::parseIssueUrl("{\"html_url\":\"x\"}", url));
     CHECK(!crashrep::parseIssueUrl("{\"html_url\":\"\"}", url));       // 空 url
     CHECK(!crashrep::parseIssueUrl("{\"no_url\":1}", url));            // 缺键
     CHECK(!crashrep::parseIssueUrl("{\"html_url\":123}", url));        // 非字符串
     CHECK(!crashrep::parseIssueUrl("not json", url));                  // 非 JSON
-    // 401/422 形态 body（message 文档）也无 html_url → false
+    // 429/400 形态 body（{"error":...}）无 html_url → false
     CHECK(!crashrep::parseIssueUrl(
-        "{\"message\":\"Bad credentials\",\"documentation_url\":\"https://docs.github.com\"}", url));
+        "{\"error\":\"rate_limited\"}", url));
 }
 
 // =====================================================================================
 // T6 mock 提交流程（http 注入）
 // =====================================================================================
 static void testSubmitFlow() {
-    banner("submit flow: 201/401/422/transport + privacy redaction");
+    banner("submit flow: 201/429/400/transport + privacy redaction");
 
     // --- 201 → OK；pending.flag 已清 ---
     setupCommon();
@@ -420,7 +420,7 @@ static void testSubmitFlow() {
     CHECK(crashrep::tokenFileExistsForTest());
 
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/100\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=100\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
 
@@ -428,7 +428,7 @@ static void testSubmitFlow() {
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
 
     // 提交体：脱敏（file_raw 仅留扩展名，6d449fd9 默认脱敏为扩展名）+
-    // 用户补充 + 无 token 泄漏
+    // 用户补充 + 已配置 PAT 不泄漏进提交体
     std::string body = crashrep::lastBodyForTest();
     CHECK(body.find("file_raw: (.jpg)") != std::string::npos);
     CHECK(body.find("IMG_20260801") == std::string::npos);
@@ -446,7 +446,7 @@ static void testSubmitFlow() {
     seedPending();
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/101\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=101\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(true, "");
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
@@ -454,24 +454,24 @@ static void testSubmitFlow() {
     CHECK(body.find("file_raw: IMG_20260801.jpg") != std::string::npos);
     CHECK(body.find("(none)") != std::string::npos);   // 空补充说明占位
 
-    // --- 401（token 无效）→ FAILED；URL 已打到 api.github.com ---
+    // --- 429（站点限流）→ FAILED；URL 已打到站点接口 ---
     setupCommon();
     seedPending();
     crashrep::saveTokenForTest("ghp_invalidToken_0000000000");
-    g_httpStatus = 401;
-    g_httpBody = "{\"message\":\"Bad credentials\"}";
+    g_httpStatus = 429;
+    g_httpBody = "{\"error\":\"rate_limited\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
-    CHECK(g_httpLastUrl == "https://api.github.com/repos/feng5313/fcc/issues");
+    CHECK(g_httpLastUrl == "https://fcc.zyfun.com/api/v1/crash");
     CHECK(std::filesystem::exists(g_crashDir / "pending.flag"));  // 保留可重试
 
-    // --- 422（校验失败/重复 issue）→ FAILED ---
+    // --- 400（校验失败）→ FAILED ---
     setupCommon();
     seedPending();
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
-    g_httpStatus = 422;
-    g_httpBody = "{\"message\":\"Validation Failed\"}";
+    g_httpStatus = 400;
+    g_httpBody = "{\"error\":\"bad_request\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
@@ -485,15 +485,15 @@ static void testSubmitFlow() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
 
-    // --- 无 token → FAILED（不发起网络）---
+    // --- 无 token → 仍可提交（站点接口无需认证）---
     setupCommon();
     seedPending();
     crashrep::startupCoreForTest();
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/103\"}";
+    g_httpBody = "{\"id\":103,\"html_url\":\"https://fcc.zyfun.com/feedback?id=103\"}";
     crashrep::runSubmitForTest(false, nullptr);
-    CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
-    CHECK(g_httpLastUrl.empty());   // 未发请求
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
+    CHECK(g_httpLastUrl == "https://fcc.zyfun.com/api/v1/crash");
 
     // --- 201 响应缺 html_url → FAILED ---
     setupCommon();
@@ -658,7 +658,7 @@ static void testSymbolizeEndToEnd() {
     seedPending();
     writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/200\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=200\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
@@ -694,7 +694,7 @@ static void testSymbolizeEndToEnd() {
     // 正确指纹 → 符号化生效
     seedWithMapHash(hex, "20260914_020000_C0000094.txt");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/201\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=201\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -703,7 +703,7 @@ static void testSymbolizeEndToEnd() {
     // 错误指纹且无归档 map → 宁缺毋错，跳过符号化（附 note 行说明原因）
     seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/202\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=202\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -735,7 +735,7 @@ static void testSymbolizeEndToEnd() {
         writeFileStr(g_crashDir / "maps" / (std::string(hex2) + ".map"),
                      kMapFixture2);                        // 归档=崩溃构建
         g_httpStatus = 201;
-        g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/203\"}";
+        g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=203\"}";
         crashrep::startupCoreForTest();
         CHECK(crashrep::pendingLoadedForTest());
         crashrep::runSubmitForTest(false, nullptr);
@@ -770,7 +770,7 @@ static void testSymbolizeEndToEnd() {
         writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     }
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/203\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=203\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -784,7 +784,7 @@ static void testSymbolizeEndToEnd() {
     setupCommon();
     seedPending();
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/204\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=204\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
@@ -954,7 +954,7 @@ static void testLargeMapSymbolize() {
                  "=== end ===\n");
     writeFileStr(g_crashDir / "pending.flag", "20260914_060000_C0000005.txt\n");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/300\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=300\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
@@ -1008,7 +1008,7 @@ static void testSymbolizeWriteBackToDisk() {
     // 写回后仍可加载为 pending（parseReportText 兼容标注行）
     writeFileStr(g_crashDir / "pending.flag", "20260917_010000_C0000094.txt\n");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/400\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=400\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());

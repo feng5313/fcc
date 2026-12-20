@@ -103,17 +103,15 @@ void renderAboutUpdateSection();
 
 // ---- 版本信息与纯解析函数（全构建形态可见；无副作用，供核心与单测共用）----
 struct ReleaseInfo {
-    std::string version;    // tag_name 去 v 前缀
-    std::string sha256;     // body 中 "sha256: <64hex>"（小写）
-    std::string assetUrl;   // assets[].browser_download_url（匹配 fcc-setup-<ver>-x64.exe）
+    std::string version;    // tag 去 v 前缀
+    std::string sha256;     // sha256 字段（64hex 小写）
+    std::string assetUrl;   // url 字段（安装包 https 直链）
 };
 
 bool parseVersion(const std::string& s, int out[3]);        // "v0.38.067"→{0,38,67}
 int  compareVersion(const std::string& a, const std::string& b); // -1/0/1, 解析失败=0
-bool extractSha256(const std::string& body, std::string& outHex);
-bool parseReleaseJson(const std::string& json, ReleaseInfo& out);
 // fcc.zyfun.com /api/v1/update JSON：{"tag","asset","url","sha256","size"}
-// （GitHub 不可达回退源；tag/url/sha256 三字段齐备且合法才算成功）
+// （tag/url/sha256 三字段齐备且合法才算成功）
 bool parseSiteUpdateJson(const std::string& json, ReleaseInfo& out);
 bool shouldSkipCheck(long long lastCheckFt, long long nowFt); // <24h → true
 

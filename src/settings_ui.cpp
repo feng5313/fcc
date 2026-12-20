@@ -7398,14 +7398,14 @@ static void renderAboutTab() {
       }
       ImGui::PopTextWrapPos();
 
-      // 使用说明(#15562/#15574 风主令): 中文指向 docs/user-instruction.md, 其他语言指向
-      // 英文版 user-instruction-en.md(GitHub blob 直链, 浏览器打开); 链接名带下划线、无提示
+      // 使用说明(#15562/#15574 风主令): 中文指向站点 /docs/zh, 其他语言指向
+      // 站点英文版 /docs(浏览器打开); 链接名带下划线、无提示
       {
         ImGui::Dummy(ImVec2(0, 4));
         if (aboutLink(_("查看使用说明"), getAccentColor())) {
           const char *url = I18n::instance().currentLanguageCode() == "zh_CN"
-                                ? "https://github.com/feng5313/fcc/blob/main/docs/user-instruction.md"
-                                : "https://github.com/feng5313/fcc/blob/main/docs/user-instruction-en.md";
+                                ? "https://fcc.zyfun.com/docs/zh"
+                                : "https://fcc.zyfun.com/docs";
           ShellExecuteW(nullptr, L"open", fcc::utf8ToWide(url).c_str(), nullptr, nullptr,
                         SW_SHOWNORMAL);
         }

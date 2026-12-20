@@ -2347,9 +2347,9 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     upd::init(!desktopWallpaperCli);
 
     // ---- P6 崩溃报告接线（docs/pay.md §4.6）：崩溃标记检测（有则 Toast +
-    // 定位关于页反馈区块）/ MAP 符号化 / Env 注册 / 加星检测 worker（+5min 首检
-    // 此后每 24h，有 token 才做）/ FCC_CRASH_TEST 与 FCC_CRASH_MOCK_ISSUE 演练钩子。
-    // 全部网络在 worker 线程，无网/无 token 全静默。----
+    // 定位关于页反馈区块）/ MAP 符号化 / Env 注册 / FCC_CRASH_TEST 与
+    // FCC_CRASH_MOCK_ISSUE 演练钩子。全部网络（站点 /api/v1/crash 提交）在
+    // worker 线程，无网全静默。----
     crashrep::startup();
     bootMark("upd::init+crashrep::startup完成");  // (#2345) 打点
 

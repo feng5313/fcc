@@ -10,8 +10,9 @@
 // 红线落实：
 //   * filter 内零 CRT（自写 append 数字/字符串格式化）、零堆分配、零锁、
 //     零网络；__except 兜底「写失败放弃不二次崩溃」。
-//   * token 只经 DPAPI 落 %LOCALAPPDATA%\fcc\gh.token；日志仅记录状态变迁
-//     与文件名（不含 token/报告内容）。
+//   * 崩溃报告经 fcc.zyfun.com /api/v1/crash 提交（无需认证）；GitHub PAT
+//     只经 DPAPI 落 %LOCALAPPDATA%\fcc\gh.token，仅供插件市场提升 API 限流；
+//     日志仅记录状态变迁与文件名（不含 token/报告内容）。
 // ============================================================================
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -66,8 +67,8 @@ namespace crashrep {
 // ============================================================================
 namespace {
 
-const char* kIssuesUrl = "https://api.github.com/repos/feng5313/fcc/issues";
-const char* kRepoPage = "https://github.com/feng5313/fcc";
+const char* kCrashApiUrl = "https://fcc.zyfun.com/api/v1/crash";  // POST {"title","body"} → 201 {"id","html_url"}
+const char* kFeedbackPage = "https://fcc.zyfun.com/feedback";
 const uint32_t kHttpTimeoutMs = 20000;
 const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
 // #3108: 5→25 — #2230 实测并行高频重链下未引用档几小时冲光（5 份），
@@ -1583,7 +1584,7 @@ SimpleResp httpDo(const std::string& url, const std::string& auth,
         return r;
     }
 #endif
-    net::HttpHeaders hdrs{{"Accept", "application/vnd.github+json"}};
+    net::HttpHeaders hdrs{{"Accept", "application/json"}};
     if (!auth.empty()) hdrs.push_back({"Authorization", auth});
     net::HttpResult res = body.empty() ? net::get(url, hdrs, kHttpTimeoutMs)
                                        : net::post(url, body, hdrs, kHttpTimeoutMs);
@@ -1621,17 +1622,11 @@ void runSubmitLocked(bool attachRaw, const std::string& note) {
 
     std::string url;
     if (mockIssueEnabled()) {
-        // 演练模式：假 201（不联网不校验 token）
+        // 演练模式：假 201（不联网）
         char n[16];
         snprintf(n, sizeof(n), "%d", g_mockIssueSeq++);
-        url = std::string(kRepoPage) + "/issues/mock-" + n;
+        url = std::string(kFeedbackPage) + "/mock-" + n;
     } else {
-        std::string pat;
-        if (!loadToken(pat)) {
-            setSubmitState(SubmitState::Failed);
-            LOGW("[crash] 提交失败: 无 token\n");
-            return;
-        }
         std::string payload;
         try {
             nlohmann::json j;
@@ -1642,10 +1637,11 @@ void runSubmitLocked(bool attachRaw, const std::string& note) {
             setSubmitState(SubmitState::Failed);
             return;
         }
-        SimpleResp r = httpDo(kIssuesUrl, "token " + pat, payload);
+        // 站点接口无需认证（服务端按 IP 限流）
+        SimpleResp r = httpDo(kCrashApiUrl, "", payload);
         if (!r.transport || r.status != 201) {
             setSubmitState(SubmitState::Failed);
-            LOGW("[crash] issue 创建失败: transport=%d status=%d\n",
+            LOGW("[crash] 崩溃报告提交失败: transport=%d status=%d\n",
                  (int)r.transport, r.status);
             return;
         }
@@ -1656,7 +1652,7 @@ void runSubmitLocked(bool attachRaw, const std::string& note) {
         }
     }
 
-    // 提交成功（issue 已创建）即完成；崩溃报告奖励机制已按作者要求移除
+    // 提交成功（站点已入库）即完成；崩溃报告奖励机制已按作者要求移除
     clearPendingMarker();
     {
         std::lock_guard<std::mutex> lk(g_stMx);
@@ -2244,19 +2240,19 @@ void renderCrashReportWindow() {
         if (ImGui::IsItemHovered())
             uiTip("%s", _("crash.attach_raw_tooltip"));
 
-        // token 缺失时内嵌配置（mock 演练免 token）
-        if (!tokenConfigured() && !mockIssueEnabled()) {
-            ImGui::Dummy(ImVec2(0, 4));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0, 4));
+        // GitHub 访问令牌（可选，折叠区）：仅用于插件市场提升 GitHub API
+        // 限流（plugin_market ghAuthToken），崩溃报告提交无需 token
+        if (ImGui::CollapsingHeader(_("crash.token_section"))) {
             ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
             ImGui::TextDisabled("%s", _("crash.token_usage"));
             ImGui::TextUnformatted(_("crash.token_guide"));
             ImGui::PopTextWrapPos();
+            if (tokenConfigured()) {
+                ImGui::TextDisabled("%s", _("crash.token_configured"));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(_("crash.token_clear"))) clearTokenFile();
+            }
             renderPatInputRow();
-            ImGui::Dummy(ImVec2(0, 4));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0, 4));
         }
 
         // 不再提示（持久化到 fcc.json）

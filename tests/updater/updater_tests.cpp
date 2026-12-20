@@ -4,8 +4,8 @@
 // 覆盖：
 //   1. SHA-256 KAT（FIPS 180-4 官方向量：空串/abc/56字节块边界）
 //   2. semver 向量：相等/各段大小（数值非字典序）/v 前缀/短版本/四段/垃圾/前导零
-//   3. body `sha256: <64hex>` 解析：正常/缺失/大写hex/杂文本/dash 形式/63位/多处取首
-//   4. releases/latest JSON 解析：完整/tag 垃圾/无 assets/asset 名不匹配/无 sha/非 JSON
+//   3. 站点 /api/v1/update JSON 解析（tag/url/sha256）：完整/v 前缀/垃圾 tag/非 https
+//      url/短 sha/大写归一/非 JSON
 //   5. 状态机（http 注入三态+auto 链）：AVAILABLE / UP_TO_DATE / FAILED(网络/解析/校验失败)
 //      + auto=true 链 DOWNLOADING→VERIFYING→READY（确定性 payload，落注入临时目录）
 //      + sha 不匹配 → 删除产物 → FAILED
@@ -102,22 +102,6 @@ static const char *injectHttp(const char *url) {
     return g_releaseBody.c_str();
 }
 
-static std::string makeReleaseJson(const std::string &tag, const std::string &sha,
-                                   const char *assetName = nullptr) {
-    // 真实 GitHub release 形态：tag 带 v 前缀，asset 名不含 v（CMake 生成
-    // fcc-setup-<ver>-x64.exe，ver = M.m.b）— 助手按同一规则构造。
-    std::string bare = tag;
-    if (!bare.empty() && (bare[0] == 'v' || bare[0] == 'V')) bare = bare.substr(1);
-    std::string name = assetName ? assetName
-                                 : ("fcc-setup-" + bare + "-x64.exe");
-    std::string j = "{\"tag_name\":\"" + tag + "\",\"body\":\"release notes\\n"
-                    "sha256: " + sha + "\\nthanks\\n\",\"assets\":[{"
-                    "\"name\":\"" + name + "\","
-                    "\"browser_download_url\":\"https://mock.local/" + name +
-                    "\"}]}";
-    return j;
-}
-
 // =====================================================================================
 // T1 SHA-256 KAT
 // =====================================================================================
@@ -178,81 +162,7 @@ static void testSemver() {
 }
 
 // =====================================================================================
-// T3 body sha256 解析
-// =====================================================================================
-static void testShaParse() {
-    banner("body sha256 parse");
-    const std::string good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    std::string out;
-    // 正常
-    CHECK(upd::extractSha256("notes\nsha256: " + good + "\nend", out) && out == good);
-    // 大写 hex → 归一小写
-    std::string upper = good;
-    for (auto &c : upper) c = (char)toupper((unsigned char)c);
-    CHECK(upd::extractSha256("SHA marker\nsha256:  " + upper, out) && out == good);
-    // 缺失
-    CHECK(!upd::extractSha256("no hash here", out));
-    CHECK(!upd::extractSha256("", out));
-    // 63 位（不完整）
-    CHECK(!upd::extractSha256("sha256: " + good.substr(0, 63), out));
-    // 杂文本前后 + 多余字段
-    CHECK(upd::extractSha256("tag v1\r\nsha256: " + good + " \r\nassets 3\r\nsha md5: xx", out) && out == good);
-    // dash 形式 sha256 - <hex>
-    CHECK(upd::extractSha256("sha256 - " + good, out) && out == good);
-    // 多处出现取首个
-    const std::string second = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    CHECK(upd::extractSha256("sha256: " + good + "\nsha256: " + second, out) && out == good);
-    // 非十六进制字符混入
-    std::string bad = good;
-    bad[7] = 'g';
-    CHECK(!upd::extractSha256("sha256: " + bad, out));
-}
-
-// =====================================================================================
-// T4 release JSON 解析
-// =====================================================================================
-static void testReleaseParse() {
-    banner("release json parse");
-    const std::string sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    upd::ReleaseInfo ri;
-    // 完整有效
-    CHECK(upd::parseReleaseJson(makeReleaseJson("v1.2.14", sha), ri));
-    CHECK(ri.version == "1.2.14");
-    CHECK(ri.sha256 == sha);
-    CHECK(ri.assetUrl == "https://mock.local/fcc-setup-1.2.14-x64.exe");
-    // tag 无 v 前缀
-    CHECK(upd::parseReleaseJson(makeReleaseJson("1.2.14", sha), ri) && ri.version == "1.2.14");
-    // tag 垃圾
-    CHECK(!upd::parseReleaseJson(makeReleaseJson("latest", sha), ri));
-    CHECK(!upd::parseReleaseJson(makeReleaseJson("1.2.x", sha), ri));
-    // asset 名不匹配
-    CHECK(!upd::parseReleaseJson(makeReleaseJson("v1.2.14", sha, "fcc-setup-1.2.14-x86.exe"), ri));
-    CHECK(!upd::parseReleaseJson(makeReleaseJson("v1.2.14", sha, "fcc-setup-1.2.13-x64.exe"), ri));
-    // 无 assets
-    CHECK(!upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"sha256: " + sha + "\"}", ri));
-    // body 缺 sha
-    CHECK(!upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"no hash\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\"}]}", ri));
-    // (#3476) asset.digest 为主 sha256 源：body 无 sha 也能解析（GitHub 链恢复）
-    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"no hash\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:" + sha + "\"}]}", ri)
-          && ri.sha256 == sha && ri.assetUrl == "u");
-    // digest 优先于 body（两者不一致时取 digest）
-    const std::string other = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"sha256: " + other + "\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:" + sha + "\"}]}", ri)
-          && ri.sha256 == sha);
-    // digest 大写 hex → 归一小写；非法 digest 回退 body
-    std::string upperSha = sha;
-    for (auto &c : upperSha) c = (char)toupper((unsigned char)c);
-    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"no hash\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:" + upperSha + "\"}]}", ri)
-          && ri.sha256 == sha);
-    CHECK(upd::parseReleaseJson("{\"tag_name\":\"v1.2.14\",\"body\":\"sha256: " + sha + "\",\"assets\":[{\"name\":\"fcc-setup-1.2.14-x64.exe\",\"browser_download_url\":\"u\",\"digest\":\"sha256:short\"}]}", ri)
-          && ri.sha256 == sha);
-    // 非 JSON
-    CHECK(!upd::parseReleaseJson("<html>404</html>", ri));
-    CHECK(!upd::parseReleaseJson("", ri));
-}
-
-// =====================================================================================
-// T4b 站点回退 JSON 解析（fcc.zyfun.com /api/v1/update，#13830）
+// T4 站点更新 JSON 解析（fcc.zyfun.com /api/v1/update）
 // =====================================================================================
 static std::string makeSiteJson(const std::string &tag, const std::string &sha,
                                 const char *url = "https://fcc.zyfun.com/dl/fcc-setup-1.2.14-x64.exe") {
@@ -262,7 +172,7 @@ static std::string makeSiteJson(const std::string &tag, const std::string &sha,
 }
 
 static void testSiteUpdateParse() {
-    banner("site update json parse (#13830)");
+    banner("site update json parse");
     const std::string sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     upd::ReleaseInfo ri;
     // 完整有效（站点 /dl/ 形态）
@@ -270,9 +180,9 @@ static void testSiteUpdateParse() {
     CHECK(ri.version == "1.2.14");
     CHECK(ri.sha256 == sha);
     CHECK(ri.assetUrl == "https://fcc.zyfun.com/dl/fcc-setup-1.2.14-x64.exe");
-    // GitHub 直链形态（缓存未就绪时服务端返回）
+    // 非 /dl/ 的 https 直链（服务端可返回任意 https 直链）
     CHECK(upd::parseSiteUpdateJson(makeSiteJson("1.2.14", sha,
-            "https://github.com/feng5313/fcc/releases/download/v1.2.14/fcc-setup-1.2.14-x64.exe"), ri));
+            "https://mock.local/fcc-setup-1.2.14-x64.exe"), ri));
     // tag 带 v 前缀 → 归一
     CHECK(upd::parseSiteUpdateJson(makeSiteJson("v1.2.14", sha), ri) && ri.version == "1.2.14");
     // tag 垃圾
@@ -318,13 +228,13 @@ static void testStateMachine() {
 
     // ① 有新版（auto 关）→ AVAILABLE + latest
     g_httpFail = false;
-    g_releaseBody = makeReleaseJson("v99.0.0", upd::mockPayloadShaForTest());
+    g_releaseBody = makeSiteJson("v99.0.0", upd::mockPayloadShaForTest());
     upd::runCheckOnceForTest();
     CHECK(strcmp(upd::stateStrForTest(), "AVAILABLE") == 0);
     CHECK(strcmp(upd::latestForTest(), "99.0.0") == 0);
 
     // ② 同版本 → UP_TO_DATE
-    g_releaseBody = makeReleaseJson("v9.9.9", upd::mockPayloadShaForTest());
+    g_releaseBody = makeSiteJson("v9.9.9", upd::mockPayloadShaForTest());
     upd::runCheckOnceForTest();
     CHECK(strcmp(upd::stateStrForTest(), "UP_TO_DATE") == 0);
 
@@ -347,7 +257,7 @@ static void testStateMachine() {
     upd::setAutoForTest(true, false);
     upd::setHttpForTest(injectHttp);
     g_httpFail = false;
-    g_releaseBody = makeReleaseJson("v99.0.0", upd::mockPayloadShaForTest());
+    g_releaseBody = makeSiteJson("v99.0.0", upd::mockPayloadShaForTest());
     upd::runCheckOnceForTest();
     CHECK(strcmp(upd::stateStrForTest(), "READY") == 0);   // 测试形态停在 READY
     std::string got;
@@ -360,7 +270,7 @@ static void testStateMachine() {
     upd::setAutoForTest(true, false);
     upd::setHttpForTest(injectHttp);
     std::string wrongSha(64, '0');
-    g_releaseBody = makeReleaseJson("v99.0.0", wrongSha);
+    g_releaseBody = makeSiteJson("v99.0.0", wrongSha);
     upd::runCheckOnceForTest();
     CHECK(strcmp(upd::stateStrForTest(), "FAILED") == 0);
     CHECK(!readFileStr(dl, got));   // 校验失败产物已删除
@@ -370,7 +280,7 @@ static void testStateMachine() {
     upd::setDirsForTest(instUtf8.c_str(), bakUtf8.c_str(), tempUtf8.c_str(), "9.9.9");
     upd::setAutoForTest(false, true);
     upd::setHttpForTest(injectHttp);
-    g_releaseBody = makeReleaseJson("v99.0.0", upd::mockPayloadShaForTest());
+    g_releaseBody = makeSiteJson("v99.0.0", upd::mockPayloadShaForTest());
     upd::runCheckOnceForTest();
     CHECK(strcmp(upd::stateStrForTest(), "AVAILABLE") == 0);
 
@@ -544,7 +454,7 @@ static void testFailNoRetry() {
     CHECK(upd::lastCheckFtForTest() >= last);
 
     // ③ 成功路径照常记录（语义不变）
-    g_releaseBody = makeReleaseJson("v9.9.9", upd::mockPayloadShaForTest());
+    g_releaseBody = makeSiteJson("v9.9.9", upd::mockPayloadShaForTest());
     upd::runCheckOnceForTest();
     CHECK(strcmp(upd::stateStrForTest(), "UP_TO_DATE") == 0);
     CHECK(upd::lastCheckFtForTest() > 0);
@@ -621,8 +531,6 @@ int main() {
 
     testSha256Kat();
     testSemver();
-    testShaParse();
-    testReleaseParse();
     testSiteUpdateParse();
     testStateMachine();
     testBackupRollback();

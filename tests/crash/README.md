@@ -34,8 +34,8 @@ build_pay_tests\crash_tests.exe
 | report text | ReportInput → 确定性快照（逐字节比对）；未知模块 (unknown)/空文件名/两位序号帧；极小缓冲截断安全 |
 | fingerprint | 同栈两次一致/一帧之差即不同/空栈有定义值；与自含 SHA-256 一致；SHA-256 KAT("abc") |
 | dpapi | protect/unprotect 往返；密文不含明文；空 token；损坏 blob/垃圾/空输入拒绝不崩 |
-| parse issue url | 201 body 完整/空 url/缺键/非字符串/非 JSON/401 形态 body |
-| submit flow | 注入 http 钩子：201→OK（提交成功提示，无奖励判定；fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
+| parse issue url | 201 body 完整/空 url/缺键/非字符串/非 JSON/429 形态 body |
+| submit flow | 注入 http 钩子：201→OK（提交成功提示，无奖励判定；fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；429/400/传输失败/201 缺 html_url→FAILED（429 时 URL 断言+标记保留可重试）；无 token→OK（站点接口无需认证，URL=fcc.zyfun.com/api/v1/crash）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
 | retention | 14 份→保留最新 10 份（字典序=时间序）；wd_ 卡死报告与崩溃报告分家族各保留 10 份（#2198：wd_ 字典序靠后曾把真实崩溃报告挤出删除）；crash\maps\ 归档 map 保留：未引用的按 mtime 留最新 kKeepMaps=25 份（#3108: 5→25，名字=指纹不可字典序），**现存报告 map_hash 引用的指纹永不裁**（#2230：报告在→其构建 map 必在，符号化归档回退永不落空；此前纯 mtime 留 5 在并行高频重链下冲光致留存报告永远失配） |
 | symbolize e2e | exe 目录注入 fixture FanSeeSee.map → 提交体 FanSeeSee.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹**且无归档**→跳过符号化+note 行（宁缺毋错）/ 错误指纹**有归档**（crash\maps\<hash>.map，#2198 构建期 gen_map_hash.cmake 按指纹留存，并行构建重链场景）→归档 map 精确符号化+note 行 / 无 map_hash 行→兼容照常；无 map→note 行说明 |
 | large map | ~2.5MB（3.5 万符号）map 正常读取与符号化 — readFileAllW 曾有 1MB 上限挡住 27MB 真实 fcc.map 的回归防线 |
@@ -48,7 +48,7 @@ build_pay_tests\crash_tests.exe
 - `crashFilter` 真实崩溃路径（SEH/filter 内落盘）：涉及真实进程崩溃，属集成层 —
   由演练覆盖（`FCC_CRASH_TEST=1` 人为除零 → 报告落盘 → 重启独立报告窗口 →
   `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 提交成功提示），见 P6 实施记录。
-- UI 渲染段（`renderCrashReportWindow` / 设置面板内嵌 token 区）/worker 线程节奏
+- UI 渲染段（`renderCrashReportWindow` / 崩溃窗口可选 token 折叠区）/worker 线程节奏
   （5min）：交付形态编译，人工/debug-server 截屏与 Env（crash.*）验证
   （P3/P5 同款验收）。奖励/加星机制已按事务#2288 移除（提交成功即 Ok）。
 

@@ -39,7 +39,7 @@ FCC is developed on the principle of "make full use of the hardware you already 
 
 ### Install
 
-1. Download `fcc-setup-<version>-x64.exe` from the Releases page.
+1. Download `fcc-setup-<version>-x64.exe` from the downloads page at https://fcc.zyfun.com/downloads.
 2. Double-click it. The first screen is the **User Agreement**; accept it to reach the install options.
 3. If your machine is not powerful enough, FCC says "Insufficient hardware, effects recommended off" — keeping effects off is smoother (you can force them on, but performance will be poor).
 4. When you install, it puts the program into your own user folder, registers "open images with FCC" on double-click, adds picture thumbnails to File Explorer, and creates shortcuts plus uninstall information.
@@ -421,7 +421,7 @@ Version and build time, software introduction, the full User Agreement, third-pa
 ### Cost
 
 - The software is still under development: **free for a limited time**.
-- **The source code is open, but the software is not free**: you may read it, learn from it and compile it yourself, but you may not redistribute modified code or your compiled program to others.
+- **The software is not free**: you may not redistribute it to others.
 - The principle is **"use first, pay later"**: if you have used it for a full year and are happy with it, please pay to support it; if you are not happy, stop using it and delete it — no payment needed.
 - Payment channels: **Alipay** (CNY) or **PayPal** (USD), opened from the About page. If you insist on paying early, anything beyond your billed time counts as an unconditional donation; donors may receive unbilled usage time.
 - Billing is paused while you hold at least **5 wish stars**, and also during the donation thank-you period.

@@ -34,7 +34,7 @@
 | 缓存 | `%LOCALAPPDATA%\fcc\.cache\`、程序目录 `.cache\` | 着色器/纹理/模型缓存等，可整目录删除 |
 | 计费账本（加密） | 注册表 `HKCU\Software\FanSeeSee`、`%LOCALAPPDATA%\fcc\pay.dat` 及安装目录副本（三副本仲裁） | 为实施《用户协议》"后付费"原则：AES-GCM 加密保存硬件指纹摘要、账户名摘要、累计使用天数、已付/应付金额、订单记录（订单号、渠道、金额、时间、状态、第三方交易号）。**硬件指纹 = SHA-256(Windows MachineGuid ‖ C 盘卷序列号 ‖ 用户 SID) 前 16 字节，单向散列，原文不出本机** |
 | 崩溃报告文本 | 程序目录 `crash\` 子目录（默认安装即 `%LOCALAPPDATA%\fcc\crash\`；安装器/分享程序运行期写入 `%TEMP%\fcc_installer\crash`） | 见 5.2，未提交前仅存本地 |
-| GitHub 令牌 | `%LOCALAPPDATA%\fcc\gh.token` | 仅当您主动配置时存在，Windows DPAPI（当前用户）加密 |
+| GitHub 访问令牌 | `%LOCALAPPDATA%\fcc\gh.token` | 可选；仅当您主动配置时存在，仅用于插件市场提升 GitHub API 限流；Windows DPAPI（当前用户）加密 |
 | 插件试用/付费记录 | 注册表 `HKCU\Software\FanSeeSee\ExtPay\` | 插件试用期状态（本地加盐校验），不含个人身份信息 |
 | 运行日志 | `%TEMP%\fcc_log.txt` | 本机排错日志（512MB 上限），不自动上传 |
 
@@ -45,17 +45,17 @@
 ### 5.1 更新检查（默认开启检查；自动安装默认关闭）
 
 - **触发**：启动后延迟数分钟检查一次，此后每 24 小时一次；也可在"关于"页手动检查。
-- **目的地**：`https://api.github.com/repos/feng5313/fcc/releases/latest`（GitHub, Microsoft 系）。
+- **目的地**：`https://fcc.zyfun.com/api/v1/update`（作者站点）。
 - **传输字段**：仅 HTTP 常规元数据（IP 地址、User-Agent）。**不发送任何设备标识或个人信息**。
 - **默认**：新版本提醒（Toast）默认开；"自动下载并静默安装"默认关（`update.auto_enabled=false`），均可在设置中更改。
 - **关闭方式**：设置中关闭更新提醒/自动更新；或防火墙阻断。
 
 ### 5.2 崩溃报告（严格 opt-in，默认零上传）
 
-- **触发**：软件崩溃/卡死后的下次启动，本地生成报告文本；**仅当您在软件内配置了自己的 GitHub 个人访问令牌（PAT）并在崩溃报告窗口中确认提交后**，才会以您的令牌在 `https://github.com/feng5313/fcc/issues` 创建 **公开 Issue**。未配置令牌时报告仅存本地，不产生任何网络请求（崩溃弹窗也可设置不再提示，默认不自动弹出）。
+- **触发**：软件崩溃/卡死后的下次启动，本地生成报告文本；**仅当您在崩溃报告窗口中确认提交后**，才会发送到 `https://fcc.zyfun.com/api/v1/crash`（作者站点，无需任何令牌）入库，作者经站点后台查看。未确认时报告仅存本地，不产生任何网络请求（崩溃弹窗也可设置不再提示，默认不自动弹出）。
 - **报告内容**：崩溃时间、软件版本、操作系统版本、异常代码/地址/模块、线程 ID、内存信息、调用栈地址（含符号化函数名）、当前浏览文件名的单向散列摘要（仅散列值，**无法还原出文件名**；默认不含原文件名，您可主动勾选附带，仅 basename）及您填写的附言。
-- **注意**：GitHub Issue 内容对公众可见，请勿在附言中填写个人敏感信息。PAT 经 DPAPI 加密存储，绝不写入日志。
-- **关闭方式**：不配置 PAT 即永不提交。
+- **注意**：崩溃报告由作者经站点后台查看，请勿在附言中填写个人敏感信息。
+- **关闭方式**：不在崩溃报告窗口确认提交即永不上传（默认）。
 
 ### 5.3 插件市场（您主动打开时）
 
@@ -94,7 +94,7 @@
 
 | 接收方 | 功能 | 所在地 |
 |---|---|---|
-| GitHub（Microsoft） | 更新检查、插件市场、崩溃报告、组件下载 | 美国 |
+| GitHub（Microsoft） | 插件市场、组件下载 | 美国 |
 | 支付宝（Alipay） | 大陆付费 | 中国 |
 | PayPal | 国际付费 | 美国/新加坡等 |
 | Bing（Microsoft） | AI 联网搜索 | 中国/美国 |
@@ -120,7 +120,7 @@
 | 权利/控制 | 操作方式 |
 |---|---|
 | 停止更新检查/提醒/自动安装 | 设置 → 更新（提醒与自动安装独立开关） |
-| 拒绝崩溃上传 | 不配置 GitHub PAT（默认即不上传） |
+| 拒绝崩溃上传 | 不在崩溃报告窗口确认提交（默认即不上传） |
 | 避免 AI 数据外发 | 不配置远程端点（或配置本地服务）；清除 API 密钥 |
 | 不使用付费/订单同步 | 不打开付费功能 |
 | 不使用插件市场/镜像 | 不使用该功能 |
@@ -137,7 +137,7 @@
 
 ## 12. 联系我们
 
-- GitHub Issues：https://github.com/feng5313/fcc/issues（公开渠道，请勿包含敏感个人信息）
+- 反馈页：https://fcc.zyfun.com/feedback（请勿包含敏感个人信息）
 - 软件内"关于"页提供的反馈入口
 
 ## 13. 法律适用
@@ -176,15 +176,15 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 | Caches | `%LOCALAPPDATA%\fcc\.cache\`, install-dir `.cache\` | Shader/texture/model caches |
 | Billing ledger (encrypted) | Registry `HKCU\Software\FanSeeSee`, `%LOCALAPPDATA%\fcc\pay.dat`, install-dir copy | AES-GCM encrypted: hardware-fingerprint digest, account-name digest, days used, paid/owed amounts, order records. **Hardware fingerprint = first 16 bytes of SHA-256(Windows MachineGuid ‖ C: volume serial ‖ user SID) — one-way hash, raw values never leave the device** |
 | Crash report text | `crash\` subfolder of the program directory (default install: `%LOCALAPPDATA%\fcc\crash\`; installer/share-program runs write to `%TEMP%\fcc_installer\crash`) | Local until submitted (see 5.2) |
-| GitHub token | `%LOCALAPPDATA%\fcc\gh.token` | Only if you configure one; DPAPI-encrypted |
+| GitHub access token | `%LOCALAPPDATA%\fcc\gh.token` | Optional; only if you configure one, used solely to raise the plugin market's GitHub API rate limit; DPAPI-encrypted |
 | Plugin trial records | Registry `HKCU\Software\FanSeeSee\ExtPay\` | Trial states with anti-tamper check |
 | Log | `%TEMP%\fcc_log.txt` | Local diagnostic log (512MB cap), never auto-uploaded |
 
 ## 5. Network transfers (complete list)
 
-**5.1 Update check (on by default; auto-install off by default)** — Daily anonymous GET to `api.github.com` for the latest release: no device identifiers, only standard HTTP metadata (IP, User-Agent). Reminders on by default, silent auto-install off; both configurable in Settings.
+**5.1 Update check (on by default; auto-install off by default)** — Daily anonymous GET to the author's site `fcc.zyfun.com/api/v1/update` for the latest release: no device identifiers, only standard HTTP metadata (IP, User-Agent). Reminders on by default, silent auto-install off; both configurable in Settings.
 
-**5.2 Crash reports (strictly opt-in)** — Reports (time, version, OS version, exception info, thread ID, memory info, stack addresses, a one-way digest of the current file name — a hash only, **the file name cannot be recovered**; the raw name is excluded by default and attached only if you opt in) are stored locally; they are submitted **only** if you configure your own GitHub PAT and confirm submission — as a **public** GitHub issue. Without a PAT there is zero upload.
+**5.2 Crash reports (strictly opt-in)** — Reports (time, version, OS version, exception info, thread ID, memory info, stack addresses, a one-way digest of the current file name — a hash only, **the file name cannot be recovered**; the raw name is excluded by default and attached only if you opt in) are stored locally; they are submitted **only** if you confirm submission in the crash report window — to the author's site `fcc.zyfun.com/api/v1/crash` (no token required), where the author reviews them via the site's admin backend. Without your confirmation there is zero upload.
 
 **5.3 Plugin market (user-initiated)** — GitHub API searches/downloads for `fcc-plugin-`/`fcc-extension-` repositories; falls back to mirror proxies (e.g., gh-proxy.com — the mirror sees the URL and your IP). Your PAT, if configured, is attached to GitHub API calls to raise rate limits; **on mirror fallback the authorized request is relayed through the mirror (the mirror could theoretically see the token)** — do not configure a PAT if this concerns you; anonymous mode is fully functional with lower rate limits.
 
@@ -203,7 +203,7 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 
 ## 6. Recipients and cross-border transfers
 
-GitHub (Microsoft), Alipay, PayPal, Bing (Microsoft), download mirrors, fcc.zyfun.com (author's site: order sync/query, visit recognition, install & active statistics), and any LLM provider you configure. Some recipients are located outside your country; data is processed there under each provider's privacy policy.
+GitHub (Microsoft: plugin market, component downloads), Alipay, PayPal, Bing (Microsoft), download mirrors, fcc.zyfun.com (author's site: update check, crash reports, feedback, order sync/query, visit recognition, install & active statistics), and any LLM provider you configure. Some recipients are located outside your country; data is processed there under each provider's privacy policy.
 
 ## 7. Security
 
@@ -215,7 +215,7 @@ Local data is kept until you delete it (paths in Section 4; the registry key `HK
 
 ## 9. Your rights and controls
 
-Update reminders/auto-install toggles; crash uploads impossible without a PAT; AI requests impossible without a configured endpoint; payments optional; all local data directly accessible as ordinary files; consent withdrawable by disabling features and deleting the corresponding local data.
+Update reminders/auto-install toggles; crash uploads impossible without your confirmation in the crash report window; AI requests impossible without a configured endpoint; payments optional; all local data directly accessible as ordinary files; consent withdrawable by disabling features and deleting the corresponding local data.
 
 ## 10. Children
 
@@ -227,7 +227,7 @@ Revisions ship with software releases; continued use constitutes acceptance.
 
 ## 12. Contact
 
-GitHub Issues: https://github.com/feng5313/fcc/issues (public — please omit sensitive personal data), or the in-app About page.
+Feedback page: https://fcc.zyfun.com/feedback (please omit sensitive personal data), or the in-app About page.
 
 ## 13. Governing law
 

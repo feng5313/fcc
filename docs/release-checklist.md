@@ -1,7 +1,7 @@
 # fcc 发布检查单（release checklist）
 
-> 用途：每次 GitHub Release 发布前逐项核对。updater 链路源码：`src/updater.cpp`。
-> 仓库：`feng5313/fcc`　产物：`fcc-setup-<M.m.b>-x64.exe`
+> 用途：每次发布前逐项核对。updater 链路源码：`src/updater.cpp`。
+> 仓库：`fcc`（闭源，不公开）　产物：`fcc-setup-<M.m.b>-x64.exe`
 
 ---
 
@@ -51,7 +51,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 - [ ] asset 文件名与 body 完全一致：`fcc-setup-<M.m.b>-x64.exe`
 - [ ] tag = `v<M.m.b>`（带 v；updater 自动去 v 比较）
-- [ ] release 标记为 Latest（`releases/latest` API 返回它）
+- [ ] 网站发布：fcc-web 仓库 `deploy.sh --release <安装包路径>` → `/api/v1/update` 的 `tag` 返回新版本（见第 6 节）
 - [ ] 不上传多余同名变体（x86/zip 等）——updater 只认上述精确名，
       多余 asset 无害但易混淆
 
@@ -73,7 +73,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
       就绪→立即安装并重启）；就绪态不会在退出时自动安装（手动路径已装）
 - [ ] 多实例：就绪后一个实例退出不安装（stage 检测安装目录内仍有主程序 →
       推迟，日志「推迟到下次退出」），最后一个实例退出后安装
-- [ ] 重试：断网或篡改 release body sha256 → 「下载失败，将自动重试（1/5）」→
+- [ ] 重试：断网或篡改站点 sha256 → 「下载失败，将自动重试（1/5）」→
       1 分钟后自动重试（延迟 1/5/15/30/60 分钟，`pay_upd\retry` 记录跨重启续期）；
       连续失败 5 次重试后不再自动下载（关于页 [检查更新] → [下载并安装] 仍可手动）；
       用户点 [取消下载] 不计失败不重试；网络恢复后任一重试成功 → 记录清零
@@ -90,19 +90,12 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ## 6. 发布后
 
-- [ ] GitHub release 页面核对 body 的 `sha256:` 行格式（64 hex、无空格插入）
-- [ ] 匿名 API 抽查：
-      `curl -H "Accept: application/vnd.github+json" -H "User-Agent: fcc/x"`
-      `https://api.github.com/repos/feng5313/fcc/releases/latest`
-      → `tag_name` / `body` / `assets[0].browser_download_url` 三字段齐备
-      （仓库须公开可匿名访问；私有化时 GitHub 检查链 404 → 客户端自动回退
-      fcc.zyfun.com `/api/v1/update`，见下条）
-- [ ] 站点回退抽查（#13830 检查链第③源，GitHub 不可达/限速时生效）：
-      `curl https://fcc.zyfun.com/api/v1/update`
-      → `{"tag","asset","url","sha256"}` — tag=GitHub 最新 release（站点每
-      小时对账）；sha256=缓存文件实测值（缓存就绪）或 body sha；url=站点
-      `/dl/<asset>`（就绪）或 GitHub 直链。服务器对账失败时查
-      `DL_GH_TOKEN`（私有仓库须配）与 `/api/v1/admin/dl` 的 `last_error`
+- [ ] 网站发布（fcc-web 仓库 `deploy.sh --release <安装包路径>`）：安装包落到
+      `/dl/fcc-setup-<ver>-x64.exe`（sha256 由脚本实测写入清单），下载页
+      `/downloads` 显示新版本为最新
+- [ ] 站点更新接口抽查：`curl https://fcc.zyfun.com/api/v1/update`
+      → `{"tag","asset","url","sha256"}` — tag = 刚发布版本；sha256 = 与本地
+      `certutil -hashfile <安装包> SHA256` 一致；url = `https://fcc.zyfun.com/dl/<asset>`
 - [ ] 若付费/更新链路有变更，同步更新本检查单对应小节
 
 ---

@@ -5,8 +5,7 @@
 // pay_crypto）。全部网络在 worker 线程 / 独立 stage 进程（net_http 同步 API）；
 // 失败静默。
 //
-// 检查链：GitHub API IP 直连（Host 头保持域名+忽略证书 CN 不匹配，绕 DNS
-// 污染）×N → GitHub 域名 → fcc.zyfun.com /api/v1/update 回退（#13830）。
+// 检查源：fcc.zyfun.com /api/v1/update（tag/url/sha256）。
 // 更新编排见 updater.h 文件头 —— 下载 stage（--update-download）只做
 // 「下载→校验→ready」；安装 stage（--update-install）在进程退出时拉起，等本
 // 进程退出后「复核→备份→/S 静默安装→校验版本→结果标记」，不重启；父进程
@@ -82,16 +81,9 @@ namespace upd {
 // ============================================================================
 namespace {
 
-const char* kApiUrl = "https://api.github.com/repos/feng5313/fcc/releases/latest";
-const char* kApiHost = "api.github.com";  // IP 直连时的 Host 头（GitHub 按其路由）
-// api.github.com 前端 IP（绕 DNS 污染直连；首批含亚洲端点+全球 anycast，
-// 任一可达即可；全失效时自动回落域名与 fcc.zyfun.com）
-const char* kApiIps[] = {"20.205.243.168", "140.82.112.5", "140.82.113.5",
-                         "140.82.121.5"};
 const char* kSiteUpdateUrl = "https://fcc.zyfun.com/api/v1/update";
-const char* kSiteDlBase = "https://fcc.zyfun.com/dl/";  // 下载回退（CN 缓存直供）
-const uint32_t kCheckTimeoutMs = 15000;    // GitHub API 检查（域名/站点回退）
-const uint32_t kCheckIpTimeoutMs = 6000;   // 单个 IP 直连候选（快速试下一家）
+const char* kSiteDlBase = "https://fcc.zyfun.com/dl/";  // 安装包直链前缀
+const uint32_t kCheckTimeoutMs = 15000;    // 站点更新检查
 const uint32_t kDownloadTimeoutMs = 60000; // 大文件下载每步接收超时
 const DWORD kInstallerWaitMs = 10 * 60 * 1000;    // 安装器等待上限 10 分钟
 const uint64_t kStallCancelMs = 10 * 60 * 1000;   // 下载进度停滞自动取消（#13831）
@@ -654,17 +646,12 @@ std::string mockSha256Hex() {
 }
 
 std::string mockReleaseJson() {
-    // JSON 无注释语言，body 字符串含换行转义即可
-    std::string sha = mockSha256Hex();
-    std::string body = std::string("mock release v99.0.0\nsha256: ") + sha +
-                       "\nasset: fcc-setup-99.0.0-x64.exe\n";
+    // 站点 /api/v1/update 格式
     nlohmann::json j;
-    j["tag_name"] = "v99.0.0";
-    j["body"] = body;
-    j["assets"] = nlohmann::json::array({nlohmann::json{
-        {"name", "fcc-setup-99.0.0-x64.exe"},
-        {"browser_download_url",
-         "https://mock.local/fcc-setup-99.0.0-x64.exe"}}});
+    j["tag"] = "99.0.0";
+    j["asset"] = "fcc-setup-99.0.0-x64.exe";
+    j["url"] = "https://mock.local/fcc-setup-99.0.0-x64.exe";
+    j["sha256"] = mockSha256Hex();
     return j.dump();
 }
 
@@ -734,8 +721,8 @@ std::wstring quoteArg(const std::wstring& a) {
 // ============================================================================
 struct Plan {
     std::string ver, sha256;     // 目标版本 + 安装包 sha256
-    std::string url;             // 主下载 URL（GitHub asset 直链或站点 /dl/）
-    std::string fallbackUrl;     // 下载回退（fcc.zyfun.com/dl/ 缓存直供）
+    std::string url;             // 主下载 URL（站点 /dl/ 直链）
+    std::string fallbackUrl;     // 下载回退（fcc.zyfun.com/dl/ 直链）
     std::wstring installDir, backupDir;
     std::wstring installer;      // 驻留安装包全路径（%TEMP%\fcc_update_<ver>.exe）
     DWORD pid = 0;               // stage 进程 pid（stage 自写；重启收养用）
@@ -1170,7 +1157,7 @@ bool spawnDownload(const ReleaseInfo& ri, bool applyWhenReady) {
     p.ver = ri.version;
     p.sha256 = ri.sha256;
     p.url = ri.assetUrl;
-    // 下载回退：主 URL（GitHub）不可达时走站点缓存直供（CN 友好）
+    // 下载回退：站点 /dl/ 直链（与主 URL 相同时不启用回退）
     p.fallbackUrl = std::string(kSiteDlBase) + "fcc-setup-" + ri.version +
                     "-x64.exe";
     p.installDir = installDirW().wstring();
@@ -1308,30 +1295,10 @@ bool autoFlowMock(const ReleaseInfo& ri) {
     return true;
 }
 
-// 检查链（#13830 风主令）：GitHub IP 直连×N → GitHub 域名 → fcc.zyfun.com。
-// 任一候选拿到可解析的 release 即成功（403 限速/网络失败自动试下一家）。
+// 更新检查：fcc.zyfun.com /api/v1/update（tag/url/sha256）。
 bool fetchReleaseInfo(ReleaseInfo& ri) {
-    // ① GitHub API IP 直连：绕 DNS 污染；Host 头保持域名（GitHub 按其路由），
-    //    证书仅忽略 CN 不匹配（链校验保持完整）
-    const net::HttpHeaders ghAccept{{"Accept", "application/vnd.github+json"}};
-    for (const char* ip : kApiIps) {
-        net::HttpHeaders h = ghAccept;
-        h.emplace_back("Host", kApiHost);
-        net::HttpResult r = net::get(kApiUrl, h, kCheckIpTimeoutMs, nullptr,
-                                     false, {}, ip);
-        if (r.ok() && parseReleaseJson(r.body, ri)) return true;
-    }
-    // ② GitHub 域名常规（DNS 正常时最稳）
-    {
-        net::HttpResult r = net::get(kApiUrl, ghAccept, kCheckTimeoutMs);
-        if (r.ok() && parseReleaseJson(r.body, ri)) return true;
-    }
-    // ③ fcc.zyfun.com 回退（GitHub 确认不可达：污染/阻断/API 限速）
-    {
-        net::HttpResult r = net::get(kSiteUpdateUrl, {}, kCheckTimeoutMs);
-        if (r.ok() && parseSiteUpdateJson(r.body, ri)) return true;
-    }
-    return false;
+    net::HttpResult r = net::get(kSiteUpdateUrl, {}, kCheckTimeoutMs);
+    return r.ok() && parseSiteUpdateJson(r.body, ri);
 }
 
 // 一次完整检查（worker / 手动 / 测试共用）。返回 false=FAILED。
@@ -1349,11 +1316,11 @@ bool runCheck(bool manual) {
     bool ok = false;
 #ifdef UPDATER_TESTS
     if (g_testHttp) {
-        const char* b = g_testHttp(kApiUrl);
-        if (b) ok = parseReleaseJson(b, ri);
+        const char* b = g_testHttp(kSiteUpdateUrl);
+        if (b) ok = parseSiteUpdateJson(b, ri);
     } else
 #endif
-        if (mockEnabled()) ok = parseReleaseJson(mockReleaseJson(), ri);
+        if (mockEnabled()) ok = parseSiteUpdateJson(mockReleaseJson(), ri);
         else ok = fetchReleaseInfo(ri);
     if (!ok) return failCheck("network");
 
@@ -1574,89 +1541,10 @@ int compareVersion(const std::string& a, const std::string& b) {
     return 0;
 }
 
-// release body 的 `sha256: <64hex>` 解析（大小写不敏感；首处命中；容忍杂文本；
-// 分隔符容忍空白与 '-'，冒号可省（手写 release notes 的 sha256 - <hex> 形式））
-bool extractSha256(const std::string& body, std::string& outHex) {
-    size_t pos = 0;
-    while ((pos = body.find("sha256", pos)) != std::string::npos) {
-        size_t p = pos + 6;
-        while (p < body.size() && (body[p] == '-' || body[p] == ' ' || body[p] == '\t')) p++;
-        if (p < body.size() && body[p] == ':') p++;   // 冒号可省
-        while (p < body.size() && (body[p] == ' ' || body[p] == '\t')) p++;
-        if (p + 64 <= body.size()) {
-            bool allHex = true;
-            char hex[65];
-            for (int i = 0; i < 64; i++) {
-                char c = body[p + i];
-                if (!isxdigit((unsigned char)c)) { allHex = false; break; }
-                hex[i] = (char)tolower((unsigned char)c);
-            }
-            if (allHex) {
-                hex[64] = 0;
-                outHex = hex;
-                return true;
-            }
-        }
-        pos += 6;
-    }
-    return false;
-}
-
-// releases/latest JSON 解析（tag_name + asset 匹配 fcc-setup-<ver>-x64.exe；
-// sha256 优先取 asset.digest「sha256:<hex>」(GitHub 官方提供)，无 digest 的
-// 老 release 回退 body 文本「sha256: <hex>」——body 无 sha256 时 GitHub 链
-// 曾整体解析失败落站点回退，致 assetUrl==fallbackUrl 下载仅单次尝试 #3476）
-bool parseReleaseJson(const std::string& json, ReleaseInfo& out) {
-    try {
-        nlohmann::json j = nlohmann::json::parse(json);
-        if (!j.is_object() || !j.contains("tag_name") || !j["tag_name"].is_string())
-            return false;
-        std::string tag = j["tag_name"].get<std::string>();
-        if (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag = tag.substr(1);
-        int v[3];
-        if (!parseVersion(tag, v)) return false;
-        out.version = tag;
-        std::string want = std::string("fcc-setup-") + tag + "-x64.exe";
-        if (!j.contains("assets") || !j["assets"].is_array()) return false;
-        for (const auto& a : j["assets"]) {
-            if (!a.contains("name") || !a["name"].is_string()) continue;
-            if (a["name"].get<std::string>() != want) continue;
-            if (!a.contains("browser_download_url") ||
-                !a["browser_download_url"].is_string())
-                continue;
-            out.assetUrl = a["browser_download_url"].get<std::string>();
-            // ① asset.digest（GitHub 计算，格式 sha256:<64hex>）
-            if (a.contains("digest") && a["digest"].is_string()) {
-                std::string d = a["digest"].get<std::string>();
-                if (d.size() == 71 && d.rfind("sha256:", 0) == 0) {
-                    bool allHex = true;
-                    for (size_t i = 7; i < d.size(); i++)
-                        if (!isxdigit((unsigned char)d[i])) { allHex = false; break; }
-                    if (allHex) {
-                        out.sha256 = d.substr(7);
-                        for (auto& c : out.sha256)
-                            c = (char)tolower((unsigned char)c);
-                        return true;
-                    }
-                }
-            }
-            // ② body 文本回退（老 release 无 digest）
-            if (j.contains("body") && j["body"].is_string() &&
-                extractSha256(j["body"].get<std::string>(), out.sha256))
-                return true;
-            return false;  // 匹配 asset 但无任何 sha256 来源 → 解析失败
-        }
-        return false;
-    } catch (...) {
-        return false;
-    }
-}
-
-// fcc.zyfun.com /api/v1/update JSON 解析（GitHub 不可达回退源，#13830）：
+// fcc.zyfun.com /api/v1/update JSON 解析：
 // {"tag":"1.2.14","asset":"fcc-setup-1.2.14-x64.exe",
 //  "url":"https://fcc.zyfun.com/dl/fcc-setup-1.2.14-x64.exe","sha256":"<hex>"}
-// tag/url/sha256 三字段齐备且合法才算成功（服务端就绪时 url=站点 /dl/ 且
-// sha256=缓存文件实测值；未就绪时 GitHub 直链 + body sha —— 客户端不区分）。
+// tag/url/sha256 三字段齐备且合法才算成功（sha256=安装包实测值）。
 bool parseSiteUpdateJson(const std::string& json, ReleaseInfo& out) {
     try {
         nlohmann::json j = nlohmann::json::parse(json);
@@ -1997,7 +1885,7 @@ int runUpdateStage(const std::string& planPathUtf8, bool installOnly) {
     writeStageState(statePath, StageState{"download", 0, 0});
 
     // (#3476) 主URL停滞看门狗：代理出口慢/不稳时主URL爬行或停滞，60s接收
-    // 超时太迟 → 25s无进展即取消主URL转回退（站点缓存直供快）。仅有回退时启用。
+    // 超时太迟 → 25s无进展即取消主URL转回退（站点直链快）。仅有回退时启用。
     const bool hasFallback = !p.fallbackUrl.empty() && p.fallbackUrl != p.url;
     std::atomic<bool> mainCancel{false}, mainDone{false};
     std::atomic<uint64_t> lastGot{0};
@@ -2237,7 +2125,7 @@ static int installStagedUpdate(const std::filesystem::path& planPath,
 // ============================================================================
 #ifndef UPDATER_CORE_ONLY
 
-static const wchar_t* kReleasesPage = L"https://github.com/feng5313/fcc/releases/latest";
+static const wchar_t* kDownloadsPage = L"https://fcc.zyfun.com/downloads";
 
 void renderAboutUpdateSection() {
     if (!updateEnabled()) return;  // 非安装版整块不显示（风主令#10362）
@@ -2310,7 +2198,7 @@ void renderAboutUpdateSection() {
         }
         ImGui::SameLine();
         if (ImGui::Button(_("update.get_update"), ImVec2(0, 0)))
-            ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr,
+            ShellExecuteW(nullptr, L"open", kDownloadsPage, nullptr, nullptr,
                           SW_SHOWNORMAL);
         if (ImGui::IsItemHovered())
             uiTip("%s", _("update.get_update_tooltip"));

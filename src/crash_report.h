@@ -6,14 +6,16 @@
 // 任何金额/资格语义。
 //
 // 边界与契约（红线）：
-//   * GitHub 认证 token（PAT）经 DPAPI(CryptProtectData, CurrentUser) 加密存
-//     %LOCALAPPDATA%\fcc\gh.token；token 与报告内容绝不写日志（fcc_log）/git。
+//   * GitHub PAT 经 DPAPI(CryptProtectData, CurrentUser) 加密存
+//     %LOCALAPPDATA%\fcc\gh.token，仅供 plugin_market 等调用方提升 API 限流
+//     （崩溃报告提交走 fcc.zyfun.com /api/v1/crash，无需 token）；token 与
+//     报告内容绝不写日志（fcc_log）/git。
 //   * 崩溃 filter（SetUnhandledExceptionFilter）内只做易失安全操作：
 //     VirtualQuery / 受限静态缓冲 / 自写数字格式化（零 CRT/零堆/零锁/零网络）；
 //     文件写入尽量简短，写失败放弃（__except 兜底，绝不二次崩溃）。
 //     注：堆损坏 __fastfail 等绕过 SEH 的致命错误无法捕获（诚实声明）。
-//   * 一切网络（issue 提交）都在下次启动后的 worker 线程。
-//   * 无网/无 token 全静默：失败不弹窗，仅崩溃窗口状态行。
+//   * 一切网络（站点 /api/v1/crash 提交）都在下次启动后的 worker 线程。
+//   * 无网全静默：失败不弹窗，仅崩溃窗口状态行。
 //   * 报告默认脱敏：当前文件名默认以 SHA-256 前 8 字节 hex 记录；用户可在
 //     提交时勾选「附上原始文件名」（仅 basename，仅影响提交体，本地 .txt
 //     恒存 file_hash 行；file_raw 行提交时按勾选保留）。
@@ -26,7 +28,7 @@
 //     （双缓冲，filter 侧免锁读取）。
 //   * renderCrashReportWindow()：renderer 设置类窗口块内（独立窗口）。
 //     （关于页「反馈与贡献」区块已按作者要求移除；token 配置入口在崩溃
-//     窗口内嵌区）
+//     窗口的可选折叠区，仅服务于插件市场限流）
 //
 // 实例归属：pending.flag = "<报告名>.txt\nexe=<崩溃实例 exe 目录 UTF-8>\n"；
 // 启动加载时与当前 exe 目录比对，不匹配 → 跳过（保留 flag 给归属实例）；
@@ -116,7 +118,7 @@ struct ReportInput {
 };
 size_t buildReportText(char* buf, size_t cap, const ReportInput& in);
 
-// issue 创建成功响应（HTTP 201 body）→ html_url
+// 站点提交成功响应（HTTP 201 body，{"id","html_url"}）→ html_url
 bool parseIssueUrl(const std::string& json, std::string& url);
 
 // DPAPI（CurrentUser）token 加解密；失败返回 false（不抛不崩）
