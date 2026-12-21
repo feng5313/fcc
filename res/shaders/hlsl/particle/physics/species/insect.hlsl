@@ -180,9 +180,14 @@
         // 同一共享方向(CPU每事件在上次方向垂直平面内随机90°) + 加速30% 0.15s;
         // 大音量重低音 = 沿声浪力度方向加速50%驱散; 强度受声浪系数节制。
         // 昆虫目标为无状态随机 seek(无持久航点), 航向由 uSoundEvents2.w 保持包络
-        // (事件后 0.8s 衰减)持续主导 — 原仅脉冲 0.15s 内替换 velDes, 结束即回原
-        // 巡游方向 = 来回抖一下(#17142)
+        // (事件后 0.65s 平台+0.3s 衰减)持续主导 — 原仅脉冲 0.15s 内替换 velDes, 结束即回原
+        // 巡游方向 = 来回抖一下(#17142)。
+        // 保持期模长 = 常态 seek 模长(速度不变只换方向): 原下限 0.5×满速使悬停/近目标
+        // 昆虫(常态≈0)起飞 0.5×满速持续 ~0.95s = 加速观感 6× 设计 0.15s(#3609);
+        // 悬停者脉冲后随 velDes→0 自然减速回悬停(惊飞一下, 无反向不构成来回抖)
         float soundSpdMul16 = 1.0;
+        float sndW16 = 0.0;           // 声浪脉冲权重(速度钳块加速回收用)
+        float sndHoldSpd16 = 0.0;     // 常态 seek 模长(加速回收基准)
         {
             float3 sndA = soundEventAmp(int(p.extra.y), type);
             float holdW = saturate(uSoundEvents2.w);
@@ -192,9 +197,14 @@
                 float3 fdS = soundForceDir();
                 if(sndA.y > 0.01 && dot(fdS, fdS) > 0.5) dirS = fdS;   // 驱散: 声浪力度方向
                 soundSpdMul16 = soundSpeedMul(sndA);
-                // 脉冲期: 满速×倍率; 保持期: 常态 seek 模长(悬停者给 0.5×满速起飞)
-                float spdHold = max(length(velDes), maxSpeed * 0.5);
-                float spdS = (sndW > 0.01) ? max(maxSpeed * soundSpdMul16, spdHold) : spdHold;
+                // 脉冲期: 常态模长 + 满速×倍率增量(+30%/+50% 满速, 悬停者=0.3×满速
+                // 冲刺起飞, 巡飞者=+30%) — 原取 max(满速×倍率, 常态): 悬停者以 1.3×满速
+                // 平台飞到脉冲 <0.01(0.334s) 才停 = 冲刺时长 2× 设计(#3609);
+                // 保持期: 常态 seek 模长
+                sndW16 = sndW;
+                sndHoldSpd16 = length(velDes);
+                float spdS = (sndW > 0.01) ? (sndHoldSpd16 + maxSpeed * (soundSpdMul16 - 1.0))
+                                            : sndHoldSpd16;
                 velDes = lerp(velDes, dirS * spdS, max(sndW, holdW));
                 alignK = alignK * (1.0 + 3.0 * sndW);
             }
@@ -275,6 +285,16 @@
                               * soundSpdMul16;   // 声浪事件加速上限同步放宽
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
+            // 声浪加速回收(鸟同构): 脉冲回落段(sndW 0.001~0.5)把 |vel| 超过常态 seek
+            // 模长的部分以 τ=0.04s 拉回 — 否则仅靠 alignK×massInv(τ=0.05~0.125s)自然
+            // 回落, 悬停/近目标昆虫从 +30% 回常态拖 ~0.3s, 加速观感远超 0.15s(#3609)
+            if(sndW16 > 0.001 && sndW16 < 0.5 && soundSpdMul16 > 1.001){
+                float vLenR = length(vel);
+                if(vLenR > sndHoldSpd16 * 1.02){
+                    float overR = (vLenR - sndHoldSpd16) * exp(-dt / 0.04);
+                    vel *= (sndHoldSpd16 + overR) / vLenR;
+                }
+            }
         }
 
         // 固定位置模式 — 钳在位置+半径圆盘内 (软约束: 目标圈已限制,

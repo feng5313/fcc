@@ -760,8 +760,15 @@
 
         // === 声浪事件 → 航点决策(行为驱动: 只改航点, 成员各自 seek 过去) ===
         // 不区分个体/群体(风主令): 节律=全部鸟转向同一共享方向(CPU每事件
-        // 相对上次方向±90°), 单鸟/群飞成员目标点统一=pos+共享方向×航程
-        // (全体同向平移=编队自然保持); 驱散=声浪力度方向(同向逃散)。
+        // 相对上次方向±90°); 单鸟目标点=pos+共享方向×航程; 非 boids 群成员期望
+        // 速度=锚速(已×倍率)转向共享方向 + 常态槽位恢复向量(见下方 velDesB 合成,
+        // #3609: 原槽位恢复向量取声浪航点 dirB×legB, ×slotKB 后远超 capB → 群成员
+        // 被钳在 capB(1.12×maxSpdB×倍率)而非锚速×倍率, 低锚速群相对加速 >2× 且持续
+        // 至航点回常态); 驱散=声浪力度方向(同向逃散)。
+        // 常态航点/槽位向量(声浪覆盖前保存; 仅非 boids 非 m3 群成员消费: 其 targetB 已在
+        // 上方群分支赋值; boids/m3/单鸟不用此向量 — m3/横穿单鸟在下方才赋值 targetB)
+        float3 toSlotB = (isFlock && !boidsMemB7 && emitModeB != 3) ? (targetB - pos)
+                                                                    : float3(0.0, 0.0, 0.0);
         if(sndAB.x > 0.01 || sndAB.y > 0.01){
             float3 dirB = soundTurnDir();
             float3 fdB = soundForceDir();
@@ -896,6 +903,18 @@
         }
 
 
+                    // 非 m3 群声浪: 锚速(anchorVelB 已×倍率)转向共享方向保持模长, 槽位恢复
+                    // 用常态向量 toSlotB — 原取声浪航点 toTargetB(=dirB×legB)×slotKB 远超
+                    // capB, 成员钳在 capB 而非锚速×倍率: 低锚速群相对加速 >2× 且持续至航点
+                    // 回常态(#3609)。m3 群 targetB 在上方已回填槽位, 走原路径
+                    float3 aVelB = anchorVelB;
+                    if(!m3FlockB && (sndAB.x > 0.01 || sndAB.y > 0.01)){
+                        float sndW7 = min(sndAB.x + sndAB.y, 1.0);
+                        float3 dir7 = soundTurnDir();
+                        float3 fd7 = soundForceDir();
+                        if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
+                        aVelB = lerp(aVelB, dir7 * length(aVelB), sndW7);
+                    }
 
         // === Seek → Reynolds速度匹配转向 (转向率有界=平滑弧线, 避免急翻) ===
         // (位置seek大力会在速度饱和下产生瞬时甩头 — Reynolds转向行为学标准形:
@@ -931,10 +950,10 @@
                     // =整群转向/逃散, boids 对齐链自然维持群形
                     if(sndAB.x > 0.01 || sndAB.y > 0.01){
                         float sndW7 = min(sndAB.x + sndAB.y, 1.0);
-                        // 声浪转向只替换方向, 模长=本帧 boids 常态期望速度(boidsSpdB7
-                        // 已含 soundSpdMulB 的 +30%) — 原 dir7×spd7(spd7=2.4×maxSpd 钳
-                        // capB 1.755×) 远高于常态 boids 期望(≈0.9×maxSpd)=实测加速
-                        // ×1.5~2.3 远超 +30% 设计(#17140)
+                        // 声浪转向只替换方向, 模长=本帧 boids 常态期望速度(boidsSpdB7=邻居
+                        // 匹配速度, 不含倍率; spdN 随 |avgVel| 正反馈, 若再乘倍率群速被推高后
+                        // 锁 1.25c 不回落=加速持续远超 0.15s) — 原 dir7×spd7(spd7=2.4×maxSpd
+                        // 钳 capB 1.755×) 远高于常态=实测加速 ×1.5~2.3(#17140)
                         float3 dir7 = soundTurnDir();
                         float3 fd7 = soundForceDir();
                         if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
@@ -945,7 +964,7 @@
                     // (全增益y逐级放大=链式爬升斜向上出图)
                     velDesB = m3FlockB
                               ? anchorVelB + float3(toTargetB.x, toTargetB.y * 0.3, toTargetB.z)
-                              : anchorVelB + toTargetB * slotKB;
+                              : aVelB + toSlotB * slotKB;
                 }
                 if(m3FlockB){
                     // 横穿航向分量下限 — 直线段0.9×巡航(链式追赶不减速);
