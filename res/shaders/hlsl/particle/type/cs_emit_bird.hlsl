@@ -3,36 +3,13 @@ if(pt==5u){
     shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
     irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼)
     ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
-    // 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式默认川流横穿
-    // (椋鸟7不横穿#2327 — murmuration涌现鸟浪; 同群≥4只即从群背缘出生
-    // (#10927/#10931直接成群无孤鸟), 仅最初几只走发射盒; 满群后无常规新生)
-    // 批方向hash(批周期32~48s+发射器seed): 同批同向, 前进出口销毁,
-    // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(40~120px随机,
-    // 物理域上半部#2336), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
-    // 槽 — 鱼swimPhase/水花相位与鸟互斥, CS物理鸟块读extra.w定航向)
-    {
-        int bsv5 = int(min(variant, 9u));
-        int emitMode5 = int(e.extraParams.x + 0.5);
-        if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 9)){
-            // (#2336 发射时机18~28s加快; 出生带60~260→40~120px缩小=快速成阵)
-            float batchPer5 = 18.0 + frac(float(em) * 0.371) * 10.0;
-            float batchNo5 = floor(uElapsedTime / batchPer5);
-            float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
-                                * 43758.5453) > 0.5) ? 1.0 : -1.0;
-            float boxHalfX5 = abs(e.sizeDir.x) * 0.5;
-            pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 40.0 + rnd() * 80.0);
-            // #2336 出生点=图片上半部(域=图片内容域uEmitImgBounds, 非物理域):
-            // y带[中心+5%..中心+31%]全高(走廊底之上+顶部裕量); zw≤1=不可用盒采样
-            if(uEmitImgBounds.w > 1.0){
-                float yLo5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.10;
-                float yHi5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.62;
-                pos.y = lerp(yLo5, yHi5, rnd());
-            }
-            dir = normalize(float3(dirX5, (rnd() - 0.5) * 0.18,
-                                   (rnd() - 0.5) * 0.25));
-            sp = max(sp, 40.0);
-            birdCross5 = dirX5;
-        } else if(bsv5 == 7 && emitMode5 != 3){
+    // 雁3/鹤4/火烈鸟9 全图模式(#3606): 不再图外缘横穿出生(#10592) — 与顶部/底部
+    // 同走发射盒随机出生, 行为差异仅CS物理块活动域(boxB=全图发射盒)。
+    // 椋鸟7(#2327/#10927/#10931): murmuration涌现鸟浪; 同群≥4只即从群背缘出生
+    // 直接成群无孤鸟, 仅最初几只走发射盒; 满群后无常规新生
+    int bsv5 = int(min(variant, 9u));
+    int emitMode5 = int(e.extraParams.x + 0.5);
+    if(bsv5 == 7 && emitMode5 != 3){
             // 椋鸟出生(#10927/#10931/#10933): 只要全球(跨发射器)已有≥4只椋鸟,
             // 新鸟一律从鸟群背面边缘附近出生(扫描全部椋鸟活鸟→质心/群航向/
             // 群半径→背缘散布+随群初速) — 直接成群无集结期无孤鸟; 仅最初几只
@@ -160,7 +137,6 @@ if(pt==5u){
                 }
             }
         }
-    }
     // 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
     // yaw=atan(-vx,-vz) (头(0,0,-1)经Ry(yaw)指向水平速度方向)
     iyv = atan2(-dir.x, -dir.z);

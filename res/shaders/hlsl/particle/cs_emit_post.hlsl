@@ -204,9 +204,6 @@
     // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
     // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
     if(pt==6u) phaseW = 6.2831853 * rnd();
-    // 鸟extra.w=横穿种方向(#10592): ±1(0=非横穿; 出生后CS物理鸟块读
-    // extra.w定链式横穿航向 — 鸟域空闲槽, 与鱼swimPhase/水花相位互斥)
-    if(pt==5u) phaseW = birdCross5;
     // 鱼 typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
     // 分量; 出生lightness无读者) — 0=哨兵未计时, >0=计时起点, <0=hunt触发时刻
     if(pt==6u) p.typeColor.w = 0.0;

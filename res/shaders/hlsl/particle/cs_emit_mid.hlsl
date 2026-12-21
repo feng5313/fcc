@@ -3,9 +3,9 @@
 // = 原 cs_emit.hlsl L418-899 原样(rng种子/形状采样/初速/寿命/变体解析/
 // switch内置case/isVolType) , 类型专属块按宿主宏门预处理裁剪:
 //   宿主在include前 #define EMIT_U_{SPARK|BIRD|FISH|SNOW|FIRE|FW|GEN} 之一;
-//   跨宿主块: 鸟cross=BIRD / 鱼初速+ceE=FISH|GEN / 叶反推+mode5+switch=GEN /
+//   跨宿主块: 鸟初速=BIRD / 鱼初速+ceE=FISH|GEN / 叶反推+mode5+switch=GEN /
 //   z分层=GEN|SPARK / 雪雹反推=SNOW / 烟花texIdx分支体=FW。
-// 声明行(birdCross5/tpE/aliasE/leafRT/leafZT/precipRT/meteRoll)全宿主保留
+// 声明行(tpE/aliasE/leafRT/leafZT/precipRT/meteRoll)全宿主保留
 // (post段消费)。片段include点在宿主文件(本文件之后)。
 // ============================================================================
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
@@ -36,8 +36,6 @@
         sp = max(sp, 1.0) * flyMul;
     }
 #endif
-    // 横穿种方向传出槽(#10592): case5批hash方向 → phaseW装配extra.w(±1, 0=非横穿)
-    float birdCross5 = 0.0;
 #if defined(EMIT_U_BIRD)
     if(uint(e.typeParams.x)==5u){
         float flyMul = clamp(e.emitParams.w, 0.0, 3.0);

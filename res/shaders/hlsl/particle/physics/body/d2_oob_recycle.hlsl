@@ -32,23 +32,13 @@
         int emModeOob = 0;
         if(emIdOob >= 0 && emIdOob < uEmitterWindCount)
             emModeOob = int(emitters[emIdOob].extraParams.x + 0.5);
-        // 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式 — 同mode3
-        // (椋鸟7不横穿#2327 — 走通用屏幕bounds回收, 群槽位在活动域内)
-        // 前进出口判据(方向=extra.w出生批方向; 图片半宽=uBounds世界域,
-        // 出生盒几何反推在mode0全图盒下不适用); 入口侧不杀(鸟不回头)。
-        int bsvOob5 = clamp(int(shapeParam + 0.5), 0, 9);
-        bool crossOob5 = (emModeOob == 0 && (bsvOob5 == 3 || bsvOob5 == 4
-                                            || bsvOob5 == 9));
-        if(emModeOob==3 || crossOob5){
+        // 逆风侧mode3: 前进出口判据(方向=dirCone.x; 图片半宽=出生盒几何反推);
+        // 入口侧不杀(鸟不回头)。雁/鹤/火烈鸟全图(#3606)不再横穿 — CS boxB
+        // 碰边折返永不出域, 走通用路径。
+        if(emModeOob==3){
             float halfW3 = uCollision.w * 0.5;
             float dirXO = 1.0;
-            if(crossOob5){
-                // 图片半宽=uImgContent.z(内容域矩形宽, 居中世界系) —
-                // uBounds=屏幕世界域(≫图片), 用它会飞出图一倍才死
-                halfW3 = (uImgContent.z > 1.0) ? uImgContent.z * 0.5
-                                               : uBoundsMax.x;
-                dirXO = (p.extra.w < 0.0) ? -1.0 : 1.0;
-            } else if(emIdOob >= 0 && emIdOob < uEmitterWindCount){
+            if(emIdOob >= 0 && emIdOob < uEmitterWindCount){
                 float hw3 = abs(emitters[emIdOob].posShape.x)
                           - emitters[emIdOob].sizeDir.x * 0.5;
                 if(hw3 > 60.0) halfW3 = hw3;            // 出生盒几何反推图片半宽
@@ -70,7 +60,7 @@
         // 变); 半出图允许游走(#10928), 通用屏幕bounds回收兜底。
         // v18h: FS实例uImgContent恒空 — 旧768x416回退盒=按图片尺寸隐形屠杀
         // 全屏群(实测均衡~3300只震荡); FS回退=世界盒半宽(全屏语义=出屏才销毁)
-        if(emModeOob == 0 && bsvOob5 == 7){
+        if(emModeOob == 0 && int(shapeParam + 0.5) == 7){   // 椋鸟(shapeParam=鸟种)
             float2 imgH7d = (uImgContent.z > 1.0)
                 ? float2(uImgContent.z, uImgContent.w) * 0.5
                 : float2(abs(uBoundsMax.x - uBoundsMin.x) * 0.5,
