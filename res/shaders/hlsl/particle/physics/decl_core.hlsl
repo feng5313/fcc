@@ -251,13 +251,14 @@ float soundCoeffAmp(int emId, uint type) {
     return clamp(s / 15000.0, 0.0, 2.0);
 }
 // 声浪事件脉冲×档位: x=节律脉冲, y=驱散脉冲, z=节律事件序号
+// x/y 不饱和(∈[0, 2×脉冲]): 加速幅度(soundSpeedMul)∝声浪系数(档位×30%/×50%);
+// 权重/门限类消费者(转向 lerp 权重/硬窗/回收门限)自行 min(·,1) 饱和
 float3 soundEventAmp(int emId, uint type) {
     float amp = soundCoeffAmp(emId, type);
     if (amp <= 0.0) return float3(0.0, 0.0, 0.0);
-    return float3(min(uSoundEvents.x * amp, 1.0), min(uSoundEvents.y * amp, 1.0),
-                  uSoundEvents.z);
+    return float3(uSoundEvents.x * amp, uSoundEvents.y * amp, uSoundEvents.z);
 }
-// 事件速度倍率: 节律 +30% / 重低音驱散 +50%
+// 事件速度倍率: 节律 +30% / 重低音驱散 +50% (×档位, 与转向角 θ=档位×45° 同比例∝系数)
 float soundSpeedMul(float3 sndA) { return 1.0 + 0.3 * sndA.x + 0.5 * sndA.y; }
 // 禁休游: 节律活跃期(uSoundDir.w)且声浪系数非0 → 鱼群禁idle/慢游(#3543)
 bool soundRestBlock(int emId, uint type) {
@@ -273,7 +274,8 @@ float3 soundForceDir() {
 // CPU 每个节律事件在上次方向的垂直平面内随机取新方向(相对上次恒 90°, 含
 // 爬升/俯仰 y 分量限 ±0.6) — 全部鱼/鸟/虫同一事件同一目标方向(不区分个体/
 // 群体; 逐粒子各自随机转向=效果混乱根因; #17136 非仅水平左右)。
-// 消费: 鸟/虫直达该方向; 鱼群经 soundTurnFrom 按自身声浪系数缩放转角
+// 消费: 鸟/虫/鱼群均经 soundTurnFrom 自当前航向转 θ=档位×45°(转向角∝声浪系数,
+// UI 系数 0.5→45°, 1.0→90°); 驱散走 soundForceDir 直达(逃离不缩放)
 float3 soundTurnDir() {
     float3 d = float3(uSoundEvents2.x, uSoundEvents2.z, -uSoundEvents2.y);
     float l = length(d);

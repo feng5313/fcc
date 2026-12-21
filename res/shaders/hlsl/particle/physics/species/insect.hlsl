@@ -193,7 +193,9 @@
             float holdW = saturate(uSoundEvents2.w);
             if(sndA.x > 0.01 || sndA.y > 0.01 || holdW > 0.01){
                 float sndW = min(sndA.x + sndA.y, 1.0);
-                float3 dirS = soundTurnDir();
+                // 转向角 θ=声浪档位×45°(UI 系数 0.5→45°, 1.0→90°, 鱼群 soundTurnFrom
+                // 同构, 角度∝系数); 悬停(vel≈0)无航向 → 直达共享方向起飞
+                float3 dirS = soundTurnFrom(vel, int(p.extra.y), type);
                 float3 fdS = soundForceDir();
                 if(sndA.y > 0.01 && dot(fdS, fdS) > 0.5) dirS = fdS;   // 驱散: 声浪力度方向
                 soundSpdMul16 = soundSpeedMul(sndA);

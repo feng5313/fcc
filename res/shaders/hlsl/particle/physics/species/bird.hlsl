@@ -770,7 +770,9 @@
         float3 toSlotB = (isFlock && !boidsMemB7 && emitModeB != 3) ? (targetB - pos)
                                                                     : float3(0.0, 0.0, 0.0);
         if(sndAB.x > 0.01 || sndAB.y > 0.01){
-            float3 dirB = soundTurnDir();
+            // 转向角 θ=声浪档位×45°(UI 系数 0.5→45°, 1.0→90°, 鱼群同构, ∝声浪系数):
+            // 自单鸟当前航向 vel 朝共享方向转 θ
+            float3 dirB = soundTurnFrom(vel, int(p.extra.y), type);
             float3 fdB = soundForceDir();
             if(sndAB.y > 0.01 && dot(fdB, fdB) > 0.5) dirB = fdB;
             // 航程=常态航点同量级(L207 legLenB 0.30~0.75×基准, 取中值): seek 速度
@@ -908,9 +910,12 @@
                     // capB, 成员钳在 capB 而非锚速×倍率: 低锚速群相对加速 >2× 且持续至航点
                     // 回常态(#3609)。m3 群 targetB 在上方已回填槽位, 走原路径
                     float3 aVelB = anchorVelB;
-                    if(!m3FlockB && (sndAB.x > 0.01 || sndAB.y > 0.01)){
+                    // 用 emitModeB!=3 而非 m3FlockB: 该标志在下方才定义(顺序无关, 与 toSlotB
+                    // 条件一致); 横穿种 velDesB 仍走 m3 路径, 此处 aVelB 算而不用
+                    if(emitModeB != 3 && (sndAB.x > 0.01 || sndAB.y > 0.01)){
                         float sndW7 = min(sndAB.x + sndAB.y, 1.0);
-                        float3 dir7 = soundTurnDir();
+                        // 转向角 θ=档位×45°(∝声浪系数): 自群航向(锚速方向)朝共享方向转
+                        float3 dir7 = soundTurnFrom(anchorVelB, int(p.extra.y), type);
                         float3 fd7 = soundForceDir();
                         if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
                         aVelB = lerp(aVelB, dir7 * length(aVelB), sndW7);
@@ -953,8 +958,9 @@
                         // 声浪转向只替换方向, 模长=本帧 boids 常态期望速度(boidsSpdB7=邻居
                         // 匹配速度, 不含倍率; spdN 随 |avgVel| 正反馈, 若再乘倍率群速被推高后
                         // 锁 1.25c 不回落=加速持续远超 0.15s) — 原 dir7×spd7(spd7=2.4×maxSpd
-                        // 钳 capB 1.755×) 远高于常态=实测加速 ×1.5~2.3(#17140)
-                        float3 dir7 = soundTurnDir();
+                        // 钳 capB 1.755×) 远高于常态=实测加速 ×1.5~2.3(#17140)。
+                        // 转向角 θ=档位×45°(∝声浪系数, 鱼群同构): 自当前航向 vel 朝共享方向转
+                        float3 dir7 = soundTurnFrom(vel, int(p.extra.y), type);
                         float3 fd7 = soundForceDir();
                         if(sndAB.y > 0.01 && dot(fd7, fd7) > 0.5) dir7 = fd7;
                         velDesB = lerp(velDesB, dir7 * length(velDesB), sndW7);
