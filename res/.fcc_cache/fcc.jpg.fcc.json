@@ -1936,7 +1936,7 @@
       "paramEmitRate": 6.0,
       "paramGravity": 9.800000190734863,
       "paramHue": 45.714291,
-      "paramLife": 20.293203,
+      "paramLife": 20.0,
       "paramLightness": 0.5,
       "paramMass": 0.0,
       "paramMeshIdx": 0,
@@ -1958,7 +1958,7 @@
       "vfxC": -0.36,
       "vfxD": 0.6,
       "vfxE": 0.0,
-      "vfxF": 1.281,
+      "vfxF": 0.955,
       "viewAngle": 0.5
     },
     {
@@ -2117,7 +2117,7 @@
     "viewAngle": 0.5
   },
   "rotation": 0,
-  "ts": 1796253828,
+  "ts": 1797860422,
   "weather": {
     "autoCycle": false,
     "camFov": 62.0,
