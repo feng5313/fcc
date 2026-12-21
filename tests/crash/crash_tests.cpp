@@ -392,9 +392,9 @@ static void testParseIssueUrl() {
 
     std::string url;
     CHECK(crashrep::parseIssueUrl(
-        "{\"id\":1,\"html_url\":\"https://fcc.zyfun.com/feedback?id=42\","
+        "{\"id\":1,\"html_url\":\"https://fcc.zyfun.com/privacy#42\","
         "\"title\":\"[crash] 1.2.13 c0000094\"}", url));
-    CHECK(url == "https://fcc.zyfun.com/feedback?id=42");
+    CHECK(url == "https://fcc.zyfun.com/privacy#42");
 
     CHECK(crashrep::parseIssueUrl("{\"html_url\":\"x\"}", url));
     CHECK(!crashrep::parseIssueUrl("{\"html_url\":\"\"}", url));       // 空 url
@@ -420,7 +420,7 @@ static void testSubmitFlow() {
     CHECK(crashrep::tokenFileExistsForTest());
 
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=100\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#100\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
 
@@ -446,7 +446,7 @@ static void testSubmitFlow() {
     seedPending();
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=101\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#101\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(true, "");
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
@@ -490,7 +490,7 @@ static void testSubmitFlow() {
     seedPending();
     crashrep::startupCoreForTest();
     g_httpStatus = 201;
-    g_httpBody = "{\"id\":103,\"html_url\":\"https://fcc.zyfun.com/feedback?id=103\"}";
+    g_httpBody = "{\"id\":103,\"html_url\":\"https://fcc.zyfun.com/privacy#103\"}";
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
     CHECK(g_httpLastUrl == "https://fcc.zyfun.com/api/v1/crash");
@@ -658,7 +658,7 @@ static void testSymbolizeEndToEnd() {
     seedPending();
     writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=200\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#200\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
@@ -694,7 +694,7 @@ static void testSymbolizeEndToEnd() {
     // 正确指纹 → 符号化生效
     seedWithMapHash(hex, "20260914_020000_C0000094.txt");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=201\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#201\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -703,7 +703,7 @@ static void testSymbolizeEndToEnd() {
     // 错误指纹且无归档 map → 宁缺毋错，跳过符号化（附 note 行说明原因）
     seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=202\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#202\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -735,7 +735,7 @@ static void testSymbolizeEndToEnd() {
         writeFileStr(g_crashDir / "maps" / (std::string(hex2) + ".map"),
                      kMapFixture2);                        // 归档=崩溃构建
         g_httpStatus = 201;
-        g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=203\"}";
+        g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#203\"}";
         crashrep::startupCoreForTest();
         CHECK(crashrep::pendingLoadedForTest());
         crashrep::runSubmitForTest(false, nullptr);
@@ -770,7 +770,7 @@ static void testSymbolizeEndToEnd() {
         writeFileStr(g_exeDir / "FanSeeSee.map", kMapFixture);
     }
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=203\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#203\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -784,7 +784,7 @@ static void testSymbolizeEndToEnd() {
     setupCommon();
     seedPending();
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=204\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#204\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
@@ -954,7 +954,7 @@ static void testLargeMapSymbolize() {
                  "=== end ===\n");
     writeFileStr(g_crashDir / "pending.flag", "20260914_060000_C0000005.txt\n");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=300\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#300\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
@@ -1008,7 +1008,7 @@ static void testSymbolizeWriteBackToDisk() {
     // 写回后仍可加载为 pending（parseReportText 兼容标注行）
     writeFileStr(g_crashDir / "pending.flag", "20260917_010000_C0000094.txt\n");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/feedback?id=400\"}";
+    g_httpBody = "{\"html_url\":\"https://fcc.zyfun.com/privacy#400\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());

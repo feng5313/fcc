@@ -68,7 +68,7 @@ namespace crashrep {
 namespace {
 
 const char* kCrashApiUrl = "https://fcc.zyfun.com/api/v1/crash";  // POST {"title","body"} → 201 {"id","html_url"}
-const char* kFeedbackPage = "https://fcc.zyfun.com/feedback";
+const char* kPrivacyPage = "https://fcc.zyfun.com/privacy";  // 201 响应 html_url：崩溃报告处理说明页（站点无公开报告页）
 const uint32_t kHttpTimeoutMs = 20000;
 const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
 // #3108: 5→25 — #2230 实测并行高频重链下未引用档几小时冲光（5 份），
@@ -1625,7 +1625,7 @@ void runSubmitLocked(bool attachRaw, const std::string& note) {
         // 演练模式：假 201（不联网）
         char n[16];
         snprintf(n, sizeof(n), "%d", g_mockIssueSeq++);
-        url = std::string(kFeedbackPage) + "/mock-" + n;
+        url = std::string(kPrivacyPage) + "?mock=" + n;
     } else {
         std::string payload;
         try {

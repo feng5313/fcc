@@ -137,8 +137,7 @@
 
 ## 12. 联系我们
 
-- 反馈页：https://fcc.zyfun.com/feedback（请勿包含敏感个人信息）
-- 软件内"关于"页提供的反馈入口
+- 软件内"关于"页提供的反馈入口（请勿包含敏感个人信息；官网不提供反馈表单）
 
 ## 13. 法律适用
 
@@ -227,7 +226,7 @@ Revisions ship with software releases; continued use constitutes acceptance.
 
 ## 12. Contact
 
-Feedback page: https://fcc.zyfun.com/feedback (please omit sensitive personal data), or the in-app About page.
+The in-app About page feedback entry (please omit sensitive personal data; the website hosts no feedback form).
 
 ## 13. Governing law
 
