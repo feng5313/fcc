@@ -1639,7 +1639,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     break;
   case ParticleType::Insect:
     particleCount_ = 20;
-    paramEmitRate_ = 20.0f;
+    paramEmitRate_ = 3.0f;
     emitPositionMode_ = 0; // 全屏
     paramHue_ = -1.0f;     // 随机模型用贴图色
     mouseAttract_ = vfxC_; // 同步鼠标吸引默认值
