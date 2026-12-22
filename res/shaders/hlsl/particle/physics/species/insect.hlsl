@@ -182,31 +182,40 @@
         // 昆虫目标为无状态随机 seek(无持久航点), 航向由 uSoundEvents2.w 保持包络
         // (事件后 0.65s 平台+0.3s 衰减)持续主导 — 原仅脉冲 0.15s 内替换 velDes, 结束即回原
         // 巡游方向 = 来回抖一下(#17142)。
-        // 保持期模长 = 常态 seek 模长(速度不变只换方向): 原下限 0.5×满速使悬停/近目标
-        // 昆虫(常态≈0)起飞 0.5×满速持续 ~0.95s = 加速观感 6× 设计 0.15s(#3609);
-        // 悬停者脉冲后随 velDes→0 自然减速回悬停(惊飞一下, 无反向不构成来回抖)
+        // 保持期模长 = 事件首帧常态 seek 模长快照 spd0: extra3.w 记已见事件序号
+        // (节律+驱散序号和, 出生0), 序号变化帧捕获并写 extra3.z(+8 守卫域, 出生0=无效→0),
+        // 之后冻结 — 必须首帧捕获: 脉冲平台期 0.15s 昆虫已位移 ~15px, arrive 距离增长会把
+        // 逐帧捕获的模长抬到 1/3 满速。禁用实时 |velDes_seek|: 昆虫沿共享方向远离 seek
+        // 目标, arrive 距离单调增长 → 模长爬升至满速, 悬停/近目标昆虫保持 ~0.95s 满速
+        // 直线 = 加速观感远超 0.15s(#3678); 悬停者 spd0≈0 → 脉冲冲刺后随 velDes→0
+        // 自然减速回悬停。extra3.z/w 槽位昆虫独占(鱼/电场/lua钉住/泡泡按类型守卫)
         float soundSpdMul16 = 1.0;
         float sndW16 = 0.0;           // 声浪脉冲权重(速度钳块加速回收用)
-        float sndHoldSpd16 = 0.0;     // 常态 seek 模长(加速回收基准)
+        float sndHoldSpd16 = 0.0;     // 事件时刻常态 seek 模长(保持/加速回收基准)
         {
+            float evIdx = uSoundEvents.z + uSoundEvents.w;
+            if(evIdx != p.extra3.w){
+                p.extra3.w = evIdx;
+                p.extra3.z = length(velDes) + 8.0;
+            }
             float3 sndA = soundEventAmp(int(p.extra.y), type);
             float holdW = saturate(uSoundEvents2.w);
             if(sndA.x > 0.01 || sndA.y > 0.01 || holdW > 0.01){
                 float sndW = min(sndA.x + sndA.y, 1.0);
+                float rawS0 = p.extra3.z;
+                float spd0 = (rawS0 > 8.0) ? rawS0 - 8.0 : 0.0;
                 // 转向角 θ=声浪档位×45°(UI 系数 0.5→45°, 1.0→90°, 鱼群 soundTurnFrom
-                // 同构, 角度∝系数); 悬停(vel≈0)无航向 → 直达共享方向起飞
-                float3 dirS = soundTurnFrom(vel, int(p.extra.y), type);
+                // 同构, 角度∝系数); 俯仰×1.6(共享 ±37°→±60°)含爬升/俯冲=3D 转向(#3678);
+                // 悬停(vel≈0)无航向 → 直达共享方向起飞
+                float3 dirS = soundTurnFrom(vel, int(p.extra.y), type, 1.6);
                 float3 fdS = soundForceDir();
                 if(sndA.y > 0.01 && dot(fdS, fdS) > 0.5) dirS = fdS;   // 驱散: 声浪力度方向
                 soundSpdMul16 = soundSpeedMul(sndA);
                 // 脉冲期: 常态模长 + 满速×倍率增量(+30%/+50% 满速, 悬停者=0.3×满速
-                // 冲刺起飞, 巡飞者=+30%) — 原取 max(满速×倍率, 常态): 悬停者以 1.3×满速
-                // 平台飞到脉冲 <0.01(0.334s) 才停 = 冲刺时长 2× 设计(#3609);
-                // 保持期: 常态 seek 模长
+                // 冲刺起飞, 巡飞者=+30%); 保持期: 常态模长(速度不变只换方向)
                 sndW16 = sndW;
-                sndHoldSpd16 = length(velDes);
-                float spdS = (sndW > 0.01) ? (sndHoldSpd16 + maxSpeed * (soundSpdMul16 - 1.0))
-                                            : sndHoldSpd16;
+                sndHoldSpd16 = spd0;
+                float spdS = (sndW > 0.01) ? (spd0 + maxSpeed * (soundSpdMul16 - 1.0)) : spd0;
                 velDes = lerp(velDes, dirS * spdS, max(sndW, holdW));
                 alignK = alignK * (1.0 + 3.0 * sndW);
             }
@@ -287,9 +296,9 @@
                               * soundSpdMul16;   // 声浪事件加速上限同步放宽
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
-            // 声浪加速回收(鸟同构): 脉冲回落段(sndW 0.001~0.5)把 |vel| 超过常态 seek
-            // 模长的部分以 τ=0.04s 拉回 — 否则仅靠 alignK×massInv(τ=0.05~0.125s)自然
-            // 回落, 悬停/近目标昆虫从 +30% 回常态拖 ~0.3s, 加速观感远超 0.15s(#3609)
+            // 声浪加速回收(鸟同构): 脉冲回落段(sndW 0.001~0.5)把 |vel| 超过事件时刻
+            // 常态模长 spd0 的部分以 τ=0.04s 拉回 — 否则仅靠 alignK×massInv(τ=0.05~0.125s)
+            // 自然回落, 悬停/近目标昆虫从 +30% 回常态拖 ~0.3s, 加速观感远超 0.15s(#3609)
             if(sndW16 > 0.001 && sndW16 < 0.5 && soundSpdMul16 > 1.001){
                 float vLenR = length(vel);
                 if(vLenR > sndHoldSpd16 * 1.02){
@@ -318,6 +327,9 @@
         //   大角差高信任立即贴合) → VS直取本持久化朝向, 不再叠瞬时速度偏置。
         // 存储: yawCur=持久化朝向(angVel.w); EMA分量复用昆虫恒0的槽位:
         //   emaC=pitchVel(angVel.x, 昆虫pitch恒0), emaS=rollVel(rotation.w, 昆虫rollVel恒0)。
+        // 信任门按总速度(50~90 同带) × 水平占比淡出(近竖直 yaw 无定义→冻结): 原仅水平
+        // 速度 |vel.xz| — 声浪 ±60° 爬升/俯冲时水平分量仅半速, 蜂/甲虫 trust≈0 朝向
+        // 不跟随转向(#3678)
         {
             float spdH = length(vel.xz);
             float yawCur = yawVel;        // 持久化当前朝向
@@ -325,7 +337,8 @@
             float emaS = rollVel;         // rotation.w 复用: 速度方向EMA sin分量
             yawCur = glslMod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
             // 初始哨兵: 发射器写入0 → EMA(0,0)合法(首次trust>0时快速建立)
-            float trust = smoothstep(50.0, 90.0, spdH);
+            float horFrac = spdH / max(length(vel), 1e-4);
+            float trust = smoothstep(50.0, 90.0, length(vel)) * smoothstep(0.15, 0.45, horFrac);
             if(trust > 0.001){
                 float yawRaw = atan2(-vel.x, -vel.z); // 与VS同基准: 头(-Z)对齐vel
                 // EMA权重×trust²(鸟同构): 近门限yawRaw噪声翻转把分量EMA塌缩到
@@ -355,13 +368,15 @@
         // VS原直取瞬时atan2(vy,|vxz|)×trust: 边界反弹vy翻号/wander垂直噪声/
         // trust临界带通断全部1:1映射为俯仰跳变(违反飞行惯性)。EMA(τ≈0.33s,
         // 大角差不对称快充τ≈0.1s)滤除高频噪声, 行为级俯冲拉起渐变跟随。
-        // 低速信任门与yaw状态机同参: 悬停俯仰目标锁零(身体水平)。
+        // 低速信任门按总速度(悬停俯仰目标锁零, 身体水平; 与 yaw 状态机同带 50~90):
+        // 原按水平速度 |vel.xz| — 声浪 ±60° 爬升/俯冲时半速以下 trust→0, 目标锁零
+        // = 昆虫陡爬升而身体水平(#3678)
         // 状态槽: base+26(extra2.z)编码=pitchEMA-4.0∈[-5.05,-2.95]恒<0;
         // 出生清零(域外)→初值0平飞。槽位昆虫独占: 鱼/bird/器物/浮态写入均按
         // 类型守卫, VS RGB8材质分支仅17/18。
         {
             float spdHP = length(vel.xz);
-            float pitTrust = smoothstep(50.0, 90.0, spdHP);
+            float pitTrust = smoothstep(50.0, 90.0, length(vel));
             float rawP = p.extra2.z;
             float pitchPrev = (rawP > -5.05 && rawP < -2.95) ? rawP + 4.0 : 0.0;
             float pitchTgt = atan2(vel.y, max(spdHP, 1.0)) * pitTrust;

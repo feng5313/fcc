@@ -281,10 +281,20 @@ float3 soundTurnDir() {
     float l = length(d);
     return (l > 1e-4) ? d / l : float3(1.0, 0.0, 0.0);
 }
-// 鱼群节律转向方向: 自当前航向 hd 朝共享方向转 θ = 声浪档位×45°(UI 系数
+// 节律转向方向: 自当前航向 hd 朝共享方向转 θ = 声浪档位×45°(UI 系数
 // 0.5 → 45°, 满档 → 90°); 夹角 < θ 直达共享方向; hd 退化 → 共享方向(#3543)
-float3 soundTurnFrom(float3 hd, int emId, uint type) {
+// pitchAmp: 共享方向俯仰角放大(水平分量方向不变)。CPU 俯仰限 ±37° 是鱼/鸟防撞
+// 顶/地的折中, 平视下纯水平偏航只呈现为图片面左右转向(#3678); 昆虫传 1.6 →
+// ±60°(VS 身体俯仰钳同界), 转向含显著爬升/俯冲 = 3D 空间转向; 鱼/鸟 1.0 不变
+float3 soundTurnFrom(float3 hd, int emId, uint type, float pitchAmp = 1.0) {
     float3 d = soundTurnDir();
+    if (pitchAmp != 1.0) {
+        const float pit = clamp(asin(clamp(d.y, -1.0, 1.0)) * pitchAmp, -1.0472, 1.0472);
+        float2 h = d.xz;
+        const float hl = length(h);
+        h = (hl > 1e-4) ? h / hl : float2(1.0, 0.0);
+        d = float3(h.x * cos(pit), sin(pit), h.y * cos(pit));
+    }
     const float th = min(soundCoeffAmp(emId, type), 2.0) * 0.78539816;
     if (th >= 1.5707) return d;
     const float hl = length(hd);
