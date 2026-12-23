@@ -217,6 +217,13 @@ static void vpGlCcCacheSaveCross() {
 //  mpv_handle 用全局前向声明, 见上方)
 static void vpApplyHwdec(struct mpv_handle* mpv, const char* mode);
 
+// (#3742) 缩略图抽取(SW render)缩放路径关闭 zimg, 走 swscale。libmpv v0.41.0-dev 的 zimg
+// 封装: 子采样源平面 stride 非 64B 对齐时(如 3916 宽 yuv420p, linesize=3936)经 repack 回调
+// 取数, graphengine 水平分块给出的右边界不按色度对齐, 而 mpv 只对齐 x0 → repack.c:887
+// 断言弹框冻结渲染线程。仅用于非实时的缩略图实例: 主播放器 SW rc 逐帧缩放依赖 zimg
+// 多线程性能, 不可关闭。
+static void vpDisableZimgForSwRender(struct mpv_handle* mpv);
+
 // #9640: GL初始化串行守卫 — lite-GL ctx创建/rc_create(GL探测+首绑)与宿主
 // 粒子worker窗口创建在NV驱动全局锁上并发互踢(实测CreateWindow 13.7s +
 // rc_create与worker MakeContextCurrent永久互卡 + 主线程消息泵12.7s忙碌 +
@@ -409,6 +416,11 @@ static void vpApplyHwdec(mpv_handle* mpv, const char* mode) {
         return;
     }
     mpv_set_property_string(mpv, "hwdec", mode);
+}
+
+static void vpDisableZimgForSwRender(mpv_handle* mpv) {
+    if (mpv)
+        mpv_set_option_string(mpv, "sws-allow-zimg", "no");
 }
 
 // (#2573) AV1 硬解能力探测 — 遍历 ID3D11VideoDevice 注册的 decoder
@@ -6291,6 +6303,7 @@ class ThumbExtractor {
         mpv_set_option_string(m_mpv, "vid", "1");
         mpv_set_option_string(m_mpv, "screenshot-format", "rgba");
         mpv_set_option_string(m_mpv, "screenshot-vaapi", "no");
+    vpDisableZimgForSwRender(m_mpv);
         if (mpv_initialize(m_mpv) < 0) {
             mpv_destroy(m_mpv); m_mpv = nullptr;
             return false;
