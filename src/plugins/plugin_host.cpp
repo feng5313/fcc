@@ -1297,14 +1297,17 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
 // touchSourceFile 重写源末字节(签名失效, Explorer 重取) + 封面 mtime 抬升
 // ≥ 源新 mtime(shell 扩展 cacheFresh ct≥st 命中直读封面, 不派生渲染 —
 // #13708 后 shell 扩展无重渲染风暴, touch 安全) + SHChangeNotify。
-static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* coverPath) {
-    if (!sourcePath || !sourcePath[0]) return false;
-    std::string srcUtf8(sourcePath);
+static void shellInvalidateThumb(const std::string& srcUtf8, const char* cachePathUtf8) {
     std::wstring src = utf8ToPath(srcUtf8).wstring();
     thumbgen::touchSourceFile(srcUtf8);   // 真实写事件 → 系统签名失效重取
-    if (coverPath && coverPath[0])
-        thumbgen::stampCacheNotOlderThan(srcUtf8, coverPath);  // 封面代际 ≥ 源
+    if (cachePathUtf8 && cachePathUtf8[0])
+        thumbgen::stampCacheNotOlderThan(srcUtf8, cachePathUtf8);  // 缓存代际 ≥ 源
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, src.c_str(), nullptr);
+}
+
+static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* coverPath) {
+    if (!sourcePath || !sourcePath[0]) return false;
+    shellInvalidateThumb(sourcePath, coverPath);
     return true;
 }
 
@@ -1929,6 +1932,16 @@ static void thumbWorker() {
                 std::error_code ec;
                 if (!found.empty() && fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
                     if (thumbCacheFresh(cacheFsPath, videoPath)) {
+                        // (#3742) #2608 前的旧键缓存(<stem>.jpg)仍在 → Shell 扩展曾按旧键 miss,
+                        // 其派生若失败 Explorer 会固化占位图且永不重取: 补一次失效通知并清理旧键。
+                        size_t dot = fn.find_last_of('.');
+                        if (dot != std::string::npos && dot > 0) {
+                            std::string legacy = cacheDir + "\\" + fn.substr(0, dot) + ".jpg";
+                            if (legacy != found && fsf::exists(utf8ToPath(legacy), ec)) {
+                                shellInvalidateThumb(item.path, found.c_str());
+                                fsf::remove(utf8ToPath(legacy), ec);
+                            }
+                        }
                         // Load cached thumbnail
                         PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
@@ -2004,7 +2017,8 @@ static void thumbWorker() {
                     std::string cDir = pDir + "\\.fcc_cache";
                     std::string cPath = cDir + "\\" + vfn + ".jpg";
                     fccEnsureHiddenDir(utf8ToPath(cDir));
-                    thumbCacheEncodeWrite(cPath, buf.data(), tw, th);
+                    if (thumbCacheEncodeWrite(cPath, buf.data(), tw, th))
+                        shellInvalidateThumb(item.path, cPath.c_str());  // 新缓存 → 系统缩略图重取
                 }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {
