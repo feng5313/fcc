@@ -5254,7 +5254,11 @@ bool PluginHost::getThumbnailRaw(const char* path, int maxDim,
                                  std::vector<uint8_t>& outRgba, int& outW, int& outH,
                                  int timeoutMs) {
     if (!path || !path[0] || maxDim <= 0) return false;
-    std::string spath(path);
+    // (#3738) 等待/查找键必须与发布键同规范化: cb_request_thumbnail_pri 与
+    // publishThumbReady/Failed 均以 normThumbKey('\''→'/' + 小写) 入键, 此处若用
+    // 原样路径("C:\...")等待, 与规范化键("c:/...")永不匹配 → 恒超时(视频缩略图
+    // --gen-thumb 每文件白耗满 timeoutMs)。
+    std::string spath = normThumbKey(path);
 
     // 1. Request via the same pipeline the Lua filmstrip uses
     cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
@@ -5288,7 +5292,7 @@ bool PluginHost::requestAndPollThumbnail(const char* path, int maxDim,
                                          std::vector<uint8_t>* outPixels,
                                          int timeoutMs) {
     if (!path || !path[0] || maxDim <= 0 || !outTexId) return false;
-    std::string spath(path);
+    std::string spath = normThumbKey(path);  // (#3738) 同 getThumbnailRaw: 等待键须与发布键同规范化
 
     // 1. Request via the same pipeline the Lua filmstrip uses (request_thumbnail)
     cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
@@ -5440,7 +5444,7 @@ std::vector<std::string> PluginHost::sampleReadyThumbPaths(int maxCount) {
 bool PluginHost::peekThumbnailPixels(const char* path,
                                      std::vector<uint8_t>& outRgba, int& outW, int& outH) {
     if (!path || !path[0]) return false;
-    std::string spath(path);
+    std::string spath = normThumbKey(path);  // (#3738) 查找键须与发布键同规范化
     std::lock_guard<std::mutex> lk(s_thumbMutex);
     auto it = s_thumbCache.find(spath);
     if (it == s_thumbCache.end() || !it->second.ready) return false;
