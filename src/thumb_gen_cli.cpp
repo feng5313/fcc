@@ -19,7 +19,11 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
+#include <deque>
+#include <condition_variable>
 #include <unordered_map>
 #include <vector>
 
@@ -33,6 +37,9 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>  // (#13686) SHChangeNotify: 触碰源文件后通知 shell 失效缩略图缓存(同 plugin_host 惯例)
+#include <shlguid.h>
+#include <thumbcache.h>  // (#3742) IThumbnailCache: 检测系统缩略图是否被缓存为占位图标
+#pragma comment(lib, "uuid.lib")
 #endif
 
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
@@ -327,6 +334,7 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
     if (!force && encKind == 0 && cacheFileValid(jpgPath, pathUtf8)) {
         fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));  // 老目录幂等补隐藏
         dbgPrint("[gen-thumb] cache hit (jpg): %s\n", jpgPath.c_str());
+        refreshShellThumbIfPlaceholder(pathUtf8, jpgPath.c_str());  // (#3742) 占位 → 主动刷新
         if (rc) *rc = 0;
         return true;
     }
@@ -540,6 +548,224 @@ void touchSourceFile(const std::string& pathUtf8) {
     SetFileAttributesW(p.c_str(), attrs);
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, p.c_str(), nullptr);
 }
+
+
+// ---- (#3742) 系统缩略图占位图标自愈 ----
+// Explorer 把缩略图提供者返回的位图缓存进 thumbcache 后不再询问该文件；历史上 miss 时
+// 返回过 fcc 图标占位，生成失败的文件就永久停在图标。检测法：只读系统缓存
+// (WTS_INCACHEONLY) 取出 Explorer 实际缓存的位图，与本程序图标做感知哈希比对；
+// 是占位则触碰源文件产生真实写事件令缓存条目失效，Explorer 下次显示重新向提供者取图。
+// 更新后缓存条目即消失（检测为"无条目"），因此不会反复重复更新。
+
+// COM 初始化: 本线程自己成功初始化(S_OK/S_FALSE)才需要配对 CoUninitialize；
+// RPC_E_CHANGED_MODE(线程已按其它模式初始化)直接使用、不配对。返回 true=已就绪。
+static bool thumbProbeInitCom(bool* ownUninit) {
+    *ownUninit = false;
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (SUCCEEDED(hr)) {
+        *ownUninit = true;
+        return true;
+    }
+    return hr == RPC_E_CHANGED_MODE;
+}
+
+// 16x16 均值哈希：位图居中裁方后灰度均值阈值
+static uint32_t thumbProbeAHash(HBITMAP hb) {
+    BITMAP bm{};
+    if (!hb || !GetObjectW(hb, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0)
+        return 0;
+    int side = (std::min)(bm.bmWidth, bm.bmHeight);
+    int ox = (bm.bmWidth - side) / 2, oy = (bm.bmHeight - side) / 2;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = side;
+    bi.bmiHeader.biHeight = -side;  // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    std::vector<uint8_t> px((size_t)side * side * 4);
+    HDC dc = GetDC(nullptr);
+    // GetDIBits 的起始行按 bottom-up 计：top-down 请求时读取的是 [height-oy-side, height-oy) 行
+    int startLine = bm.bmHeight - oy - side;
+    int got = GetDIBits(dc, hb, startLine, side, px.data(), &bi, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    if (got != side) return 0;
+    (void)ox;
+    double cell = double(side) / 16.0;
+    double lum[256];
+    for (int cy = 0; cy < 16; cy++) {
+        for (int cx = 0; cx < 16; cx++) {
+            double acc = 0;
+            int cnt = 0;
+            int x0 = (int)(cx * cell), x1 = (int)((cx + 1) * cell);
+            int y0 = (int)(cy * cell), y1 = (int)((cy + 1) * cell);
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++) {
+                    const uint8_t* p = px.data() + ((size_t)y * side + x) * 4;
+                    acc += 0.299 * p[2] + 0.587 * p[1] + 0.114 * p[0];
+                    cnt++;
+                }
+            lum[cy * 16 + cx] = cnt ? acc / cnt : 0;
+        }
+    }
+    double mean = 0;
+    for (double v : lum) mean += v;
+    mean /= 256.0;
+    uint32_t h = 0;
+    for (int i = 0; i < 256; i++)
+        if (lum[i] > mean) h |= 1u << i;
+    return h;
+}
+
+static uint32_t thumbProbeIconHash(int cx) {
+    static std::mutex mu;
+    static int cachedCx = 0;
+    static uint32_t cached = 0;
+    std::lock_guard<std::mutex> lk(mu);
+    if (cachedCx == cx && cached) return cached;
+    wchar_t exe[MAX_PATH * 2]{};
+    GetModuleFileNameW(nullptr, exe, (DWORD)(sizeof(exe) / sizeof(exe[0])));
+    HICON large = nullptr;
+    uint32_t h = 0;
+    BITMAPINFOHEADER bih{};
+    bih.biSize = sizeof(bih);
+    bih.biWidth = cx;
+    bih.biHeight = -cx;
+    bih.biPlanes = 1;
+    bih.biBitCount = 32;
+    bih.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC dc = GetDC(nullptr);
+    HBITMAP dib = CreateDIBSection(dc, (BITMAPINFO*)&bih, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, dc);
+    if (dib && ExtractIconExW(exe, 0, &large, nullptr, 1) && large) {
+        memset(bits, 0xFF, (size_t)cx * cx * 4);  // 与 Shell 扩展占位同款：纯白底
+        HDC mdc = CreateCompatibleDC(nullptr);
+        HGDIOBJ old = SelectObject(mdc, dib);
+        DrawIconEx(mdc, 0, 0, large, cx, cx, 0, nullptr, DI_NORMAL);
+        SelectObject(mdc, old);
+        DeleteDC(mdc);
+        h = thumbProbeAHash(dib);
+    }
+    if (large) DestroyIcon(large);
+    if (dib) DeleteObject(dib);
+    cachedCx = cx;
+    cached = h;
+    return h;
+}
+
+bool shellThumbIsPlaceholder(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return false;
+    bool ownCom = false;
+    if (!thumbProbeInitCom(&ownCom)) return false;
+    bool result = false;
+    IShellItem* item = nullptr;
+    IThumbnailCache* tc = nullptr;
+    ISharedBitmap* sb = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(fcc::utf8ToPath(pathUtf8).c_str(), nullptr,
+                                              IID_PPV_ARGS(&item))) &&
+        SUCCEEDED(CoCreateInstance(CLSID_LocalThumbnailCache, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&tc)))) {
+        WTS_CACHEFLAGS fl = WTS_DEFAULT;
+        WTS_THUMBNAILID tid{};
+        if (SUCCEEDED(tc->GetThumbnail(item, 256, WTS_INCACHEONLY | WTS_SCALETOREQUESTEDSIZE,
+                                       &sb, &fl, &tid)) && sb) {
+            HBITMAP hb = nullptr;
+            if (SUCCEEDED(sb->Detach(&hb)) && hb) {
+                BITMAP bm{};
+                int cx = (GetObjectW(hb, sizeof(bm), &bm) && bm.bmWidth > 0)
+                             ? bm.bmWidth : 256;
+                uint32_t a = thumbProbeAHash(hb), b = thumbProbeIconHash(cx);
+                uint32_t diff = a ^ b;
+                int dist = 0;
+                for (; diff; diff &= diff - 1) dist++;
+                result = a && b && dist <= 16;
+            }
+            if (hb) DeleteObject(hb);
+        }
+    }
+    if (sb) sb->Release();
+    if (tc) tc->Release();
+    if (item) item->Release();
+    if (ownCom) CoUninitialize();
+    return result;
+}
+
+void refreshShellThumbIfPlaceholder(const std::string& srcPathUtf8, const char* cachePathUtf8) {
+    if (srcPathUtf8.empty()) return;
+    if (!shellThumbIsPlaceholder(srcPathUtf8)) return;
+    touchSourceFile(srcPathUtf8);  // 真实写事件 → 缓存条目失效
+    if (cachePathUtf8 && cachePathUtf8[0])
+        stampCacheNotOlderThan(srcPathUtf8, cachePathUtf8);
+}
+
+// (#17388) 目录级检测/更新完全异步: 单一后台线程 + 最低优先级 + 空闲节流, 不占主界面线程。
+static std::mutex s_shellThumbMu;
+static std::condition_variable s_shellThumbCV;
+static std::deque<std::string> s_shellThumbDirs;
+static bool s_shellThumbStop = false;
+static std::thread s_shellThumbThread;
+
+static void shellThumbWorker() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    SetThreadPriorityBoost(GetCurrentThread(), TRUE);  // 禁止优先级提升, 始终让路
+    for (;;) {
+        std::string dir;
+        {
+            std::unique_lock<std::mutex> lk(s_shellThumbMu);
+            s_shellThumbCV.wait(lk, [] { return s_shellThumbStop || !s_shellThumbDirs.empty(); });
+            if (s_shellThumbStop && s_shellThumbDirs.empty()) return;
+            dir = std::move(s_shellThumbDirs.front());
+            s_shellThumbDirs.pop_front();
+        }
+        std::error_code ec;
+        for (fs::directory_iterator it(fcc::utf8ToPath(dir), ec), end; !ec && it != end;
+             it.increment(ec)) {
+            {
+                std::lock_guard<std::mutex> lk(s_shellThumbMu);
+                if (s_shellThumbStop) break;
+            }
+            if (!it->is_regular_file(ec)) continue;
+            // 仅处理本程序注册了缩略图提供者的文件类型（Explorer 才会缓存我们的占位）
+            if (!ImageList::isVideoFile(it->path()) && !ImageList::isImageFile(it->path()) &&
+                !ImageList::isMusicFile(it->path()) && !ImageList::isFbxFile(it->path()))
+                continue;
+            std::string src = fcc::pathToUtf8(it->path());
+            std::string cacheDir, jpg;
+            cachePathsFor(src, cacheDir, jpg);
+            // 占位条目存于 Explorer thumbcache，与 .fcc_cache 是否存在无关：
+            // 无缓存时 touch 后 Explorer 询问 → 扩展 miss 派生 gen-thumb → 生成后再通知重取。
+            refreshShellThumbIfPlaceholder(src, jpg.c_str());
+            Sleep(15);  // 节流: 每文件间让出时间片, 不与显示/解码争用 CPU 与磁盘
+        }
+    }
+}
+
+void refreshShellThumbsInDir(const std::string& dirUtf8) {
+    if (dirUtf8.empty()) return;
+    std::string key = dirUtf8;
+    for (auto& c : key) c = (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+    std::lock_guard<std::mutex> lk(s_shellThumbMu);
+    static std::set<std::string> done;  // 每目录每进程一次
+    if (!done.insert(key).second) return;
+    s_shellThumbDirs.push_back(dirUtf8);
+    if (!s_shellThumbThread.joinable()) s_shellThumbThread = std::thread(shellThumbWorker);
+    else s_shellThumbCV.notify_all();
+}
+
+void stopShellThumbWorker() {
+    {
+        std::lock_guard<std::mutex> lk(s_shellThumbMu);
+        s_shellThumbStop = true;
+    }
+    s_shellThumbCV.notify_all();
+    if (s_shellThumbThread.joinable()) s_shellThumbThread.join();
+}
+
+
+
 
 // (#13677) 失效磁盘缩略图缓存：源目录 .fcc_cache 与 %TEMP% 回退处的 jpg/avif 全删
 void invalidateThumbFile(const std::string& pathUtf8) {

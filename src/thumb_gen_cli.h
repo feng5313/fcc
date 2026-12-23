@@ -50,6 +50,22 @@ void stampCacheNotOlderThan(const std::string& srcPathUtf8,
 /// 缓存，下次读取（应用内预览线程 / 资源管理器派生 --gen-thumb）按当前数据重建。
 void invalidateThumbFile(const std::string& pathUtf8);
 
+/// (#3742) 系统缩略图是否被 Explorer 缓存为本程序占位图标（只读系统缩略图缓存，
+/// 与自身图标做感知哈希比对；无缓存条目/真实图 → false）。
+bool shellThumbIsPlaceholder(const std::string& pathUtf8);
+
+/// (#3742) 若系统缩略图被缓存为占位图标则主动更新：触碰源文件产生真实写事件令缓存
+/// 条目失效（Explorer 下次显示重新取图）+ 抬升缓存 mtime ≥ 源。更新后条目即消失，
+/// 不会反复重复。cachePathUtf8 可为 null。
+void refreshShellThumbIfPlaceholder(const std::string& srcPathUtf8, const char* cachePathUtf8);
+
+/// (#3742) 对目录内已有缩略图缓存的文件逐个执行上述检测/更新；每目录每进程仅一次。
+/// (#17388) 完全异步: 最低优先级后台线程 + 节流, 不占主界面线程、不争显示资源。
+void refreshShellThumbsInDir(const std::string& dirUtf8);
+
+/// (#17388) 进程退出前停止上述后台线程。
+void stopShellThumbWorker();
+
 /// (#13677) 用现成像素(RGBA, w*h*4)写磁盘缩略图缓存(.fcc_cache/<完整文件名>.jpg)。
 /// 供应用内 GPU 合成帧采集（滤镜/调色/粒子/线框在 GPU 里，CPU 解码管线看不到）。
 /// 源目录不可写时回退 %TEMP%\.fcc_cache；同时记录路径索引。返回 true=已写出。

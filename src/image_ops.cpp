@@ -19,6 +19,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
+#include "thumb_gen_cli.h"  // (#3742) thumbgen::refreshShellThumbsInDir
 #include "i18n.h"
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_ui.h"  // (#15445) editorMetaPanelFocused: Ctrl+F 让路判定
@@ -1623,6 +1624,15 @@ void showImage(int idx) {
 
     if (v.mediaInitialized)
         prefetchNeighborMedia(s_lastNavDir);  // 内部自守卫
+
+    // (#3742) 任意 fcc 进程打开目录时：系统缩略图若被 Explorer 缓存为占位图标则主动更新
+    // (仅对已有缩略图缓存的文件检测；每目录每进程一次，更新本身幂等)。
+    if (!v.images.empty()) {
+        const std::string& curSrc = v.images.source(v.images.currentIndex());
+        size_t slash = curSrc.find_last_of("/\\");
+        if (slash != std::string::npos && slash > 0)
+            thumbgen::refreshShellThumbsInDir(curSrc.substr(0, slash));
+    }
 
     // (#3742) 图片/3D 的紧邻若为视频/音乐同样预读（下一文件不分类型最高优先级）：
     // 媒体管线按需幂等初始化（与各媒体打开入口同模式）。

@@ -1932,16 +1932,15 @@ static void thumbWorker() {
                 std::error_code ec;
                 if (!found.empty() && fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
                     if (thumbCacheFresh(cacheFsPath, videoPath)) {
-                        // (#3742) #2608 前的旧键缓存(<stem>.jpg)仍在 → Shell 扩展曾按旧键 miss,
-                        // 其派生若失败 Explorer 会固化占位图且永不重取: 补一次失效通知并清理旧键。
+                        // (#3742) #2608 前的旧键缓存(<stem>.jpg)仍在 → 清理(Shell 扩展/预读均按新键)。
                         size_t dot = fn.find_last_of('.');
                         if (dot != std::string::npos && dot > 0) {
                             std::string legacy = cacheDir + "\\" + fn.substr(0, dot) + ".jpg";
-                            if (legacy != found && fsf::exists(utf8ToPath(legacy), ec)) {
-                                shellInvalidateThumb(item.path, found.c_str());
+                            if (legacy != found && fsf::exists(utf8ToPath(legacy), ec))
                                 fsf::remove(utf8ToPath(legacy), ec);
-                            }
                         }
+                        // (#3742) 系统缩略图若被 Explorer 缓存为占位图标 → 主动更新(幂等)
+                        thumbgen::refreshShellThumbIfPlaceholder(item.path, found.c_str());
                         // Load cached thumbnail
                         PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
@@ -2018,7 +2017,7 @@ static void thumbWorker() {
                     std::string cPath = cDir + "\\" + vfn + ".jpg";
                     fccEnsureHiddenDir(utf8ToPath(cDir));
                     if (thumbCacheEncodeWrite(cPath, buf.data(), tw, th))
-                        shellInvalidateThumb(item.path, cPath.c_str());  // 新缓存 → 系统缩略图重取
+                        thumbgen::refreshShellThumbIfPlaceholder(item.path, cPath.c_str());  // 占位 → 主动刷新
                 }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {
@@ -4604,6 +4603,8 @@ static void joinPluginUserThreads(int budgetMs) {
 
 void PluginHost::unload() {
 #ifdef _WIN32
+    thumbgen::stopShellThumbWorker();  // (#17388) 停系统缩略图检测后台线程
+
     // Stop thumbnail thread pool
     s_thumbThreadRunning.store(false);
     s_fbxThumbAbort.store(true);  // 中止进行中的 FBX 缩略图加载（烘焙帧间检查点）

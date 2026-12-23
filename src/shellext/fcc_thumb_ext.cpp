@@ -1213,12 +1213,14 @@ public:
             thumbDbgLog("get: native decode FAIL -> gen fallback");
         }
 
-        // 缓存 miss/过期/解码失败 → ★完全非阻塞(#3355): 入队(自动排队, ≤2 并发)
-        // + 立即返回 fcc 图标占位; gen 进程写完缓存后 touchSourceFile+SHChangeNotify
-        // 令 Explorer 自动失效重取(无需 F5)。绝不阻塞、绝不拖慢 Explorer。
-        thumbDbgLog("get %ux%u: miss -> queue+icon: %ls", cx, cx, m_path.c_str());
+        // 缓存 miss/过期/解码失败 → ★完全非阻塞(#3355): 入队(自动排队, ≤2并发), gen 进程
+        // 写完缓存后 touchSourceFile+SHChangeNotify 令 Explorer 自动失效重取(无需 F5)。
+        // (#3742) 不返回 fcc 图标占位: Explorer 会把提供者返回的任何位图缓存为该项的缩略图
+        // 且此后不再询问, gen 一旦失败即永久停留为图标; 返回失败则 Explorer 回退到类型图标
+        // 且不缓存, 下次刷新会重新询问(自愈)。绝不阻塞、绝不拖慢 Explorer。
+        thumbDbgLog("get %ux%u: miss -> queue: %ls", cx, cx, m_path.c_str());
         enqueueThumbRequest(m_path);
-        return fccIconHBITMAP(cx);
+        return nullptr;
     }
 
 private:
