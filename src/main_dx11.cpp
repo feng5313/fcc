@@ -5461,6 +5461,16 @@ static double framePostRenderStep(bool contentReady, bool uplwDragFreeze,
     return platformGetTime();  // 原局部_tAfterImGui: 调用方推导 tImGui/t3D
 }
 
+// (#3742) 视图变换手势期: 拖动/缩放/旋转/叠加层拖点/编辑器画布交互 — 每帧画面都随
+// 输入变化, 必须按刷新率重绘并上屏(节律放宽 + 视频节拍门放行, 两处共用同一判定)。
+static bool viewGestureActive() {
+    return vacc::isDragging() || vacc::zoomAnimating() || vacc::rotAnimating() ||
+           g_overlay.isDraggingPoint || g_overlay.isDraggingCurve ||
+           g_overlay.skyLineDragging ||
+           (editor::isEditorActive() &&
+            (editor::editorCanvasInteracting() || editor::editorCursorFollowing()));
+}
+
 // (#2654) 本迭代消费到的新解码帧上屏时刻 — present段写/帧率限制段读(媒体合并点)
 static double s_mediaFrameRenderT = 0.0;
 
@@ -5514,7 +5524,11 @@ static double framePresentStep(bool doRender, bool frameContentDrawn,
     if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
     // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
     // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
-    const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
+    // (#2665/#3742) wid合成期不受视频pacing门控; 视图变换手势期同样放行: 拖动/缩放/
+    // 旋转的每一帧都是新内容(位移), 必须立即上屏, 否则位移只能搭解码帧便车
+    // (低帧率视频 27fps → 37ms 一跳 = 拖动严重卡顿)。解码帧仍由消费标志保护不丢。
+    const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() &&
+                          !newMediaFrame && !viewGestureActive();
     // (#2847风主令) 未绘制可见内容的帧不上屏 — 后备缓冲=全透明, Present
     // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
     // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
@@ -5767,13 +5781,8 @@ static void frameRateLimitStep(double frameStart, bool doRender) {
         // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
         // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
         // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
-        const bool gesturePacingFree =
-            vacc::isDragging() || vacc::zoomAnimating() ||
-            vacc::rotAnimating() || g_overlay.isDraggingPoint ||
-            g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
-            (editor::isEditorActive() &&
-             (editor::editorCanvasInteracting() ||
-              editor::editorCursorFollowing()));
+        // ①视图变换手势期(拖动/缩放/旋转等): 节律放宽到 vsync(无新帧按刷新率重绘)。
+        const bool gesturePacingFree = viewGestureActive();
         if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
         else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
             // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
