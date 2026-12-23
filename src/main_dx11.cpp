@@ -6085,12 +6085,13 @@ static int mainImpl(int argc, char** argv) {
     // D3D11设备已在main入口处异步创建，此处无需重复调用
     // 并行启动: 预加载器 + 后台解码首图（与窗口创建+DX11同时进行）
     bootMark("插件段前半结束(进窗口段)");  // (#2345) 打点
-    startPreloader();
-    bootMark("startPreloader完成");  // (#2345) 打点(此前段=单实例/热键/字体扫描启动等)
-    // auto-test无图片时跳过首图解码 (空列表访问会崩溃)
     std::string firstImageSource = vacc::images().empty()
                                        ? std::string()
                                        : vacc::images().source(vacc::images().currentIndex());
+    // (#3742) 预加载线程数按首文件所在磁盘性能(机械盘→≤4)自适应
+    startPreloader(firstImageSource);
+    bootMark("startPreloader完成");  // (#2345) 打点(此前段=单实例/热键/字体扫描启动等)
+    // auto-test无图片时跳过首图解码 (空列表访问会崩溃)
     bool firstIsVideo =
         !vacc::images().empty() &&
         ImageList::isVideoFile(vacc::images().entry(vacc::images().currentIndex()).path);
@@ -6308,7 +6309,9 @@ static int mainImpl(int argc, char** argv) {
     // mainThreadPost, 设备未就绪时重投等待), 故无需等 DX11 完成 — 天空就绪
     // 不再串行排在 DX11+出图链之后 (旧 bake kick = sky链激活时, 实测晚 ~0.4s
     // 起步 + bake ~0.7s)。
-    dx11sky::kickEarlyAssets();
+    // (#3742) 视频模式不后台烘焙特效数据: 天空在视频期不显示, 云噪声烘焙/首编
+    // 只会与首视频冷加载争 CPU/GPU; 切到图片时 sky warmup 线程(!isVideo)按需补做。
+    if (!firstIsVideo && !firstIsMusic) dx11sky::kickEarlyAssets();
     if (!dx11Init(g_hwnd, fbW, fbH)) {
         LOGW("DX11 初始化失败\n");
         // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach
@@ -6438,9 +6441,11 @@ static int mainImpl(int argc, char** argv) {
     // #2228 运行期主线程零编译预热线: hold/flip + render全族(overlay/cursor/
     // brush/adjust/beauty) 后台编译+主线程换装 — 首用零冷编零等锁(镜像blit/
     // 粒子overlay/照片编辑器首帧即就绪)。(纯D3DCompile产blob, bg零设备调用)
+    // (#3742) 视频模式不后台预热特效 shader: 全族 D3DCompile 在首视频秒级与
+    // 解码/预读争 CPU; 各绘制点缺 shader 时会按需 kick 后台编译(懒自愈)。
     // contour 不预热线: 其init要建独立D3D设备(重操作, 与启动期JIT风暴并发
     // 不妥), 留待照片编辑首次轮廓时 kickBgInit(fitContourGpu入口自带)
-    {
+    if (!firstIsVideo && !firstIsMusic) {
         dx11HoldKickBgCompile();
         render::dx11KickRenderShadersBg();
     }

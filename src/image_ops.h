@@ -27,6 +27,11 @@ void bootMediaWarmupSetGate(void* gateEvent, const bool* allowFlag);
 /// 返回false(插件未就绪/装载失败)=主流程 showImage 常规路径照常兜底, 无副作用。
 bool earlyPromoteBootVideo(const std::string& path);
 
+/// (#3742) 邻居视频预读补触发 — 列表异步扫描/排序结果刚应用(pollAsyncSort)而当前项
+/// 为视频/音乐时调用: showImage 可能早于列表就绪执行, 其尾部的 prefetchNeighborMedia
+/// 因列表空而落空, 此处补一次。内部条件不足(非媒体/首图未就位/列表<=1)时静默返回。
+void prefetchVideoNeighbors();
+
 /// 排队删除当前文件（Del/菜单）；由 processPendingDelete 在帧头执行
 void requestDeleteCurrentFile();
 /// 消费 pendingDeletePath：releasePath → 回收站 → removeAt → deferredNavigateAbs

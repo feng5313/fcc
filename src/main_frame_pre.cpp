@@ -321,6 +321,9 @@ void framePreStep(int fbW, int fbH, const std::string& pathArg, double& tPre) {
                 auto preload = vacc::images().preloadOrder(dynPreloadCount());
                 for (int pidx : preload)
                     enqueuePreload(vacc::images().source(pidx));
+                // (#3742) 同理补邻居视频预读: 首视频启动期提前装载后 showImage 可能早于
+                // 列表就绪, 其尾部 prefetchNeighborMedia 因列表空而落空 → 下一视频永不预读
+                prefetchVideoNeighbors();
             }
             preSeg("pollAsyncSort");
             // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)

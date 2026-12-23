@@ -11,9 +11,13 @@
 
 #include <algorithm>
 #include <chrono>  // 字节快照节流
+#include <cwctype>
+#include <cstring>
 #include <mutex>
 #ifdef _WIN32
 #include <windows.h>  // (#2678) SetThreadPriority(预加载线程降优先级)
+#include <memoryapi.h>  // (#3742) GlobalMemoryStatusEx(空余内存定线程数)
+#include <winioctl.h>  // (#3742) IOCTL_STORAGE_QUERY_PROPERTY(机械盘寻道惩罚探测)
 #endif
 
 // ============================================================================
@@ -137,15 +141,61 @@ static void preloaderWorker() {
 // ============================================================================
 // API
 // ============================================================================
-void startPreloader() {
+// (#3742) 机械盘探测: 卷句柄查 StorageDeviceSeekPenaltyProperty (无需管理员)。
+static bool storageIncursSeekPenalty(wchar_t driveLetter) {
+    wchar_t vol[] = L"\\\\.\\X:";
+    vol[4] = driveLetter;
+    HANDLE h = CreateFileW(vol, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    STORAGE_PROPERTY_QUERY q{};
+    q.PropertyId = StorageDeviceSeekPenaltyProperty;
+    q.QueryType = PropertyStandardQuery;
+    unsigned char buf[sizeof(STORAGE_PROPERTY_QUERY) + sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR)] = {};
+    memcpy(buf, &q, sizeof(q));
+    DWORD ret = 0;
+    BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, buf, sizeof(buf), buf, sizeof(buf), &ret,
+                              nullptr);
+    CloseHandle(h);
+    if (!ok || ret < sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR)) return false;
+    const auto* d = reinterpret_cast<const DEVICE_SEEK_PENALTY_DESCRIPTOR*>(buf);
+    return d->IncursSeekPenalty != FALSE;
+}
+
+// (#3742) 按硬件性能决定后台预加载线程数, 避免与前台解码/渲染争用:
+//  CPU: 逻辑核/2 夹 [1,16] (小核机不再硬起4线程); 空余物理内存: <2G→1 <4G→2 <8G→4
+//  (每线程解码一份全分辨率像素); 机械盘(寻道惩罚)并发读互相抢磁头 → ≤4。
+static int computePreloaderThreadCount(const std::string& samplePathUtf8) {
+    int n = std::max(1, std::min(16, (int)std::thread::hardware_concurrency() / 2));
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) {
+        const double freeGB = double(ms.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
+        if (freeGB < 2.0) n = std::min(n, 1);
+        else if (freeGB < 4.0) n = std::min(n, 2);
+        else if (freeGB < 8.0) n = std::min(n, 4);
+    }
+    // 样本路径所在盘: "X:\..." 或 UNC 网络路径(视为慢存储)
+    wchar_t drive = 0;
+    bool slowStorage = false;
+    if (!samplePathUtf8.empty()) {
+        const std::wstring w = utf8ToPath(samplePathUtf8).wstring();
+        if (w.size() >= 2 && w[1] == L':' && iswalpha((wint_t)w[0])) drive = (wchar_t)towupper(w[0]);
+        else slowStorage = !w.empty() && w.rfind(L"\\\\", 0) == 0;  // UNC
+    }
+    if (drive && storageIncursSeekPenalty(drive)) slowStorage = true;
+    if (slowStorage) n = std::min(n, 4);
+    return n;
+}
+
+void startPreloader(const std::string& samplePathUtf8) {
     if (!g_preloaderThreads.empty()) return;
     g_preloaderStop.store(false);
-    // (#2606#12285) 充分利用硬件: 下限2→4(小核机器也够并行), 上限8→16
-    // (EPYC等大核机器不再被砍半限死; 解码是后台CPU负载, 渲染线程有独占核)
-    int nThreads = std::max(4, std::min(16, (int)std::thread::hardware_concurrency() / 2));
+    const int nThreads = computePreloaderThreadCount(samplePathUtf8);
     for (int i = 0; i < nThreads; i++)
         g_preloaderThreads.emplace_back(preloaderWorker);
-    dbgPrint("[预加载] 启动 %d 个线程\n", nThreads);
+    dbgPrint("[预加载] 启动 %d 个线程 (hw=%u 按CPU/空余内存/存储性能自适应)\n", nThreads,
+             (unsigned)std::thread::hardware_concurrency());
 }
 
 void stopPreloader() {
@@ -162,6 +212,9 @@ void stopPreloader() {
 }
 
 void enqueuePreload(const std::string& path) {
+    // 视频/音乐不进图片预加载队列: worker 侧本就会跳过, 入队只占队列槽位并刷日志
+    // (视频目录每次导航入队数十条 .mp4)
+    if (ImageList::isVideoFile(utf8ToPath(path)) || ImageList::isMusicFile(utf8ToPath(path))) return;
     // 像素缓存已用满内存预算时不再堆积预读，避免预览滚动时解码队列无限涨。
     // 预算基于实际系统空闲内存（不再硬编码 512MB）。
     // (refine3 项18c) 字节总量改增量记账 O(1) 读(pixelCacheBytesApprox),

@@ -4,6 +4,7 @@
 #include "crt_safe.h"
 #include "image_ops.h"
 #include "viewer.h"
+#include "viewer_access.h"  // (#3742) vacc::isVideo/isMusic 分域访问器
 #include <cstdio>
 #include "config.h"
 #include "settings_ui.h"
@@ -414,6 +415,11 @@ static void prefetchNeighborMedia(int preferDir) {
         if (pidx >= 0 && pidx < n && v.images.source(pidx) == v.pendingVideoPath)
             enqueue(v.pendingVideoPath, v.images.entry(pidx).path);
     }
+}
+
+void prefetchVideoNeighbors() {
+    if (!vacc::isVideo() && !vacc::isMusic()) return;
+    prefetchNeighborMedia(s_lastNavDir);
 }
 
 // ============================================================================
@@ -1361,6 +1367,8 @@ void showImage(int idx) {
             v.pendingVideoPath.clear();
             LOGI("[显示图片] 媒体%s: %s\n", bootEarly ? "启动期提前装载已生效" : "秒切(promote)",
                  newSource.c_str());
+            // 首视频已就位: 解除冷启动期邻居预读禁令, 本函数尾部的 prefetchNeighborMedia 才能生效
+            s_pendingFirst = false;
             // promote 的预读槽是独立 VideoPlayer 实例（其立体模式为默认0）,
             // 必须重新同步该视频的 overlay 模式（pending vf → FILE_LOADED reapply 或即时 set vf）
             media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
@@ -2463,6 +2471,9 @@ bool earlyPromoteBootVideo(const std::string& path) {
     LOGI("[显示图片] #3423 启动期提前装载: %.1fms ok=%d\n",
               (platformGetTime() - t0) * 1000, (int)loaded);
     if (!loaded) return false;
+    // active 槽已受理主文件(loadFile 返回) → 解除冷启动期邻居预读禁令(#2608 的
+    // wasapi 双开争用前提已不成立), 否则首视频播放全程下一视频零预读、首次切换必冷加载。
+    s_pendingFirst = false;
     media::setStereoMode(g_overlay.vrStereoModeFor(path));
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();
