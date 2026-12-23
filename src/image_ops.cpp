@@ -1621,9 +1621,26 @@ void showImage(int idx) {
     // 后台预加载队列（图片像素；视频由 media::prefetch 多实例池预读）
     enqueueNeighborPreloads();
 
-    // 视频/音乐：预读紧邻（槽数/内存均为一半空闲资源，动态）
-    if ((v.isVideo || v.isMusic) && v.mediaInitialized)
-        prefetchNeighborMedia(s_lastNavDir);
+    if (v.mediaInitialized)
+        prefetchNeighborMedia(s_lastNavDir);  // 内部自守卫
+
+    // (#3742) 图片/3D 的紧邻若为视频/音乐同样预读（下一文件不分类型最高优先级）：
+    // 媒体管线按需幂等初始化（与各媒体打开入口同模式）。
+    if (!v.mediaInitialized && !v.isVideo && !v.isMusic && media::available() &&
+        v.images.size() > 1) {
+        const int n = (int)v.images.size();
+        const int cur = v.images.currentIndex();
+        const int dir0 = s_lastNavDir >= 0 ? 1 : -1;
+        int iFwd = ((cur + dir0) % n + n) % n, iBack = ((cur - dir0) % n + n) % n;
+        if (isMediaPath(fs::u8path(v.images.source(iFwd))) ||
+            isMediaPath(fs::u8path(v.images.source(iBack)))) {
+            if (media::init(true)) {
+                media::setVolume(v.videoVolume);
+                v.mediaInitialized = true;
+                prefetchNeighborMedia(s_lastNavDir);
+            }
+        }
+    }
 
     // 音乐文件不显示信息栏
     if (!v.isMusic) v.showInfoBar();
