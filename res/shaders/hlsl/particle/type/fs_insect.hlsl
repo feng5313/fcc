@@ -304,7 +304,8 @@
          if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
          // isv>=8: 回到pbrShadeMesh (完整法线贴图+各向异性+PBR)
          // worley眩光在shading之后用mix叠加
-         col = pbrShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+          if(vType==5u){ nFreq=42.0; nStr=.38; rough=.61; spec=.18; }
+          col = pbrShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
 
          // worley眩光流动: mix叠加在PBR着色之后
          if(isv == 8){
@@ -376,109 +377,58 @@
           fragSet(float4(col*a, a));
          return;
       } else if(vType==5u){
-       // 飞鸟非翅部件: 物种 albedo, 着色参数与凤蝶身体完全相同
-       int bsv = clamp(vTexIdx - 52, 0, 9);
-       float3 birdBody;
-        if(bsv==0){ birdBody=float3(0.72,0.54,0.36); }
-        else if(bsv==1){ birdBody=float3(0.32,0.38,0.55); }
-        else if(bsv==2){ birdBody=float3(0.58,0.42,0.26); }
-        else if(bsv==3){ birdBody=float3(0.80,0.80,0.78); }  // 雁: 浅灰白(照图)
-        else if(bsv==4){ birdBody=float3(0.90,0.90,0.88); }
-        else if(bsv==5){ birdBody=float3(0.55,0.54,0.58); }  // 鸽: 灰蓝(照图)
-        else if(bsv==6){ birdBody=float3(0.74,0.56,0.38); }
-        else if(bsv==7){ birdBody=float3(0.16,0.21,0.16); }  // 椋鸟: 暗绿黑金属(照图)
-        else if(bsv==8){ birdBody=float3(0.90,0.91,0.93); }
-        else { birdBody=float3(0.90,0.52,0.52); }            // 火烈鸟: 粉加深(照图)
+       int bsv = clamp(vTexIdx-52,0,9);
        float bodyA = vColor.a * endFade * atmosW;
-       if(bodyA < 0.005) discard;
-       float3 col = birdBody;
-       float2 shadeUV = float2(vUV.y, 0.5);
-       if(utag < 3.0){
-        float tu = clamp((utag - 2.05) / 0.9, 0.0, 1.0);
-        float tv = vUV.y;
-        if(bsv == 1){
-            float notch = smoothstep(0.15, 0.75, tv) * (1.0 - smoothstep(0.0, 0.35, abs(tu - 0.5) * 2.0));
-            if(notch > 0.45) discard;
-            bodyA *= (1.0 - notch * 0.6);
-        }
-        float nTail = (bsv==2) ? 7.0 : (bsv==4) ? 6.0 : 5.0;
-        float stripe = abs(frac(tu * nTail + 0.5) - 0.5) * 2.0;
-        float shaft  = 1.0 - smoothstep(0.0, 0.22, stripe);
-        float endDark = smoothstep(0.72, 1.0, tv);
-        if(vAtlasColor != 0){
-         col = lerp(col, col*1.25, shaft*0.5);
-         col *= (0.90 + 0.10 * smoothstep(0.0, 0.15, tv));
-           if(bsv==1) col = lerp(col, float3(0.10,0.10,0.16), endDark*0.9);
-           else if(bsv==4) col = lerp(col, float3(0.84,0.84,0.85), endDark*0.45); // 白鹤尾白(照图)
-           else if(bsv==3) col = float3(0.30,0.26,0.22);   // 雁: 深褐尾(照图)
-           else if(bsv==7) col = float3(0.13,0.15,0.13);   // 椋鸟: 暗色尾(照图)
-           else if(bsv==5) col = float3(0.42,0.42,0.46);          // 鸽: 深灰尾(照图)
-           else col = lerp(col, col*0.45, endDark*0.7);
-        } else {
-         col = vColor.rgb * (0.5 + shaft*0.2);
-         col *= (1.0 - endDark*0.35);
-        }
-        shadeUV = float2(tu, tv);
-       } else if(utag < 4.0){
-        if(vAtlasColor != 0){
-          if(utag >= 3.89){
-           // 脚(3.9): 白鹤黑脚(照图), 火烈鸟粉, 鸥黄褐, 其余暗灰
-           if(bsv==4)      col = float3(0.16,0.15,0.14);
-           else if(bsv==9) col = float3(0.90,0.58,0.58);
-           else if(bsv==8) col = float3(0.58,0.48,0.38);
-           else            col = float3(0.25,0.22,0.18);
-          } else if(utag >= 3.75){
-           // 喙: 白鹤浅褐/椋鸟夏喙鲜黄(照图)
-           if(bsv==4)      col = float3(0.60,0.45,0.25);
-           else if(bsv==9) col = float3(0.20,0.12,0.10);
-           else if(bsv==8) col = float3(0.65,0.55,0.25);
-           else if(bsv==2) col = float3(0.20,0.15,0.10);
-           else if(bsv==7) col = float3(0.78,0.66,0.18);
-           else            col = float3(0.25,0.18,0.10);
-          } else if(utag >= 3.3){
-           // 头: 白鹤头黑连黑颈, 额/眼周红斑(照图, v 0.40-0.54=喙侧前额)
+       if(bodyA < .005) discard;
+       float t = vUV.y;
+       float heightB = utag>=4 ? (utag-4.5)/.4 : utag>=3.3 ? (utag-3.52)/.19 : (utag-3.14)/.1;
+       float back = smoothstep(-.38,.24,heightB);
+       float3 ink = float3(.083,.078,.092), ivory = float3(.94,.925,.88);
+       float3 col = ivory;
+       if(bsv==0 || bsv==6) col = lerp(float3(.82,.75,.62),bsv==0 ? float3(.46,.30,.18) : float3(.62,.49,.34),back);
+       if(bsv==1) col = lerp(float3(.95,.84,.68),float3(.105,.144,.22),back);
+       if(bsv==2) col = lerp(float3(.40,.295,.205),float3(.31,.224,.163),back);
+       if(bsv==3) col = lerp(float3(.82,.76,.66),float3(.48,.39,.31),back);
+       if(bsv==5) col = lerp(float3(.64,.64,.65),float3(.47,.48,.50),back);
+       if(bsv==7) col = lerp(float3(.18,.117,.194),float3(.096,.226,.192),back);
+       if(bsv==8 && utag>=4) col = lerp(ivory,float3(.70,.74,.79),back);
+       if(bsv==9) col = lerp(float3(1,.83,.79),float3(.97,.62,.65),back);
+       float2 shadeUV = float2(t,saturate(.5+.5*heightB));
+       if(utag<3){
+           float u = (utag-2.05)/.9;
+           shadeUV = float2(u,t);
+           if(bsv==0 || bsv==6) col = float3(.42,.315,.22);
+           if(bsv==1 || bsv==3 || bsv==7) col = float3(.14,.14,.17);
+           if(bsv==1) col = lerp(col,ivory,(1-smoothstep(.03,.11,abs(t-.66)))*(1-smoothstep(.29,.42,abs(u-.5))));
+           if(bsv==5) col = lerp(col,ink,smoothstep(.75,.83,t));
+           float vane = abs(frac(u*10)-.5)*2;
+           col *= .86+.15*(1-vane)+.1*(1-smoothstep(.02,.18,vane));
+       } else if(utag>=3.89 && utag<4){
+           col = bsv==9 ? float3(.86,.36,.41) : ink;
+       } else if(utag>=3.75 && utag<4){
+           col = bsv==7 || bsv==8 ? float3(.96,.69,.19) : bsv==4 ? float3(.59,.47,.29) : ink;
+           if(bsv==9 || bsv==2) col = lerp(ink,bsv==9 ? float3(.98,.71,.68) : float3(.84,.59,.19),smoothstep(.39,.52,t));
+       } else if(utag<3.75){
+           bool headB = utag>3.3;
+           if(bsv==0 && headB) col = lerp(ivory,float3(.41,.225,.14),smoothstep(.04,.32,heightB));
+           if(bsv==0 && heightB<-.52) col = ink;
+           if(bsv==6 && headB) col = lerp(col,ivory,1-smoothstep(.04,.16,abs(heightB-.36)));
+           if(bsv==1) col = headB ? lerp(float3(.66,.265,.15),float3(.095,.13,.19),back) : ink;
+           if(bsv==2) col = lerp(col,float3(.68,.46,.235),back*.81);
+           if(bsv==3) col = headB && t>.41 && heightB<.12 ? ivory : ink;
            if(bsv==4){
-            col = float3(0.13,0.12,0.12);
-            float rp = smoothstep(0.38,0.44,vUV.y) * (1.0 - smoothstep(0.50,0.58,vUV.y));
-            col = lerp(col, float3(0.82,0.28,0.14), rp);
+               col = lerp(ink,ivory,smoothstep(.07,.44,heightB));
+               if(headB) col = lerp(col,float3(.85,.078,.06),smoothstep(.62,.8,heightB));
            }
-           else if(bsv==1) col = float3(0.10,0.10,0.16);
-           else if(bsv==2) col = float3(0.44,0.38,0.30);
-           else if(bsv==8) col = float3(0.88,0.89,0.90);
-           } else {
-           if(bsv==4){
-            // #2336 黑覆盖-50%: 仅靠头半侧黑羽(真实丹顶鹤黑颈条带), 颈根侧还原白羽
-            float nb = smoothstep(0.14, 0.21, vUV.y);
-            col = lerp(float3(0.90,0.90,0.88), float3(0.15,0.15,0.16), nb);
+           if(bsv==5) col = headB ? float3(.29,.30,.32) : lerp(float3(.22,.28,.27),float3(.29,.255,.29),t);
+           if(headB){
+               float eye = length(float2((t-.41)*2.9,heightB-.13));
+               col = lerp(col,bsv==5 || bsv==2 ? float3(.98,.57,.14) : ink,1-smoothstep(.17,.23,eye));
+               col = lerp(col,float3(.023,.018,.018),1-smoothstep(.09,.14,eye));
            }
-           else if(bsv==1) col = float3(0.12,0.12,0.18);
-          else if(bsv==5){
-           float irid = sin(vUV.y * 14.0 + vSeed * 6.28) * 0.5 + 0.5;
-           col = lerp(float3(0.16,0.38,0.22), float3(0.38,0.16,0.38), irid);
-          }
-         }
-        } else {
-         col = vColor.rgb * 0.8;
-         if(utag >= 3.75) col = vColor.rgb * 0.35;
-        }
-       } else {
-        float bodyPos = clamp(vUV.y, 0.0, 1.0);
-        shadeUV = float2(bodyPos, vUV.y);
-        if(vAtlasColor != 0){
-         float belly = smoothstep(0.30, 0.90, bodyPos);
-         if(bsv==4||bsv==8)   col = lerp(col, float3(0.90,0.90,0.88), belly*0.5);
-         else if(bsv==0||bsv==6) col = lerp(col, float3(0.72,0.60,0.45), belly*0.4);
-          else if(bsv==3) col = lerp(col, float3(0.60,0.55,0.45), belly*0.4);
-          else if(bsv==7) col = lerp(col, float3(0.32,0.36,0.31), belly*0.4); // 椋鸟: 灰绿腹(照图)
-         else if(bsv==9)      col = lerp(col, float3(0.98,0.72,0.75), belly*0.5);
-         float furN = uPerlinNormalTex.Sample(s0, float2(bodyPos*6.0 + vSeed*0.7, vSeed*0.3)).r;
-         col *= (0.85 + furN*0.25);
-        } else {
-         col = vColor.rgb * 0.5;
-        }
        }
-        // 与凤蝶身体同一行 pbrShadeMesh 参数 (isv==1 蝴蝶身体)
-        col = pbrShadeMesh(col, shadeUV, vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
+       if(vAtlasColor==0) col = vColor.rgb*(.38+.6*dot(col,float3(.299,.587,.114)));
+       col = pbrShadeMesh(col,shadeUV,vSeed,32.0,.42,.59,0.0,.18);
         if(vAtlasColor == 0 && utag >= 4.0) col += vColor.rgb * vRim * 0.3;
         col *= uWeatherLight; // 鸟身×昼夜/天气光照 (#10077 出口统一)
         fragSet(float4(col*bodyA, bodyA));

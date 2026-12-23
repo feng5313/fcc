@@ -1431,306 +1431,139 @@ ParticleMesh generateInsectMesh(int variant) {
 }
 
 // ============================================================================
-// generateBirdMesh — 飞鸟模型 (通用真模型 + 物种morph)
-// 通用模型: bird_mesh_data.h — birds.glb bird-1 展翅滑翔姿势提取
-//   (322+16蒙皮顶点焊接81点薄壳(上下翼面/背腹壳) + 尾下双脚三棱柱,
-//    头-Z尾+Z翅±X, 展幅归一2.0)。
-// 10物种: 按真实生物学比例morph部位(z链remap: 喙/头/颈/躯干/尾 绕枢轴伸缩,
-//   x: 翼展绕翼根/躯干围度/尾展, y: 颈S曲线/头高/喙深/脚厚; 平滑混合无缝),
-//   再按morph后几何重算UV分区与法线。
-// UV分区 (VS/FS约定不可改): [0,2)翅(utag*0.5=展向0翅根..1翅尖, v: 1前缘0后缘)
-//   [2,3)尾(u横向 v根0..1梢) [3,4)头颈喙(3.1颈 3.5头 3.82-3.88喙 3.9脚)
-//   [4,5)身体(v: 0头端1尾端)
-// ============================================================================
-namespace {
-
-// 物种morph参数 — 通用模型=雀形目基准(span 2.0), 相对值
-//   wingSpan翼展 (翼平面形状=前缘/弦长曲线由bird_mesh_data.h的kSpLE/kSpCH
-//   参考图表独立精确控制, 不再用标量近似)
-//   neckLen颈长 neckDroop颈S下垂 headS头长(z) headThin头粗细(x/y截面)
-//   beakLen喙长 beakDepth喙深
-//   bodyLen躯干长 girth躯干围度(x宽+y厚)
-//   tailLen尾长 tailSpread尾展 tailFork尾叉深
-//   footLen脚后伸 footSize脚粗细
-//   overallScale整体体型(所有轴均匀, 展幅0.5~2.7拉开辨识度; 均匀缩放不改法线)
-struct BirdMorph {
-    const char* name;
-    float wingSpan;
-    float neckLen, neckThin, neckDroop, headS, headThin;
-    float beakLen, beakDepth;
-    float bodyLen, girth;
-    float tailLen, tailSpread, tailFork;
-    float footLen, footSize;
-    float overallScale;
-};
-// 生物学依据(L/展幅): 雀0.64 燕0.47 鹰0.40 雁0.51 鹤0.55 鸽0.53 鸥0.38 火烈鸟0.80
-// 长颈物种(鹤/火烈鸟/雁): neckLen大 + neckThin细 (长脖鸟颈细, 不缩细=香肠)
-// 长腿物种(鹤/火烈鸟): footLen长 + footSize细, 腿后伸超尾尖(真实飞行姿态)
-// 翼平面形状(照参考图俯视): kSpLE前缘后掠曲线/kSpCH弦长分布 — 燕镰刀锐尖/
-//   鹰宽板恒弦/鸥长尖/鸽雀短圆/火烈鸟圆头, 生成脚本描点CR采样17站
-const BirdMorph kBirdMorph[10] = {
-    // name      span  neck  thin droop  head hThin beakL beakD  body girth tailL tailS fork  footL footS scale
-    // sparrow/sparrowF: 麻雀=雀形目基准, head/headThin须为1.00(#10654: 曾误设1.90
-    //   头部x/y×1.9倍且y以0锚点缩放→喉部下缘压低1.9倍, 颈头过渡带下突=脖子下坠)
-    {"sparrow",   1.00f, 1.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0.80f, 1.00f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"swallow",   1.25f, 0.80f, 0.80f, 0.00f, 0.85f, 0.85f, 0.45f, 0.55f, 1.00f, 1.00f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
-    // eagle: 除翅膀外整体粗细减半(girth/neckThin/headThin/beakD/tailS/footS ×0.5)
-    {"eagle",     1.28f, 1.05f, 0.50f, 0.00f, 1.30f, 0.65f, 1.00f, 0.80f, 1.00f, 0.75f, 0.80f, 0.40f, 0.05f, 1.10f, 0.625f, 1.50f},
-    // goose/gooseV: 脖子连头改细一半(neckThin/headThin/beakD ×0.5)
-    {"goose",     1.50f, 2.60f, 0.36f, 0.02f, 0.90f, 0.45f, 1.15f, 0.60f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 1.00f, 1.00f, 1.15f},
-    // crane/flamingo: 风主#10654 脖子/头部改细50% (neckThin/headThin ×0.5)
-    // #2336白鹤: 颈×1.2(6.00→7.20)/腿长×2(7.80→15.60)/腿细50%(footS→0.50)
-    {"crane",     1.63f, 7.20f, 0.225f, 0.06f, 0.85f, 0.425f, 1.70f, 0.80f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 15.60f, 0.50f, 1.55f},
-    {"pigeon",    1.05f, 1.20f, 0.90f, 0.00f, 1.00f, 1.00f, 0.70f, 0.90f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0.80f, 1.00f, 1.00f, 1.00f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    // starling(#2327 雁阵→椋鸟): 参数复制鸽子(pigeon行), 头/颈/身体粗细×0.7
-    // (纤细30%: neckThin 0.90→0.63, headThin 1.00→0.70, girth 1.00→0.70)
-    {"starling",  1.05f, 1.20f, 0.63f, 0.00f, 1.00f, 0.70f, 0.70f, 0.90f, 1.00f, 0.70f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"seagull",   1.79f, 1.30f, 0.85f, 0.02f, 0.95f, 0.95f, 1.40f, 1.00f, 1.00f, 1.00f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
-    // #2336火烈鸟: 颈×1.5(7.50→11.25)/腿长×2(10.20→20.40)
-    {"flamingo",  1.46f, 11.25f, 0.200f, 0.10f, 0.75f, 0.375f, 1.30f, 0.90f, 1.00f, 1.00f, 0.45f, 1.00f, 0.05f, 20.40f, 0.90f, 1.30f},
-};
-
-float birdSs(float a, float b, float x) {          // smoothstep
-    float t = (x - a) / (b - a);
-    t = t < 0 ? 0 : (t > 1 ? 1 : t);
-    return t * t * (3 - 2 * t);
-}
-float birdChainZ(const float* xs, const float* ys, float x) {  // 单调分段线性
-    if (x <= xs[0]) return ys[0];
-    for (int i = 1; i < 7; i++)
-        if (x <= xs[i]) return ys[i - 1] + (x - xs[i - 1]) / (xs[i] - xs[i - 1]) * (ys[i] - ys[i - 1]);
-    return ys[6];
-}
-
-// 通用模型解码(进程内一次)
-struct BirdUniversal {
-    bool init = false;
-    std::vector<std::array<float, 3>> pos;
-    std::vector<int> part;
-    std::vector<uint32_t> idx;
-};
-const BirdUniversal& birdUniversal() {
-    static BirdUniversal u;
-    if (u.init) return u;
-    u.pos.resize(birddata::kVertCount);
-    u.part.resize(birddata::kVertCount);
-    for (int i = 0; i < birddata::kVertCount; i++) {
-        float f[6];
-        for (int j = 0; j < 6; j++)
-            memcpy(&f[j], &birddata::kVerts[i * 6 + j], 4);
-        u.pos[i] = {f[0], f[1], f[2]};
-        u.part[i] = birddata::kPart[i];
-    }
-    u.idx.assign(birddata::kIndices, birddata::kIndices + birddata::kIndexCount);
-    u.init = true;
-    return u;
-}
-
-} // namespace
-
 ParticleMesh generateBirdMesh(int variant) {
     variant = std::max(0, std::min(9, variant));
-    const BirdUniversal& U = birdUniversal();
-    const BirdMorph& sp = kBirdMorph[variant];
-
-    // 脊柱控制点(通用) → morph后(链式: 颈根=锚, 各区绕枢轴伸缩)
-    const float p0 = birddata::kBeakTipZ, p1 = birddata::kBeakBaseZ;
-    const float p2 = birddata::kHeadBackZ, p3 = birddata::kNeckBaseZ;
-    const float p4 = birddata::kTorsoEndZ, p5 = birddata::kTailRootZ, p6 = birddata::kTailTipZ;
-    const float q3 = p3;
-    const float q4 = q3 + (p4 - p3) * sp.bodyLen;
-    const float q5 = q4 + (p5 - p4);
-    const float q6 = q5 + (p6 - p5) * sp.tailLen;
-    const float q2 = q3 - (p3 - p2) * sp.neckLen;
-    const float q1 = q2 - (p2 - p1) * sp.headS;
-    const float q0 = q1 - (p1 - p0) * sp.beakLen;
-    const float xsC[7] = {p0, p1, p2, p3, p4, p5, p6};
-    const float ysC[7] = {q0, q1, q2, q3, q4, q5, q6};
-    const float spreadNow = birddata::kTailSpreadX * sp.tailSpread;
-
-    const int nv = (int)U.pos.size();
-    std::vector<std::array<float, 3>> V(nv);
-    // 翼根链式位移(翼随躯干morph刚性平移; 表t=0锚定GLB翼根包络)
-    const float wingRootShift = birdChainZ(xsC, ysC, birddata::kSpTab[0][0][0]) - birddata::kSpTab[0][0][0];
-    for (int i = 0; i < nv; i++) {
-        const float x = U.pos[i][0], y = U.pos[i][1], z = U.pos[i][2];
-        const float ax = fabsf(x);
-        const int part = U.part[i];
-        // 空间混合权重(原始坐标) — 保证morph场连续无裂缝
-        const float wWing = birdSs(birddata::kWingBlendX0, birddata::kWingBlendX1, ax);
-        const float wTail = birdSs(p4 - 0.04f, p5 + 0.02f, z);
-        const float wHead = birdSs(p1 - 0.02f, p1 + 0.03f, z) * (1 - birdSs(p2 - 0.03f, p2 + 0.06f, z));
-        const float wNeck = birdSs(p2 - 0.03f, p2 + 0.03f, z) * (1 - birdSs(p3 - 0.03f, p3 + 0.05f, z));
-        const float wTorso = birdSs(p3 - 0.03f, p3 + 0.05f, z) * (1 - birdSs(p4 - 0.05f, p4 + 0.03f, z));
-        const float wBeak = 1 - birdSs(p1 - 0.02f, p1 + 0.02f, z);
-        const float wFoot = (part == birddata::P_FootL || part == birddata::P_FootR) ? 1.0f : 0.0f;
-
-        // z: 脊柱链remap
-        float zn = birdChainZ(xsC, ysC, z);
-        // x: 翼展(绕翼根)/头宽/颈缩细/躯干围度/尾展 (顺序混合)
-        float xw = (x >= 0 ? 1.0f : -1.0f) * (birddata::kWingRootX + (ax - birddata::kWingRootX) * sp.wingSpan);
-        float xnew = x * sp.girth * (1 - wWing) + xw * wWing;
-        xnew = xnew * (1 - wHead) + x * sp.headThin * wHead;
-        xnew = xnew * (1 - wNeck) + x * sp.neckThin * wNeck;
-        xnew = xnew * (1 - wTail) + x * sp.tailSpread * wTail;
-        xnew = xnew * (1 - wFoot) + x * sp.footSize * wFoot;   // 脚横细
-        // y: 躯干厚(围度各向同性=截面圆)/颈缩细+颈S下垂/头高/喙深/脚粗
-        float ynew = y * (1 + (sp.girth - 1) * 1.0f * wTorso);
-        {
-            // 颈缩细: 绕颈部中轴高度中心缩放
-            float neckY0 = birddata::kBodyBotY * 0.25f;
-            float yThin = neckY0 + (y - neckY0) * sp.neckThin;
-            ynew = ynew * (1 - wNeck) + yThin * wNeck;
-        }
-        if (sp.neckDroop > 0) {
-            float t = (q3 - zn) / std::max(q3 - q2, 1e-4f);
-            t = t < 0 ? 0 : (t > 1 ? 1 : t);
-            ynew -= sp.neckDroop * 0.35f * sinf(3.14159f * t) * wNeck;
-        }
-        ynew = ynew * (1 - wHead) + y * sp.headThin * wHead;
-        ynew = ynew * (1 - wBeak) + y * sp.beakDepth * wBeak;
-        const float footG = 1.0f + (sp.girth - 1);        // 腿随躯干围度等比, 保持贴腹面
-        const float footY0 = birddata::kFootTopY * footG; // 缩细锚点=腿根(腹面)
-        float yFoot = (y * footG - footY0) * sp.footSize + footY0;
-        ynew = ynew * (1 - wFoot) + yFoot * wFoot;
-        // z: 翼平面形状 — mesh翼顶点(kSlot=站*6+f序)直查物种表(kSpTab:
-        // 17站×6弦向槽, 照参考图9控制点PCHIP采样+翼指锯齿, 生成脚本单一真源),
-        // +rootShift随躯干平移; 非翼顶点走链式remap
-        if (birddata::kSlot[i] >= 0) {
-            zn = birddata::kSpTab[variant][birddata::kSlot[i] / 6][birddata::kSlot[i] % 6]
-                 + wingRootShift;
-        }
-        zn += sp.tailFork * fabsf(xnew) / std::max(spreadNow, 1e-4f) * 0.25f * wTail * (1 - wFoot);
-        // 腿: 前端锚定尾根=翅根后端(身体后侧腹面伸出, 照参考图), footLen倍向后延伸
-        // 必须用原始z(U.pos)而非链式映射后的zn — 腿几何域[kFootFrontZ,kFootBackZ]
-        // 定义在原始空间, 吃链式值会把腿前端映射进颈区、后大半截埋进躯干/尾内
-        {
-            const float footAnchor = q5 + 0.02f;
-            zn = zn * (1 - wFoot) + (footAnchor + (z - birddata::kFootFrontZ) * sp.footLen) * wFoot;
-        }
-
-        V[i] = {xnew, ynew, zn};
-    }
-
-    const float tipXm = birddata::kWingRootX + (birddata::kWingTipX - birddata::kWingRootX) * sp.wingSpan;
-
-    // 顶点 + UV分区
+    const auto& p = birddata::birds[variant];
     ParticleMesh m;
-    m.vertices.resize(nv);
-    for (int i = 0; i < nv; i++) {
-        const float x = V[i][0], y = V[i][1], z = V[i][2];
-        const float ax = fabsf(x);
-        const int part = U.part[i];
-        float u, v;
-        if (part == birddata::P_WingL || part == birddata::P_WingR) {
-            // 翅: u=2×展向(0根..0.999尖), v=1-f (f=弦向槽序/5, 1前缘0后缘)
-            float t = (ax - birddata::kWingRootX) / std::max(tipXm - birddata::kWingRootX, 1e-4f);
-            t = t < 0 ? 0 : (t > 0.999f ? 0.999f : t);
-            float sv = 1.0f - (birddata::kSlot[i] % 6) / 5.0f;
-            u = 2.0f * t; v = sv < 0 ? 0 : (sv > 1 ? 1 : sv);
-        } else if (part == birddata::P_Tail || (z > q5 - 0.02f && part != birddata::P_FootL && part != birddata::P_FootR)) {
-            // 尾: u横向(2.05..2.95) v根0..梢1
-            float tu = 0.5f + x / (2 * std::max(spreadNow, 1e-4f));
-            tu = tu < 0 ? 0 : (tu > 1 ? 1 : tu);
-            float tv = (z - q5) / std::max(q6 - q5, 1e-4f);
-            u = 2.05f + 0.9f * tu; v = tv < 0 ? 0 : (tv > 1 ? 1 : tv);
-        } else if (part == birddata::P_Beak || z < q1) {
-            // 喙: u=3.82..3.88 (根→尖)
-            float t = (q1 - z) / std::max(q1 - q0, 1e-4f);
-            u = 3.82f + 0.06f * (t < 0 ? 0 : (t > 1 ? 1 : t)); v = 0.5f;
-        } else if (z < q2) {
-            // 头: u=3.5, v: 0.4喙侧..0.9颈侧(鹤红冠带0.55-0.78=头顶后部)
-            float t = (q1 - z) / std::max(q1 - q2, 1e-4f);
-            u = 3.5f; v = 0.4f + 0.5f * (t < 0 ? 0 : (t > 1 ? 1 : t));
-        } else if (part == birddata::P_FootL || part == birddata::P_FootR) {
-            u = 3.9f; v = 0.5f;
-        } else if (z < q3 + 0.03f) {
-            // 颈: u=3.1, v: 0根..0.35头侧
-            float t = (q3 - z) / std::max(q3 - q2, 1e-4f);
-            u = 3.1f; v = 0.35f * (t < 0 ? 0 : (t > 1 ? 1 : t));
-        } else {
-            // 躯干: u=4.5, v: 0头端..1尾端
-            float t = (q3 - z) / std::max(q3 - q4, 1e-4f);
-            u = 4.5f; v = t < 0 ? 0 : (t > 1 ? 1 : t);
+    auto& V = m.vertices;
+    auto point = [&](float x, float y, float z, float u, float v) {
+        V.push_back({x*p.span,y*p.span,z*p.span,u,v,0,0,0});
+    };
+    auto triangle = [&](int a, int b, int c) {
+        m.indices.push_back(a);
+        m.indices.push_back(b);
+        m.indices.push_back(c);
+        float x = V[b].x-V[a].x, y = V[b].y-V[a].y, z = V[b].z-V[a].z;
+        float X = V[c].x-V[a].x, Y = V[c].y-V[a].y, Z = V[c].z-V[a].z;
+        for (int i : {a,b,c}) {
+            V[i].nx += y*Z-z*Y;
+            V[i].ny += z*X-x*Z;
+            V[i].nz += x*Y-y*X;
         }
-        // overallScale: UV分区判定已按未缩放几何算完, 均匀缩放只改xyz不改法线
-        m.vertices[i] = {x * sp.overallScale, y * sp.overallScale, z * sp.overallScale, u, v, 0, 1, 0};
-    }
-    m.indices.assign(U.idx.begin(), U.idx.end());
-
-    // 法线: 面积加权平滑(索引mesh, 位置唯一)
-    {
-        std::vector<std::array<float, 3>> nrm(nv, {0, 0, 0});
-        for (size_t k = 0; k + 2 < m.indices.size(); k += 3) {
-            const auto& a = V[m.indices[k]];
-            const auto& b = V[m.indices[k + 1]];
-            const auto& c = V[m.indices[k + 2]];
-            float e1[3] = {b[0]-a[0], b[1]-a[1], b[2]-a[2]};
-            float e2[3] = {c[0]-a[0], c[1]-a[1], c[2]-a[2]};
-            float fn[3] = {e1[1]*e2[2]-e1[2]*e2[1], e1[2]*e2[0]-e1[0]*e2[2], e1[0]*e2[1]-e1[1]*e2[0]};
-            for (int j = 0; j < 3; j++) {
-                auto& n = nrm[m.indices[k + j]];
-                n[0] += fn[0]; n[1] += fn[1]; n[2] += fn[2];
+    };
+    // 独立材质环：u 编码部位和背腹高度，v 从前向后。
+    struct Ring { float z,y,w,h; };
+    auto loft = [&](float tag, float band, int sides, float offset, std::initializer_list<Ring> rings) {
+        int row = 0;
+        for (auto r : rings) {
+            int base = (int)V.size();
+            for (int i=0; i<sides; ++i) {
+                int k = std::min(i,sides-i);
+                float a = 6.2831853f*k/sides;
+                float x = 2*k==sides ? 0.f : r.w*sinf(a);
+                point(offset+(i==k ? x : -x),r.y+r.h*cosf(a),r.z,tag+band*cosf(a),row/float(rings.size()-1));
             }
-        }
-        for (int i = 0; i < nv; i++) {
-            float L = sqrtf(nrm[i][0]*nrm[i][0] + nrm[i][1]*nrm[i][1] + nrm[i][2]*nrm[i][2]);
-            if (L < 1e-12f) L = 1;
-            m.vertices[i].nx = nrm[i][0] / L;
-            m.vertices[i].ny = nrm[i][1] / L;
-            m.vertices[i].nz = nrm[i][2] / L;
-        }
-    }
-
-    m.textureIndex = 0;
-
-    // 调试: 尺寸统计 + 俯视ASCII
-    {
-        float xmin=1e9f,xmax=-1e9f,ymin=1e9f,ymax=-1e9f,zmin=1e9f,zmax=-1e9f;
-        for (const auto& v : m.vertices) {
-            xmin=std::min(xmin,v.x); xmax=std::max(xmax,v.x);
-            ymin=std::min(ymin,v.y); ymax=std::max(ymax,v.y);
-            zmin=std::min(zmin,v.z); zmax=std::max(zmax,v.z);
-        }
-        dbgPrint("[pmesh] bird v=%d %s: verts=%d idx=%d span=%.3f bodyZ=%.3f L/span=%.2f "
-                 "neck=[%.3f,%.3f] tail=[%.3f,%.3f] feet=[%.3f,%.3f]\n",
-                 variant, sp.name, nv, (int)m.indices.size(),
-                 xmax - xmin, zmax - zmin, (zmax - zmin) * 0.5f,
-                 q2, q3, q5, q6, q5 + 0.03f * sp.footLen, q5 + 0.28f * sp.footLen);
-
-        const int gw = 56, gh = 18;
-        char grid[18][57];
-        for (int r = 0; r < gh; r++) { for (int c = 0; c < gw; c++) grid[r][c] = '.'; grid[r][gw] = 0; }
-        float spanX = xmax - xmin, bodyZ = zmax - zmin;
-        if (spanX > 1e-4f && bodyZ > 1e-4f) {
-            auto plot = [&](float x, float z, char ch) {
-                int c = (int)((x - xmin) / spanX * (gw - 1) + 0.5f);
-                int r = (int)((z - zmin) / bodyZ * (gh - 1) + 0.5f);
-                r = gh - 1 - r;
-                if (c < 0 || c >= gw || r < 0 || r >= gh) return;
-                auto rank = [](char a){ return a=='H'?5:a=='N'?4:a=='B'?3:a=='W'?2:a=='T'?1:(a=='F'?1:0); };
-                if (rank(ch) >= rank(grid[r][c])) grid[r][c] = ch;
-            };
-            for (size_t k = 0; k + 2 < m.indices.size(); k += 3) {
-                const auto& a = m.vertices[m.indices[k]];
-                const auto& b = m.vertices[m.indices[k + 1]];
-                const auto& c = m.vertices[m.indices[k + 2]];
-                int pa = U.part[m.indices[k]];
-                char ch = (pa==birddata::P_WingL||pa==birddata::P_WingR) ? 'W'
-                        : (pa==birddata::P_Beak) ? 'H'
-                        : (pa==birddata::P_Neck) ? 'N'
-                        : (pa==birddata::P_Tail) ? 'T'
-                        : (pa==birddata::P_FootL||pa==birddata::P_FootR) ? 'F' : 'B';
-                for (int s = 0; s <= 10; s++)
-                    for (int t = 0; t <= 10 - s; t++) {
-                        float fs = s / 10.0f, ft = t / 10.0f, fu = 1 - fs - ft;
-                        plot(a.x*fu + b.x*fs + c.x*ft, a.z*fu + b.z*fs + c.z*ft, ch);
+            for (int i=0; i<sides; ++i) {
+                int a = base+i, b = base+(i+1)%sides;
+                if (row) {
+                    // 镜像剖分，保证两侧插值和面积加权法线一致。
+                    if (i < sides/2) {
+                        triangle(a-sides,a,b);
+                        triangle(a-sides,b,b-sides);
+                    } else {
+                        triangle(b-sides,a-sides,a);
+                        triangle(b-sides,a,b);
                     }
+                }
+                if (i>0 && i<sides-1) {
+                    if (!row) triangle(base,a,b);
+                    if (row+1==(int)rings.size()) triangle(base,b,a);
+                }
             }
-            for (int r = 0; r < gh; r++)
-                dbgPrint("[pmesh] birdTop v=%d %s %s\n", variant, sp.name, grid[r]);
+            ++row;
         }
+    };
+    float r = p.radius, c = p.chest, d = p.rump;
+    loft(4.5f,.4f,10,0,{
+        {-c,.15f*r,.48f*r,.55f*r},{-.76f*c,0,.82f*r,.94f*r},
+        {-.31f*c,-.13f*r,r,1.11f*r},{.17f*d,-.12f*r,.98f*r,1.04f*r},
+        {.55f*d,-.04f*r,.77f*r,.78f*r},{.85f*d,0,.52f*r,.47f*r},{d,0,.29f*r,.22f*r}});
+    float h = p.headR, z = -p.headZ, y = r*(variant==9 ? -.18f : .39f);
+    float n = h*(p.legs ? .48f : variant==3 ? .65f : .91f);
+    float gap = -c-z;
+    loft(3.14f,.1f,8,0,{
+        {z,y,.8f*h,.78f*h},{z+.25f*gap,y,n,n},{z+.68f*gap,.23f*r,n,1.1f*n},
+        {-c,.15f*r,.6f*r,.65f*r},{-.58f*c,0,.75f*r,.82f*r}});
+    loft(3.52f,.19f,10,0,{
+        {z-h,y,.24f*h,.29f*h},{z-.69f*h,y,.78f*h,.79f*h},{z-.14f*h,y,h,h},
+        {z+.49f*h,y,.92f*h,.92f*h},{z+.96f*h,y,.42f*h,.44f*h}});
+    float tip = z-.79f*h-p.bill;
+    float hook = variant==9 ? 1.26f : variant==2 ? .49f : .21f;
+    float depth = h*(variant==9 ? .52f : variant==4 || variant==7 ? .21f : .34f);
+    loft(3.82f,0,6,0,{
+        {tip,y-h*hook,.07f*h,.11f*depth},{tip+.31f*p.bill,y-.26f*h*hook,.23f*h,.74f*depth},
+        {z-.73f*h,y-.11f*h,.4f*h,depth}});
+    for (float side : {-1.f,1.f}) {
+        if (p.legs) {
+            float l = p.legs;
+            loft(3.94f,0,6,side*.021f,{
+                {.13f,-.035f,.014f,.015f},{.46f*l,-.051f,.009f,.01f},
+                {.88f*l,-.049f,.007f,.007f},{.92f*l,-.05f,.013f,.012f},{l,-.06f,.005f,.005f}});
+        }
+        // 横截面按前缘至后缘排列。翼尖分指与腕部共用根节点。
+        int cols = p.fingers ? p.fingers : 4;
+        auto wing = [&](float t, float f, float wz, float lift) {
+            float arch = (variant==8 ? .108f : .056f)*sinf(3.141593f*t);
+            float wy = .32f*r + arch + .072f*f*(1-f)*(1-t) + lift;
+            point(side*t,wy,wz,1.998f*t,1-f);
+        };
+        auto face = [&](int a, int b, int e) {
+            if (side>0) triangle(a,b,e); else triangle(a,e,b);
+        };
+        int root = 0;
+        for (int k=0; k<=(p.fingers ? 6 : 8); ++k) {
+            root = (int)V.size();
+            for (int j=0; j<=cols; ++j) {
+                float f = float(j)/cols;
+                wing(birddata::stations[k],f,p.leading[k]+f*(p.trailing[k]-p.leading[k]),0);
+                if (k && j) {
+                    int a = root+j-cols-2, b = root+j-1;
+                    face(a,a+1,b); face(b,a+1,b+1);
+                }
+            }
+        }
+        for (int j=0; j<p.fingers; ++j) {
+            float f = (j+.5f)/cols;
+            float reach = 1-.29f*(f-.36f)*(f-.36f);
+            float spread = (p.trailing[6]-p.leading[6])/cols;
+            float mid = p.leading[6]+spread*(j+.5f);
+            int a = root+j, b = (int)V.size();
+            for (float edge : {-.39f,.39f})
+                wing(.84f+.56f*(reach-.84f),f+edge/cols,mid+spread*edge+.021f*f,.005f);
+            wing(reach,f,mid+.046f*f+.012f,.042f*(1-f));
+            face(a,a+1,b); face(b,a+1,b+1); face(b,b+1,b+2);
+        }
+        int base = (int)V.size();
+        for (int j=0; j<=10; ++j) {
+            float f = j*.1f, u = 2.5f+side*.45f*f;
+            float end = p.tail-p.fork*(1-powf(f,variant==1 ? 3.4f : 2.f));
+            if (j%2==0) end -= .009f;
+            point(side*f*r*.45f,0,d*.57f,u,0);
+            // 深叉尾先展宽，外侧飘带沿纵向延伸，避免扇面越过相邻羽轴。
+            int stride = variant==1 ? 3 : 2;
+            if (variant==1) point(side*f*p.fan,.029f*f*f-.014f,p.tail-p.fork-.035f,u,.72f);
+            point(side*f*p.fan,.029f*f*f-.018f,end,u,1);
+            if (j) {
+                for (int k=0; k<stride-1; ++k) {
+                    int a = base+stride*(j-1)+k, b = a+stride;
+                    face(a,a+1,b); face(b,a+1,b+1);
+                }
+            }
+        }
+    }
+    for (auto& v : V) {
+        float length = sqrtf(v.nx*v.nx+v.ny*v.ny+v.nz*v.nz);
+        v.nx /= length; v.ny /= length; v.nz /= length;
     }
     return m;
 }
@@ -1778,7 +1611,8 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 395; // #2600R4: recalcMeshNormals加signed volume整体朝向校正(绕序内向法线翻正朝外, 不再依赖FS翻转链); R3: 接缝噪声同参; R2: 枕形共享轮廓; R1: 位置焊接; #2572R2: v4 name键格式(拒收直删v≤390 id键老数据); 390:#2572R1持久化收窄内置段; 389:#2527b; 388=#2527a; 387:#2510R16金羽片; 385=R14; 381=R10; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358=R16; 354:v3; 348:R7; 343:R3; 341:R1
+static const uint32_t MESH_CACHE_VERSION = 398; // 飞鸟分种网格与背腹坐标
+ // #2600R4: recalcMeshNormals加signed volume整体朝向校正(绕序内向法线翻正朝外, 不再依赖FS翻转链); R3: 接缝噪声同参; R2: 枕形共享轮廓; R1: 位置焊接; #2572R2: v4 name键格式(拒收直删v≤390 id键老数据); 390:#2572R1持久化收窄内置段; 389:#2527b; 388=#2527a; 387:#2510R16金羽片; 385=R14; 381=R10; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358=R16; 354:v3; 348:R7; 343:R3; 341:R1
 
 // #2572R2: 内置段稳定键表(编译期固定ASCII slug=枚举名小写, 禁i18n本地化名);
 // name→槽位映射只依赖此表, 与注册时序无关。

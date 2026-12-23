@@ -861,14 +861,7 @@ static Texture generateDandelionLegacyVariant(int variant, uint32_t seed) {
 // ============================================================================
 
 // ============================================================================
-// 飞鸟翅膀贴图 — 10种 (萤火虫并入流光发光模型)
-// 贴图布局 (128×128): 单侧完全展开翅膀 (与昆虫翅膀同构, 左右翅共享, VS按 x<0 镜像)
-//   u (x轴→): 0=翅根(肩) → 1=翼尖
-//   v (y轴↑): 0=后缘(trailing) → 1=前缘(leading)
-//
-// 形状: 前/后缘围成的一整块实心翅 (禁止胶囊飞羽/次级飞羽挖洞 — 那会画成香肠指).
-// RGB: 物种羽色画在实心翅上. shader 走凤蝶 pbr, 直接用 tc.rgb.
-// 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群 7椋鸟 8海鸥 9火烈鸟
+// 十种飞鸟共用的翼纹调色与插值。
 // ============================================================================
 static float bwMixf(float a, float b, float t) { return a * (1.0f - t) + b * t; }
 static float bwSmooth(float a, float b, float x) {
@@ -889,14 +882,7 @@ static void bwHsv2rgb(float h, float s, float v, float& r, float& g, float& b) {
     else { r=c+m; g=m; b=x+m; }
 }
 // ============================================================================
-// 飞鸟翅贴图 (#2241 真模型重构版)
-// 新语义: 几何定形(bird_mesh_data.h真实翼面), 贴图只提供羽色细节 → 全覆盖
-// (alpha≡1, 禁止用alpha剪影裁形 — 会把真实翼面挖洞).
-// UV约定(与generateBirdMesh一致): u=展向(0翅根..1翅尖), v=1前缘..0后缘.
-// 分区: 前缘侧覆羽带(v>0.74) / 中段次级飞羽(展向内侧) / 外侧初级飞羽(u>0.45
-// 延伸到后缘) + 物种特征(鹰指状黑初级/鹤黑外半/鸥黑翼尖/火烈鸟粉+黑尖/
-// 鸽翼bar/燕暗镰色).
-// ============================================================================
+// 飞鸟翼面：U 根到尖，V 后缘到前缘，轮廓由网格定义。
 Texture generateBirdWingVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
     const int sz = 128; // atlas 单槽 ≤128
@@ -907,16 +893,16 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
     // 调色板: c=覆羽 S=次级飞羽 P=初级飞羽 (HSV)
     struct Pal { float cH,cS,cV, sH,sS,sV, pH,pS,pV; };
     static const Pal P[10] = {
-        { 32.f,0.58f,0.78f,  28.f,0.52f,0.55f,  24.f,0.45f,0.22f }, // 雀 暖棕+黑飞羽(照图)
-        {215.f,0.45f,0.30f, 218.f,0.42f,0.24f, 220.f,0.40f,0.20f }, // 燕 黑蓝(照图)
-        { 30.f,0.55f,0.68f,  26.f,0.55f,0.50f,  22.f,0.58f,0.34f }, // 鹰 深棕(照图)
-        { 40.f,0.10f,0.85f,  30.f,0.15f,0.25f,  28.f,0.20f,0.18f }, // 雁 白覆羽+黑飞羽(照图)
-        { 40.f,0.05f,0.94f,  40.f,0.05f,0.22f, 220.f,0.06f,0.32f }, // 鹤 白+后缘黑(照图)
-        {210.f,0.12f,0.80f,  214.f,0.15f,0.66f, 218.f,0.18f,0.55f }, // 鸽 浅灰+黑bar(照图)
-        { 32.f,0.58f,0.78f,  28.f,0.52f,0.55f,  24.f,0.45f,0.22f }, // 雀群
-        {150.f,0.32f,0.34f, 275.f,0.28f,0.26f,  25.f,0.18f,0.13f }, // 椋鸟 暗绿金属覆羽+紫次级+黑褐初级(照图)
-        { 40.f,0.06f,0.93f, 200.f,0.10f,0.75f, 220.f,0.15f,0.30f }, // 海鸥 白+黑尖(照图)
-        {348.f,0.46f,0.92f, 350.f,0.48f,0.84f, 265.f,0.10f,0.30f }, // 火烈鸟 粉+黑(照图)
+        {29,.52f,.63f, 28,.48f,.42f, 24,.38f,.29f}, // 雄雀
+        {215,.45f,.30f, 218,.42f,.24f, 220,.40f,.20f}, // 家燕
+        {29,.49f,.49f, 28,.37f,.39f, 22,.28f,.24f}, // 金雕
+        {32,.27f,.60f, 29,.22f,.39f, 27,.17f,.24f}, // 加拿大雁
+        {40,.05f,.94f, 220,.12f,.16f, 40,.05f,.94f}, // 丹顶鹤
+        {215,.052f,.69f, 214,.067f,.52f, 220,.082f,.28f}, // 普通灰鸽
+        {36,.38f,.70f, 32,.35f,.52f, 28,.32f,.34f}, // 雌雀
+        {158,.34f,.27f, 275,.28f,.22f, 25,.18f,.14f}, // 椋鸟
+        {210,.09f,.79f, 210,.12f,.72f, 215,.1f,.63f}, // 银鸥
+        {352,.69f,.96f, 265,.1f,.15f, 265,.1f,.13f}, // 大红鹳
     };
     const Pal& pal = P[variant];
 
@@ -929,146 +915,63 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
             float n1 = perlin.noise(u * 7.0f, v * 7.0f) * 0.5f + 0.5f;
             float n2 = perlin2.noise(u * 18.0f, v * 18.0f) * 0.5f + 0.5f;
 
-            // 羽区混合: 覆羽(前缘带) / 次级飞羽(内展) / 初级飞羽(外展)
-            float covW = bwSmooth(0.62f, 0.74f, v);                    // v>0.74全覆羽
-            float primU = bwSmooth(0.42f, 0.58f, u);                   // 外展初级占比
-            float secW = (1.0f - covW) * (1.0f - primU);
-            float primW = (1.0f - covW) * primU;
-
-            float cr,cg,cb, sr,sg,sb, pr,pg,pb;
-            bwHsv2rgb(pal.cH, pal.cS, pal.cV, cr,cg,cb);
-            bwHsv2rgb(pal.sH, pal.sS, pal.sV, sr,sg,sb);
-            bwHsv2rgb(pal.pH, pal.pS, pal.pV, pr,pg,pb);
-            float r = cr * covW + sr * secW + pr * primW;
-            float g = cg * covW + sg * secW + pg * primW;
-            float b = cb * covW + sb * secW + pb * primW;
-
-            // 覆羽鳞片行(前缘带): 圆弧排列的细缝
-            {
-                float rows = 4.5f;
-                float rowF = fmodf(v * rows + n1 * 0.08f, 1.0f); if (rowF < 0) rowF += 1.0f;
-                float seam = bwSmooth(0.40f, 0.50f, fabsf(rowF - 0.5f) * 2.0f);
-                float dark = seam * 0.14f * covW;
-                r *= 1.0f - dark; g *= 1.0f - dark; b *= 1.0f - dark;
+            // 外翼羽轴向翼尖辐射，内翼羽轴沿弦向；覆羽分三列交叠。
+            auto vane = [](float phase) { return 2.f*(phase-floorf(phase)) - 1.f; };
+            float hand = bwSmooth(.43f,.84f,u);
+            float axis = u + (.19f*hand-.034f)*v + .006f*(n1-.5f);
+            float shaft = vane(17.f*axis);
+            float edge = fabsf(shaft);
+            float boundary = variant==9
+                ? .145f + .13f*hand + .75f*bwSmooth(.84f,.99f,u)
+                : .39f + .46f*hand + .24f*bwSmooth(.76f,.93f,u);
+            float layer = (v-boundary)*5.6f;
+            float row = floorf(layer);
+            float tile = vane((u+.05f*v)*(16.f+3.f*row)+row*.47f);
+            float arc = layer-row-.16f*tile*tile;
+            if (arc < 0) {
+                row -= 1;
+                tile = vane((u+.05f*v)*(16.f+3.f*row)+row*.47f);
+                arc = layer-row-.16f*tile*tile;
             }
-            // 次级飞羽: 平行羽轴亮线(沿展向)
-            {
-                float secId = u * 9.0f;
-                float secFrac = secId - floorf(secId);
-                float shaft = 1.0f - bwSmooth(0.0f, 0.16f, fabsf(secFrac - 0.5f) * 2.0f);
-                r = bwMixf(r, 0.93f, shaft * 0.16f * secW);
-                g = bwMixf(g, 0.90f, shaft * 0.16f * secW);
-                b = bwMixf(b, 0.83f, shaft * 0.16f * secW);
+            float cov = row>=0 ? 1.f : 0.f;
+            float cr,cg,cb,sr,sg,sb,pr,pg,pb;
+            bwHsv2rgb(pal.cH,pal.cS,pal.cV,cr,cg,cb);
+            bwHsv2rgb(pal.sH,pal.sS,pal.sV,sr,sg,sb);
+            bwHsv2rgb(pal.pH,pal.pS,pal.pV,pr,pg,pb);
+            float r = bwMixf(bwMixf(sr,pr,hand),cr,cov);
+            float g = bwMixf(bwMixf(sg,pg,hand),cg,cov);
+            float b = bwMixf(bwMixf(sb,pb,hand),cb,cov);
+            auto mark = [&](float R,float G,float B,float weight) {
+                r=bwMixf(r,R,weight); g=bwMixf(g,G,weight); b=bwMixf(b,B,weight);
+            };
+            float rim = 1.f-bwSmooth(.04f,.24f,arc);
+            float seam = bwSmooth(.69f,1.f,edge);
+            float line = 1.f-bwSmooth(.02f,.21f,edge);
+            float light = cov ? .95f+.12f*arc-.13f*tile*tile : .96f-.22f*seam+.18f*line+.075f*shaft;
+            light += .10f*(n2-.5f)+.08f*(n1-.5f);
+            if (variant==0 || variant==6) {
+                mark(.29f,.19f,.135f,cov*(1.f-tile*tile)*.74f);
+                mark(.95f,.83f,.64f,cov ? rim*(row<2 ? .91f : .33f) : seam*.6f);
+            } else if (variant==1) {
+                mark(.14f,.245f,.37f,cov*.55f);
+            } else if (variant==2 || variant==3) {
+                mark(.82f,.70f,.53f,rim*cov*.42f);
+                light *= .82f+.18f*cov;
+            } else if (variant==4) {
+                // 丹顶鹤白初级、黑次级。
+                mark(.95f,.94f,.91f,bwSmooth(.50f,.59f,axis));
+            } else if (variant==7) {
+                mark(.88f,.78f,.59f,cov*rim*(1.f-bwSmooth(.08f,.43f,fabsf(tile))));
+            } else if (variant==8) {
+                mark(.105f,.12f,.155f,bwSmooth(.79f,.82f,u+.105f*(1-v)));
+                float mirror = (u-.906f)*(u-.906f)*1200.f+(v-.55f)*(v-.55f)*19.f;
+                mark(.99f,.99f,.98f,1.f-bwSmooth(.61f,1.f,mirror));
+                mark(.99f,.99f,.98f,1.f-bwSmooth(.024f,.071f,v));
+            } else if (variant==9) {
+                mark(.12f,.10f,.145f,1.f-cov);
+                mark(1.f,.69f,.69f,bwSmooth(.82f,1.f,v)*cov);
             }
-            // 初级飞羽: 羽支纹理(弦向细纹) + 指状分离(外缘交错明暗)
-            {
-                float barb = 0.5f + 0.5f * sinf(v * 30.0f + u * 14.0f + n2 * 2.5f);
-                float bd = primW * (0.07f - 0.07f * barb);
-                r *= 1.0f - bd; g *= 1.0f - bd; b *= 1.0f - bd;
-                float fingU = bwSmooth(0.62f, 0.85f, u);
-                float fingF = fmodf(u * 14.0f, 1.0f); if (fingF < 0) fingF += 1.0f;
-                float sep = bwSmooth(0.30f, 0.44f, fabsf(fingF - 0.5f) * 2.0f) * (1.0f - bwSmooth(0.55f, 0.30f, v));
-                float fd = fingU * sep * 0.16f;
-                r *= 1.0f - fd; g *= 1.0f - fd; b *= 1.0f - fd;
-            }
-            // 前缘微亮(翅前缘羽)
-            {
-                float edge = bwSmooth(0.86f, 0.98f, v);
-                r = bwMixf(r, 0.95f, edge * 0.10f);
-                g = bwMixf(g, 0.93f, edge * 0.10f);
-                b = bwMixf(b, 0.88f, edge * 0.10f);
-            }
-
-            // === 物种特征 ===
-            if (variant == 0 || variant == 6) {
-                // 雀: 覆羽深色纵纹 + 白翼bar(照图: 白色覆羽端带)
-                float streak = fmodf(u * 11.0f + n1 * 0.3f, 1.0f); if (streak < 0) streak += 1.0f;
-                float sd = bwSmooth(0.30f, 0.12f, fabsf(streak - 0.5f) * 2.0f) * covW * 0.35f;
-                r *= 1.0f - sd; g *= 1.0f - sd; b *= 1.0f - sd * 0.8f;
-                float wbar = bwSmooth(0.40f, 0.48f, u) * (1.0f - bwSmooth(0.52f, 0.60f, u)) * covW;
-                r = bwMixf(r, 0.92f, wbar * 0.75f);
-                g = bwMixf(g, 0.90f, wbar * 0.75f);
-                b = bwMixf(b, 0.86f, wbar * 0.75f);
-            }
-            if (variant == 1) {
-                // 燕: 整体暗, 前缘窄亮线
-                float dk = 0.30f - 0.18f * bwSmooth(0.80f, 0.98f, v);
-                r *= 1.0f - dk; g *= 1.0f - dk; b *= 1.0f - dk * 0.6f;
-            }
-            if (variant == 2) {
-                // 鹰: 中段浅bar + 初级深
-                float bar = bwSmooth(0.20f, 0.30f, u) * (1.0f - bwSmooth(0.44f, 0.56f, u));
-                r = bwMixf(r, 0.90f, bar * 0.38f);
-                g = bwMixf(g, 0.84f, bar * 0.38f);
-                b = bwMixf(b, 0.72f, bar * 0.38f);
-                float tipdk = bwSmooth(0.66f, 0.82f, u) * 0.30f;
-                r *= 1.0f - tipdk; g *= 1.0f - tipdk; b *= 1.0f - tipdk;
-            }
-            if (variant == 3) {
-                // 雁: 次级羽端浅边
-                float edge2 = bwSmooth(0.22f, 0.10f, v) * (1.0f - primU);
-                r = bwMixf(r, 0.88f, edge2 * 0.30f);
-                g = bwMixf(g, 0.86f, edge2 * 0.30f);
-                b = bwMixf(b, 0.80f, edge2 * 0.30f);
-            }
-            if (variant == 7) {
-                // 椋鸟(#2327): 冬羽白斑点(覆羽羽端点状, 照图) + 绿紫金属虹彩
-                // (结构色沿展向斜条流动, 光泽感)
-                float spot = bwSmooth(0.70f, 0.80f, n2) * covW;
-                r = bwMixf(r, 0.85f, spot * 0.55f);
-                g = bwMixf(g, 0.85f, spot * 0.55f);
-                b = bwMixf(b, 0.82f, spot * 0.55f);
-                float irid = 0.5f + 0.5f * sinf(u * 9.0f + v * 5.0f + n1 * 3.0f);
-                r = bwMixf(r, 0.10f, irid * 0.30f);
-                g = bwMixf(g, 0.34f, irid * 0.30f);
-                b = bwMixf(b, 0.24f, irid * 0.30f);
-            }
-            if (variant == 4) {
-                // 白鹤(照图): 白覆羽+后缘黑次级飞羽 — #2336黑覆盖-70%(门槛下移,
-                // 黑区缩到后缘窄带, 平均黑权重≈原30%), 翼尖略淡
-                float sec = bwSmooth(0.26f, 0.06f, v);
-                sec *= 0.85f + 0.15f * bwSmooth(0.85f, 0.55f, u);
-                r = bwMixf(r, 0.10f, sec);
-                g = bwMixf(g, 0.10f, sec);
-                b = bwMixf(b, 0.11f, sec);
-            }
-            if (variant == 5) {
-                // 鸽: 两道黑翼bar
-                float d1 = fabsf(u - 0.34f), d2 = fabsf(u - 0.46f);
-                float band = bwSmooth(0.030f, 0.012f, std::min(d1, d2));
-                r = bwMixf(r, 0.30f, band * 0.62f);
-                g = bwMixf(g, 0.30f, band * 0.62f);
-                b = bwMixf(b, 0.34f, band * 0.62f);
-            }
-            if (variant == 8) {
-                // 海鸥: 翼尖黑
-                float tip = bwSmooth(0.78f, 0.90f, u + (1.0f - v) * 0.05f);
-                r = bwMixf(r, 0.20f, tip);
-                g = bwMixf(g, 0.20f, tip);
-                b = bwMixf(b, 0.22f, tip);
-            }
-            if (variant == 9) {
-                // 火烈鸟: 翼尖黑, 覆羽粉深
-                float tip = bwSmooth(0.70f, 0.84f, u + (1.0f - v) * 0.05f);
-                r = bwMixf(r, 0.22f, tip);
-                g = bwMixf(g, 0.20f, tip);
-                b = bwMixf(b, 0.24f, tip);
-                float deep = covW * 0.18f;
-                r = bwMixf(r, 0.85f, deep);
-                b = bwMixf(b, 0.50f, deep);
-            }
-
-            // 绒羽噪声
-            r *= 0.97f + 0.06f * (n2 - 0.5f);
-            g *= 0.97f + 0.06f * (n2 - 0.5f);
-            b *= 0.97f + 0.06f * (n2 - 0.5f);
-
-            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-            if (lum < 0.10f) {   // 地板0.10: 黑飞羽保持纯黑(照图), 仅防死黑
-                float scv = 0.10f / std::max(lum, 0.01f);
-                r *= scv; g *= scv; b *= scv;
-            }
-
+            r*=light; g*=light; b*=light;
             uint8_t* p = &t.data[(py * sz + px) * 4];
             p[0] = (uint8_t)(clamp01(r) * 255.0f);
             p[1] = (uint8_t)(clamp01(g) * 255.0f);

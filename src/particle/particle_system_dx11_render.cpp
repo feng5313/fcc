@@ -2582,7 +2582,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // =不透明→半透明递增; 烟雾云组变体(#2641旧云雾并入, texIdx<127)沉底键
         // (-z-1e6)恒沉mega残最前先画, 与云团相关层序保持。
         {
-            // ── 鸟(t5)专批: 正常遍(预乘over, 无深度测试同旧mega语义) ──
+            // 鸟群独立深度域：预乘混合保留淡入淡出，网格表面按深度遮挡。
             if (meshCounts_[5] > 0 && (mask & (1ull << 5)) != 0 &&
                 drawBirdPad_ > 0) {
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
@@ -2593,7 +2593,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // GPU-driven: 实例数=drawBirdPad_(哨兵范围), 顶点=鸟变体表宽
                 const int bd = (meshVarMaxVerts_[5] > 0) ? meshVarMaxVerts_[5]
                                                         : meshCounts_[5] / 10;
+                ctx->ClearDepthStencilView(gpu_->rtDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+                ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
                 dx11slot::audit("ps-inst"); ctx->DrawInstanced(bd, drawBirdPad_, 0, 0);
+                ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
