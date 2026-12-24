@@ -35,6 +35,7 @@ struct ShaderBuild {
     ID3DBlob* psRingAnalytic = nullptr;  // #2514 解析波形合成PS(细圈架构, 可选加速)
     // #3016 粒子触水事件 GPU 展开 CS (免 GPU→CPU 回读链; 缺失=事件不注入)
     ID3DBlob* csDropEvents = nullptr;
+    ID3DBlob* psShift = nullptr;     // 世界盒平流 rebase 平移
     void release();
 };
 /// 任意线程: 收集源码快照后**并行编译**产 blob(#2349; 源码经 getSourceCopy
@@ -154,6 +155,13 @@ int heightFieldRes();
 /// #10288 涟漪HF累计平流偏移 (HF UV, [0,1)): 内容不动, 消费端 -offset 采样,
 /// 注入端 +offset 回写 = 零扩散刚体平移 (ocean CB r24.zw / ps_render advUV)
 void getAdvUV(float out[2]);
+
+/// 海洋3D: 高度场是否为世界 XZ 盒 (HPWater 流体盒)
+bool worldSpaceActive();
+/// 世界盒中心 xz / 边长 m (非世界模式 size=0)
+void getWorldBox(float centerXZ[2], float sizeXZ[2]);
+/// 世界盒平流累计偏移 m (消费端 xz-adv 采样)
+void getWorldAdv(float out[2]);
 
 /// 渲染抑制 (海洋水体模式): true=仅保留仿真(落点/传播), 扭曲渲染由
 /// dx11ocean 接管水面; 跳帧缓存/场景捕获一并停用 (无渲染无需)。

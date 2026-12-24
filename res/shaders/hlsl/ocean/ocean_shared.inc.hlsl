@@ -41,11 +41,12 @@ cbuffer CB : register(b0) {
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
     float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度);
                  // zw=#2218 水流平流累计偏移(世界xz m, CPU积分 — 拖流速滑条连续)
-    float4 r24;  // #2209: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
-                 // 偏移(HF UV — 消费端 -offset 采样/注入端 +offset 回写=零扩散)
+    float4 r24;  // #2209: xy=流速向量(m/s 世界xz); zw=交互波平流
+                 // (2D: HF UV; 世界盒: 累计偏移 m)
     float4 r25;  // #2218 v5: x=级联0水平位移增益, y=级联1 (choppy滑条物理场)
+                 // w=交互波世界盒边长 m (0=图片UV 2D 高度场)
     float4 r26;  // #3028 x=太阳视直径(度 sunDiskSize), y=月亮视直径(度 moonDiskSize),
-                 // zw=保留 — 耀斑瓣宽与天体盘角尺寸卷积
+                 // zw=交互波世界盒中心 xz m
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -110,6 +111,8 @@ cbuffer CB : register(b0) {
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
 #define flowXZ       r24.xy   // #2209 水流速度向量 m/s 世界xz (含方向)
+#define rippleBoxSize r25.w   // 交互波世界盒边长 m; 0=图片UV 高度场
+#define rippleBoxC    r26.zw  // 交互波世界盒中心 xz m
 // #2218 水流平流偏移 = r23.zw (CPU 每帧积分 u·dt, 仿涟漪 r24.zw 模式):
 // 旧式 flowXZ·time 乘法在拖流速滑条时 u 突变 → 偏移瞬跳 Δu·t 整场瞬移;
 // 积分式换速只改变后续增量, 波面连续。输运速度=flowSpeed 纯值
@@ -129,7 +132,8 @@ static const float G_ACC = 9.81;
 
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
-Texture2D rippleTex : register(t2);   // 交互波高度场 (R16G16F: R=height, 图片UV各向异性空间)
+Texture2D rippleTex : register(t2);   // 交互波高度场 (R16G16F: R=height;
+                                      // 海洋3D=世界XZ盒 UV, 2D=图片UV各向异性空间)
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)
@@ -410,25 +414,38 @@ float lightCloudShadow(float2 xz, float3 L) {
     return lerp(1.0, occ, saturate(Ly * 2.5));
 }
 
+// 世界 xz → 交互波盒 UV (HPWater WorldPosToFluidUV: 盒心为原点, 边长 boxSize)
+float2 worldToRippleUV(float2 xz) {
+    return (xz - rippleBoxC) / max(rippleBoxSize, 1e-3) + 0.5;
+}
+
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
-// #10288 平流=采样域偏移: HF内容不动, 采样坐标 -r24.zw (CPU注入端同源
-// +offset 回写); WRAP采样=环流出边界回卷, 替代旧saturate钉边
-float3 interactionRipple(float2 iuv) {
+// 海洋3D: 高度场定义在世界 XZ 盒 (HPWater 流体盒), 采样 xz - 平流偏移;
+// 2D 回退: 图片 UV → HF 各向异性域, WRAP 环面。
+float3 interactionRipple(float2 iuv, float2 xz) {
     if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
-    float asp = aspect;
-    float2 hf = imageToHf(iuv, asp) - r24.zw;
     float dt_ = 2.0 / max(rippleRes, 8.0);
-    // #2795 前向差分 3 采样 (原中心差分 5 采样): 梯度求值点前移半 texel,
-    // 一阶精度对 512+ 高度场的波纹坡度视觉不可分辨; 4K 水域每 px 省 2 采样
-    float h0 = rippleTex.Sample(sampW, hf).r;
-    float hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r - h0;
-    float hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r - h0;
-    float2 g = float2(hP, hQ) / dt_;
-    // HF texel 空间物理各向同性 (imageToHf 把短轴按 aspect 压缩 → 两轴每 texel
-    // 折合显示像素相等) → 各向同性等步长的中心差分梯度已是物理坡度, 直供世界
-    // 法线, 不得再做单轴换算 (旧代码误套 ps_render 的 offset 反变换且方向相反:
-    // 竖图÷asp/横图×asp → 单轴过放大 1/asp(竖)/asp(横), 方图无感; 弱内容即撞
-    // clamp±1.5 = 非方图底部搅乱的方向性来源)。
+    float h0, hP, hQ;
+    float2 g;
+    if (rippleBoxSize >= 1.0) {
+        float2 hf = worldToRippleUV(xz - r24.zw);
+        if (any(hf < 0.0) || any(hf > 1.0)) return 0.0;
+        // CLAMP: 世界盒有限域, 出界为静水 (HPWater 海绵层外无波)
+        h0 = rippleTex.Sample(sampMask, hf).r;
+        hP = rippleTex.Sample(sampMask, hf + float2(dt_, 0)).r - h0;
+        hQ = rippleTex.Sample(sampMask, hf + float2(0, dt_)).r - h0;
+        // 高度场是 jquery 无量纲振幅; 用 HF UV 差分保持与旧交互波同量级。
+        // 若按 HPWater 米制坡度 (再除 boxSize), 法线会弱两个数量级。
+        g = float2(hP, hQ) / dt_;
+        // HF v 对齐世界 +Z; 法线坡度取 -∂h/∂z (与 FFT 法线链同号)
+        g.y = -g.y;
+    } else {
+        float2 hf = imageToHf(iuv, aspect) - r24.zw;
+        h0 = rippleTex.Sample(sampW, hf).r;
+        hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r - h0;
+        hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r - h0;
+        g = float2(hP, hQ) / dt_;
+    }
     g = clamp(g, float2(-1.5, -1.5), float2(1.5, 1.5));
     return float3(g * rippleStr * 0.55, h0);
 }
@@ -499,6 +516,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     // xzW 的全部消费点均为水面固有属性, 均应平流; 常数偏移不动 ddx/ddy)。
     // 与 vs_ocean_grid 顶点位移采样域同源平移 = 几何波峰/法线/泡沫对齐。
     // 不平流: xzPhys (云影物理点)/iuv (mask/岸距场/折射/SSR 图片空间)。
+    float2 xzRest = xzW;   // 交互波世界盒采样用未平流平面 xz
     xzW -= flowOff;
     // 采样域增益: 全屏=视觉增益(无几何位移, 假坡度×5 补观感); 网格=真顶点
     // 位移已承担大尺度起伏, 法线增益取 2.4 让光照响应与位移几何匹配
@@ -529,7 +547,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         waveGrad = ws.grad;
         jacProxy = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
     }
-    float3 rip = interactionRipple(iuv);
+    float3 rip = interactionRipple(iuv, xzRest);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
 
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)

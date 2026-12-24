@@ -306,15 +306,21 @@ struct CBEvtExpand {
     float camH;
     float oceanOn;
     float oceanWorld;
-    float pad0[2];        // 补齐 16 float = 64B (DX11 cbuffer 16B倍数)
+    float worldOn;       // 1=高度场为世界 XZ 盒
+    float boxSize;       // 世界盒边长 m
+    float boxCenter[2];  // 世界盒中心 xz m
+    float worldAdv[2];   // 世界盒平流累计偏移 m
+    float padW[4];
 };
-static_assert(sizeof(CBEvtExpand) == 64, "CBEvtExpand = 16×float = 64B");
+static_assert(sizeof(CBEvtExpand) == 96, "CBEvtExpand = 24×float = 96B");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
 ID3D11PixelShader* s_psUpdate = nullptr;
 ID3D11PixelShader* s_psRender = nullptr;
 ID3D11PixelShader* s_psWind = nullptr;   // #2419 风微波烘焙 pass
+ID3D11PixelShader* s_psShift = nullptr;  // 世界盒平流 rebase 平移
+ID3D11Buffer* s_cbShift = nullptr;
 ID3D11Buffer* s_cb = nullptr;
 ID3D11Buffer* s_cbUpdMask = nullptr;   // #2988 ps_update b1 (仿真域mask, 16B)
 ID3D11SamplerState* s_samp = nullptr;
@@ -335,6 +341,11 @@ int s_dropDiagLeft = 0; // 前 N 次落点做 GPU 峰值回读 (#2316 风主令#
 // 采样 / 注入端 +offset 回写 (半拉格朗日逐步重采样=沿流向累积低通扩散
 // → 环沿流向抹平"波纹残缺"根修)
 float s_advAccum[2] = {0.0f, 0.0f};
+// 海洋3D 世界 XZ 交互波盒 (HPWater FluidDynamics box)
+bool s_worldOn = false;
+float s_boxC[2] = {0.0f, 0.0f};
+float s_boxSize = 0.0f;
+float s_worldAdv[2] = {0.0f, 0.0f};
 
 // ── 水波高度场分辨率选择 ──────────────────────────────────────────────
 // 返回当前帧应使用的高度场边长, 并输出 speedComp(波速补偿因子)。
@@ -632,6 +643,99 @@ float s_softResetDamp = 0.92f;      // 软重置期间使用的 damp 值
 
 // ── 渲染抑制 (海洋水体模式): 仅仿真, 渲染由 dx11ocean 接管 ──
 bool s_renderSuppressed = false;
+
+// 图片UV → 世界水面 xz。网格 VS 用针孔投影 worldToImageUV, 此处取其逆:
+// tan(yaw)=(u-0.5)·2·tan(fovH/2), tan(pitch)=(horizon-v)·2·tan(fovV/2)。
+// 角度模型 skImageUVToRay 只用于全屏远场; 近场鼠标落在网格上, 必须与 xz0 同源。
+bool imageUVToWorldXZ(float iu, float iv, float dw, float dh,
+                      float& x, float& z) {
+    const float fovV = weather::params().fovVRad();
+    float hzv = s_evtPolicy.horizonV;
+    if (hzv < 0.0f) hzv = 0.0f;
+    if (hzv > 0.92f) hzv = 0.92f;
+    const float asp = (std::max)(dw, 1e-4f) / (std::max)(dh, 1e-4f);
+    const float tY = tanf(fovV * 0.5f);
+    const float fovH = proj::fovFromVFov(fovV, asp);
+    const float tX = tanf(fovH * 0.5f);
+    const float yaw = atanf((iu - 0.5f) * 2.0f * tX);
+    const float pitch = atanf((hzv - iv) * 2.0f * tY);
+    if (pitch >= -0.001f) return false;
+    const float cp = cosf(pitch);
+    const float rdx = sinf(yaw) * cp;
+    const float rdy = sinf(pitch);
+    const float rdz = cosf(yaw) * cp;
+    const float camHc = (std::max)(weather::params().camHeight,
+                                   weather::Params::kCamHeightMin);
+    float t = camHc / -rdy;
+    if (t > 1600.0f) t = 1600.0f;
+    x = rdx * t;
+    z = rdz * t;
+    return true;
+}
+
+void worldXZToRippleUV(float x, float z, float& u, float& v) {
+    const float inv = 1.0f / (std::max)(s_boxSize, 1e-3f);
+    u = (x - s_worldAdv[0] - s_boxC[0]) * inv + 0.5f;
+    v = (z - s_worldAdv[1] - s_boxC[1]) * inv + 0.5f;
+}
+
+// 线段裁进高度场 [0,1]²; 整段在盒外返回 false
+bool clipRippleSeg01(float& u0, float& v0, float& u1, float& v1) {
+    const float du = u1 - u0, dv = v1 - v0;
+    float t0 = 0.0f, t1 = 1.0f;
+    auto clip = [&](float p, float q) -> bool {
+        if (std::fabs(p) < 1e-8f) return q >= 0.0f;
+        const float r = q / p;
+        if (p < 0.0f) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+        return true;
+    };
+    if (!clip(-du, u0) || !clip(du, 1.0f - u0) ||
+        !clip(-dv, v0) || !clip(dv, 1.0f - v0))
+        return false;
+    if (t1 < t0) return false;
+    const float nu0 = u0 + t0 * du, nv0 = v0 + t0 * dv;
+    const float nu1 = u0 + t1 * du, nv1 = v0 + t1 * dv;
+    u0 = nu0; v0 = nv0; u1 = nu1; v1 = nv1;
+    return true;
+}
+
+void updateWorldBox() {
+    const bool want = weather::params().oceanEnabled && s_renderSuppressed;
+    if (!want) {
+        if (s_worldOn) {
+            s_worldOn = false;
+            s_boxSize = 0.0f;
+            s_worldAdv[0] = s_worldAdv[1] = 0.0f;
+        }
+        return;
+    }
+    const float camH = (std::max)(weather::params().camHeight,
+                                  weather::Params::kCamHeightMin);
+    float size = camH * 10.0f;
+    if (size < 96.0f) size = 96.0f;
+    if (size > 320.0f) size = 320.0f;
+    const float cx = 0.0f;
+    const float cz = size * 0.35f;   // 盒心前移, 覆盖相机前方可见水面
+    if (!s_worldOn || std::fabs(size - s_boxSize) > 1.0f) {
+        s_worldAdv[0] = s_worldAdv[1] = 0.0f;
+        if (s_heightRtv[0] && g_dx11.context) {
+            float z4[4] = {0, 0, 0, 0};
+            g_dx11.context->ClearRenderTargetView(s_heightRtv[0], z4);
+            g_dx11.context->ClearRenderTargetView(s_heightRtv[1], z4);
+        }
+    }
+    s_worldOn = true;
+    s_boxC[0] = cx;
+    s_boxC[1] = cz;
+    s_boxSize = size;
+}
+
 // (#2349) compilePS已随bg Create*违规修复移除(全部编译走blob并行路径)
 
 void releaseShaders() {
@@ -640,6 +744,8 @@ void releaseShaders() {
     SAFE_RELEASE(s_psDrop);
     SAFE_RELEASE(s_psCopy);   // 缓存 blit 纯拷贝
     SAFE_RELEASE(s_psWind);   // #2419 风微波烘焙
+    SAFE_RELEASE(s_psShift);
+    SAFE_RELEASE(s_cbShift);
     SAFE_RELEASE(s_vs);
     // #2514 批处理双 PS+附属 CB (热重载后由 adoptShaders 从新 blob 重建)
     SAFE_RELEASE(s_vsRing);
@@ -694,6 +800,7 @@ int precompileShadersImpl() {
         {"hlsl/ripples/ps_ring_analytic.hlsl", "ps_5_0"},
         // (#3016) 粒子触水事件 GPU 展开 CS (器物/3D模型浮力→水面交互波纯GPU)
         {"hlsl/ripples/cs_drop_events.hlsl", "cs_5_0"},
+        {"hlsl/ripples/ps_shift.hlsl", "ps_5_0"},
     };
     std::vector<Dx11ShTask> tasks;
     tasks.reserve(8);
@@ -1328,6 +1435,12 @@ static bool expandWaterEvents(const ImageXform& xf) {
     cb.camH = (std::max)(s_evtPolicy.camH, 0.5f);
     cb.oceanOn = s_evtPolicy.oceanOn ? 1.0f : 0.0f;
     cb.oceanWorld = (s_evtPolicy.oceanOn && s_renderSuppressed) ? 1.0f : 0.0f;
+    cb.worldOn = s_worldOn ? 1.0f : 0.0f;
+    cb.boxSize = s_boxSize;
+    cb.boxCenter[0] = s_boxC[0];
+    cb.boxCenter[1] = s_boxC[1];
+    cb.worldAdv[0] = s_worldAdv[0];
+    cb.worldAdv[1] = s_worldAdv[1];
     mapCB(s_cbEvtExpand, &cb, sizeof(cb));
 
     // 粒子 physics CS 的 u6 UAV 绑定与本帧 t0 SRV 读同源资源 → 先解绑
@@ -1413,11 +1526,12 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         // (#2514) 声场波: kind="snd" (pendingDrops.sound=true 消费时传)
         const bool isSound = kind && kind[0] == 's' && kind[1] == 'n';
         if (kind && kind[0] == 'm' && kind[1] == 'o') {          // "move"
-            // (#2514 风主令) 低档 move=离散波: 线段退化单点 (segEnd=起点 →
-            // ps_drop SDF=单点高斯, r0=σ 小圆) — 杜绝连续轨迹波/大 r0 环带尾残留
-            iu1 = iu0; iv1 = iv0;
-            if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
-            s_lowLastMoveT = nowL;
+            // 低档 2D 水波: move 退化为离散点。海洋世界盒保持线段, 木棍划水连续。
+            if (!s_worldOn) {
+                iu1 = iu0; iv1 = iv0;
+                if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
+                s_lowLastMoveT = nowL;
+            }
         }
         while (s_lowPoolN > 0 &&
                s_simSteps - s_lowPool[s_lowPoolHead].step0 > kLowVisSteps) {
@@ -1483,6 +1597,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // 环境注入): 此处是 click/move/声场/鱼群全部注入的共用路径, 跳稀会丢
     // 60% 点击落点(#9656 "点击大概率无效"根因) + 划水线段断续(十二轮前
     // jump阈值/锁存修复无效的真因 — 它们修在错误层面)
+    float worldRm = 0.0f;
     if (weather::params().oceanEnabled) {
         const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
         float hzv = s_evtPolicy.horizonV;   // #3016 锚=海洋几何地平线(main注入, 与渲染/粒子链同源)
@@ -1490,20 +1605,16 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         if (hzv > 0.92f) hzv = 0.92f;
         float sinP = sinf((hzv - iv) * fovV);   // <0=地平线下(水面)
         if (sinP < -0.02f) {                    // 贴地平线带(t>225m)不注入
-            // #2527: 世界半径换算+强度×3 仅在海洋3D真渲染消费时生效 —
-            // 低档海洋被禁用时 ps_render(2D直采)接管, 波保持图片像素域
-            // 原值 (鼠标同级观感), 否则×3过冲+换算域错配 → 大白圈过曝
             if (s_renderSuppressed) {
-                const float Rm = radiusPx * (0.65f / 20.0f);  // 世界半径 m (σ)
-                // #3012 camH: 旧硬编码4.5 vs 相机高度可调(默认10m/min2m) —
-                // 海洋真实t=camH/-sinP, 硬编码低估t→半径换算错(camH=10时
-                // 波偏小~2.2×)。与 main_dx11 粒子对齐链/海洋CB同源取值。
-                const float camHc = (std::max)(weather::params().camHeight,
-                                               weather::Params::kCamHeightMin);
-                const float t = camHc / -sinP;          // 相机距离 m
-                const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
-                radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
+                worldRm = radiusPx * (0.65f / 20.0f);  // 世界半径 m (σ)
                 strength *= 3.0f;   // #2527风主令: 海洋水波实际强度×3
+                if (!s_worldOn) {
+                    const float camHc = (std::max)(weather::params().camHeight,
+                                                   weather::Params::kCamHeightMin);
+                    const float t = camHc / -sinP;
+                    const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
+                    radiusPx = worldRm / vSpanM * dh;
+                }
             }
         } else {
             s_stOceanRej++;   // #2527统计: 地平线以上/贴线拒绝
@@ -1516,9 +1627,21 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     float L = (std::max)(dw, dh);
     float radiusUV = radiusPx / L;
     CBDrop cb = {};
-    imageUVToHf(iu0, iv0, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
-    // 线段终点映射到高度场 (图片UV→HF 为轴对齐缩放, 直线→直线, 端点直接映射)
-    imageUVToHf(iu1, iv1, dw, dh, s_perspective, cb.segEnd[0], cb.segEnd[1]);
+    if (s_worldOn && s_boxSize >= 1.0f) {
+        float x0, z0, x1, z1;
+        if (!imageUVToWorldXZ(iu0, iv0, dw, dh, x0, z0)) return;
+        if (!imageUVToWorldXZ(iu1, iv1, dw, dh, x1, z1)) return;
+        worldXZToRippleUV(x0, z0, cb.dropUV[0], cb.dropUV[1]);
+        worldXZToRippleUV(x1, z1, cb.segEnd[0], cb.segEnd[1]);
+        // 线段裁到世界盒: 起点出盒整段丢弃会把划水切成断点
+        if (!clipRippleSeg01(cb.dropUV[0], cb.dropUV[1],
+                             cb.segEnd[0], cb.segEnd[1]))
+            return;
+        radiusUV = worldRm / s_boxSize;
+    } else {
+        imageUVToHf(iu0, iv0, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
+        imageUVToHf(iu1, iv1, dw, dh, s_perspective, cb.segEnd[0], cb.segEnd[1]);
+    }
     // #10288 平流=采样域偏移: 注入写内容域 HF[c0-adv] (消费端 c-adv 采样 →
     // 注入即时屏幕显示于鼠标处, 之后波心随水流顺流而下)。旧 +adv 回写是
     // 双重根因: c0+adv 出 RTV quad 域 [0,1)²=整段无效(adv 大时)=「鼠标波
@@ -1534,20 +1657,22 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // 生效 — 低档海洋被禁用时 ps_render(直采)接管渲染, 若仍 -adv 补偿则
     // 全部波错位 -adv (adv 随 flowSpeed 持续漂移 → "越来越稀疏彻底无波",
     // 鼠标波同样错位; w3.jpg实测)。2D 接管时直写屏幕域。
-    if (weather::params().oceanEnabled && s_renderSuppressed) {
+    if (!s_worldOn && weather::params().oceanEnabled && s_renderSuppressed) {
         cb.dropUV[0] -= s_advAccum[0];
         cb.dropUV[1] -= s_advAccum[1];
         cb.segEnd[0] -= s_advAccum[0];
         cb.segEnd[1] -= s_advAccum[1];
     }
-    cb.dropUV[0] -= floorf(cb.dropUV[0]);
-    cb.dropUV[1] -= floorf(cb.dropUV[1]);
-    cb.segEnd[0] -= floorf(cb.segEnd[0]);
-    cb.segEnd[1] -= floorf(cb.segEnd[1]);
-    if (cb.segEnd[0] - cb.dropUV[0] > 0.5f) cb.segEnd[0] -= 1.0f;
-    else if (cb.dropUV[0] - cb.segEnd[0] > 0.5f) cb.segEnd[0] += 1.0f;
-    if (cb.segEnd[1] - cb.dropUV[1] > 0.5f) cb.segEnd[1] -= 1.0f;
-    else if (cb.dropUV[1] - cb.segEnd[1] > 0.5f) cb.segEnd[1] += 1.0f;
+    if (!s_worldOn) {
+        cb.dropUV[0] -= floorf(cb.dropUV[0]);
+        cb.dropUV[1] -= floorf(cb.dropUV[1]);
+        cb.segEnd[0] -= floorf(cb.segEnd[0]);
+        cb.segEnd[1] -= floorf(cb.segEnd[1]);
+        if (cb.segEnd[0] - cb.dropUV[0] > 0.5f) cb.segEnd[0] -= 1.0f;
+        else if (cb.dropUV[0] - cb.segEnd[0] > 0.5f) cb.segEnd[0] += 1.0f;
+        if (cb.segEnd[1] - cb.dropUV[1] > 0.5f) cb.segEnd[1] -= 1.0f;
+        else if (cb.dropUV[1] - cb.segEnd[1] > 0.5f) cb.segEnd[1] += 1.0f;
+    }
     // 高度场纹理空间圆形落点: 波纹在HF中各向同性传播→映射回屏幕为圆形
     // perspective扁椭圆由渲染层dHyDsy=1/stretch实现, 不影响HF传播
     // 最小texel半径: 防止亚像素点脉冲 (音乐/雨丝小落点 < 1 texel → 棋盘纹)
@@ -1705,6 +1830,27 @@ static bool lowWaveUnion(D3D11_RECT* out) {
     return true;
 }
 
+// 世界盒平流 rebase: |adv| 超过 8 texel 时整场平移, 采样偏移收回
+void rebaseWorldAdv() {
+    if (!s_worldOn || !s_psShift || !s_cbShift || s_res < 8) return;
+    const float texelM = s_boxSize / (float)s_res;
+    const float lim = texelM * 8.0f;
+    if (std::fabs(s_worldAdv[0]) < lim && std::fabs(s_worldAdv[1]) < lim) return;
+    const int sx = (int)std::floor(s_worldAdv[0] / texelM + 0.5f);
+    const int sy = (int)std::floor(s_worldAdv[1] / texelM + 0.5f);
+    if (sx == 0 && sy == 0) return;
+    float cb[4] = { (float)sx / (float)s_res, (float)sy / (float)s_res, 0, 0 };
+    // dst(uv)=src(uv-shiftUV): 内容沿 +adv 方向移动, 与消费端 xz-adv 对齐。
+    // 波方程状态完整落在当前 read 缓冲 (R=height,G=velocity), 平移一次后
+    // swap 即可; 再画一次会把已平移场再移一遍。
+    drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psShift,
+               s_heightSrv[s_read], nullptr, nullptr, nullptr, cb, sizeof(cb),
+               nullptr, nullptr);
+    std::swap(s_write, s_read);
+    s_worldAdv[0] -= (float)sx * texelM;
+    s_worldAdv[1] -= (float)sy * texelM;
+}
+
 // scissor: 低特效区域化仿真矩形 (只更新波区, stencil 邻域由 union 边距覆盖);
 // nullptr = 全幅 (非低特效原语义)
 // msk: #2988 仿真域 mask (null/srv=null → 整幅原语义: 无mask 或海洋模式)
@@ -1715,7 +1861,8 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor,
     float speedScale = (std::min)(s_waveSpeed, 1.0f);
     cb.delta[0] = d * speedScale;
     // delta只控制采样平滑度不改变传播速度(数值验证确认), perspective扁椭圆由渲染层dHyDsy实现
-    float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
+    float stretch = s_worldOn ? 1.0f
+        : (1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective)));
     cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
     // 高度耗散: damp 只衰减速度 g; 雨滴负高斯凹陷是准直流(h 偏移), 速度阻尼
@@ -1729,7 +1876,9 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor,
     cb.heightDamp = heightDamp > 0.0f ? heightDamp : dampToHeightDamp(damp);
     // #2514#11780 边缘吸收层 (风主令低中高全档去除边界反射; CLAMP边界=Neumann
     // 反射, 真实水面=辐射边界). 海洋模式不动 (WRAP环面周期=#2209 物理语义保留).
-    if (weather::params().oceanEnabled) {
+    if (s_worldOn) {
+        cb.absorb[0] = 0.10f; cb.absorb[1] = 0.12f; // HPWater 海绵层: 盒边吸收
+    } else if (weather::params().oceanEnabled) {
         cb.absorb[0] = 0.0f; cb.absorb[1] = 0.0f;   // 禁用 = 原语义
     } else {
         cb.absorb[0] = 0.04f; cb.absorb[1] = 0.10f; // 带宽4%HF域, 每步深度0.10
@@ -1784,7 +1933,7 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor,
     }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], updMaskSrv, nullptr, nullptr, &cb, sizeof(cb),
-               weather::params().oceanEnabled ? s_sampWrap : nullptr, scissor);
+               (weather::params().oceanEnabled && !s_worldOn) ? s_sampWrap : nullptr, scissor);
     g_dx11.context->PSSetConstantBuffers(1, 0, nullptr);
     std::swap(s_write, s_read);
 }
@@ -2007,6 +2156,7 @@ void ShaderBuild::release() {
     if (vsRing) vsRing->Release(); // #2514
     if (psRingAnalytic) psRingAnalytic->Release();  // #2514 细圈解析PS
     if (csDropEvents) csDropEvents->Release();      // #3016 事件展开CS
+    if (psShift) psShift->Release();
     *this = ShaderBuild{};
 }
 
@@ -2019,6 +2169,7 @@ bool compileShadersBg(ShaderBuild& b) {
     std::string vsSrc, dropSrc, updSrc, renSrc, copySrc, windSrc;
     std::string vsRingSrc, dropBatchSrc, ringAnalyticSrc;  // #2514 环形波带VS + 批注入PS + 解析合成PS
     std::string evtCsSrc;      // #3016 粒子触水事件展开CS
+    std::string shiftSrc;      // 世界盒平流 rebase
     if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop.hlsl", "ripples", dropSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_update.hlsl", "ripples", updSrc) ||
@@ -2031,9 +2182,11 @@ bool compileShadersBg(ShaderBuild& b) {
         dbgPrint("[ripples] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    Dx11ShTask tasks[10];   // #2514 九件套 + #3016 事件展开CS(可选) — GS审计: 越界防护
+    Dx11ShTask tasks[11];
     const bool hasEvtCs = shaderMgr::getSourceCopy(
         "hlsl/ripples/cs_drop_events.hlsl", "ripples", evtCsSrc);
+    const bool hasShift = shaderMgr::getSourceCopy(
+        "hlsl/ripples/ps_shift.hlsl", "ripples", shiftSrc);
     tasks[0].src = std::move(vsSrc);
     tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
     tasks[1].src = std::move(dropSrc);
@@ -2054,9 +2207,15 @@ bool compileShadersBg(ShaderBuild& b) {
     tasks[8].entry = "main"; tasks[8].target = "ps_5_0";
     int nTasks = 9;
     if (hasEvtCs) {                              // #3016 粒子触水事件展开CS
-        tasks[9].src = std::move(evtCsSrc);
-        tasks[9].entry = "main"; tasks[9].target = "cs_5_0";
-        nTasks = 10;
+        tasks[nTasks].src = std::move(evtCsSrc);
+        tasks[nTasks].entry = "main"; tasks[nTasks].target = "cs_5_0";
+        nTasks++;
+    }
+    const int shiftIdx = nTasks;
+    if (hasShift) {
+        tasks[nTasks].src = std::move(shiftSrc);
+        tasks[nTasks].entry = "main"; tasks[nTasks].target = "ps_5_0";
+        nTasks++;
     }
     std::vector<Dx11ShTask> tv(tasks, tasks + nTasks);
     std::vector<ID3DBlob*> blobs;
@@ -2076,7 +2235,14 @@ bool compileShadersBg(ShaderBuild& b) {
     b.vsRing = blobs[6];
     b.psDropBatch = blobs[7];
     b.psRingAnalytic = blobs[8];
-    b.csDropEvents = (blobs.size() > 9) ? blobs[9] : nullptr;   // #3016
+    b.csDropEvents = nullptr;
+    b.psShift = nullptr;
+    {
+        int bi = 9;
+        if (hasEvtCs && (int)blobs.size() > bi) b.csDropEvents = blobs[bi++];
+        if (hasShift && (int)blobs.size() > bi) b.psShift = blobs[bi];
+        (void)shiftIdx;
+    }
     return true;
 }
 
@@ -2150,14 +2316,32 @@ void adoptShaders(ShaderBuild& b) {
             b.psRingAnalytic->GetBufferSize(), nullptr, &s_psRingAnalytic);
     // #3016 粒子触水事件展开 CS + typed 落点槽/计数缓冲 + 参数 CB
     // (任一缺失 = s_evtResOk false → 事件不注入, CPU 落点批路径照常)
-    if (b.csDropEvents && !s_csDropEvents)
+    if (b.csDropEvents) {
+        SAFE_RELEASE(s_csDropEvents);
         g_dx11.device->CreateComputeShader(b.csDropEvents->GetBufferPointer(),
             b.csDropEvents->GetBufferSize(), nullptr, &s_csDropEvents);
+    }
+    if (s_cbEvtExpand) {
+        D3D11_BUFFER_DESC od = {};
+        s_cbEvtExpand->GetDesc(&od);
+        if (od.ByteWidth < sizeof(CBEvtExpand)) SAFE_RELEASE(s_cbEvtExpand);
+    }
     if (!s_cbEvtExpand) {
         D3D11_BUFFER_DESC d = {}; d.ByteWidth = sizeof(CBEvtExpand);
         d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         g_dx11.device->CreateBuffer(&d, nullptr, &s_cbEvtExpand);
+    }
+    if (b.psShift) {
+        SAFE_RELEASE(s_psShift);
+        g_dx11.device->CreatePixelShader(b.psShift->GetBufferPointer(),
+            b.psShift->GetBufferSize(), nullptr, &s_psShift);
+    }
+    if (!s_cbShift) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = 16;
+        d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbShift);
     }
     if (!s_evtDropsBuf) {
         D3D11_BUFFER_DESC d = {}; d.ByteWidth = 128 * 16; d.Usage = D3D11_USAGE_DEFAULT;
@@ -2526,6 +2710,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
 
+    updateWorldBox();
+
     const float L = (std::max)(xf.dw, xf.dh);
 
     float radiusPx = p.dropRadiusPx >= 0.0f ? p.dropRadiusPx : 20.0f;
@@ -2533,6 +2719,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // cap==0(特效:高/自动全开): res=1:1 显示像素对齐 (与 warmUpForFirstFrame 同源)
     float speedComp = 1.0f;
     int res = oceanResCap(pickRes(L, radiusPx, speedComp, p.resolution));
+    if (s_worldOn) {
+        // 世界盒分辨率与图片尺寸解耦: 1024² 覆盖 ~100–320m 交互域
+        res = 1024;
+        int cap = aq::rippleResCap();
+        if (cap > 0 && res > cap) res = cap;
+        speedComp = 1.0f;
+    }
     // #3074 诊断: res=64档溯源 (pickRes链逐值; 2s节流)
     {
         static double s_resDiagT = 0.0;
@@ -2637,7 +2830,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             // 默认 1.0 (非用户意图) → max(.,1.0) 保满速对齐, 显式调低仍生效
             float rel = (std::max)(p.waveSpeed, 1.0f) / 1.5f;
             if (rel > 3.0f) rel = 3.0f;
-            float wsAlign = cInt * (float)s_res / (60.0f * Su) * rel;
+            float wsAlign;
+            if (s_worldOn && s_boxSize >= 1.0f) {
+                const float texelM = s_boxSize / (float)s_res;
+                wsAlign = cInt / (60.0f * (std::max)(texelM, 1e-4f)) * rel;
+            } else {
+                wsAlign = cInt * (float)s_res / (60.0f * Su) * rel;
+            }
             if (wsAlign < 0.05f) wsAlign = 0.05f;
             // #2429续2: 低特效子步上限 12→3 — 1:1全分辨率档满池波union≈全屏,
             // psUpdate 12子步×60Hz 会到老版50%+; cap3 波前3s扩~540px 观感足解
@@ -2759,8 +2958,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             s_pendingDrops.end());
     }
 
-    // 鼠标交互: 点击=边沿触发1个落点 (独立); 移动=线段轨迹连续触发 (仅未按下时)
-    // 点击水波和轨迹水波完全独立: 按住鼠标不产生轨迹水波
+    // 鼠标交互: 点击边沿另加一次脉冲; 悬停与按住拖动都沿轨迹注入连续线段
+    // (木棍插入水面后滑动 = 点到线段 SDF, 不是一串离散点脉冲)。
     // #9656十一轮: 点击改锁存消费 — 当帧边沿或锁存(节流间隙快点击),
     // 落点用点击时刻坐标独立判定(不依赖onImage), "大概率无效"根治
     bool clickEdge = (onImage && buttonDown && !s_prevDown);
@@ -2781,34 +2980,28 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         }
     }
     if (onImage && allowNewDrops) {
-        if (!buttonDown) {
-            // 轨迹: 像插入水中的棍子划出连续线状 — 上基准点→当前点整段触发
-            // (点到线段 SDF 负高斯一次 pass 覆盖整段, 快速移动不再断点)
-            if (s_dropU < 0.0f) {
-                dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
+        // 轨迹: 插入水中的棍子划出连续线状 — 上基准点→当前点整段触发
+        // (点到线段 SDF 一次覆盖整段; 按下拖动与悬停同一条链)
+        if (s_dropU < 0.0f) {
+            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
+            s_dropU = smU;
+            s_dropV = smV;
+        } else {
+            float du = smU - s_dropU;
+            float dv = smV - s_dropV;
+            float dist = std::sqrt(du * du + dv * dv);
+            // 小位移 (<0.75 texel) 不发 pass — 静止悬停时不空转 GPU;
+            // 位移一超过阈值立即触发线段, 慢速/快速移动都连续无缝
+            if (dist >= kMoveSegMinUV) {
+                // 跨屏瞬移不拖长线, 从新点起手; 半屏内的快划仍是整段
+                bool jump = dist > 0.45f;
+                if (jump)
+                    dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
+                else
+                    dropSegAtImageUV(s_dropU, s_dropV, smU, smV, xf.dw, xf.dh,
+                                     radiusPx * 2.0f, moveStr, "move", false);
                 s_dropU = smU;
                 s_dropV = smV;
-            } else {
-                float du = smU - s_dropU;
-                float dv = smV - s_dropV;
-                float dist = std::sqrt(du * du + dv * dv);
-                // 小位移 (<0.75 texel) 不发 pass — 静止悬停时不空转 GPU;
-                // 位移一超过阈值立即触发线段, 慢速/快速移动都连续无缝
-                if (dist >= kMoveSegMinUV) {
-                    // 跨屏瞬移(跨屏/跳变, mousesample跳变重置后首段) 不拖
-                    // 长线=新划水起点; #9656十二轮: 阈值4×spacing→0.45UV
-                    // (半屏) — 快速移动正常跨多段spacing被误判jump只注入
-                    // 单点=轨迹断续("不连续/木棍划水感"根因); 真跳变(跨屏)
-                    // 仍单点起手
-                    bool jump = dist > 0.45f;
-                    if (jump)
-                        dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
-                    else
-                        dropSegAtImageUV(s_dropU, s_dropV, smU, smV, xf.dw, xf.dh,
-                                         radiusPx * 2.0f, moveStr, "move", false);
-                    s_dropU = smU;
-                    s_dropV = smV;
-                }
             }
         }
         s_prevX = smU;
@@ -3026,10 +3219,19 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         // #10288 平流=采样域偏移: 累计偏移随模拟钟推进 (HF UV, [0,1)回卷);
         // 消费端(ps_ocean/vs_grid/ps_render)以 -s_advAccum 采样, 注入端
         // 以 +s_advAccum 回写 — 高度场内容永不重采样 = 零扩散刚体平移
-        s_advAccum[0] += advPerSec[0] * (float)kSimDt;
-        s_advAccum[1] += advPerSec[1] * (float)kSimDt;
-        s_advAccum[0] -= floorf(s_advAccum[0]);
-        s_advAccum[1] -= floorf(s_advAccum[1]);
+        if (s_worldOn) {
+            const weather::Params& fpw = weather::params();
+            if (fpw.flowSpeed > 0.001f) {
+                float fd = fpw.flowDir * 3.14159265f / 180.0f;
+                s_worldAdv[0] += sinf(fd) * fpw.flowSpeed * (float)kSimDt;
+                s_worldAdv[1] += cosf(fd) * fpw.flowSpeed * (float)kSimDt;
+            }
+        } else {
+            s_advAccum[0] += advPerSec[0] * (float)kSimDt;
+            s_advAccum[1] += advPerSec[1] * (float)kSimDt;
+            s_advAccum[0] -= floorf(s_advAccum[0]);
+            s_advAccum[1] -= floorf(s_advAccum[1]);
+        }
         s_simAccum -= kSimDt;
         steps++;
         s_simSteps++;   // (#2532) 波池/union 记账钟: 1 基础步 = 波前 ws texel + 全场 hd 一次
@@ -3037,6 +3239,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (steps >= kMaxSteps) s_simAccum = 0.0;
     }
     }
+    if (s_worldOn) rebaseWorldAdv();
     }  // (#2514) rplSim scope
 
     // 海洋水体模式: 渲染抑制 — 只仿真(落点/传播), 水面像素由 dx11ocean
@@ -3165,6 +3368,19 @@ void getAdvUV(float out[2]) {   // #10288 涟漪HF累计平流偏移 (ocean CB r
     if (!out) return;
     out[0] = s_advAccum[0];
     out[1] = s_advAccum[1];
+}
+
+bool worldSpaceActive() { return s_worldOn && s_boxSize >= 1.0f; }
+
+void getWorldBox(float centerXZ[2], float sizeXZ[2]) {
+    if (centerXZ) { centerXZ[0] = s_boxC[0]; centerXZ[1] = s_boxC[1]; }
+    if (sizeXZ) { sizeXZ[0] = s_boxSize; sizeXZ[1] = s_boxSize; }
+}
+
+void getWorldAdv(float out[2]) {
+    if (!out) return;
+    out[0] = s_worldAdv[0];
+    out[1] = s_worldAdv[1];
 }
 
 void injectDelayedDrops(int count, float radiusPx, float strength,

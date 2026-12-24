@@ -54,9 +54,8 @@ float4 main(PS_IN i) : SV_Target {
         nGrad = ws.grad;
     }
 
-    // ── 交互波 (图像空间, CPU 端已随水流平流; 增益×2.0=细节级联量级
-    //    0.13m 字面对齐, 见 dx11_ripples 数值链注释) ──
-    float3 rip = interactionRipple(iuv);
+    // ── 交互波 (世界 XZ 盒高度场; 增益×2.0=细节级联量级) ──
+    float3 rip = interactionRipple(iuv, xz);
     float ripH = rip.z * rippleStr * 2.0;
 
     // ── 岸坡浅水衰减/截断 (与 vs_ocean_grid 同式) ──

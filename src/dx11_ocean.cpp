@@ -1163,9 +1163,23 @@ void frame() {
         cb.flowVX = sinf(fdir) * p.flowSpeed;
         cb.flowVZ = cosf(fdir) * p.flowSpeed;
         float adv[2] = {0.0f, 0.0f};
-        dx11ripples::getAdvUV(adv);
-        cb.rippleAdvU = adv[0];
-        cb.rippleAdvV = adv[1];
+        if (dx11ripples::worldSpaceActive()) {
+            dx11ripples::getWorldAdv(adv);
+            float boxC[2] = {0, 0}, boxS[2] = {0, 0};
+            dx11ripples::getWorldBox(boxC, boxS);
+            cb.rippleAdvU = adv[0];
+            cb.rippleAdvV = adv[1];
+            cb.hgPad[1] = boxS[0];
+            cb.pad26[0] = boxC[0];
+            cb.pad26[1] = boxC[1];
+        } else {
+            dx11ripples::getAdvUV(adv);
+            cb.rippleAdvU = adv[0];
+            cb.rippleAdvV = adv[1];
+            cb.hgPad[1] = 0.0f;
+            cb.pad26[0] = 0.0f;
+            cb.pad26[1] = 0.0f;
+        }
     }
     // r23.zw: 水流平流累计偏移 (CPU 每帧积分 u·dt)。wrap 周期=7×tile0
     // (=25×tile1, 两级联均为整数周期) — wrap 瞬间纹样无缝; 非 tile 整数倍
