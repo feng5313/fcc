@@ -586,7 +586,7 @@ void waterSection() {
     sliderF(_("泡沫量"), &p.foamAmount, 0.0f, 2.0f);
     sliderF(_("太阳耀斑"), &p.sunGlitter, 0.0f, 0.5f);
     sliderF(_("云影强度"), &p.cloudShadow, 0.0f, 1.0f);
-    sliderF(_("交互波强度"), &p.rippleStr, 0.0f, 2.0f);
+    sliderF(_("交互波强度"), &p.rippleStr, 0.0f, 20.0f);
     sliderF(_("岸边坡度"), &p.shoreSlope, 0.02f, 1.0f, "%.2f");
     commitPanelParams(gen0, p);
 }

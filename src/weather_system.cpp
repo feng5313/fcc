@@ -1735,7 +1735,7 @@ void registerEnv() {
     env.registerFloat("weather.rippleStr",
                       [] { return params().rippleStr; },
                       [](double v) { mutateParams([v](Params& p) { p.rippleStr = (float)v; }); },
-                      "交互波强度 0~2");
+                      "交互波强度 0~20, 默认10");
     env.registerFloat("weather.flowSpeed",
                       [] { return params().flowSpeed; },
                       [](double v) { mutateParams([v](Params& p) { p.flowSpeed =
