@@ -340,14 +340,9 @@ void setCloudCoverageRatio(float ratio) {
 }
 
 // 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
-// 雨=雨层云(阴, 偶有云隙) / 雪=蔽光层云(均匀亮灰, 光学较薄) /
-// 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
-// 只抬不压 (max 合并): 用户已设更厚的云不动。下限标定同 weather.lua
+// 雨/雪/冰雹统一 0.98 (旧语义 cov 标定, 近满铺厚云); 低于下限的"晴空降雨"
+// 视觉割裂。只抬不压 (max 合并): 用户已设更厚的云不动。下限标定同 weather.lua
 // cov→dens 关系 (0.35+cov×0.35)。
-// #3135: 恢复 #2525 风主令原始下限 (雨0.65/雪0.70/雹0.85, 旧语义 cov 标定) —
-// 0.85/0.90/0.75 系 #15862 面积语义标定值随 evil-merge 残留 (26d8ea1d0), 在
-// 已恢复的旧语义下等效暗幕过浓 (1d0b0f954 已根修 shader 三文件, 此处补齐);
-// 写入口改 setCloudCoverage 同步 cloudCoverageRatio (#15896)。
 // #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认 (Params 默认值单一来源),
 // 降水档遗留的阴云参数随之解除 (演进自 #2525 "关闭不回滚" 语义)。
 void setPrecipKind(int k) {
@@ -356,9 +351,9 @@ void setPrecipKind(int k) {
         if (g_liveApply) return;   // 实时天气接管: 不联动
         float covMin = 0.0f, denMin = 0.0f;
         switch (k) {
-            case 1:  covMin = 0.65f; denMin = 0.60f; break;  // 雨
-            case 3:  covMin = 0.70f; denMin = 0.55f; break;  // 雪
-            case 4:  covMin = 0.85f; denMin = 0.80f; break;  // 冰雹
+            case 1:  covMin = 0.98f; denMin = 0.60f; break;  // 雨
+            case 3:  covMin = 0.98f; denMin = 0.55f; break;  // 雪
+            case 4:  covMin = 0.98f; denMin = 0.80f; break;  // 冰雹
             default:
                 if (k == 0) {   // 关: 复位云量默认 (#2528; 默认值单一来源)
                     Params d;
