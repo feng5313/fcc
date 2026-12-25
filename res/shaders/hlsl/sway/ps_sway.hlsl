@@ -215,15 +215,17 @@ float entityDist2(float2 iuv, float4 A, float4 B, float type) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    float4 plain = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
-    if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
+    // 域外/mask 外不写 (旧 return plain 为恒等写回; captureScene 已把本区
+    // 主 RT 拷入快照, 保留 = 同值; 改 discard 省无效像素 scene 采样+写)
+    if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
 
     float mf = forestMask.Sample(sampMask, iuv).r;
     float mg = grassMask.Sample(sampMask, iuv).r;
     float m = max(mf, mg);
     // 树=有状态弹簧: 风停后 θ 自由振荡继续 (不早退); 草=呼吸底噪同理
-    if (m < 0.25) return plain;
+    if (m < 0.25) discard;
+    float4 plain = sceneTex.Sample(samp, i.uv);
 
     bool isForest = mf >= mg;
 
@@ -249,7 +251,7 @@ float4 main(PS_IN i) : SV_Target {
             bestD2 = dd; eA2 = A; eB2 = B0; bestK2 = k;
         }
     }
-    if (bestD1 > 9.0 || !(bestD1 < 1e8)) return plain;  // 远离任何实体
+    if (bestD1 > 9.0 || !(bestD1 < 1e8)) discard;  // 远离任何实体
 
     // 权重: 近端主导, 过渡带渐变 (相邻2实体位移插值 → 无缝)
     float w1 = 1.0 / (bestD1 + 0.35);
@@ -300,7 +302,7 @@ float4 main(PS_IN i) : SV_Target {
     float2 d1 = (float2(-rel1.y, rel1.x) / len1) * th1;  // 垂直方向×θ
     float2 d2 = (float2(-rel2.y, rel2.x) / len2) * th2;
 
-    if (hN1 * hN1 < 1e-4) return plain;        // mask根部行不动
+    if (hN1 * hN1 < 1e-4) discard;        // mask根部行不动
 
     // 实体场位移 (树+草全走此路 — 草复用树的摆动); 高度权重逐实体
     float bendAmp = isForest ? treeBendAmp : grassBendAmp; // 弧度→UV系数

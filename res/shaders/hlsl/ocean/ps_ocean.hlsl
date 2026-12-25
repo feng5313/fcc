@@ -19,7 +19,9 @@ struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
 float4 main(PS_IN i) : SV_Target {
     float2 iuv = pixelToImageUV(i.pos.xy);
-    if (any(iuv < 0.0) || any(iuv > 1.0)) return sceneTex.Sample(samp, i.uv);
+    // 域外/mask 外不写 (= 底图透出; 旧 return scene 采样为恒等写回, 与 #3024
+    // 「域外像素永不触碰」原则对齐改 discard, 省无效像素的采样+写带宽)
+    if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
 
     // #2191 布料变形场校正: mask/rd/BSDF 全部用校正后 UV → 海面随全图
     // 布料晃动扭动 (与天空 pass 同款; deformOn=0 布料未激活帧跳过)
@@ -27,7 +29,7 @@ float4 main(PS_IN i) : SV_Target {
         iuv = deformWarpUV(deformBuf, iuv, (int)deformDiv);
 
     float m = maskTex.Sample(sampMask, iuv).r;
-    if (m < 0.015) return sceneTex.Sample(samp, i.uv);
+    if (m < 0.015) discard;
 
     // ── #10112: 海洋几何地平线 = 水面线框 bbox 顶缘 (r21, CPU亚像素) ──
     float3 rd = skImageUVToRay(iuv, oceanHorizon, fovV, aspect);
@@ -49,7 +51,7 @@ float4 main(PS_IN i) : SV_Target {
     // 打底, 网格叠加渐隐平滑。
     float kW = camH / 4.5;
     if (r22.z > 0.5 && max(abs(xz.x), abs(xz.y)) <= r22.w - 60.0 * kW)
-        return sceneTex.Sample(samp, i.uv);
+        discard;   // 网格 pass 绘制区
 
     return OceanBSDFCore(iuv, i.uv, i.pos.xy, xzW, xz, t, rd, m,
                          sceneTex.Sample(samp, i.uv).a, 0);

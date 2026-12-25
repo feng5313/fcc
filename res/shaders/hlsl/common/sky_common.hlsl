@@ -537,6 +537,43 @@ float skMaskBlur(Texture2D tex, SamplerState smp, float2 uv, float radiusUV) {
     return tex.SampleLevel(smp, uv, mip).r;
 }
 
+// ----------------------------------------------------------------------------
+// 4×4 cubic B-spline 采样 — 双线性硬件 4 次采样精确等价实现
+// (Sigg & Hadwiger 2005 "Fast Third-Order Texture Filtering"):
+// 权重 w0..w3 两两配对 (w01=w0+w1, w23=w2+w3), 配对内权重比折算为双线性
+// 采样偏移 → 每个 1D 方向 2 次采样覆盖 4 texel; 2D 可分离 → 2×2=4 次。
+// uvw = 连续 texel 坐标 (texel 中心 = 整数, 即 cduv*dims-0.5), dims = 纹理尺寸。
+// 权重→texel 映射沿用原内联实现 (w0..w3 → floor+0..3), 逐位等价替换。
+float4 skBspline4x4(Texture2D tex, SamplerState smp, float2 uvw, float2 dims) {
+    float2 fl = floor(uvw);
+    float2 f = uvw - fl;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    float4 w = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
+                      3.0 * f3.x - 6.0 * f2.x + 4.0,
+                      -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
+                      f3.x) / 6.0;
+    float4 h = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
+                      3.0 * f3.y - 6.0 * f2.y + 4.0,
+                      -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
+                      f3.y) / 6.0;
+    float w01 = w.x + w.y, w23 = w.z + w.w;
+    float h01 = h.x + h.y, h23 = h.z + h.w;
+    // 配对覆盖 (fl+0,fl+1) / (fl+2,fl+3): 偏移 = 配对起点 + 后项权重占比
+    float ox0 = (w01 > 1e-8) ? (w.y / w01) : 0.5;
+    float ox1 = (w23 > 1e-8) ? (w.w / w23) : 0.5;
+    float oy0 = (h01 > 1e-8) ? (h.y / h01) : 0.5;
+    float oy1 = (h23 > 1e-8) ? (h.w / h23) : 0.5;
+    // texel i 中心 uv = (fl + i + 0.5) / dims
+    float2 texel = 1.0 / dims;
+    float2 c0 = (fl + 0.5) * texel;   // texel fl 中心
+    float4 r = h01 * (w01 * tex.Sample(smp, c0 + float2(ox0,      oy0) * texel)
+                    + w23 * tex.Sample(smp, c0 + float2(2.0+ox1,  oy0) * texel))
+             + h23 * (w01 * tex.Sample(smp, c0 + float2(ox0,      2.0+oy1) * texel)
+                    + w23 * tex.Sample(smp, c0 + float2(2.0+ox1,  2.0+oy1) * texel));
+    return r;
+}
+
 // 有序抖动去色带
 float skDither(float2 px) {
     return skHash12(px + 0.7) - 0.5;

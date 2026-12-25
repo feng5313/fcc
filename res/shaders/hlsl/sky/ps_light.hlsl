@@ -207,12 +207,10 @@ float3 sceneLight(float3 disp) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    float4 s = sceneTex.Sample(samp, i.uv);
-    // #2364 风主令: 光照域 = 图片内部 (iuv∈[0,1], 与 ps_sky 天空合成门控
-    // 同一刚性矩形)。图片 quad 外的阴影边距带/桌面背景属于观看环境, 不受
-    // 图片内世界昼夜光照影响; 全屏图片时 iuv 覆盖全屏, 行为与全屏版一致
+    // 光照域 = 图片内部; 域外不写 (旧 return s 为快照恒等写回, 改 discard 省采样+写)
     float2 iuv = pixelToImageUV(i.pos.xy);
-    if (any(iuv < 0.0) || any(iuv > 1.0)) return s;
+    if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
+    float4 s = sceneTex.Sample(samp, i.uv);
     // (#2564) HDR wrap: sceneLight 公式域=显示空间(gamma往返保持照片反差)
     // 线性快照先解码到显示域, 处理后编码回线性存储; LDR 分支逐字节同旧
     float3 rgb = s.rgb;
