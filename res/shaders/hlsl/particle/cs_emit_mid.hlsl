@@ -5,7 +5,7 @@
 //   宿主在include前 #define EMIT_U_{SPARK|BIRD|FISH|SNOW|FIRE|FW|GEN} 之一;
 //   跨宿主块: 鸟初速=BIRD / 鱼初速+ceE=FISH|GEN / 叶反推+mode5+switch=GEN /
 //   z分层=GEN|SPARK / 雪雹反推=SNOW / 烟花texIdx分支体=FW。
-// 声明行(tpE/aliasE/leafRT/leafZT/precipRT/meteRoll)全宿主保留
+// 声明行(tpE/aliasE/leafRT/precipRT/meteRoll)全宿主保留
 // (post段消费)。片段include点在宿主文件(本文件之后)。
 // ============================================================================
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
@@ -170,7 +170,6 @@
     if(pt==7u && e.emitShift.w > 0.5)
         vel = dir * e.emitShift.w;
     bool leafRT = false;
-    float leafZT = 0.0;
 #if defined(EMIT_U_GEN)
     // === #9954 叶族出生落点反推 (风主令: 叶/瓣/蒲/纸应落图片底部1/4) ===
     // 旧出生z=发射器带(strata±zHalf) → 落水线y=f(z)近似同值=只落中间一条屏线
@@ -284,11 +283,9 @@
                     pos.x = txL - vDriftL.x * tFallL;
                 }
                 // #3483: 器物z=目标深度精确(风z漂移不适用, 见上方模型注释);
-                // leafRT/leafZT仅叶族设(器物extra2.y=pitch轨道槽,
-                // cs_emit_post若写leafZT会污染姿态)
                 pos.z = artL ? zTL : (zTL - vDriftL.y * tFallL);
                 vel.xz *= 0.15;
-                if(!artL){ leafZT = zTL; leafRT = true; }
+                if(!artL) leafRT = true;
                 break;
             }
         }

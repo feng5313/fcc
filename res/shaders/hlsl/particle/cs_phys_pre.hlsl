@@ -6,7 +6,7 @@
 // ============================================================================
 // build-bump 2919-8: shader磁盘缓存键=FNV(入口源文本), 改 body/b2_type_params.hlsl 须递增本行才重编
 // build-bump ocean-impact-phys9: 器物入水哨兵改 extra3.w
-// build-bump ocean-impact-phys11: 导入模型触水改场景网格顶点
+// 浮态叶族由 mid 在视空间积分，pre 只更新水平速度。
 
 #include "hlsl/particle/physics/decl_core.hlsl"
     // 烟花子粒子分配器(供拖尾/爆星/星尘/陨石爆裂分配子槽)

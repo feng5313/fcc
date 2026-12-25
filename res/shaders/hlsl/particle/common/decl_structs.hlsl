@@ -1,3 +1,26 @@
+float newspaperFold(float seed, float seedN, float t, float2 wind, float speed) {
+    float ph = frac(seed * 0.013) * 6.2832;
+    float ft = t * (0.78 + 0.50 * frac(sin(seed * 0.0617) * 43758.5453));
+    float a = pow(max(0.0, sin(ft*0.45 + ph)), 8.0);
+    float b = pow(max(0.0, sin(ft*0.23 + ph*2.1)), 6.0) * 0.85;
+    float c = pow(max(0.0, sin(ft*0.71 + ph*3.3)), 7.0) * 0.7;
+    float drive = max(a, max(b, c)) + 0.12 + 0.55 * saturate(length(wind)/14.0);
+    return min(lerp(0.05, 1.50, smoothstep(0.35, 0.80, drive))
+               * (0.90 + 0.20 * seedN) * (0.80 + 0.45 * saturate(speed/700.0)), 1.75);
+}
+
+// 落叶和花瓣的碰撞、绘制共用卷曲和扭转。
+void deformLeaf(inout float3 v, inout float3 n, float2 uv, float shape, float seedN) {
+    float aspect = clamp(shape, 0.1, 1.5);
+    float curl = 0.5 + seedN * 1.3;
+    float t = uv.y * 2.0 - 1.0;
+    float bend = t*t * (0.3 + seedN*0.5) * lerp(0.4, 1.0, smoothstep(0.2, 0.8, aspect));
+    v.x = v.x * aspect + sin(uv.y*3.14 + seedN*6.28) * 0.05 * (1.0-aspect*0.5);
+    v.z = v.z * curl + bend + uv.x * (seedN-0.5) * 0.30;
+    if(aspect < 0.35) v.z += sin(uv.y*6.28 + seedN*6.28) * 0.10 * (1.0-aspect/0.35);
+    n = normalize(float3(n.xy * curl, n.z + bend*0.3));
+}
+
 // ============================================================================
 // [hlsl/particle/common/decl_structs.hlsl] 粒子系统核心结构单一真源 (#3113)
 //

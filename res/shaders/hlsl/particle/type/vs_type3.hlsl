@@ -16,7 +16,7 @@
 
             if(mode==1){
                 // Triangle: cut one corner
-                float cutDir = glMod((float)pvariant, 2.0) > 0.5 ? 1.0 : -1.0;
+                float cutDir = (pvariant & 1) != 0 ? 1.0 : -1.0;
                 if(muv.y > 0.7 && muv.x * cutDir > 0.0){
                     // clip upper-right or upper-left corner
                     float t = (muv.y - 0.7) / 0.3;

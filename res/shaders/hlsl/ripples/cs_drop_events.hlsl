@@ -38,15 +38,11 @@ float2 imgToHf(float2 iuv, float asp) {
 // 图片UV → 世界水面 xz (网格 VS 针孔投影 worldToImageUV 的逆)
 bool imageUVToWorldXZ(float2 iuv, out float2 xz) {
     float tY = tan(fovV * 0.5);
-    float fovH = 2.0 * atan(tY * max(imgAspect, 1e-4));
-    float tX = tan(fovH * 0.5);
-    float yaw = atan((iuv.x - 0.5) * 2.0 * tX);
-    float pitch = atan((horizonV - iuv.y) * 2.0 * tY);
-    if (pitch >= -0.001) return false;
-    float cp = cos(pitch);
-    float3 rd = float3(sin(yaw) * cp, sin(pitch), cos(yaw) * cp);
-    float t = min(camH / (-rd.y), 1600.0);
-    xz = rd.xz * t;
+    float tanYaw = (iuv.x - 0.5) * 2.0 * tY * max(imgAspect, 1e-4);
+    float slope = (iuv.y - horizonV) * 2.0 * tY;
+    if (slope <= 0.001) return false;
+    float range = min(camH / slope, 1600.0 * rsqrt(1.0 + slope * slope));
+    xz = float2(tanYaw, 1.0) * (range * rsqrt(1.0 + tanYaw * tanYaw));
     return true;
 }
 

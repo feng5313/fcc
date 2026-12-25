@@ -217,9 +217,6 @@
     float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
     p.extra=float4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
     p.extra2=float4(0.0,0.0,0.0,0.0); p.extra3=float4(0.0,0.0,0.0,0.0); // 扩展自定义状态槽: 出生清零(自定义状态默认无效)
-    // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
-    // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
-    if(leafRT) p.extra2.y = leafZT;
     // (#2919) sv7电场出生态(扩展槽清零之后写入): extra2=(能量1.0满格, 电离剩余0,
     // boltSeed随机, 强度S万伏/米) — #14899/#14904: **面板强度为0**(默认) 或
     // **非固定位置模式**(emitShift.w=出生位置模式, 流光域上传) 或 随机变体域

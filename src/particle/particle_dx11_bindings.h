@@ -353,7 +353,8 @@ struct alignas(16) PhysicsParams {
     float uWaterFieldInfo[2];      // +752 (场分辨率, 有水1/0)
     float uWorldScreen[2];         // +760 世界屏幕尺寸(显示空间)
     float uFishPerspSpan[2];       // +768 水域纵向范围[top,bot]
-    float _padB1_3[2];             // +776
+    int32_t uContactDynBase;       // +776
+    int32_t uPaperVariantCount;    // +780
     float uHasSceneBg;             // +784
     float uWaterMaskActive;        // +788
     float uViewAngle;              // +792 全局回退(0俯视~1仰视)

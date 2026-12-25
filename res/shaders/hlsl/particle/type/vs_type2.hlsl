@@ -71,6 +71,9 @@
             }
             // 核心(utag~1.5): 始终可见
 
+#ifdef WATER_CONTACT_CS
+            if(!vis) continue;
+#else
             if(!vis){
                 o.pos = float4(0,-10,1,1);
                 o.vUV=float2(0,0); o.vColor=float4(0,0,0,0); o.vTexIdx=0;
@@ -78,4 +81,5 @@
                 o.vWindDrv=0.0; o.vWindDir=float2(0.0,0.0);
                 return o;
             }
+#endif
         }

@@ -2686,7 +2686,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         // 启动态(s_dispValid=0无blit)趋同。动态档节流blit(下方)不受影响。
         return;
     }
-    if (!viewChanged && s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
+    // 粒子批与本帧显示的粒子纹理配对，不能推迟到下一次水波更新。
+    if (!s_evtPending && !viewChanged && s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
         blitDispFrame();   // 铺回上次扭曲画面, 消除闪烁 (视图静止=视觉恒等)
         return;
     }
@@ -2699,7 +2700,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 并跳过全部 GPU 工作; 唤醒条件 = 待处理落点 / 点击锁存 / 鼠标位移 >4px
     {
         static float s_lowBypMx = -1e9f, s_lowBypMy = -1e9f;
-        const bool wake = !s_pendingDrops.empty() || s_clickLatch ||
+        const bool wake = s_evtPending || !s_pendingDrops.empty() || s_clickLatch ||
                           (std::fabs(mouseX - s_lowBypMx) +
                            std::fabs(mouseY - s_lowBypMy)) > 4.0f;
         s_lowBypMx = mouseX;

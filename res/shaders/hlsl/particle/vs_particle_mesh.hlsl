@@ -687,30 +687,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             }
         }
 
-        if(type<=1u){
-            // 叶子/花瓣: shapeParam=aspect ratio(width/length)
-            float aspect = clamp(shapeParam, 0.1, 1.5);
-            mpos.x *= aspect;
-            // 卷曲随seed变化: 每个粒子有不同的卷曲度 (0.5~1.8倍)
-            float curlVar = 0.5 + seedN * 1.3;
-            mpos.z *= curlVar;
-            // 纵向弯曲: 叶尖更明显下垂 (宽叶比细长叶下垂更显著)
-            float bendV = muv.y*2.0-1.0;
-            float longBend = bendV*bendV * (0.3 + seedN*0.5) * lerp(0.4, 1.0, smoothstep(0.2, 0.8, aspect));
-            mpos.z += longBend;
-            // 横向不对称卷曲 (模拟叶子自然一侧弯曲更多)
-            float asymCurl = (seedN-0.5) * 0.15;
-            mpos.z += muv.x * asymCurl * 2.0;
-            // 扭曲: 沿长度方向轻微扭转 (真实落叶特征)
-            float twist = sin(muv.y*3.14 + seedN*6.28) * 0.05;
-            mpos.x += twist * (1.0-aspect*0.5);
-            mnor = normalize(float3(mnor.xy * curlVar, mnor.z + longBend*0.3));
-            // 细长叶增加纵向波浪
-            if(aspect < 0.35){
-                float wave = sin(muv.y*6.28 + seedN*6.28) * 0.10;
-                mpos.z += wave * (1.0-aspect/0.35);
-            }
-        }
+        if(type<=1u) deformLeaf(mpos, mnor, muv, shapeParam, seedN);
 
         #include "type/vs_type2.hlsl"
 
@@ -812,35 +789,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // (#2549) 纸片形变已原生内联至本标记行之后(HLSL直接实现, 原papers.lua
         // 注入代码迁入); 本hook仍保留供鱼缸扩展(owner=fish)注入使用。
         // @LUA_INJECT:vs_type_deform
-        // === #1822→#2549 原生内联: 报纸(fvidx==0) 气动V形折叠 — 纯GPU每帧 ===
-        // 折角=uTime多频呼吸(泊松感)+per-particle相位差+发射器面板风增强
-        // 阵风脉冲化(#8499风现实): 尖峰=快速折起, 谷底=完全展开驻留。
-        // ★v13占比修复(风主#8505): pow8/6/7压窄峰(sin>0.87才峰)+门槛抬高
-        //   (0.35,0.80)+基线0.12 → 可感知折叠(>29°)占比~19%/频, 三频并集~30%
-        //   — 空中2/3展开1/3折叠; 频率个体系数+相位差 → 谁在折完全随机
-        // v12个体节奏: 频率×(0.78+0.5*rndF) 每片折-展周期各异(CS同款同步)
         if(type==3u && fvidx==0){
-            float phN = frac(seed * 0.013) * 6.2832;
-            float rndF = frac(sin(seed * 0.0617) * 43758.5453);
-            float fqN = 0.78 + 0.50 * rndF;
-            float p1N = pow(max(0.0, sin(uTime * 0.45 * fqN + phN)), 8.0);
-            float p2N = pow(max(0.0, sin(uTime * 0.23 * fqN + phN * 2.1)), 6.0) * 0.85;
-            float p3N = pow(max(0.0, sin(uTime * 0.71 * fqN + phN * 3.3)), 7.0) * 0.7;
-            float pulseN = max(p1N, max(p2N, p3N));
-            // 风强度归一(粒子面板风废除 → 全局风等效向量: 微风+声浪换算0~16)
-            float wStrN = clamp(length(uGlobalWind) / 14.0, 0.0, 1.0);
-            // ★v10解锁展开(风主#8501): drive=pulse+基线+面板风(风驱动折起,
-            //   无坠速锁死); 动压改乘法深度调制: 坠越快折痕越深(气动→折叠),
-            //   但pulse谷底foldAng≈0强制完全展开 — 真双向: 风折/坠深/风停展开
-            float dynN = clamp(length(pVel) / 700.0, 0.0, 1.0);
-            float driveN = clamp(pulseN + 0.12 + 0.55 * wStrN, 0.0, 1.0);
-            // v13: 基线0.18→0.12(谷底更彻底展开); 面板风0.5→0.55(风=折叠主因)
-            // 深折1.62→1.50rad(86°, 细条不至于过分)
-            float foldAng = min(lerp(0.05, 1.50, smoothstep(0.35, 0.80, driveN))
-                          * (0.90 + 0.20 * seedN)
-                          * (0.80 + 0.45 * dynN), 1.75);
-            // #2551 落水展平: 浮态起0.6s摊平V折(表面张力摊开, 水面不再折叠)
-            foldAng *= paperFlatW;
+            float foldAng = newspaperFold(seed, seedN, uTime, uGlobalWind, length(pVel)) * paperFlatW;
             if(foldAng > 0.002){
                 // ★v9对折几何修复(风主#8492): 真对折=两翼绕竖直折痕相向合拢 →
                 // 位置z同向(两翼同侧向后窝, ∧形折痕朝相机突出), 与法线旋转严格

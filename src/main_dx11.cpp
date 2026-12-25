@@ -4224,13 +4224,10 @@ static void frameRipplesSimStep(dx11ripples::Params& rp, float rippleBreeze,
     // 内 cs_drop_events GPU 展开 → 与 CPU 落点合并单次全幅批注入。
     // 免 staging Copy+Query+Map/CPU队列/drain/逐落点全幅 pass
     // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
-    if (s_oceanSplit && particles::g_particleSystem &&
-        particles::g_particleSystem->hasRenderableParticles()) {
-        dx11ripples::setParticleWaterEvents(
-            particles::g_particleSystem->waterEventsSrv(), ep);
-    } else {
-        dx11ripples::setParticleWaterEvents(nullptr, ep);
-    }
+    auto* ps = particles::g_particleSystem;
+    void* events = ps ? ps->takeWaterEventsSrv() : nullptr;
+    dx11ripples::setParticleWaterEvents(
+        s_oceanSplit && ps && ps->hasRenderableParticles() ? events : nullptr, ep);
     dx11ripples::frame(mx, my, inside, down, rp);
 }
 

@@ -185,7 +185,8 @@ cbuffer PhysicsParams : register(b1) {
     float2 uWaterFieldInfo;    // (分辨率, 有水1/无水0) bindWaterMaskUniforms
     float2 uWorldScreen;       // 世界屏幕尺寸(显示空间=粒子世界坐标域)
     float2 uFishPerspSpan;     // 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) 游速透视衰减参考域
-    float2 _padB1_3;
+    int uContactDynBase;
+    int uPaperVariantCount;
     // --- 标量四元组 ---
     float uHasSceneBg;      // 1=背景已上传, 可供暗部亮度采样
     float uWaterMaskActive; // 1=水面线框mask激活

@@ -125,7 +125,12 @@
         }
         posPreSwim = pos;
         velStep = vel;
-        pos += vel*dt*sparkSpdMul;
+        // 漂浮叶族的视深和屏幕位移由 c2 统一积分；轻飘物保留水平风力。
+        if(type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5){
+            vel.y = 0.0;
+        } else {
+            pos += vel*dt*sparkSpdMul;
+        }
 
         // 4种陨石拖尾/发光互不相同: per-variant 拖尾风格 —
         //   6陨铁=稀疏迸溅金属火花(40Hz 大角度散射 短命白黄)

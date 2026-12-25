@@ -1263,8 +1263,10 @@ public:
     // dx11ripples::setParticleWaterEvents, 由 cs_drop_events 在 GPU 展开为水波
     // 落点槽 (纯GPU: 免 staging 回读/CPU队列/drain/injectDropAt 逐落点全幅pass)。
     // kind: 1=叶族轻物(雨滴基准轻微化) 2=浮力器物(物理σ直出) 3=陨石
-    void* waterEventsSrv() {
-        return gpu_ ? (void*)gpu_->waterEvents.srv : nullptr;   // 未建=nullptr
+    void* takeWaterEventsSrv() {
+        if (!gpu_ || !gpu_->waterEventsReady) return nullptr;
+        gpu_->waterEventsReady = false;
+        return gpu_->waterEvents.srv;
     }
 
     // 全局环境光颜色(图片平均色) + 环境光系数
@@ -1704,6 +1706,7 @@ private:
         ID3D11ShaderResourceView* typeIdxSrv[4] = {nullptr, nullptr, nullptr, nullptr};
         ID3D11UnorderedAccessView* typeIdxUav[4] = {nullptr, nullptr, nullptr, nullptr};
         Buf aliveCounter;      // uint[16] t7 (mesh/bb/hail/fish/flake/bird/insect/paper/smoke alive, #2597 B1 stride36)
+        bool waterEventsReady = false;
         Buf waterEvents;       // uint[4+256*4] (#9888 触水事件: count + float4位型)
         Buf luaSpawnStage;     // RAW 16+2048×80 (binding17 staging)
         Buf luaSetStateStage;  // RAW 16+2048×48 (binding18 staging)

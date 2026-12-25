@@ -78,100 +78,73 @@ float3 oceanSurfPx(float2 posXY, float zPx) {
     float dM   = max(uOceanAlignA.z * viewZ, 1e-3);
     float s    = clamp(-uOceanAlignA.y / dM, -0.9995, 0.9995);
     float pc   = asin(s);
-    float vC   = oceanVFromPitch(pc, oceanAnchorV(), uOceanAlignB.y);
+    float slope = s * rsqrt(1.0 - s*s);
+    float vC = oceanAnchorV() - slope / (2.0 * oceanTanHalfFov(uOceanAlignB.y));
     return float3((0.5 - vC) * uCollision2.x, pc, dM);
 }
 float2 oceanHitUV(float2 posScr, float floorYW) {
     return float2(posScr.x, floorYW) * uOceanAlignC.xy + uOceanAlignC.zw;
 }
-// VS mesh: mul(v, Rx) then Rz; 叶族再乘视角 Rx。返回旋转后最低局部 y。
-float orientedLowestY(float hx, float hy, float hz,
-                      float pit, float rol, float viewA) {
-    float cp = cos(pit), sp = sin(pit);
-    float cr = cos(rol), sr = sin(rol);
-    float cv = cos(viewA), sv = sin(viewA);
-    float minY = 1e9;
-    [unroll] for (int i = 0; i < 8; i++) {
-        float x = ((i & 1) != 0) ? hx : -hx;
-        float y = ((i & 2) != 0) ? hy : -hy;
-        float z = ((i & 4) != 0) ? hz : -hz;
-        float y1 = y * cp + z * sp;
-        float z1 = -y * sp + z * cp;
-        float y2 = -x * sr + y1 * cr;
-        float y3 = y2 * cv - z1 * sv;
-        minY = min(minY, y3);
-    }
-    return minY;
-}
-// 器物/导入模型 VS: Rx(extra2.y) → Ry(extra2.x) → Rz(roll)
-float orientedHullLowestY(float4 hull, float pit, float yaw, float rol) {
-    float cp = cos(pit), sp = sin(pit);
-    float cy = cos(yaw), sy = sin(yaw);
-    float cr = cos(rol), sr = sin(rol);
-    float minY = 1e9;
-    [unroll] for (int i = 0; i < 8; i++) {
-        float x = ((i & 1) != 0) ? hull.x : -hull.x;
-        float y = ((i & 2) != 0) ? hull.z : hull.y;
-        float z = ((i & 4) != 0) ? hull.w : -hull.w;
-        float y1 = y * cp + z * sp;
-        float z1 = -y * sp + z * cp;
-        float x2 = x * cy - z1 * sy;
-        float z2 = x * sy + z1 * cy;
-        float y3 = -x2 * sr + y1 * cr;
-        minY = min(minY, y3);
-    }
-    return minY;
-}
-// 触水最低点=VS同源网格顶点旋转后的最低 y；无网格时返回 1e9
-float meshContactLowestY(uint ty, float texIdx, float pit, float yaw,
-                         float rol, float viewA, bool leafChain) {
+#ifdef WATER_CONTACT_CS
+// xy 为可见最低顶点的 RT 像素坐标，z 为投影比例。
+float3 meshWaterContact(uint ty, float texIdxF, float pit, float yaw,
+                        float rol, float viewA, uint type, float3 center,
+                        float scalePx, float shape, float seed, float seedN, float contactSpeed) {
+    bool leafChain = type <= 3u;
+    float camera = 2.0 * max(uWorldScreen.y, uCollision2.x);
+    float3 lowest = float3(0.0, 1e9, 1.0);
     int ti = (int)min(ty, 63u);
-    int sv = meshInfo[ti].x;
-    int nv = meshInfo[ti].y;
-    if (nv <= 0) return 1e9;
+    int4 info = meshInfo[ti];
+    int sv = info.x, nv = info.y;
+    if (nv <= 0) return lowest;
     int tb = uTexBaseAt(ti);
-    int fvidx = (tb >= 0) ? clamp((int)texIdx - tb, 0, 255) : 0;
-    if (meshInfo[ti].z < 0) {
-        int meshVarCnt = -meshInfo[ti].z;
-        int mvidx = (meshVarCnt > 0 && fvidx >= meshVarCnt) ? meshVarCnt - 1 : fvidx;
-        int v0 = meshVarOff[ti * 258 + mvidx];
-        int v1 = (mvidx < 255) ? meshVarOff[ti * 258 + mvidx + 1]
-                               : meshVarOff[ti * 258 + 256];
-        sv += v0;
-        nv = v1 - v0;
-    } else if (meshInfo[ti].z > 0
-               && (ti == 16 || ti == 5 || ti == 8 || ti == 6)) {
-        nv = meshInfo[ti].z;
+    int fvidx = tb >= 0 ? clamp((int)texIdxF - tb, 0, 255) : 0;
+    if (type == 3u && texIdxF >= uContactDynBase && tb >= 0 &&
+        (uPaperVariantCount <= 0 || texIdxF >= tb + uPaperVariantCount))
+        fvidx = clamp((int)texIdxF - (uContactDynBase - 10), 10, 15);
+    if (info.z < 0) {
+        int off = ti * 258 + min(fvidx, -info.z - 1);
+        sv += meshVarOff[off];
+        nv = meshVarOff[off + 1] - meshVarOff[off];
+    } else if (info.z > 0 && (ti == 16 || ti == 5 || ti == 8 || ti == 6)) {
+        nv = info.z;
         sv += fvidx * nv;
     }
-    if (nv <= 0) return 1e9;
     float cp = cos(pit), sp = sin(pit);
     float cy = cos(yaw), sy = sin(yaw);
-    float cr = cos(rol), sr = sin(rol);
+    float cr = info.w >= 2 ? 1.0 : cos(rol);
+    float sr = info.w >= 2 ? 0.0 : sin(rol);
     float cv = cos(viewA), svv = sin(viewA);
-    bool scenePose = meshInfo[ti].w >= 2;
-    float minY = 1e9;
     [loop] for (int vi = 0; vi < nv; vi++) {
-        float3 mpos = meshVerts[(sv + vi) * 2].xyz;
-        float y3;
+        float4 d0 = meshVerts[(sv + vi) * 2];
+        float3 mpos = d0.xyz;
         if (leafChain) {
-            float y1 = mpos.y * cp + mpos.z * sp;
-            float z1 = -mpos.y * sp + mpos.z * cp;
-            float y2 = -mpos.x * sr + y1 * cr;
-            y3 = y2 * cv - z1 * svv;
-        } else if (scenePose) {
-            // 场景模型VS: Rx(pitch)后Ry(yaw), Ry不改y, 且不吃roll
-            y3 = mpos.y * cp + mpos.z * sp;
-        } else {
-            float y1 = mpos.y * cp + mpos.z * sp;
-            float z1 = -mpos.y * sp + mpos.z * cp;
-            float x2 = mpos.x * cy - z1 * sy;
-            y3 = -x2 * sr + y1 * cr;
+            float4 d1 = meshVerts[(sv + vi) * 2 + 1];
+            float2 muv = float2(d0.w, d1.x);
+            float3 mnor = d1.yzw;
+            if(type <= 1u) deformLeaf(mpos, mnor, muv, shape, seedN);
+            #include "hlsl/particle/type/vs_type2.hlsl"
+            float paperFlatW = 1.0;
+            #include "hlsl/particle/type/vs_type3.hlsl"
+            if(type == 3u && fvidx == 0){
+                float fold = newspaperFold(seed, seedN, uWindParams.z, uGlobalWind.xy, contactSpeed);
+                mpos.z -= abs(mpos.x) * sin(fold);
+                mpos.x *= cos(fold);
+            }
         }
-        minY = min(minY, y3);
+        float y1 = mpos.y * cp + mpos.z * sp;
+        float z1 = -mpos.y * sp + mpos.z * cp;
+        float x2 = mpos.x * cy - z1 * sy;
+        float z2 = mpos.x * sy + z1 * cy;
+        float y3 = -x2 * sr + y1 * cr;
+        float3 rp = float3(x2 * cr + y1 * sr, y3 * cv - z2 * svv, y3 * svv + z2 * cv);
+        float3 world = center + rp * scalePx;
+        float proj = leafChain ? camera / max(camera - world.z, camera * 0.08) : 1.0;
+        if (world.y * proj < lowest.y) lowest = float3(world.xy * proj, proj);
     }
-    return minY;
+    return lowest;
 }
+#endif
 // 冲击坑深 a = ½mv² / (ρw g π σ²)
 float impactAmpM(float massKg, float vMs, float sigmaM) {
     float sig = max(sigmaM, 1e-4);

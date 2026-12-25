@@ -4019,17 +4019,13 @@ void ParticleSystem::update(float dt) {
 
     // (#3323) 生物网格计数器[83..86]清零已并入帧首physDefragPass的counters
     // 多段单dispatch(defrag门关闭时其内独立补清) — 原独立clearUavRangeDX删除
-    // #9888 水面事件: 帧首清零count(物理CS原子append, 本帧末回读) —
-    // GPU侧ClearUAV整buffer(count+全部事件槽; CPU部分box实测真GPU驱动上蒸发)
-    // (#2540诊断) FCC_PQ_WE=1跳过ClearUAV — 验证Intel驱动ClearUAV立即生效
-    // 语义是否插入全队列同步点(upd-slow ~500ms头号嫌疑)
-    static const bool s_pqWeOff = [] { const char* e = fcc::envGet("FCC_PQ_WE"); return e && e[0] == '1'; }();
-    if (gpu_->waterEvents.uav && !s_pqWeOff) {
-        const UINT weZero[4] = {0, 0, 0, 0};
+    // 每次物理更新独占一批触水事件，渲染帧可能比物理帧更频繁。
+    if (gpu_->waterEvents.uav) {
+        const UINT weZero[4] = {};
         ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
     }
-
     physDispatchPass(csRange, wmActivePhy, dispatchBudgetLeft, phMark, tTag, tMs);
+    gpu_->waterEventsReady = gpu_->waterEvents.uav && oceanAlignA_[0] > 0.5f;
     phMark(4);   // #3119诊断: phys段(8单元dispatch, deferred时≈0)
     if (logDebugEnabled() && gpu_->waterEvents.buf && gpu_->readScratch) {
         const double nw = platformGetTime();
@@ -4893,6 +4889,8 @@ dxb::PhysicsParams ParticleSystem::physParamsFill(const TypeTables& tt, bool& wm
     // per-type 像素碰撞标志(64类型扁平, shader按[type/4][type%4]解包)
     for (int i = 0; i < kMaxParticleTypes; i++)
         pp.uTypePixelCollision[i] = typePixelCollision_[i];
+    pp.uContactDynBase = TEX_DYN_BASE;
+    pp.uPaperVariantCount = tt.variantCount[3];
     memcpy(pp.uTexBase4, tt.texBase, sizeof(pp.uTexBase4));
     memcpy(pp.uBehaviorAlias4, tt.behaviorAlias, sizeof(pp.uBehaviorAlias4));
     // 生物网格: 域=鱼域收紧值(#2073); 无鱼发射器时uBioGrid.x=0全路径旁路
