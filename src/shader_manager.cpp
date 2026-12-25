@@ -504,6 +504,22 @@ static bool statFile(const std::string& utf8Path, uint64_t& mtime, int64_t& size
     return true;
 }
 
+// (#3928) 源读入换行归一化 CRLF→LF — 内容寻址键的字节稳定性前提。
+// 包内主文件与 #include 子文件换行风格不统一(实测 cs_phys_pre.hlsl CRLF
+// + physics/*.hlsl LF), 而 applyInjectsLocked 拼接路径逐行剥 '\r' 输出 LF
+// → 同一逻辑源 base 形态(e.content 原样)与拼接形态(e.injected 全 LF)
+// 字节不同 → 键必不同: gen 预编 base 键, 运行期注入版/部分注入态走拼接
+// 键 → 安装版首启冷编译。读入即归一化, 两形态恒同字节同键。
+static void normalizeSourceNewlines(std::string& s) {
+    if (s.find('\r') == std::string::npos) return;
+    size_t w = 0;
+    for (size_t r = 0; r < s.size(); r++) {
+        if (s[r] == '\r' && r + 1 < s.size() && s[r + 1] == '\n') continue;
+        s[w++] = s[r];
+    }
+    s.resize(w);
+}
+
 // 磁盘直读 + 纯包回退 — 不受 g_vfsOnly 影响(用于非 shader 源域的本地
 // 文件: last-good 快照目录/Lua注入snippet目录, 这些是磁盘缓存/扩展文件,
 // VFS-only 模式不得跳过磁盘)。
@@ -522,6 +538,7 @@ static bool readFileUtf8Local(const std::string& utf8Path, std::string& out) {
             while (ReadFile(h, buf, sizeof(buf), &rd, nullptr) && rd > 0)
                 out.append(buf, rd);
             CloseHandle(h);
+            normalizeSourceNewlines(out);
             return true;
         }
     }
@@ -533,12 +550,14 @@ static bool readFileUtf8Local(const std::string& utf8Path, std::string& out) {
         size_t rd;
         while ((rd = fread(buf, 1, sizeof(buf), fp)) > 0) out.append(buf, rd);
         fclose(fp);
+        normalizeSourceNewlines(out);
         return true;
     }
 #endif
     std::vector<uint8_t> bytes;
     if (!fpk::read(utf8Path, bytes)) return false;
     out.assign((const char*)bytes.data(), bytes.size());
+    normalizeSourceNewlines(out);
     return true;
 }
 
@@ -548,6 +567,7 @@ static bool readFileUtf8(const std::string& utf8Path, std::string& out) {
     std::vector<uint8_t> bytes;
     if (!fpk::read(utf8Path, bytes)) return false;
     out.assign((const char*)bytes.data(), bytes.size());
+    normalizeSourceNewlines(out);
     return true;
 }
 

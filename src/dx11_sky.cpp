@@ -3307,6 +3307,15 @@ int precompileShaders() {
         t.label = "embed:sky/ps_mean";
         tasks.push_back(std::move(t));
     }
+    {   // (#3928) ps_skyup 内嵌 blit(中低档半分合成上采样, #2316/#2890) —
+        // 运行期 bg 编译链 compileShadersBg 收录但本清单缺席 → 首启 MISS
+        Dx11ShTask t;
+        t.src = kPSSkyUp();
+        t.entry = "main";
+        t.target = "ps_5_0";
+        t.label = "embed:sky/ps_skyup";
+        tasks.push_back(std::move(t));
+    }
     return dx11PrecompileTasksParallel(tasks);
 }
 

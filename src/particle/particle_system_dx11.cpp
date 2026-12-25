@@ -6375,6 +6375,7 @@ struct PrecTask {
     std::string rel;   // (#2613) 组扫描枚举持有文件名所有权
     std::vector<Dx11ShMacro> macros;   // (#2595) 物理链零宏后恒空 — 编译框架通用传参保留
     bool optional = false;   // (#2661) fullSet 预编增益条目: 失败仅警告不 fail
+    bool probeOnly = false;  // (#3928) 盲试副候选: 缓存探测跳过(见 PrecEnumItem)
 };
 
 // (#2661) optional 可编译性预检 — 入口函数定义/引用存在性(词首+后随'('):
@@ -6510,7 +6511,17 @@ static bool precOne(const PrecTask& t, const char* who) {
 // 编译过的(失败=程序集真缺口须暴露); optional 条目编译失败仅警告不 fail
 // (buildBase/precompileInjected 的 ok 语义不被预编尝试破坏), cs_ 形态附
 // main 副候选(cs_mesh_cut 真实入口, CSMain X3501 时兜底落盘正确键)。
-struct PrecEnumItem { std::string rel; const char* entry; const char* target; bool optional = false; };
+struct PrecEnumItem {
+    std::string rel;
+    const char* entry;
+    const char* target;
+    bool optional = false;
+    // (#3928) 盲试副候选(optional cs 的 main 入口探测): 真实入口可能是
+    // main(cs_mesh_cut), 也可能必败(include 库/CSMain 文件源中恰含
+    // "main(" 字样使 precHasEntryDef 误通过, 如 cs_phys_bird 展开后)。
+    // 预编=尝试编译失败即跳过; 缓存探测必须跳过 — 否则恒 miss 恒冷启。
+    bool probeOnly = false;
+};
 static std::vector<PrecEnumItem> collectPrecEnum(bool coreOnly, bool fullSet = false) {
     std::vector<PrecEnumItem> out;
     std::vector<std::string> rels = shaderMgr::groupSourcePaths("particles");
@@ -6569,6 +6580,7 @@ static std::vector<PrecEnumItem> collectPrecEnum(bool coreOnly, bool fullSet = f
                 it.entry = "main";
                 it.target = "cs_5_0";
                 it.optional = true;
+                it.probeOnly = true;   // (#3928) 盲试副候选: 探测跳过
                 out.push_back(std::move(it));
             }
         }
@@ -6651,10 +6663,14 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel, bool full
 // F#2173: 注入版预编(gen预热) — 与buildReloadProgs的psrcCopy同键
 // (getSourceCopy注入拼接); snippet注入已注册时产出注入版缓存条目,
 // 未注册时与base版同键幂等零新增。任意线程; 无D3D设备需求。
-bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fullSet) {
-    // 阶段1: 串行收集注入拼接源码快照 — (#2613) 枚举全自动扫描化
-    std::vector<PrecTask> tasks;
+// (#3928) 注入形态预编任务收集 — precompileInjectedSet 与 injectedSetCacheHot
+// 的唯一收集源(同 psrcCopy/optional 预检/宏/变体回退), 结构性保证"探测键 ==
+// 编译键"(两处各写一份必漂移: 漂移=探测恒 false 失去直达, 或恒 true 误直达)。
+// 返回 false = 必需条目源缺失(部署异常)。
+static bool collectInjectedPrecTasks(bool coreOnly, bool fullSet,
+                                     std::vector<PrecTask>& tasks) {
     auto enumItems = collectPrecEnum(coreOnly, fullSet);
+    tasks.clear();
     tasks.reserve(enumItems.size());
     for (auto& it : enumItems) {
         PrecTask t;
@@ -6662,13 +6678,13 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
         // "particles" 组会把非本域文件拉进热重载组 → init/重建必败。
         if (it.optional) {
             if (!shaderMgr::getSourceCopy(it.rel.c_str(), "gen-sweep", t.src)) {
-                LOGW("[particles] precompileInjectedSet: 源文件缺失: %s\n",
-                         it.rel.c_str());
+                LOGW("[particles] inject precompile: 源文件缺失: %s\n",
+                     it.rel.c_str());
                 continue;
             }
         } else if (!psrcCopy(it.rel.c_str(), t.src)) {
-            LOGW("[particles] precompileInjectedSet: 源文件缺失: %s\n",
-                     it.rel.c_str());
+            LOGW("[particles] inject precompile: 源文件缺失: %s\n",
+                 it.rel.c_str());
             return false;
         }
         t.entry = it.entry;
@@ -6676,9 +6692,10 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
         t.flags = dxb::compileFlagsFor(it.rel.c_str());
         t.rel = it.rel;
         t.optional = it.optional;
+        t.probeOnly = it.probeOnly;
         if (it.optional && !precHasEntryDef(t.src, it.entry)) {
-            LOGD("[particles] precompileInjectedSet: %s 无 %s 入口(片段库?), 跳过\n",
-                     it.rel.c_str(), it.entry);
+            LOGD("[particles] inject precompile: %s 无 %s 入口(片段库?), 跳过\n",
+                 it.rel.c_str(), it.entry);
             continue;
         }
         // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
@@ -6687,6 +6704,13 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
                           /*baseFlavor=*/false, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
+    return true;
+}
+
+bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fullSet) {
+    // 阶段1: 串行收集注入拼接源码快照 — (#2613) 枚举全自动扫描化
+    std::vector<PrecTask> tasks;
+    if (!collectInjectedPrecTasks(coreOnly, fullSet, tasks)) return false;
     // 阶段2: 编译(并行或串行) — 失败继续编其余
     if (parallel) {
         LOGD("[particles] precompileInjectedSet: %d 条并行编译%s\n",
@@ -6703,21 +6727,25 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
 // 同源(同 psrcCopy/宏/变体回退), 保证探测键=未来编译键(pickActiveVariant
 // 内部亦按缓存实存选键, 两处同状态同选择)。全命中才允许 init 直达注入版。
 bool ParticleSystem::injectedSetCacheHot(bool coreOnly) {
-    auto enumItems = collectPrecEnum(coreOnly);   // (#2613) 全自动扫描枚举
-    for (auto& it : enumItems) {
-        PrecTask t;
-        if (!psrcCopy(it.rel.c_str(), t.src)) return false;   // 源缺失: 保守冷启
-        t.entry = it.entry;
-        t.target = it.target;
-        t.flags = dxb::compileFlagsFor(it.rel.c_str());
-        pickActiveVariant(it.rel.c_str(), it.entry, it.target, t.flags,
-                          /*baseFlavor=*/false, t.src, t.macros);
+    // (#3928) 枚举必须与 gen precompileInjectedSet 同构(fullSet=true: fpk 全集
+    // ∪ 懒登记)。旧版 fullSet=false 只取懒登记集, 而本函数是启动期首个
+    // getSourceCopy 调用方 — g_entries 为空 → 枚举空 → 空集恒 true → 误判
+    // "全热"直达注入版, init 现场冷编全部粒子 shader(安装版首启编译风暴根因)。
+    std::vector<PrecTask> tasks;
+    if (!collectInjectedPrecTasks(coreOnly, /*fullSet=*/true, tasks)) return false;
+    int probed = 0;
+    for (const auto& t : tasks) {
+        if (t.probeOnly) continue;   // 盲试副候选非运行期真实键(失败无 bin 属预期)
+        ++probed;
         if (!dx11ShaderCachePeek(t.src.c_str(), t.entry, t.target, t.flags,
                                  t.macros.empty() ? nullptr : &t.macros[0],
-                                 t.macros.size()))
+                                 t.macros.size())) {
+            LOGD("[particles] #2547 inject cache cold: %s %s/%s (len %zu)\n",
+                 t.rel.c_str(), t.entry, t.target, t.src.size());
             return false;
+        }
     }
-    return true;
+    return probed > 0;   // 全部为盲试条目=无可探测真实键, 保守冷启
 }
 
 // ============================================================================

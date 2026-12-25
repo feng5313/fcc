@@ -752,9 +752,15 @@ int precompileShaders() {
         {"hlsl/ocean/ps_ocean_surface.hlsl", "ps_5_0", "ocean"},
         // #2281 I4 中档1/4分辨率上采样
         {"hlsl/ocean/ps_ocean_up.hlsl", "ps_5_0", "ocean"},
+        // (#3928) #2795 三条 LUT pass — compileShadersBg 运行期编译但本清单
+        // 曾缺席 → 安装版首启现场冷编(实测 87KB 级 ×3 MISS)。清单必须与
+        // compileShadersBg 同集(同键同 flags)。
+        {"hlsl/ocean/ps_waterline_lut.hlsl", "ps_5_0", "ocean"},
+        {"hlsl/ocean/ps_cloud_shadow_lut.hlsl", "ps_5_0", "ocean"},
+        {"hlsl/ocean/ps_sky_rad_lut.hlsl", "ps_5_0", "ocean"},
     };
     std::vector<Dx11ShTask> tasks;
-    tasks.reserve(6);
+    tasks.reserve(9);
     for (const auto& it : items) {
         Dx11ShTask t;
         if (!shaderMgr::getSourceCopy(it.rel, it.group, t.src)) continue;

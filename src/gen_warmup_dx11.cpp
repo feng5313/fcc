@@ -61,6 +61,8 @@ std::atomic<uint64_t> g_jobActivity{0};
 // 触发记账, particleChain 末尾消费。
 bool g_rebuildSuspend = false;
 bool g_rebuildPending = false;
+// (#3928) 泵期注入态按代预编的上次代数(~0u=首拍强制)
+unsigned g_pumpLastGen = ~0u;
 
 // (#2235) 心跳线程 — 每 30s 向 stdout 打一行 GENHEARTBEAT。安装器对 gen
 // 子进程有"日志停滞即楔死"保险丝(超时终止), 但单条大 shader 的合法慢编译
@@ -297,17 +299,50 @@ int particleChain() {
     // 注册 particles 组重建回调(main 流程的注册点在 gen 早退之后; 不注册则
     // 解除抑制后 pollHotReload 恒空转 = 注入版安装期从未编译 = 首跑冷编译) —
     // gen 线程 = owner, 回调直跑两系统 reloadPrograms(内容寻址, sig-skip 幂等)
-    // (#2349) 泵期挂起: 注入演进期的重建只记账, settle 后统一编最终态
+    // (#2349→#3928) 泵期组重建 — 注入代数演进期(扩展分批提交)每个代数态
+    // 都是运行期首启真实会经过的注入态(fish batch end→block-ai 几何就绪
+    // 后才提交, 两态间隔数秒, 各自触发 inject-only 派发编译)。旧版泵期
+    // 只记账(g_rebuildSuspend)不编译 → 这些中间态键从不进安装缓存 →
+    // 安装版首启现场冷编粒子组全部大 shader(实测 13 键 MISS, 单条 2.6~9.1s)。
+    // 现按代增量预编: 纯 D3DCompile+磁盘落盘(precompileInjectedSet, 内容
+    // 寻址 — 与上一代相同的条目秒级 HIT, 仅注入体变化的文件真编), 零
+    // 设备 Create*(驱动 JIT/adopt 仍由 settle 后最终重建统一收取, 泵循环
+    // 不被 GPU 对象创建阻塞)。
+    // 初值 ~0u: 首拍强制预编注册时的当前注入态(setup 期 batch 已提交的
+    // 扩展注入, 如 fish-pack1 — 它是运行期首启 #2547 判定时刻的注入态)。
+    g_pumpLastGen = ~0u;
     shaderMgr::registerGroup(
         "particles",
         [](void*) {
+            unsigned gen0 = shaderMgr::injectGen();
             if (g_rebuildSuspend) {
+                // 泵期(注入演进中): 按代增量预编 — 纯 D3DCompile+磁盘落盘
+                // (precompileInjectedSet 内容寻址, 与上一代相同的条目秒级
+                // HIT, 仅注入体变化的文件真编), 零设备 Create*(驱动 JIT/
+                // adopt 由 settle 后最终重建统一收取, 泵循环不被 GPU 对象
+                // 创建阻塞)。
+                if (gen0 != g_pumpLastGen) {
+                    g_pumpLastGen = gen0;
+                    genProgress(0.585, "pump_inject");   // <pump_normal 0.78, 单调安全
+                    cliPrint("Pump inject state gen=%u: precompiling (incremental)\n",
+                             gen0);
+                    // fullSet=true: 泵期懒登记不含 mesh 渲染族(#2661: 暖机帧
+                    // 驱动触发不到宿主对懒加载), 而它们正是首启 MISS 大头。
+                    particles::ParticleSystem::precompileInjectedSet(false, true,
+                                                                      /*fullSet=*/true);
+                    int nPend = dx11FlushParallelJit();
+                    if (nPend > 0)
+                        cliPrint("Pump inject gen=%u: driver JIT flushed %d entries\n",
+                                 gen0, nPend);
+                    shaderMgr::clearInjectDirtyIfUnchanged(gen0);
+                    return;
+                }
                 if (!g_rebuildPending)   // 只在首拍记账(其后dirty保留致
                     cliPrint("Rebuild suspended until settle (inject evolving)\n");
                 g_rebuildPending = true;
                 return;
             }
-            unsigned gen0 = shaderMgr::injectGen();
+            // settle 后(挂起解除): 终态重建 — 编译+adopt+JIT(运行期暖机语义)
             if (particles::g_particleSystem)
                 particles::g_particleSystem->reloadPrograms();
             if (particles::g_particleSystemFS)
