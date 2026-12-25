@@ -332,6 +332,9 @@ static void svgPreScanShapes(const std::string& text,
         svgExtractAttr(body, "transform", xfstr);
         svgExtractAttr(body, "fcc-use", useMark);       // (#3041) 重写器展开标记(百分编码原 use 元素)
 
+        // 累积序: child := M·parent(xformMultiply: t:=s·t)。本函数全套(frameXf/selfT/P/Q/
+        // xformDomAdjust)为行向量域 p·M·parent·S(≡ nanosvg 列向量 S·parent·M·p 的转置),
+        // 自洽; 勿单点改 premultiply(破坏域一致性, #3332 探针实证)。
         float child[6]; memcpy(child, &xfStack[xfStack.size() - 6], 24);
         if (!xfstr.empty()) { float M[6]; nsvg__parseTransform(M, xfstr.c_str()); nsvg__xformMultiply(child, M); }
         std::string ownClip = svgUrlId(clipv);
@@ -904,16 +907,28 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
                     float uw = -1.f, uh = -1.f;
                     if (svgExtractAttr(body, "width", v)) svgFirstNum(v, uw);
                     if (svgExtractAttr(body, "height", v)) svgFirstNum(v, uh);
+                    // (#3904) SVG 规范 use 展开序: transform · translate(x,y) [· scale · translate(-vb)]
+                    // (点先 translate 后 transform)。nanosvg xformMultiply(t,s) 为 t:=s·t, 故右乘
+                    // 写作 mulRight(X): M := M·X。
+                    auto mulRight = [&M](const float* X) {
+                        float tmp[6]; memcpy(tmp, M, sizeof tmp);
+                        float r[6]; memcpy(r, X, sizeof r);
+                        nsvg__xformMultiply(r, tmp);     // r := tmp·r = M·X
+                        memcpy(M, r, sizeof r);
+                    };
                     float T[6];
-                    nsvg__xformSetTranslation(T, ux, uy); nsvg__xformMultiply(M, T);
+                    nsvg__xformSetTranslation(T, ux, uy); mulRight(T);
                     if (vb[2] > 0 && vb[3] > 0) {
                         float sw = (uw > 0 ? uw : vb[2]) / vb[2], sh = (uh > 0 ? uh : vb[3]) / vb[3];
-                        nsvg__xformSetScale(T, sw, sh); nsvg__xformMultiply(M, T);
-                        nsvg__xformSetTranslation(T, -vb[0], -vb[1]); nsvg__xformMultiply(M, T);
+                        nsvg__xformSetScale(T, sw, sh); mulRight(T);
+                        nsvg__xformSetTranslation(T, -vb[0], -vb[1]); mulRight(T);
                     }
                 } else {
-                    float T[6];
-                    nsvg__xformSetTranslation(T, ux, uy); nsvg__xformMultiply(M, T);
+                    float T[6], tmp[6];
+                    nsvg__xformSetTranslation(T, ux, uy);
+                    memcpy(tmp, M, sizeof tmp);
+                    nsvg__xformMultiply(T, tmp);         // (#3904) T := M·T, 点先 translate(x,y) 后 transform
+                    memcpy(M, T, sizeof T);
                 }
                 // use 的呈现属性继承到副本(排除 use 专有属性)
                 std::string gattr;
@@ -921,21 +936,42 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
                         "xlink:href", "href", "style" };   // style 内 transform 亦不适用副本; 呈现属性照抄
                     svgScanAttrPairs(body.substr(nm.size()), useExcl, 8, gattr);
                 }
-                // (#3353) use 目标为容器(非shape)时 content 仅取 tgt.inner, 目标自身呈现属性丢失
-                // (如 <g id="fgTuft" fill="#1B5E20"> 展开后 path 无 fill → nanosvg 默认黑色)。
-                // 复制目标元素呈现属性到包装 g(排除 id/transform/href/x/y/width/height/style)。
-                if (!svgIsShapeTag(tgt.tag)) {
+                // (#3353) 非保留容器(symbol/自定义标签, content 取 inner): 目标自身呈现属性
+                // 复制到包装 g(排除 id/transform/href/x/y/width/height/style), 否则展开后
+                // 子元素无 fill → nanosvg 默认黑色。
+                if (!svgIsShapeTag(tgt.tag) && tgt.tag != "g" && tgt.tag != "a") {
                     std::string tbody = tgt.full.substr(1 + tgt.tag.size());
                     if (!tbody.empty() && tbody.back() == '>') tbody.pop_back();
                     if (!tbody.empty() && tbody.back() == '/') tbody.pop_back();
-                    static const char* tgtExcl[] = { "id", "transform", "xlink:href", "href",
+                    static const char* const tgtExcl[] = { "id", "transform", "xlink:href", "href",
                         "x", "y", "width", "height", "style" };
                     svgScanAttrPairs(tbody, tgtExcl, 9, gattr);
                 }
+                // (#3353/#3904) use 目标为容器(g/a)时保留容器本身层次(深拷贝目标元素,
+                // SVG use 语义): 目标自身呈现属性(#3353 fill 继承)随原开标签自然生效, 目标
+                // transform 不再丢失; 容器内 SMIL 动画的宿主仍是该容器(非 use 包装 g) →
+                // 域修正按宿主自身 transform 建模(use x/y 平移归入祖先域), 否则车轮等
+                // <g id=wheel>+<use x y> 场景 animateTransform 绕画布原点旋转飞出画面。
+                // 容器 id 剥离(多次 use 展开 id 重复; 目标解析走宿主区间/包装 g fcc-use)。
+                // svg 模板(viewBox 缩放已并入 M, 保留会双重缩放)与其他标签维持取 inner。
                 std::string content;
                 active.push_back(hrefv);
-                content = svgRewriteRenderBody(svgIsShapeTag(tgt.tag) ? tgt.full : tgt.inner,
-                                               depth + 1, active, idMap);
+                const bool keepContainer = tgt.tag == "g" || tgt.tag == "a";
+                if (keepContainer) {
+                    std::string tattrs = tgt.full.substr(1 + tgt.tag.size());
+                    const size_t tg = tattrs.find('>');
+                    if (tg != std::string::npos) tattrs = tattrs.substr(0, tg);
+                    if (!tattrs.empty() && tattrs.back() == '/') tattrs.pop_back();   // 自闭合无 inner
+                    std::string open = "<" + tgt.tag;
+                    static const char* const keepExcl[] = { "id", "href" };
+                    svgScanAttrPairs(tattrs, keepExcl, 2, open);   // 剥离 id/href(xlink:href 保留无损), 其余原样
+                    open += ">";
+                    content = open + svgRewriteRenderBody(tgt.inner, depth + 1, active, idMap) +
+                              "</" + tgt.tag + ">";
+                } else {
+                    content = svgRewriteRenderBody(svgIsShapeTag(tgt.tag) ? tgt.full : tgt.inner,
+                                                   depth + 1, active, idMap);
+                }
                 active.pop_back();
                 // (#3158) use 子内容中的 SMIL 动画元素保留(追加展开副本尾部):
                 // SMIL 语义=动画元素缺省目标是父元素(use 自身) → use 实例动画
@@ -2646,14 +2682,11 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                         fillMode = 1;
                         nsvg__xformPoint(&gx0, &gy0, 0.f, 0.f, inv);   // 圆心
                         nsvg__xformPoint(&gx1, &gy1, 1.f, 0.f, inv);   // 半径端点
-                        // (#3037) 焦点旁路: nanosvg fx/fy=绝对px/r(未减cx), nanosvg已按SVG规范
-                        // 默认fx/fy=cx/cy(#3158项1)。xform已逆(screen px→参数, updateShapes收尾),
-                        // 平移分量=-cx/r → 焦点参数偏移=g->fx+xform[4]; 偏移≠0(焦点≠圆心)才启用
-                        // 旁路, 经 inv(参数→用户px) 还原焦点绝对px(与锚点同空间)。
-                        // gradientTransform/shapeTransform 含缩放的复合场景为
-                        // 近似(r 不可从复合矩阵分离, Phase C 精确化)。
-                        float fox = g->fx + g->xform[4];
-                        float foy = g->fy + g->xform[5];
+                        // (#3037/#3904) 焦点旁路: nanosvg grad->fx/fy=规范参数域焦点偏移
+                        // (fx-cx)/r(局部bbox域, 与shapeXform无关); 中心径向恒0 → 不触发。
+                        // 经 inv(参数→用户px) 映射得焦点全局px(与锚点同空间)。
+                        float fox = g->fx;
+                        float foy = g->fy;
                         if (std::abs(fox) > 1e-4f || std::abs(foy) > 1e-4f) {
                             bp.hasFx = true;
                             nsvg__xformPoint(&bp.fxPx, &bp.fyPx, fox, foy, inv);

@@ -1424,8 +1424,9 @@ static void svgJsDynToCurveData(NSVGimage* img, int W, int H,
                 st.gradMode = 1;
                 xfPt(0.f, 0.f, ex0, ey0);   // 圆心
                 xfPt(1.f, 0.f, ex1, ey1);   // 半径端点
-                // 焦点旁路(同svgExtractVectors口径: 偏移≠0才启用, inv还原绝对px)
-                float fox = g->fx + g->xform[4], foy = g->fy + g->xform[5];
+                // 焦点旁路(同svgExtractVectors口径): grad->fx/fy=规范参数域偏移
+                // (fx-cx)/r(#3904), ≠0 才启用, xfPt 还原绝对px
+                float fox = g->fx, foy = g->fy;
                 if (std::abs(fox) > 1e-4f || std::abs(foy) > 1e-4f) {
                     float ffx, ffy;
                     xfPt(fox, foy, ffx, ffy);
