@@ -90,6 +90,8 @@ float2 oceanHitUV(float2 posScr, float floorYW) {
     return float2(posScr.x, floorYW) * uOceanAlignC.xy + uOceanAlignC.zw;
 }
 #ifdef WATER_CONTACT_CS
+#include "hlsl/particle/common/leaf_curl.hlsl"
+
 int contactVariant(uint ty, uint type, float texIdxF) {
     int tb = uTexBaseAt((int)min(ty, 63u));
     if (tb < 0) return 0;
@@ -123,6 +125,9 @@ float3 meshWaterContact(uint ty, float texIdxF, int fvidx, float pit, float yaw,
     float cr = info.w >= 2 ? 1.0 : cos(rol);
     float sr = info.w >= 2 ? 0.0 : sin(rol);
     float cv = cos(viewA), svv = sin(viewA);
+    bool curledLeaf = type == 0u && builtinLeaf(ty, fvidx);
+    LeafCurl curl = (LeafCurl)0;
+    if (curledLeaf) curl = sampleLeafCurl(fvidx, seed);
     [loop] for (int vi = 0; vi < nv; vi++) {
         float4 d0 = meshVerts[(sv + vi) * 2];
         float3 mpos = d0.xyz;
@@ -130,7 +135,12 @@ float3 meshWaterContact(uint ty, float texIdxF, int fvidx, float pit, float yaw,
             float4 d1 = meshVerts[(sv + vi) * 2 + 1];
             float2 muv = float2(d0.w, d1.x);
             float3 mnor = d1.yzw;
-            if(type <= 1u) deformLeaf(mpos, mnor, muv, shape, seedN);
+            if (curledLeaf) {
+                float3 tangent;
+                mpos = leafSurface(curl, shape, muv, mnor, tangent);
+            } else if (type <= 1u) {
+                deformLeaf(mpos, mnor, muv, shape, seedN);
+            }
             #include "hlsl/particle/type/vs_type2.hlsl"
             float paperFlatW = 1.0;
             #include "hlsl/particle/type/vs_type3.hlsl"

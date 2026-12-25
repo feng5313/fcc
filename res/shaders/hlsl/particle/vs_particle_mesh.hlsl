@@ -145,6 +145,7 @@ float uTypeDensity(uint i)   { return uTypeDensityArr[(i) >> 2][(i) & 3]; }
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4=224B)
 // 发射器核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
 #include "hlsl/particle/common/decl_structs.hlsl"
+#include "hlsl/particle/common/leaf_curl.hlsl"
 StructuredBuffer<EmitterGPU> emitters : register(t3);
 
 // 通用GPU morph target模块(#2605): t20增量流/t21声明表, blend shape混合
@@ -687,7 +688,14 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             }
         }
 
-        if(type<=1u) deformLeaf(mpos, mnor, muv, shapeParam, seedN);
+        if(type == 0u && builtinLeaf(ti, fvidx)) {
+            LeafCurl curl = sampleLeafCurl(fvidx, seed);
+            mpos = leafSurface(curl, shapeParam, muv, mnor, lTan);
+            mnorTrue = mnor;
+            lBit = cross(mnor, lTan);
+        } else if(type <= 1u) {
+            deformLeaf(mpos, mnor, muv, shapeParam, seedN);
+        }
 
         #include "type/vs_type2.hlsl"
 
@@ -986,8 +994,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         rbit = mul(mul(mul(lBit,mx17),my17),mz);
     } else {
         rp=mul(mul(mpos,mx),mz); rn=mul(mul(mnor,mx),mz); rnr=mul(mul(mnorTrue,mx),mz);  // GL: M*v (column-major)
-        rtan=mul(mul(float3(1,0,0),mx),mz);  // GL: M*v (column-major)
-        rbit=mul(mul(float3(0,1,0),mx),mz);  // GL: M*v (column-major)
+        rtan=mul(mul(lTan,mx),mz);
+        rbit=mul(mul(lBit,mx),mz);
     }
     // === 昆虫heading: 从速度方向计算身体朝向 ===
     // 蝶/蜂/甲虫身体朝向飞行方向+头部45°朝上; 蜻蜓/豆娘身体与xz平面平行
