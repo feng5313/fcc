@@ -750,12 +750,11 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         return (uint32_t)((x ^ (x >> 31)) % 100000) + 12345u;
     }();
 
-    // 蒲公英: 128x128 (#2432 家族9变体分派, 见generateDandelionVariant)
+    // 蒲公英家族：128x128
     if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + TEX_DAND_COUNT) {
         out = ptex::generateDandelionVariant(slot - TEX_DAND_BASE, baseSeed);
         return;
     }
-    if (slot == TEX_DAND_BASE + TEX_DAND_COUNT) { return; }  // 槽31弃用(0x0不入atlas)
     // === 10种纸片 (32-41) — #2549: 报纸/纸巾/信纸/废纸×3/彩纸屑×4
     // (原lua/particle-papers.lua程序化贴图C++移植, 确定性) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
@@ -1650,7 +1649,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 115; // 按物种生成叶片和花瓣
+static const uint32_t CACHE_VERSION = 116; // 重建缺少报纸纹理的图集
  // #2572R2: bump直清老数据(dyn_slots迁移name键v2, 布局确定性源变更); v108: #2549R2: 纸片LCG改double语义复现LuaJIT舍入(噪声表逐字节=原lua); v107: 纸片10变体贴图C++化(报纸/纸巾/信纸/废纸×3/彩纸屑×4, 原lua生成器移植); v106: #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀); v104: #2510R5; v103: #2510R1; v102: #2439R13: 毛距2.4px; v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
