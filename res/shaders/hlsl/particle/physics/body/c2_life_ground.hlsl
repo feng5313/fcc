@@ -544,7 +544,7 @@
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 8u && hvG <= 5u){
-                if(frac(seed * 17.173 + p.typeColor.y * 0.37) < 0.01){
+                if(frac(seed * 17.173 + p.typeColor.y * 0.37) < 0.03){  // #3902风主令: 冰雹海洋波密度x3 (0.01→0.03)
                     float pxMh = particlePxPerM();
                     emitParticleImpact(8u, hvG, 0u, size,
                                        max(size * (uCollision2.x / 1080.0), 1.0),

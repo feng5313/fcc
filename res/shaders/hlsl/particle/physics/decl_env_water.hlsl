@@ -230,6 +230,7 @@ void emitParticleImpact(uint type, uint hv, uint sv, float size, float sizePx,
         sigmaM = Dm * 0.5;
         massKg = 917.0 * 3.14159265 / 6.0 * Dm * Dm * Dm;
         massKg *= max(sizeMul / 1.5, 0.05);
+        massKg *= 3.0;  // #3902风主令: 冰雹海洋波强度x3 (ke×3→amp×3)
     } else if (type == 14u) {
         float Dm = 0.003;
         sigmaM = Dm;
