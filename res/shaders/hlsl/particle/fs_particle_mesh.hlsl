@@ -1367,16 +1367,6 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     else{ float tl=dot(tc.rgb,float3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=lerp(col,tc.rgb*vColor.rgb*2.0,0.3); }
     col*=uWeatherLight; // 叶/瓣/纸片受光×昼夜/天气光照 (#10077; vGlow发光豁免)
     if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
-    // 彩纸屑每片随机色相(#1822→#2549原生内联, 原papers.lua注入迁入) —
-    // 必须在col最终赋值(上两行)之后, 否则会被光照赋值覆盖=无效
-    // === 彩纸屑每片随机色相+金属光泽(未指定自定义颜色时) ===
-    // 随机色相: 红槽38/金39/蓝40; 彩虹41保持渐变; 报纸等其他变体不旋转
-    if(vType==3u && vTexIdx>=38 && vTexIdx<=40){
-        float hpR = frac(vSeed * 0.0457) * 360.0;
-        float3 hsvC = rgb2hsv(col);
-        hsvC.x = frac(hsvC.x + hpR / 360.0);
-        col = hsv2rgb(hsvC);
-    }
     // ★金属光泽(风主#8506): 全彩纸屑变体38-41 — 铝箔/金属彩带质感。
     // 方向高光(per-emitter光方向fsLightDir+视图空间法线) + 广域反光 +
     // 掠射角闪光(翻滚时不同朝向闪烁=金属片特征)

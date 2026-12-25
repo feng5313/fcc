@@ -14,6 +14,21 @@
         float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
         // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
         float dragMulF = lerp(1.0, 0.12, 1.0 - projArea*projArea);
+        // 弧面和螺旋有多个局部迎角，侧立时仍承受压差阻力。
+        if(type==3u){
+            int stripIdx = int(p.typeColor.y) - int(uTexBaseAt(3));
+            if(stripIdx==7){
+                dragMulF = lerp(dragMulF, 0.68, 0.18 + 0.22 * seedA);
+            }else if(stripIdx==8){
+                // 螺旋扫掠面跨越多种迎角，转动产生的附加阻力随叶尖速比饱和。
+                float turns = 2.4 * lerp(0.36, 1.38, seedA);
+                float radiusPx = size * (uCollision2.x / 1080.0) * 2.8
+                               * (0.49 + 0.38 * frac(seed * 0.47)) / (3.14159265 * turns);
+                float tipRatio = abs(yawVel) * radiusPx / max(speed, 1.0);
+                dragMulF = lerp(0.90, 1.06, projArea * projArea)
+                         + 0.85 * tipRatio / (1.0 + tipRatio);
+            }
+        }
         dragK = drag * dragMulF;
         // 纸片per-variant阻力倍率(纸巾高阻缓降/报纸低阻直坠)
         if(type==3u) dragK *= max(paperFB.z, 0.05);

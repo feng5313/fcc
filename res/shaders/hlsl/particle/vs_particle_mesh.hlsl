@@ -699,17 +699,22 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
 
         #include "type/vs_type2.hlsl"
 
-        // === #2551 纸片落水展平: 浮态(extra2.x>0.5, 搁浅=2含)起0.6s平滑摊平 ===
-        // 物理现实: 纸/报纸落水被表面张力摊开 — 动态V折(foldAng)与静态bend
-        // 双双归零, 落水后不再折叠(vs_type3 bend消费本系数, 报纸V折块在下方)。
-        // 落水时刻戳=extra2.w(c2 firstW块写入; type3空闲槽)
+        // 普通纸片0.6秒摊平；纸带浸水后停止空中颤动，6秒缓慢解卷。
         float paperFlatW = 1.0;
+        float paperTime = uTime;
+        float paperSpin = pdF(base + 30);
+        float paperSpeed = length(float3(pdF(base+4), pdF(base+5), pdF(base+6)));
         if(type==3u && pdF(base + 24) > 0.5){
             float sinceW = max(uTime - pdF(base + 27), 0.0);
+            if(fvidx==8){
+                paperTime = pdF(base + 27);
+                paperSpeed = pdF(base + 31);
+                sinceW *= 0.1;
+            }
             paperFlatW = 1.0 - smoothstep(0.0, 0.6, sinceW);
         }
-
         #include "type/vs_type3.hlsl"
+        if(type==3u && (fvidx==7 || fvidx==8)) mnorTrue = mnor;
 
         #include "type/vs_snowmesh.hlsl"
 
@@ -1489,6 +1494,15 @@ else if(type==6u)sat=0.80;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
  float litUse=lit;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=float4(hsl2rgb(glMod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
+}
+// 彩纸屑保留逐片随机色；条、带仅在随机模型下换色。指定色不混入底图色相。
+if(type==3u && vTexIdx>=38 && vTexIdx<=40){
+    if(vAtlasColor==0){
+        vAtlasColor=2;
+    }else if(vTexIdx==38 || (emIdC>=0 && emIdC<uEmitterWindCount && emitters[emIdC].extraParams.z<=0.5)){
+        vColor.rgb=hsl2rgb(frac(seed * 0.0457),0.55,0.84);
+        vAtlasColor=2;
+    }
 }
 // 查看器纯色材质：extra2.w>0.5 时 extra2.z 是 RGB8。反照率走 vColor，vAtlasColor=2。
 // #2515: 静态mesh域双判(17泡泡/18自注册模型) — c71530b40加Bubble后 beh17→18

@@ -102,7 +102,7 @@ RWStructuredBuffer<PhysState> physState : register(u3);
     hvPhys=(type==8u)?uint(clamp(p.typeColor.y-82.0,0.0,9.0)):0u;        /* b2:349 */ \
     svSp4=(type==4u)?uint(clamp(p.typeColor.y-42.0,0.0,9.0)):0u;         /* b2:125 */ \
     aspectOrFlat=shapeParam;                                             /* b2:434(=unpack值) */ \
-    isFlat=(type<=3u)&&aspectOrFlat>0.1;                                 /* b2:435 */ \
+    isFlat=type==3u||(type<=2u&&aspectOrFlat>0.1);                                 /* b2:435 */ \
     isLight=(type<=2u||type==6u||type==7u);                              /* b2:436 */ \
     aspect=shapeParam;                                                   /* b2:437 */ \
     screenScale=max(uWorldScreen.x,uWorldScreen.y)/1080.0;               /* b3:13 窗口基准(力不随图片AABB缩放) */ \

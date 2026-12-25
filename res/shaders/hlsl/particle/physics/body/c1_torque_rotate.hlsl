@@ -58,7 +58,16 @@
         //   flutterMul×颤动频率 / tumbleMul×翻滚扭矩(整块) / yawSpin=追加自旋扭矩
         // #2551 报纸物理现实: tumbleMul≤0.02(报纸默认0) → 翻滚/自旋扭矩整块
         // 归零 — 大张报纸空中不旋转(水平摇摆飘降, 姿态收敛见b2报纸块)
-        if(paperFA.y > 0.02){
+        int curlIdx = int(p.typeColor.y) - int(uTexBaseAt(3));
+        float handed = frac(seed * 0.317) < 0.5 ? -1.0 : 1.0;
+        float loadP = dynamicPress / (dynamicPress + 5.0);
+        if(curlIdx==7){
+            float flutterP = sin(time * flutterFreq * paperFA.x + seed * 0.83);
+            aeroTorquePitch = paperFA.y * loadP * (flutterP * 32.0 + gustImpulse * 24.0)
+                            + handed * loadP * 22.0;
+            aeroTorqueRoll = loadP * pitchNoise * 14.0;
+            aeroTorqueYaw = handed * paperFA.z * loadP * 30.0;
+        } else if(paperFA.y > 0.02){
             float flutP3 = flutterFreq * max(paperFA.x, 0.05);
             float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
             if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
@@ -66,6 +75,24 @@
                             + sin(time * flutP3 * 1.5 + seed*8.0) * 45.0
                             + gustImpulse * 35.0) * max(paperFA.y, 0.05);
             aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0 + paperFA.z * 30.0;
+            if(curlIdx==8){
+                // 将来流投影到螺旋轴，按导程求无滑移角速度；半径越小转速越高。
+                float3 axisP = float3(cos(pitch)*sin(roll), cos(pitch)*cos(roll), -sin(pitch));
+                float axialFlow = -dot(vel, axisP);
+                float circP = 0.49 + 0.38 * frac(seed * 0.47);
+                float halfLen = max(2.8 * size * (uCollision2.x / 1080.0), 1.0);
+                float turnsP = 2.4 * lerp(0.36, 1.38, seedA);
+                float leadP = 2.0 * halfLen * sqrt(1.0 - circP*circP) / turnsP;
+                float targetSpin = handed * 6.2831853 * axialFlow / max(leadP, 1.0);
+                targetSpin *= 0.76 / sqrt(1.0 + targetSpin*targetSpin * 0.0016);
+                float response = 1.4 + 7.0 * loadP;
+                aeroTorqueYaw = targetSpin * response; // 反向阻尼在下方隐式积分
+                // 陀螺效应抵抗横向扰动，偏心卷尾在旋转中产生周期性进动。
+                float gyro = saturate(abs(yawVel) / 14.0);
+                aeroTorquePitch = aeroTorquePitch * (1.0 - gyro * 0.60)
+                                + loadP * (rotDir * 6.0 + 11.0 * cos(p.extra3.z));
+                aeroTorqueRoll = loadP * (pitchNoise * 16.0 + 15.0 * sin(p.extra3.z));
+            }
         }
     // 鱼群(t6)姿态由游泳块+yaw状态机管理(无翻滚扭矩分支)
     } else if(isFlat && !grounded) {
@@ -138,8 +165,13 @@
     rollVel += aeroTorqueRoll*dt; rollVel *= rollDamp; roll += rollVel*dt;
 
     float yawDamp = lerp(0.88, 0.95, seedA);
+    bool helicalPaper = type==3u && int(p.typeColor.y)-uTexBaseAt(3)==8;
+    if(helicalPaper) yawDamp = rcp(1.0 + dt * (1.4 + 7.0 * dynamicPress / (dynamicPress + 5.0)));
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
-    roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
+    if(helicalPaper){
+        // extra3.z 保存绕纸带局部长轴的相位，不将轴转误投影为屏幕旋转。
+        p.extra3.z = glslMod(p.extra3.z + yawVel*dt + 3.14159265, 6.2831853) - 3.14159265;
+    }else roll += yawVel*dt * 0.3;
     // #2605 静态mesh域(18器物/导入模型/碎片): 姿态唯一事实源=extra2.xy
     // 轨道相机(VS同源消费, rotation.xy VS不读) — 翻滚积分同步进yaw/pitch:
     // 碎裂碎片(出生angVel非零)真实翻滚, 角速度阻尼衰减自然停驻/漂浮缓变

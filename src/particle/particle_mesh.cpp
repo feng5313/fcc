@@ -379,27 +379,35 @@ static void buildDandelionFamily(ParticleMesh& fam) {
 // 纸片模型: 微弯四边形
 // ============================================================================
 ParticleMesh generatePaperMesh(float bend, int seed) {
-    // Paper mesh: a unit quad, shape variation done in VS via shapeParam/texIdx
-    // VS reads shapeParam (angVel.z) and applies per-variant aspect ratio + shape
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
-    int sx = 4, sy = 4;
-    for (int j = 0; j <= sy; j++) {
-        for (int i = 0; i <= sx; i++) {
-            float u = (float)i/sx*2-1, v = (float)j/sy*2-1;
-            float pz = bend * (1.0f - u*u) + perlin.noise(u*2, v*2)*0.02f;
-            MeshVertex vtx = {u, v, pz, (u+1)*0.5f, (v+1)*0.5f};
-            vtx.nx = 0; vtx.ny = 0; vtx.nz = 1;
-            m.vertices.push_back(vtx);
+    auto grid = [&](int sx, int sy) {
+        int base = (int)m.vertices.size();
+        for (int j = 0; j <= sy; ++j) {
+            for (int i = 0; i <= sx; ++i) {
+                float u = (float)i/sx*2-1, v = (float)j/sy*2-1;
+                float z = sx == 1 ? 0.f : bend * (1.f-u*u) + perlin.noise(u*2, v*2)*0.02f;
+                m.vertices.push_back({u, v, z, (u+1)*0.5f, (v+1)*0.5f, 0, 0, 1});
+            }
+        }
+        return base;
+    };
+    // 普通纸片共享顶点；卷曲纸条和纸带只沿长度细分。
+    int sheet = grid(4, 4);
+    for (int variant = 0; variant < 10; ++variant) {
+        m.variantOffsets.push_back((int)m.indices.size());
+        int sy = variant == 7 ? 12 : variant == 8 ? 36 : 4;
+        int sx = sy == 4 ? 4 : 1;
+        int base = sx == 4 ? sheet : grid(sx, sy);
+        for (int j = 0; j < sy; ++j) {
+            for (int i = 0; i < sx; ++i) {
+                int a=base+j*(sx+1)+i, b=a+1, c=a+(sx+1), d=c+1;
+                pushTri(m.indices, a, b, c);
+                pushTri(m.indices, b, d, c);
+            }
         }
     }
-    for (int j = 0; j < sy; j++) {
-        for (int i = 0; i < sx; i++) {
-            int a=j*(sx+1)+i, b=a+1, c=a+(sx+1), d=c+1;
-            pushTri(m.indices, a, b, c);
-            pushTri(m.indices, b, d, c);
-        }
-    }
+    m.variantOffsets.push_back((int)m.indices.size());
     m.textureIndex = 2;
     return m;
 }
@@ -1611,7 +1619,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 398; // 飞鸟分种网格与背腹坐标
+static const uint32_t MESH_CACHE_VERSION = 399; // 纸条和纸带的纵向细分网格
  // #2600R4: recalcMeshNormals加signed volume整体朝向校正(绕序内向法线翻正朝外, 不再依赖FS翻转链); R3: 接缝噪声同参; R2: 枕形共享轮廓; R1: 位置焊接; #2572R2: v4 name键格式(拒收直删v≤390 id键老数据); 390:#2572R1持久化收窄内置段; 389:#2527b; 388=#2527a; 387:#2510R16金羽片; 385=R14; 381=R10; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358=R16; 354:v3; 348:R7; 343:R3; 341:R1
 
 // #2572R2: 内置段稳定键表(编译期固定ASCII slug=枚举名小写, 禁i18n本地化名);

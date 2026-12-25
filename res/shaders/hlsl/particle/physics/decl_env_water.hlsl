@@ -104,7 +104,7 @@ int contactVariant(uint ty, uint type, float texIdxF) {
 // xy 为可见最低顶点的 RT 像素坐标，z 为投影比例。
 float3 meshWaterContact(uint ty, float texIdxF, int fvidx, float pit, float yaw,
                         float rol, float viewA, uint type, float3 center,
-                        float scalePx, float shape, float seed, float seedN, float contactSpeed) {
+                        float scalePx, float shape, float seed, float seedN, float contactSpeed, float paperSpin) {
     bool leafChain = type <= 3u;
     float camera = 2.0 * max(uWorldScreen.y, uCollision2.x);
     float3 lowest = float3(0.0, 1e9, 1.0);
@@ -143,6 +143,7 @@ float3 meshWaterContact(uint ty, float texIdxF, int fvidx, float pit, float yaw,
             }
             #include "hlsl/particle/type/vs_type2.hlsl"
             float paperFlatW = 1.0;
+            float paperTime = uWindParams.z, paperSpeed = contactSpeed;
             #include "hlsl/particle/type/vs_type3.hlsl"
             if(type == 3u && fvidx == 0){
                 float fold = newspaperFold(seed, seedN, uWindParams.z, uGlobalWind.xy, contactSpeed);

@@ -225,7 +225,7 @@
         float3 hit = meshWaterContact(uint(p.typeColor.x), p.typeColor.y, hitVariant,
             orbit ? p.extra2.y : pitch, orbit ? p.extra2.x : 0.0, roll, viewAngL,
             type, float3(posScr, zScr), contactScalePx,
-            shapeParam, seed, seedA, length(vel));
+            shapeParam, seed, seedA, length(vel), p.extra3.z);
         if(hit.y < 1e8){
             float4 surface = oceanSurfAt(oceanHitUV(hit.xy, floorYW));
             if(surface.w >= 0.0) contactY += surface.r * oceanPxPerM(surfPitchC, surfDM);
@@ -482,6 +482,7 @@
                         float downPx = max(-vy * leafProj, 0.0);
                         p.extra3.y = gap > 0.0 ? min(5.0, downPx / max(gap, 1e-4)) : 5.0;
                         p.extra2 = float4(1.0, gap, contactY - floorYW, time);
+                        if(type==3u && hitVariant==8) p.extra3.w = length(vel);
                         // 入水后由水流和风重新驱动，不继承空中的侧滑和深度速度。
                         vel = 0.0;
                         life = min(life, 7.0 + seedB * 9.0);

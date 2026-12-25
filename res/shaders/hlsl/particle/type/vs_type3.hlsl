@@ -56,11 +56,66 @@
                 float sk5 = frac(sin(seed*0.0437)*43758.5453) - 0.5;
                 mpos.x += sk5 * t5 * t5 * scl;
             }
-            // Slight random bend for all — bend>0时覆盖随机弯曲量(每变体可调)
-            // #2551 落水展平: 浮态起0.6s静态弯曲随paperFlatW摊平(vs_particle_mesh计算)
-            float bendV = muv.y*2.0-1.0;
-            float bendAmt = (bend > 0.001) ? bend : (0.1 + seedN*0.2);
-            bendAmt *= paperFlatW;
-            mpos.z += bendV*bendV * bendAmt;
-            mnor = normalize(float3(mnor.xy, mnor.z + 0.3));
+            float sPaper = muv.y * 2.0 - 1.0;
+            float hand = frac(seed * 0.317) < 0.5 ? -1.0 : 1.0;
+            float phaseP = seed * 0.83 + paperTime * (3.0 + frac(seed * 0.173) * 2.0);
+            float flowP = saturate(paperSpeed / 260.0);
+            if(mode == 6){
+                // 等弧长圆柱弯曲，绕质心翻滚；迎风时弹性开合。
+                float k = max(0.001, bend * (0.26 + 0.74 * seedN) * paperFlatW
+                              * (1.0 + flowP * 0.16 * sin(phaseP * 1.7)));
+                float aStrip = k * sPaper;
+                mpos.y = scl * sin(aStrip) / k;
+                mpos.z = hand * scl * (sin(k) / k - cos(aStrip)) / k;
+                mnor = float3(0, -hand * sin(aStrip), cos(aStrip));
+            } else if(mode == 7){
+                // 一端收紧、两端松散或不等距卷曲；局部螺距与轴向伸长互补。
+                float turns = max(0.1, bend * lerp(0.36, 1.38, seedN));
+                float omega = turns * 3.14159265;
+                float tight = frac(seed * 0.47);
+                float asym = 2.0 * frac(seed * 0.239) - 1.0;
+                float w = paperFlatW;
+                float circ = 0.49 + 0.38 * tight + 0.05 * flowP * sin(phaseP);
+                float axial = sqrt(1.0 - circ*circ*w*w);
+                float waveP = phaseP - (2.0 + 2.0 * frac(seed * 0.61)) * sPaper;
+                float slopeP = 0.28 * asym;
+                float taper = 1.0 + slopeP * sPaper;
+                float radiusP = circ / omega;
+                float winding = sPaper - slopeP * 0.5 * sPaper*sPaper;
+                float ripple = 0.26 * sin(waveP) + 0.25 * sin(3.14159265*sPaper + seed);
+                float spinP = (frac(seed * 0.51) - 0.5) * 6.2831853;
+                float theta = 1.57079633 + w * (hand * omega * winding + spinP + ripple);
+                float3 radial = float3(cos(theta), 0, sin(theta));
+                float3 around = float3(-radial.z, 0, radial.x);
+                float3 axisP = float3(0, 1, 0);
+                float3 offsetP = radial - (1.0-w) * float3(0,0,1);
+                float dWave = -(2.0 + 2.0 * frac(seed * 0.61));
+                float dTheta = w * (hand * omega * (1.0 - slopeP*sPaper)
+                    + 0.26 * dWave * cos(waveP) + 0.78539816 * cos(3.14159265*sPaper + seed));
+                float3 centerP = axial * sPaper * axisP + radiusP * taper * offsetP;
+                float3 tangentP = axial * axisP + radiusP * (slopeP * offsetP + taper * dTheta * around);
+                // 行波弯曲螺旋轴；带宽方向始终垂直于中心线。
+                float bow = w * (0.045 + 0.065 * flowP);
+                centerP.x += bow * sin(waveP);
+                tangentP.x += bow * dWave * cos(waveP);
+                // 带面从切向转向径向，形成受轴向来流驱动的螺旋叶面。
+                float eccentric = w * (0.085 + 0.08 * abs(asym));
+                centerP.z += eccentric * (sPaper*sPaper - 0.333333);
+                tangentP.z += 2.0 * eccentric * sPaper;
+                float3 alongP = normalize(tangentP);
+                float3 sideP = normalize(cross(alongP, radial));
+                float bladeP = w * (0.92 + 0.38 * tight + 0.18 * sin(waveP));
+                float3 across = cos(bladeP)*sideP + sin(bladeP)*cross(sideP, alongP);
+                // 偏心轴和自由端随整条带一起旋转，刚体自转同时作用于法线和接触点。
+                mpos = scl * centerP + mpos.x * across;
+                mnor = normalize(cross(across, tangentP));
+                float spinSin, spinCos;
+                sincos(w * paperSpin, spinSin, spinCos);
+                mpos.xz = spinCos * mpos.xz + spinSin * float2(-mpos.z, mpos.x);
+                mnor.xz = spinCos * mnor.xz + spinSin * float2(-mnor.z, mnor.x);
+            } else {
+                float bendAmt = (bend > 0.001) ? bend : (0.1 + seedN*0.2);
+                mpos.z += sPaper*sPaper * bendAmt * paperFlatW;
+                mnor = normalize(float3(mnor.xy, mnor.z + 0.3));
+            }
         }  

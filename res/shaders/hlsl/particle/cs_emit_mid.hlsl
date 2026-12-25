@@ -504,7 +504,7 @@
         case 2: shapeParam=0.3; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
         case 3: { // Paper: shapeParam varies by variant for mesh VS deformation
             // aspect读variantParams SSBO(默认=硬编码表; Lua改aspect即时生效于新粒子)
-            float4 psh = varParams[3*48 + min(variant,15u)*3 + 0];
+            float4 psh = varParams[3*1024 + min(variant,15u)*4];
             shapeParam = max(psh.y, 0.05);
             // 废纸片/彩纸屑(v3揉皱..v9彩虹)出生每片大小随机
             // (0.55~1.5×, 叠加于全局size滑条; 报纸/纸巾/信纸v0-2不受影响;

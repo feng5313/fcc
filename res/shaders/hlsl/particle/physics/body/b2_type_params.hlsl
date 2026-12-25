@@ -245,6 +245,12 @@
             paperFA   = varParams[3*1024 + pv3*4 + 1];
             paperFB   = varParams[3*1024 + pv3*4 + 2];
             paperUser = varParams[3*1024 + pv3*4 + 3];
+            if(pv3==8u){
+                // 长带的分布质量和气动阻尼削弱高速端翻，阵风仍可带动翻滚。
+                paperFA.y *= lerp(1.55, 2.35, seedC);
+                paperFA.w *= lerp(0.50, 0.78, seedB);
+                paperFB.x *= lerp(0.95, 1.55, seedA);
+            }
             // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
             massInv /= max(paperFB.w, 0.05);
         }
@@ -455,6 +461,6 @@
 
     // === 形状分类 ===
     float aspectOrFlat = shapeParam;
-    bool isFlat = (type<=3u) && aspectOrFlat > 0.1; // 仅叶/纸; 鱼群(t6)走专用游动块(飞鸟同构), 不算扁平气动
+    bool isFlat = type==3u || (type<=2u && aspectOrFlat > 0.1); // 细纸带仍按薄片计算气动
     bool isLight = (type<=2u || type==6u || type==7u); // Leaf/Petal/Dandelion/鱼群(漂浮无落地)/Rain: no bounce on ground
     float aspect = shapeParam; // leaf=aspect ratio

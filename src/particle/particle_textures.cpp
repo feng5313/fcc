@@ -145,8 +145,8 @@ const VariantName g_petalNames[12] = {
 const VariantName g_paperNames[10] = {
     {u8"报纸","Newspaper"}, {u8"纸巾","Tissue"}, {u8"信纸","Letter Paper"},
     {u8"废纸片·揉皱","Crumpled Scrap"}, {u8"废纸片·撕裂","Torn Scrap"},
-    {u8"废纸片·碎屑","Shredded Scrap"}, {u8"彩纸屑·红","Confetti Red"},
-    {u8"彩纸屑·金","Confetti Gold"}, {u8"彩纸屑·蓝","Confetti Blue"},
+    {u8"废纸片·碎屑","Shredded Scrap"}, {u8"彩纸屑","Confetti"},
+    {u8"彩纸条","Paper Strip"}, {u8"彩纸带","Paper Streamer"},
     {u8"彩纸屑·彩虹","Confetti Rainbow"}
 };
 // 鱼群 — 5单鱼+5鱼群, 全程序化生成(头文件mesh+程序化皮肤),

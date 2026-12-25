@@ -1023,8 +1023,8 @@ void ParticleRegistry::initBuiltinVariantDefaults() {
     static const float kV4[]  = {4, 0.90f, 0.70f, 0.12f,   1.0f,  2.0f,  0.8f,  260,   0.9f,  0.0f,  1.05f, 0.8f }; // 撕裂: 硬边多角碎片
     static const float kV5[]  = {2, 0.20f, 0.55f, 0.08f,   1.8f,  1.2f,  0.15f, 320,   1.4f,  0.0f,  1.5f,  0.5f }; // 碎屑: 毛边细长条乱舞
     static const float kV6[]  = {5, 1.00f, 0.50f, 0.0f,    1.0f,  0.9f,  1.5f,  240,   1.0f,  0.0f,  1.0f,  0.7f }; // 彩红: 三角自旋飘落
-    static const float kV7[]  = {0, 1.00f, 0.50f, 0.0f,    1.1f,  1.0f,  2.2f,  280,   1.3f,  0.0f,  1.0f,  0.7f }; // 彩金: 方形快自旋闪光
-    static const float kV8[]  = {0, 1.50f, 0.50f, 0.04f,   0.9f,  0.6f,  0.2f,  600,   0.8f,  0.0f,  1.1f,  0.6f }; // 彩蓝: 横长矩形大幅摆动
+    static const float kV7[]  = {6, 0.20f, 1.00f, 1.55f,   1.2f,  1.4f,  0.6f,  340,   1.2f,  0.1f,  1.25f, 0.7f }; // 彩纸条: bend=最大半弧角
+    static const float kV8[]  = {7, 0.05f, 2.80f, 2.40f,   0.7f,  0.35f, 0.3f,  460,   0.65f, 0.2f,  1.65f, 0.55f}; // 彩纸带: bend=最大圈数
     static const float kV9[]  = {1, 1.00f, 0.55f, 0.15f,   1.5f,  1.1f,  1.2f,  420,   1.0f,  0.5f,  1.0f,  0.65f}; // 彩虹: 切角五边滑翔
     static const float* kTable[10] = {kV0, kV1, kV2, kV3, kV4, kV5, kV6, kV7, kV8, kV9};
     for (int v = 0; v < 10; v++) {
