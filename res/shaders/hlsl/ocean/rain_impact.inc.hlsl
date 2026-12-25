@@ -17,7 +17,7 @@ float3 rainImpact(float2 uv) {
     // 归一化降雨强度映射至 0~50 mm/h。Marshall–Palmer 谱按水滴体积加权。
     float rate = 50.0 * rainIntensity * sqrt(rainIntensity);
     float invLambda = pow(max(rate, 0.001), 0.21) / 4.1;
-    float probability = 0.48 * sqrt(rate / 50.0);  // #3902风主令: 雨海洋波密度x3 (0.16→0.48)
+    float probability = 0.9 * sqrt(rate / 50.0); 
     float3 wave = 0.0;
     [loop] for (int j = 0; j < 4; ++j) {
         float2 cell = floor(p - 0.5) + float2(j & 1, j >> 1);
