@@ -57,20 +57,10 @@ struct GenParams {
 // ============================================================================
 // 各贴图类型的专属参数
 // ============================================================================
-// 叶形枚举 — 每种对应真实植物
+// 内置植物的宽长比由 deformLeaf 施加，贴图描述局部轮廓。
 enum LeafShape {
-    LEAF_OVATE,        // 1. 卵形 — 樱桃叶 Cherry (基部最宽, 先端尖)
-    LEAF_CORDATE,      // 2. 心形 — 桑叶 (底双半圆相切, 弧边收尖)
-    LEAF_PALMATE,      // 3. 掌状5裂 — 枫叶 Maple (裂深2/3, 边缘小锯齿)
-    LEAF_LANCEOLATE,   // 4. 披针形 — 柳叶 Willow
-    LEAF_FAN,          // 5. 扇形 — 银杏 Ginkgo (160°)
-    LEAF_NEEDLE,       // 6. 针形 — 松针 Pine
-    LEAF_OBLANCEOLATE, // 7. 倒披针形 — 竹叶 Bamboo
-    LEAF_TRIFOILATE,   // 8. 三出复叶 — 三叶草/常春藤 Ivy
-    LEAF_SAGITTATE,    // 9. 箭形 — 慈姑 Arrowhead
-    LEAF_ELLIPTIC,     // 10. 椭圆形 — 桦树叶 Birch
-    LEAF_SYCAMORE,     // 11. 梧桐叶 — 掌状5裂(4裂浅50%, 中央角+50%, 小锯齿)
-    LEAF_OAK           // 12. 橡树叶 — 指头并拢圆凸裂片(不对称≤10%)
+    LEAF_WILLOW, LEAF_MAPLE, LEAF_BAMBOO, LEAF_SYCAMORE, LEAF_IVY,
+    LEAF_GINKGO, LEAF_MULBERRY, LEAF_CHERRY, LEAF_OAK, LEAF_BIRCH
 };
 
 struct LeafParams {
@@ -80,38 +70,29 @@ struct LeafParams {
     float hue = 90.0f;       // 绿色默认, 秋叶调到30(橙)或0(红)
     float saturation = 0.7f;
     float lightness = 0.35f;
-    int veins = 7;            // 侧脉数量
+    int veins = 7;            // 羽状、平行或扇状脉的密度
     float veinContrast = 0.4f;
     // 叶形
-    LeafShape shape = LEAF_OVATE;
-    float aspectRatio = 0.6f; // 宽/高
+    LeafShape shape = LEAF_CHERRY;
     float serration = 0.3f;   // 锯齿程度
 };
 
 // 花瓣形状枚举 — 每种对应真实植物花瓣轮廓
 enum PetalShape {
-    PETAL_ROUND,      // 圆形微尖 — 茉莉 Jasmine
-    PETAL_POINTED,    // 宽圆浅凹 — 玫瑰 Rose (先端宽, 非菱形尖)
-    PETAL_WAVY,       // 波浪缘匙形 — 风信子 Hyacinth
-    PETAL_SPATULATE,  // 窄卵形 — 玉兰 Magnolia (长瓣, 非匙柄蝌蚪)
-    PETAL_BUTTERFLY,  // 蝶形侧瓣 — 蝴蝶兰 Phalaenopsis
-    PETAL_NOTCHED,    // 宽扁+深V缺 — 樱花 Cherry
-    PETAL_FRILLED,    // 略瘦心形+浅V — 梅花 Plum (非康乃馨)
-    PETAL_LANCEOLATE, // 窄长圆钝 — 彼岸花 SpiderLily / 菊花 Chrysanthemum
-    PETAL_OBOVATE,    // 光滑圆卵 — 茶花 Camellia / 桃花 Peach / 腊梅 Wintersweet
-    PETAL_TUBULAR     // 管状喇叭 — 牵牛 Morning Glory
+    PETAL_ROSE, PETAL_SAKURA, PETAL_PEACH, PETAL_MAGNOLIA, PETAL_JASMINE,
+    PETAL_SPIDER_LILY, PETAL_CHRYSANTHEMUM, PETAL_HYACINTH,
+    PETAL_PRIMROSE, PETAL_CAMELLIA, PETAL_PLUM, PETAL_WINTERSWEET
 };
 
 struct PetalParams {
     int width = 512, height = 512;
     uint32_t seed = 1;
-    PetalShape shape = PETAL_ROUND;
+    PetalShape shape = PETAL_JASMINE;
     float hue1 = 340.0f;      // 渐变色1 (基部)
     float hue2 = 300.0f;      // 渐变色2 (尖端)
     float saturation = 0.8f;
     float lightness = 0.6f;
     float curl = 0.15f;       // 卷曲程度
-    float aspectRatio = 0.75f; // 宽/长, 写入贴图轮廓 (与叶子一致)
 };
 
 struct FireParams {

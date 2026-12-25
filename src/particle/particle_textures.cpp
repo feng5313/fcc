@@ -268,46 +268,6 @@ void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit)
     lit = ic.colorLit;
 }
 
-// 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等
-static const float kPetalAspect[12] = {
-    1.05f, // 0 玫瑰 — 宽扇近方
-    0.78f, // 1 樱花 — 与桃花同形(倒卵)
-    0.78f, // 2 桃花 — 倒卵
-    0.42f, // 3 玉兰 — 窄卵形 (大瓣)
-    0.88f, // 4 茉莉 — 近圆小瓣
-    0.18f, // 5 彼岸花 — 细长
-    0.22f, // 6 菊花 — 条瓣
-    0.48f, // 7 风信子 — 略长卵
-    0.68f, // 8 月见草 — 倒卵
-    1.05f, // 9 茶花 — 与玫瑰同比例
-    0.95f, // 10 梅花 — 略瘦心形
-    0.82f  // 11 腊梅 — 圆卵形 (小瓣)
-};
-// 相对真实大小 (长度/展幅量级): 玉兰大、腊梅/茉莉小
-static const float kPetalSizeScale[12] = {
-    0.736f, // 玫瑰
-    0.65f, // 樱花
-    0.78f, // 桃花
-    1.344f, // 玉兰 — 原2.10再缩小36%
-    0.42f, // 茉莉 — 小
-    1.55f, // 彼岸花
-    0.95f, // 菊花
-    0.52f, // 风信子
-    0.85f, // 月见草
-    0.736f, // 茶花 — 与玫瑰同大
-    0.55f, // 梅花
-    0.40f  // 腊梅 — 小
-};
-
-float getPetalAspect(int variantIndex) {
-    if (variantIndex < 0 || variantIndex >= 12) return 0.75f;
-    return kPetalAspect[variantIndex];
-}
-float getPetalSizeScale(int variantIndex) {
-    if (variantIndex < 0 || variantIndex >= 12) return 1.0f;
-    return kPetalSizeScale[variantIndex];
-}
-
 float getBirdSizeBase(int variantIndex) {
     // 风主#10618钦定: 老鹰6, 大雁/白鹤/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
     // 椋鸟默认大小=5(风主#2327本轮钦定)
@@ -437,40 +397,6 @@ float getFishEmitRate(int variantIndex) {
     };
     if (variantIndex < 0 || variantIndex > 9) return 4.0f;
     return k[variantIndex];
-}
-
-static void fillPetalParams(int i, ptex::PetalParams& pp) {
-    pp.width = 128; pp.height = 128;
-    pp.seed = i + 1;
-    pp.aspectRatio = getPetalAspect(i);
-    // 经典默认色: 玫瑰红 / 樱花白粉 / 玉兰白 / 腊梅黄 …
-    switch (i) {
-    case 0: // 玫瑰 — 深红柔过渡 (整体加深30%, 无红边框)
-        pp.shape=ptex::PETAL_POINTED; pp.hue1=355; pp.hue2=350; pp.saturation=0.78f; pp.lightness=0.36f; pp.curl=0.35f; break;
-    case 1: // 樱花 — 中心=白与桃粉中间色, 边缘=桃花粉
-        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=348; pp.hue2=345; pp.saturation=0.45f; pp.lightness=0.84f; pp.curl=0.18f; break;
-    case 2: // 桃花 — 桃红
-        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=348; pp.hue2=340; pp.saturation=0.58f; pp.lightness=0.74f; pp.curl=0.18f; break;
-    case 3: // 玉兰 — 乳白/纯白
-        pp.shape=ptex::PETAL_SPATULATE; pp.hue1=50; pp.hue2=45; pp.saturation=0.04f; pp.lightness=0.95f; pp.curl=0.18f; break;
-    case 4: // 茉莉 — 纯白
-        pp.shape=ptex::PETAL_ROUND; pp.hue1=55; pp.hue2=50; pp.saturation=0.03f; pp.lightness=0.96f; pp.curl=0.08f; break;
-    case 5: // 彼岸花 — 鲜红
-        pp.shape=ptex::PETAL_LANCEOLATE; pp.hue1=358; pp.hue2=2; pp.saturation=0.95f; pp.lightness=0.46f; pp.curl=0.55f; break;
-    case 6: // 菊花 — 金黄
-        pp.shape=ptex::PETAL_LANCEOLATE; pp.hue1=48; pp.hue2=42; pp.saturation=0.92f; pp.lightness=0.56f; pp.curl=0.25f; break;
-    case 7: // 风信子 — 紫蓝
-        pp.shape=ptex::PETAL_WAVY; pp.hue1=268; pp.hue2=255; pp.saturation=0.72f; pp.lightness=0.52f; pp.curl=0.40f; break;
-    case 8: // 月见草 — 浅黄
-        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=52; pp.hue2=48; pp.saturation=0.78f; pp.lightness=0.74f; pp.curl=0.12f; break;
-    case 9: // 茶花 — 中心粉、边缘白 (贴图内渐变; sat/lit作粒子色调基准)
-        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=345; pp.hue2=350; pp.saturation=0.62f; pp.lightness=0.72f; pp.curl=0.18f; break;
-    case 10: // 梅花 — 梅粉 (独立瘦心形+浅V, 非樱花)
-        pp.shape=ptex::PETAL_FRILLED; pp.hue1=342; pp.hue2=348; pp.saturation=0.42f; pp.lightness=0.78f; pp.curl=0.10f; break;
-    case 11: // 腊梅 — 腊梅黄/蜜黄
-        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=46; pp.hue2=40; pp.saturation=0.88f; pp.lightness=0.58f; pp.curl=0.12f; break;
-    default: break;
-    }
 }
 
 // UI调色板: 切换花瓣变体时用的经典色 (hue, sat, lit)
@@ -777,6 +703,42 @@ void ParticleTextureManager::ensureAtlasGPU() {
 // ============================================================================
 void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot < 0 || slot >= TEX_COUNT) return;
+    if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
+        // 尺寸、种子、HSL、脉密度、脉对比、叶形、齿深。顺序同 g_leafNames。
+        static constexpr ptex::LeafParams leaves[TEX_LEAF_COUNT] = {
+            {128,128, 1,  92,.50f,.45f, 14,.31f, ptex::LEAF_WILLOW,   .16f},
+            {128,128, 2,   9,.82f,.43f,  5,.42f, ptex::LEAF_MAPLE,    .34f},
+            {128,128, 3, 113,.58f,.34f,  6,.33f, ptex::LEAF_BAMBOO,   .00f},
+            {128,128, 4,  73,.49f,.41f,  5,.46f, ptex::LEAF_SYCAMORE,.00f},
+            {128,128, 5, 133,.47f,.24f,  5,.68f, ptex::LEAF_IVY,      .00f},
+            {128,128, 6,  48,.90f,.56f,  9,.30f, ptex::LEAF_GINKGO,   .00f},
+            {128,128, 7, 107,.54f,.32f,  6,.46f, ptex::LEAF_MULBERRY, .75f},
+            {128,128, 8,  99,.55f,.36f,  9,.38f, ptex::LEAF_CHERRY,   .47f},
+            {128,128, 9,  71,.48f,.37f,  4,.47f, ptex::LEAF_OAK,      .00f},
+            {128,128,10,  66,.63f,.48f,  7,.42f, ptex::LEAF_BIRCH,    .88f},
+        };
+        out = ptex::generateLeaf(leaves[slot - TEX_LEAF_BASE]);
+        return;
+    }
+    if (slot >= TEX_PETAL_BASE && slot < TEX_PETAL_BASE + TEX_PETAL_COUNT) {
+        // 尺寸、种子、瓣形、基部和先端色相、饱和度、亮度、卷曲。顺序同 g_petalNames。
+        static constexpr ptex::PetalParams petals[TEX_PETAL_COUNT] = {
+            {128,128, 1, ptex::PETAL_ROSE,           359,346,.80f,.38f,.35f},
+            {128,128, 2, ptex::PETAL_SAKURA,         342,351,.56f,.88f,.18f},
+            {128,128, 3, ptex::PETAL_PEACH,          337,352,.67f,.73f,.18f},
+            {128,128, 4, ptex::PETAL_MAGNOLIA,        54, 42,.16f,.93f,.18f},
+            {128,128, 5, ptex::PETAL_JASMINE,         65, 46,.12f,.95f,.08f},
+            {128,128, 6, ptex::PETAL_SPIDER_LILY,     12,354,.90f,.46f,.55f},
+            {128,128, 7, ptex::PETAL_CHRYSANTHEMUM,   36, 51,.91f,.56f,.25f},
+            {128,128, 8, ptex::PETAL_HYACINTH,       272,246,.61f,.55f,.40f},
+            {128,128, 9, ptex::PETAL_PRIMROSE,        43, 56,.85f,.72f,.12f},
+            {128,128,10, ptex::PETAL_CAMELLIA,       343,350,.62f,.72f,.18f},
+            {128,128,11, ptex::PETAL_PLUM,           336,349,.51f,.79f,.10f},
+            {128,128,12, ptex::PETAL_WINTERSWEET,     35, 51,.87f,.59f,.12f},
+        };
+        out = ptex::generatePetal(petals[slot - TEX_PETAL_BASE]);
+        return;
+    }
     // 按时间随机化baseSeed, 使每次启动FCC时纹理细节不同
     // (#2595 harness: FCC_PARTICLE_SEED钉定 → f(种子,槽位)确定, 跨进程可比; 未设置零影响)
     uint32_t baseSeed = [slot] {
@@ -788,31 +750,6 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         return (uint32_t)((x ^ (x >> 31)) % 100000) + 12345u;
     }();
 
-    // === 10种树叶 (0-9) ===
-    if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
-        ptex::LeafParams lp; lp.width=128; lp.height=128;
-        int i = slot - TEX_LEAF_BASE;
-        lp.seed=i+1; lp.aspectRatio=0.5f; lp.serration=0.1f; lp.veins=6;
-        switch(i) {
-        case 0: lp.hue=128;lp.saturation=0.72f;lp.lightness=0.36f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break; // #2594互换: 竹 — 翠绿
-        case 1: lp.hue=8;lp.saturation=0.90f;lp.lightness=0.42f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.08f;lp.serration=0.90f;lp.veins=5; break;     // 枫 — 枫叶红
-        case 2: lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5; break;   // #2594互换: 柳 — 嫩绿
-        case 3: lp.hue=75;lp.saturation=0.55f;lp.lightness=0.40f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.05f;lp.serration=0.90f;lp.veins=5; break;   // 梧桐 — 黄绿
-        case 4: lp.hue=115;lp.saturation=0.58f;lp.lightness=0.24f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5; break; // 常春藤 — 深绿
-        case 5: lp.hue=48;lp.saturation=0.92f;lp.lightness=0.58f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=1.05f;lp.serration=0.08f;lp.veins=14;lp.veinContrast=0.04f; break; // 银杏 — 金黄
-        case 6: lp.hue=108;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=1.14f;lp.serration=0.55f;lp.veins=7;lp.veinContrast=0.18f; break; // 桑 — 墨绿
-        case 7: lp.hue=102;lp.saturation=0.60f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.59f;lp.serration=0.40f;lp.veins=8; break;  // 樱桃 — 鲜绿
-        case 8: lp.hue=78;lp.saturation=0.50f;lp.lightness=0.34f;lp.shape=ptex::LEAF_OAK;lp.aspectRatio=0.55f;lp.serration=0.20f;lp.veins=8; break;     // 橡树 — 橄榄绿
-        case 9: lp.hue=68;lp.saturation=0.52f;lp.lightness=0.46f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6; break;  // 桦 — 黄绿
-        }
-        out = ptex::generateLeaf(lp); return;
-    }
-    // === 12种花瓣 (10-21) ===
-    if (slot >= TEX_PETAL_BASE && slot < TEX_PETAL_BASE + TEX_PETAL_COUNT) {
-        ptex::PetalParams pp;
-        fillPetalParams(slot - TEX_PETAL_BASE, pp);
-        out = ptex::generatePetal(pp); return;
-    }
     // 蒲公英: 128x128 (#2432 家族9变体分派, 见generateDandelionVariant)
     if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + TEX_DAND_COUNT) {
         out = ptex::generateDandelionVariant(slot - TEX_DAND_BASE, baseSeed);
@@ -1275,36 +1212,8 @@ void ParticleTextureManager::generateAll() {
     ptex::Texture textures[TEX_COUNT];
     uint32_t baseSeed = 12345;
 
-    // === 10种树叶 (TEX_LEAF_BASE=0..9) — 经典默认色 ===
-    { ptex::LeafParams lp; lp.width=128; lp.height=128;
-      // 0: 柳叶 — #2594风主令: 与竹叶互换, 现为竹(倒披针形/羽状脉/翠绿)参数组
-      lp.seed=3;lp.hue=128;lp.saturation=0.72f;lp.lightness=0.36f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[0]=ptex::generateLeaf(lp);
-      // 1: 枫叶 — 枫叶红
-      lp.seed=2;lp.hue=8;lp.saturation=0.90f;lp.lightness=0.42f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.08f;lp.serration=0.90f;lp.veins=5;textures[1]=ptex::generateLeaf(lp);
-      // 2: 竹叶 — #2594风主令: 与柳叶互换, 现为柳(披针形/平行脉/嫩绿)参数组
-      lp.seed=1;lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[2]=ptex::generateLeaf(lp);
-      // 3: 梧桐叶 — 黄绿
-      lp.seed=4;lp.hue=75;lp.saturation=0.55f;lp.lightness=0.40f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.05f;lp.serration=0.90f;lp.veins=5;textures[3]=ptex::generateLeaf(lp);
-      // 4: 常春藤 — 深绿
-      lp.seed=5;lp.hue=115;lp.saturation=0.58f;lp.lightness=0.24f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
-      // 5: 银杏叶 — 金黄
-      lp.seed=6;lp.hue=48;lp.saturation=0.92f;lp.lightness=0.58f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=1.05f;lp.serration=0.08f;lp.veins=14;lp.veinContrast=0.04f;textures[5]=ptex::generateLeaf(lp);
-      // 6: 桑叶 — 墨绿
-      lp.seed=7;lp.hue=108;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=1.14f;lp.serration=0.55f;lp.veins=7;lp.veinContrast=0.18f;textures[6]=ptex::generateLeaf(lp);
-      // 7: 樱桃叶 — 鲜绿
-      lp.seed=8;lp.hue=102;lp.saturation=0.60f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.59f;lp.serration=0.40f;lp.veins=8;textures[7]=ptex::generateLeaf(lp);
-      // 8: 橡树叶 — 橄榄绿
-      lp.seed=9;lp.hue=78;lp.saturation=0.50f;lp.lightness=0.34f;lp.shape=ptex::LEAF_OAK;lp.aspectRatio=0.55f;lp.serration=0.20f;lp.veins=8;textures[8]=ptex::generateLeaf(lp);
-      // 9: 桦树叶 — 黄绿
-      lp.seed=10;lp.hue=68;lp.saturation=0.52f;lp.lightness=0.46f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6;textures[9]=ptex::generateLeaf(lp);
-    }
-    // === 12种花瓣 (TEX_PETAL_BASE=10..21) — 真实轮廓/比例 + 经典色 ===
-    for (int i = 0; i < TEX_PETAL_COUNT; i++) {
-        ptex::PetalParams pp;
-        fillPetalParams(i, pp);
-        textures[TEX_PETAL_BASE + i] = ptex::generatePetal(pp);
-    }
-    LOGD("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
+    for (int slot = TEX_LEAF_BASE; slot < TEX_PETAL_BASE + TEX_PETAL_COUNT; ++slot)
+        generateSlotPixels(slot, textures[slot]);
     LOGD("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
     // === 蒲公英家族9变体 (TEX_DAND_BASE=22..30, #2432分派) ===
     for(int i=0;i<TEX_DAND_COUNT;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
@@ -1741,7 +1650,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 113; // 红鹳覆羽范围
+static const uint32_t CACHE_VERSION = 115; // 按物种生成叶片和花瓣
  // #2572R2: bump直清老数据(dyn_slots迁移name键v2, 布局确定性源变更); v108: #2549R2: 纸片LCG改double语义复现LuaJIT舍入(噪声表逐字节=原lua); v107: 纸片10变体贴图C++化(报纸/纸巾/信纸/废纸×3/彩纸屑×4, 原lua生成器移植); v106: #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀); v104: #2510R5; v103: #2510R1; v102: #2439R13: 毛距2.4px; v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {

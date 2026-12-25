@@ -481,10 +481,13 @@
     }
 #endif
 #if defined(EMIT_U_GEN)
+    if(pt <= 1u){
+        float2 plant = plantShape(ptOrig, texIdx, typeBase);
+        shapeParam = plant.x;
+        psize = max(psize, 0.0) * plant.y;
+    }
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
-            static const float la[10] = {0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65};
-            shapeParam = la[min(variant,9u)];
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角→翻滚效果
             if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
                 irv=(rnd()-0.5)*1.0; ipv=(rnd()-0.5)*0.5; iyv=(rnd()-0.5)*4.0;
@@ -493,12 +496,7 @@
             }
             break;
         }
-        case 1: { // Petal — aspect + 真实相对大小
-            static const float pa[12] = {1.05,0.78,0.78,0.42,0.88,0.18,0.22,0.48,0.68,1.05,0.95,0.82};
-            static const float psz[12] = {0.736,0.65,0.78,1.344,0.42,1.55,0.95,0.52,0.85,0.736,0.55,0.40};
-            uint vi=min(variant,11u);
-            shapeParam = pa[vi];
-            psize *= psz[vi];
+        case 1: { // Petal
             initPitch=rnd()*3.14159;
             irv=(rnd()-0.5)*3.0; ipv=(rnd()-0.5)*2.0; iyv=(rnd()-0.5)*3.0;
             break;

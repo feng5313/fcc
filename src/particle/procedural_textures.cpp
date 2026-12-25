@@ -1,6 +1,5 @@
 // ============================================================================
 // procedural_textures.cpp — 程序化贴图生成器实现 (Part 1: 树叶+花瓣+纸张)
-// 高质量真实感生成器, 使用SDF形状函数+植物学叶脉模式
 // ============================================================================
 #include "procedural_textures.h"
 #include "noise_engine.h"
@@ -41,858 +40,577 @@ Texture generatePerlin(int w, int h, uint32_t seed, float scale, int octaves) {
     return t;
 }
 
-// ============================================================================
-// 叶形SDF (Signed Distance Field) — 返回正值=内部, 负值=外部
-// 归一化坐标 nx,ny ∈ [-1,1], y正方向=叶尖方向
-// ============================================================================
+namespace {
+// 植物局部坐标 [-100,100]，向上为尖端。轮廓、脉络和柄共用形变。
+struct Point {
+    float x, y;
+    Point operator+(Point b) const { return {x+b.x, y+b.y}; }
+    Point operator-(Point b) const { return {x-b.x, y-b.y}; }
+    Point operator*(float k) const { return {x*k, y*k}; }
+    float length() const { return sqrtf(x*x + y*y); }
+};
 
-// Ovate (cherry): widest below mid, acuminate tip, fine serration
-static float leafOvate(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = fabsf(nx / std::max(0.15f, aspect));
-    float t = clamp01((ny + 0.92f) / 1.84f);
-    const float peakT = 0.36f;
-    float w;
-    if (t < peakT) {
-        float u = t / peakT;
-        w = sinf(u * 1.5707963f);
-    } else {
-        float u = (t - peakT) / (1.0f - peakT);
-        w = powf(std::max(0.0f, 1.0f - u), 1.35f);
-    }
-    float hw = 0.80f * w;
-    float sdf = hw - ax;
-    if (hw > 0.04f && t > 0.05f && t < 0.97f) {
-        float edgeMask = expf(-sdf * sdf * 90.0f);
-        float teeth = sinf(ny * 32.0f + seed) * serration * 0.055f;
-        sdf += teeth * edgeMask;
-    }
-    if (ny < -0.88f && ny > -1.0f) {
-        float stemT = clamp01((-ny - 0.88f) / 0.12f);
-        float petiole = 0.035f * (1.0f - stemT * 0.5f) - fabsf(nx);
-        sdf = std::max(sdf, petiole);
-    }
-    return sdf;
+Point quad(Point a, Point b, Point c, float t) {
+    return a*((1-t)*(1-t)) + b*(2*t*(1-t)) + c*(t*t);
 }
 
-// Cordate (mulberry): basal 2 semicircles overlap 25%, arc taper to tip, fine teeth
-static float leafCordate(float nx, float ny, float aspect, float serration, float seed) {
-    float x = nx / std::max(0.20f, aspect);
-    float y = ny;
-
-    // Bottom: two SEMICIRCLES overlapping 25% (center distance = 1.5*cr)
-    const float cr = 0.34f;
-    const float cx = cr * 0.75f; // overlap 25% of diameter
-    const float cy = -0.48f;
-    auto halfDisk = [&](float ox) {
-        float dx = x - ox, dy = y - cy;
-        float dCirc = cr - sqrtf(dx * dx + dy * dy);
-        return std::min(dCirc, cy - y); // lower half only
-    };
-    float sdf = std::max(halfDisk(cx), halfDisk(-cx));
-
-    // Body: from basal outer width arc-narrow to a sharper tip
-    const float tipY = 0.95f;
-    if (y > cy - 0.04f) {
-        float u = clamp01((y - cy) / (tipY - cy));
-        float hw0 = cx + cr; // outer half-width of overlapping pair
-        float belly = 1.0f + 0.12f * sinf(std::min(u, 0.35f) / 0.35f * 3.14159265f);
-        float taper = powf(1.0f - u, 1.70f);
-        float hw = hw0 * belly * taper;
-        if (u < 0.08f) hw = std::min(hw, hw0 * (1.0f + u * 0.5f));
-        sdf = std::max(sdf, hw - fabsf(x));
-    }
-
-    if (y < cy + 0.02f && y > cy - cr - 0.18f) {
-        float stemT = clamp01((cy + 0.02f - y) / (cr + 0.20f));
-        float petiole = 0.020f * (1.0f - stemT * 0.35f) - fabsf(nx);
-        sdf = std::max(sdf, petiole);
-    }
-
-    if (sdf > -0.12f && y > cy - cr * 0.85f && y < 0.90f && fabsf(x) > 0.04f) {
-        float edgeMask = expf(-sdf * sdf * 70.0f);
-        float teeth = (0.5f - 0.5f * cosf(y * 28.0f + seed)) * 0.055f;
-        teeth += sinf(y * 52.0f + x * 8.0f + seed) * 0.022f;
-        sdf += teeth * std::max(0.45f, serration) * edgeMask;
-    }
-    return sdf;
+float ramp(float a, float b, float x) {
+    return smoothstep(clamp01((x-a)/(b-a)));
 }
 
-// Maple (枫叶 ref): deep 5-claw palmate, jagged serrations
-static float leafPalmate(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / std::max(0.15f, aspect);
-    const float ox = 0.0f, oy = -0.52f;
-    float bx = ax - ox, by = ny - oy;
-    float r = sqrtf(bx * bx + by * by);
-    if (r < 1e-4f) return 0.35f;
-    float theta = atan2f(by, bx);
-    float angFromUp = fabsf(atan2f(sinf(theta - 1.5708f), cosf(theta - 1.5708f)));
+float bell(float x) { return expf(-x*x); }
 
-    const float lobeAngles[5] = {
-        1.5708f,
-        1.5708f - 0.58f, 1.5708f + 0.58f,
-        1.5708f - 1.18f, 1.5708f + 1.18f
-    };
-    const float lobeLens[5] = { 1.30f, 1.12f, 1.12f, 0.92f, 0.92f };
-    const float lobeHalfW = 0.26f;
-    const float floorR = lobeLens[0] * (1.0f / 3.0f);
-    const float fanHalf = 1.18f + lobeHalfW;
+struct Tissue {
+    float cover = 0, stem = 0, vein = 0, relief = 0, depth = 200;
+};
 
-    float angularR = -1e10f;
-    if (angFromUp <= fanHalf) angularR = floorR;
-    for (int i = 0; i < 5; i++) {
-        float da = theta - lobeAngles[i];
-        da = atan2f(sinf(da), cosf(da));
-        float ad = fabsf(da) / lobeHalfW;
-        if (ad < 1.0f) {
-            float peak = powf(1.0f - ad, 1.65f);
-            float sidePt = std::max(0.0f, sinf(ad * 8.0f)) * powf(1.0f - ad, 0.75f);
-            peak += sidePt * 0.28f;
-            peak = std::min(peak, 1.20f);
-            angularR = std::max(angularR, floorR + peak * (lobeLens[i] - floorR));
+struct Blade {
+    static constexpr float extent = 105; // 为轮廓扰动和双线性过滤留边
+    int w, h;
+    PerlinNoise2D noise;
+    std::vector<Tissue> pixels;
+    float bow = 0, twist = 0, ripple = 0, teeth = 0, pitch = 9;
+    bool doubleTeeth = false;
+
+    Blade(int width, int height, uint32_t seed)
+        : w(width), h(height), noise(seed), pixels(size_t(w)*h) {}
+
+    float axis(float y) const {
+        float t = (y+100)*.005f;
+        return bow*sinf(3.141593f*t) + twist*sinf(6.283185f*t) + 3*noise.noise(5.3f,t*2);
+    }
+
+    Point screen(Point p) const {
+        float x = p.x + axis(p.y) + 2.4f*noise.noise(p.x*.021f,p.y*.017f);
+        float y = p.y + 2.8f*noise.noise(p.x*.015f+7,p.y*.022f);
+        return {(extent+x)*w/(2*extent), (extent-y)*h/(2*extent)};
+    }
+
+    // 半轮廓由起点和若干组「控制点、终点」组成；沿弧长添加不等距齿缘。
+    template<size_t N>
+    void outline(const Point (&path)[N]) {
+        static_assert(N>=3 && N%2==1, "Expected a start and control/end pairs");
+        constexpr int samples = 4;
+        std::vector<std::vector<float>> cuts(size_t(h)*samples);
+        for (float sign : {-1.f, 1.f}) {
+            auto it = path;
+            Point a = *it++, prev = screen(a);
+            float arc = 0;
+            while (it != path+N) {
+                Point b = *it++, c = *it++;
+                int n = 1 + int(((b-a).length()+(c-b).length())*1.6f);
+                Point last = a;
+                for (int i=1; i<=n; ++i) {
+                    Point q = quad(a,b,c,float(i)/n);
+                    Point d = q-last;
+                    last = q;
+                    float len = d.length();
+                    arc += len;
+                    float jitter = noise.noise(arc*.046f,3.6f*sign);
+                    float phase = arc/pitch + .36f*jitter + .14f*sign;
+                    auto tooth = [](float f) {
+                        f -= floorf(f);
+                        return std::min(f/.78f,(1-f)/.22f)-.5f;
+                    };
+                    float serration = tooth(phase);
+                    if (doubleTeeth) serration += .42f*tooth(phase*3);
+                    float offset = teeth*serration*(1+.45f*jitter)
+                                 + ripple*(.68f*sinf(arc*.24f+sign) + jitter);
+                    // 尖角两侧法线不连续，在段端收掉扰动。
+                    offset *= ramp(0,5,float(std::min(i,n-i)));
+                    offset *= ramp(0,12,q.x) / std::max(len,.001f);
+                    Point cur = screen({sign*(q.x+d.y*offset),q.y-d.x*offset});
+                    Point lo = prev, hi = cur;
+                    prev = cur;
+                    if (hi.y < lo.y) std::swap(lo,hi);
+                    int start = std::max(0,int(ceilf(lo.y*samples-.5f)));
+                    int end = std::min(h*samples,int(ceilf(hi.y*samples-.5f)));
+                    for (int row=start; row<end; ++row) {
+                        float t = ((row+.5f)/samples-lo.y)/(hi.y-lo.y);
+                        cuts[row].push_back(lerp(lo.x,hi.x,t));
+                    }
+                }
+                a = c;
+            }
+        }
+        // 每条子扫描线按像素实际覆盖长度积分，保留细齿和凹口。
+        for (int row=0; row<h*samples; ++row) {
+            auto& xs = cuts[row];
+            std::sort(xs.begin(),xs.end());
+            for (size_t i=1; i<xs.size(); i+=2) {
+                float left = xs[i-1], right = xs[i];
+                for (int x=std::max(0,int(left)); x<w && x<right; ++x) {
+                    float area = std::min(right,x+1.f)-std::max(left,float(x));
+                    pixels[row/samples*w+x].cover += area/samples;
+                }
+            }
         }
     }
 
-    float sdf = angularR - r;
-    if (r > floorR * 0.65f) {
-        float edgeMask = clamp01(0.16f - fabsf(sdf));
-        float teeth = (0.5f - 0.5f * cosf(theta * 42.0f + seed)) * 0.12f;
-        teeth += sinf(theta * 68.0f + seed * 1.9f) * 0.055f;
-        teeth += sinf(theta * 95.0f + seed * 0.7f) * 0.028f;
-        sdf += teeth * std::max(0.6f, serration) * edgeMask;
-    }
-    if (ny < -0.40f && ny > -0.98f) {
-        float stemT = clamp01((-ny - 0.40f) / 0.58f);
-        float petiole = 0.038f * (1.0f - stemT * 0.45f) - fabsf(ax);
-        sdf = std::max(sdf, petiole);
-    }
-    return sdf;
-}
-
-// Sycamore / 梧桐 ref: 5 triangular lobes, sinus ~1/2, center longest, fine teeth
-static float leafSycamore(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / std::max(0.15f, aspect);
-    const float ox = 0.0f, oy = -0.45f;
-    float bx = ax - ox, by = ny - oy;
-    float r = sqrtf(bx * bx + by * by);
-    if (r < 1e-4f) return 0.5f;
-    float theta = atan2f(by, bx);
-    float angFromUp = fabsf(atan2f(sinf(theta - 1.5708f), cosf(theta - 1.5708f)));
-
-    const float lobeAngles[5] = {
-        1.5708f,
-        1.5708f - 0.62f, 1.5708f + 0.62f,
-        1.5708f - 1.22f, 1.5708f + 1.22f
-    };
-    const float L0 = 1.12f;
-    const float depthFrac = 0.50f;
-    const float floorR = L0 * (1.0f - depthFrac);
-    const float P0 = L0 * depthFrac;
-    const float protrude[5] = {
-        P0 * 1.35f,
-        P0 * 0.92f, P0 * 0.92f,
-        P0 * 0.72f, P0 * 0.72f
-    };
-    const float lobeLens[5] = {
-        floorR + protrude[0],
-        floorR + protrude[1], floorR + protrude[2],
-        floorR + protrude[3], floorR + protrude[4]
-    };
-    const float lobeHalfW = 0.36f;
-    const float fanHalf = 1.22f + lobeHalfW;
-
-    float angularR = -1e10f;
-    if (angFromUp <= fanHalf) angularR = floorR;
-    for (int i = 0; i < 5; i++) {
-        float da = theta - lobeAngles[i];
-        da = atan2f(sinf(da), cosf(da));
-        float ad = fabsf(da) / lobeHalfW;
-        if (ad < 1.0f) {
-            float peak = powf(1.0f - ad, 1.55f);
-            angularR = std::max(angularR, floorR + peak * (lobeLens[i] - floorR));
+    // 只在每段曲线的包围盒内计算渐细的脉芯和两侧浅浮雕。
+    void stroke(Point a, Point b, Point c, float radius, float strength, bool stem=false) {
+        int steps = 2 + int(((b-a).length()+(c-b).length())*.14f);
+        Point prev = screen(a);
+        for (int i=1; i<=steps; ++i) {
+            Point end = screen(quad(a,b,c,float(i)/steps));
+            Point d = end-prev;
+            float inv = 1/std::max(.0001f,d.x*d.x+d.y*d.y);
+            float r = radius*w/(2*extent);
+            float pad = 2*r+1;
+            int x0 = std::max(0,int(std::min(prev.x,end.x)-pad));
+            int y0 = std::max(0,int(std::min(prev.y,end.y)-pad));
+            int x1 = std::min(w,int(std::max(prev.x,end.x)+pad)+1);
+            int y1 = std::min(h,int(std::max(prev.y,end.y)+pad)+1);
+            for (int y=y0; y<y1; ++y) for (int x=x0; x<x1; ++x) {
+                Point v = Point{x+.5f,y+.5f}-prev;
+                float u = clamp01((v.x*d.x+v.y*d.y)*inv);
+                float t = (i-1+u)/steps;
+                float dist = (v-d*u).length();
+                float width = r*(1-(stem ? .22f : .83f)*t);
+                float core = clamp01(width+.5f-dist)*clamp01(2*width);
+                Tissue& p = pixels[y*w+x];
+                if (stem) p.stem = std::max(p.stem,core);
+                p.vein = std::max(p.vein,core*strength);
+                float flank = strength*clamp01(width*1.6f)*bell((dist-width)/(width+.6f));
+                p.relief = std::max(p.relief,flank);
+            }
+            prev = end;
         }
     }
 
-    float sdf = angularR - r;
-    if (r > floorR * 0.60f) {
-        float edgeMask = clamp01(0.15f - fabsf(sdf));
-        float teeth = (0.5f - 0.5f * cosf(theta * 44.0f + seed)) * 0.10f;
-        teeth += sinf(theta * 72.0f + seed * 1.4f) * 0.042f;
-        sdf += teeth * std::max(0.55f, serration) * edgeMask;
-    }
-    if (ny < -0.32f && ny > -0.98f) {
-        float stemT = clamp01((-ny - 0.32f) / 0.66f);
-        float petiole = 0.042f * (1.0f - stemT * 0.4f) - fabsf(ax);
-        sdf = std::max(sdf, petiole);
-    }
-    return sdf;
-}
-
-// Oak (橡树叶 ref): ~4 finger-pad lobes/side + rounded tip, asym <=10%
-static float leafOak(float nx, float ny, float aspect, float serration, float seed) {
-    float sx = nx / std::max(0.15f, aspect);
-    float ax = fabsf(sx);
-    float t = clamp01((ny + 0.92f) / 1.84f);
-    float env;
-    if (t < 0.10f) {
-        env = sinf((t / 0.10f) * 1.5707963f) * 0.42f;
-    } else if (t > 0.90f) {
-        float u = (t - 0.90f) / 0.10f;
-        env = 0.48f * (1.0f - u * 0.55f);
-    } else {
-        env = 0.70f + 0.06f * sinf((t - 0.10f) / 0.80f * 3.14159f);
-    }
-
-    float body = env * 0.34f;
-    float midrib = 0.075f + 0.02f * (1.0f - ny * ny);
-    float sdf = std::max(body - ax, midrib - ax);
-
-    const int nLobes = 4;
-    const float y0 = -0.52f, y1 = 0.58f;
-    const float pitch = (y1 - y0) / (float)(nLobes - 1);
-    const float baseRad = pitch * 0.68f;
-
-    for (int side = -1; side <= 1; side += 2) {
-        for (int i = 0; i < nLobes; i++) {
-            float ly = y0 + (float)i * pitch;
-            float asym = 1.0f + 0.10f * sinf(seed * 1.4f + (float)i * 1.85f + (float)side * 2.3f);
-            float rad = baseRad * asym * (0.90f + 0.12f * env);
-            float lcx = (float)side * (env * 0.44f);
-            float dx = sx - lcx;
-            float dy = ny - ly;
-            float d = rad - sqrtf(dx * dx + dy * dy);
-            float fade = 1.0f;
-            if (ny > 0.72f) fade = clamp01(1.0f - (ny - 0.72f) / 0.26f);
-            if (ny < -0.70f) fade = clamp01(1.0f - (-ny - 0.70f) / 0.24f);
-            if (fade < 0.99f) d = rad * fade - sqrtf(dx * dx + dy * dy);
-            sdf = std::max(sdf, d);
+    // 近似内部边距，用于边缘透光和色素变化，不改变轮廓覆盖率。
+    void edgeDistance() {
+        for (auto& p : pixels) if (p.cover < .999f) p.depth = p.cover;
+        for (int dir : {1,-1}) {
+            for (int j=0; j<h; ++j) for (int i=0; i<w; ++i) {
+                int x = dir==1 ? i : w-1-i, y = dir==1 ? j : h-1-j;
+                int k = y*w+x;
+                float& d = pixels[k].depth;
+                if (i) d = std::min(d,pixels[k-dir].depth+1);
+                if (j) {
+                    d = std::min(d,pixels[k-dir*w].depth+1);
+                    if (x) d = std::min(d,pixels[k-dir*w-1].depth+1.4142f);
+                    if (x+1<w) d = std::min(d,pixels[k-dir*w+1].depth+1.4142f);
+                }
+            }
         }
     }
-    {
-        float ly = 0.78f, rad = 0.22f;
-        float dx = sx, dy = ny - ly;
-        sdf = std::max(sdf, rad - sqrtf(dx * dx + dy * dy * 1.15f));
-    }
 
-    if (ny < -0.88f && ny > -1.0f) {
-        float stemT = clamp01((-ny - 0.88f) / 0.12f);
-        float petiole = 0.030f * (1.0f - stemT * 0.5f) - fabsf(nx);
-        sdf = std::max(sdf, petiole);
-    }
-    return sdf;
-}
-
-
-// 披针形叶(柳叶): 窄长
-static float leafLanceolate(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / (aspect * 0.5f); // 更窄
-    float r = sqrtf(ax * ax + ny * ny);
-    // 两端收尖
-    float tipNarrow = 1.0f - fabsf(ny) * 0.3f;
-    // 全缘(无锯齿或微锯齿)
-    float angle = atan2f(ny, ax + 0.001f);
-    float teeth = sinf(angle * 20.0f + seed) * serration * 0.03f;
-    float shape = tipNarrow + teeth;
-    return shape - r;
-}
-
-// 扇形叶(银杏): 160°扇形 — 从基部辐射的扇形, 顶部弧形, 中央小V凹陷
-static float leafFan(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / aspect;
-    // 基部(叶柄连接点)在 (0, -0.50)
-    float bx = ax;
-    float by = ny + 0.50f;
-    float r = sqrtf(bx * bx + by * by);
-    if (r < 0.001f) return 0.5f;
-    float theta = atan2f(by, bx); // π/2=正上
-
-    // 160°扇形: ±80° from vertical
-    float halfFan = 1.3962634f; // 80°弧度
-    float angleDev = theta - 1.5708f;
-    angleDev = atan2f(sinf(angleDev), cosf(angleDev));
-    float angleFromUp = fabsf(angleDev);
-
-    // 角度SDF: 到扇形边界的垂直距离
-    float angSDF = sinf(halfFan - angleFromUp) * r; // >0内, <0外
-
-    // 弧形顶边界: 中央稍高, 边缘略低 + 参考图波浪顶缘
-    float arcR = 1.20f * (0.82f + 0.18f * cosf(angleFromUp * 1.3f));
-    arcR += sinf(angleFromUp * 16.0f + seed) * 0.028f
-         +  sinf(angleFromUp * 9.0f + seed * 1.3f) * 0.018f;
-    float radSDF = arcR - r;
-
-    // 扇形主体 = min(角度约束, 弧形约束)
-    float fanSDF = std::min(angSDF, radSDF);
-
-    // 叶柄: 从基部向下延伸的窄茎 (宽度减为原 0.135 的 1/4)
-    float petiole = -1e10f;
-    if (ny < -0.40f && ny > -0.95f) {
-        float stemT = clamp01((-ny - 0.40f) / 0.55f);
-        petiole = 0.034f * (1.0f - stemT * 0.4f) - fabsf(ax);
-    }
-    float sdf = std::max(fanSDF, petiole);
-
-    // 顶部中央裂口: 深度加倍(0.20→0.40), 角宽不变
-    if (ny > 0.30f && angleFromUp < 0.22f) {
-        float notchD = clamp01((ny - 0.30f) / 0.60f) * 0.40f;
-        float notchProf = 1.0f - angleFromUp / 0.22f;
-        sdf -= notchD * notchProf * notchProf;
-    }
-
-    // 轻微波浪边缘
-    if (ny > -0.1f) {
-        sdf += sinf(theta * 10.0f + seed) * serration * 0.025f;
-    }
-    return sdf;
-}
-
-// 针形叶(松针): 窄线形
-static float leafNeedle(float nx, float ny, float aspect, float serration, float seed) {
-    // 松针: 窄椭圆, 两端尖
-    float ax = nx / (aspect * 0.35f);
-    float r = sqrtf(ax * ax + ny * ny);
-    float tipNarrow = 1.0f - fabsf(ny) * 0.3f;
-    return tipNarrow - r;
-}
-
-// 倒披针形(竹叶): 基部窄, 上部宽, 顶端尖
-static float leafOblanceolate(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / (aspect * 0.6f);
-    float r = sqrtf(ax * ax + ny * ny);
-    // 下部窄上部宽
-    float widthMod = 0.55f + std::max(0.0f, ny) * 0.6f;
-    // 顶端收尖
-    float tipNarrow = 1.0f - std::max(0.0f, ny - 0.6f) * 0.8f;
-    float shape = widthMod * tipNarrow;
-    return shape - r;
-}
-
-// 三出复叶(三叶草): 3个心形小叶从中心辐射
-static float leafTrifoliate(float nx, float ny, float aspect, float serration, float seed) {
-    // 三个小叶方向: 上, 左下45°, 右下45°
-    float angles[3] = {1.5708f, 3.9270f, 5.4978f}; // 90°, 225°, 315°
-    float best = -1e10f;
-    for (int i = 0; i < 3; i++) {
-        // 旋转坐标到小叶坐标系
-        float ca = cosf(angles[i]), sa = sinf(angles[i]);
-        // 小叶中心偏移
-        float cx = cosf(angles[i]) * 0.35f;
-        float cy = sinf(angles[i]) * 0.35f;
-        float lx = (nx - cx) * ca + (ny - cy) * sa;
-        float ly = -(nx - cx) * sa + (ny - cy) * ca;
-        // 缩放到小叶尺寸
-        lx /= 0.5f; ly /= 0.5f;
-        // 心形小叶
-        float r = sqrtf(lx * lx + ly * ly);
-        float tipNarrow = 1.0f - std::max(0.0f, ly - 0.5f) * 0.4f;
-        float bottomNotch = 0.0f;
-        if (ly < -0.3f) {
-            bottomNotch = clamp01(1.0f - fabsf(lx) * 5.0f) * clamp01((-ly - 0.3f) / 0.7f) * 0.4f;
+    template<class Shade>
+    Texture paint(Shade shade) {
+        edgeDistance();
+        Texture result = makeTex(w,h);
+        for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+            Tissue p = pixels[y*w+x];
+            if (p.cover+p.stem <= 0) continue;
+            float v = extent-(y+.5f)*(2*extent)/h;
+            float u = (x+.5f)*(2*extent)/w-extent-axis(v);
+            p.depth *= 2*extent/h;
+            Color c = shade(u,v,p);
+            c.a *= clamp01(std::max(p.cover,p.stem));
+            packRGBA(result.pixel(x,y),c);
         }
-        float shape = tipNarrow - bottomNotch;
-        best = std::max(best, shape - r);
+        // 图集使用直通 RGBA 双线性采样，向透明区外扩一圈 RGB，避免黑边。
+        for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+            uint8_t* dst = result.pixel(x,y);
+            if (dst[3]) continue;
+            int best = 0;
+            for (int j=std::max(0,y-1); j<=std::min(y+1,h-1); ++j)
+                for (int i=std::max(0,x-1); i<=std::min(x+1,w-1); ++i) {
+                    const uint8_t* src = result.pixel(i,j);
+                    if (src[3]>best) {
+                        best = src[3];
+                        memcpy(dst,src,3);
+                    }
+                }
+        }
+        return result;
     }
-    return best;
-}
+};
 
-// 箭形(慈姑): 箭头形, 基部有后掠裂片
-static float leafSagittate(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / aspect;
-    float r = sqrtf(ax * ax + ny * ny);
-    // 上部箭头: 中间宽, 顶部尖
-    float upperShape = 0.7f + std::max(0.0f, ny) * 0.4f - std::max(0.0f, ny - 0.4f) * 1.2f;
-    // 下部后掠裂片: 两个向下外展的小翅
-    float lowerLobes = 0.0f;
-    if (ny < -0.2f) {
-        float ly = -ny - 0.2f; // 0~0.8
-        float lobeWidth = clamp01(ly * 2.0f) * clamp01(1.0f - ly * 1.2f);
-        lowerLobes = lobeWidth * (fabsf(ax) * 0.8f + 0.2f);
-        // 限制到外侧
-        if (fabsf(ax) < 0.2f) lowerLobes *= fabsf(ax) / 0.2f;
+// 羽状侧脉从中脉弧升，末段分叉。掌状叶的支脉改为沿各裂片分布。
+void branch(Blade& b, Point a, Point c, float radius, float bend, int forks) {
+    Point d = c-a;
+    Point normal = {-d.y,d.x};
+    Point mid = (a+c)*.5f + normal*bend;
+    b.stroke(a,mid,c,radius,1);
+    for (int i=0; i<forks; ++i) {
+        float t = .24f + .56f*(i+.5f)/forks;
+        for (float s : {-1.f,1.f}) {
+            Point start = quad(a,mid,c,t+.025f*s);
+            float reach = (1-t)*(.32f+.09f*b.noise.noise(start.x*.1f,start.y*.1f));
+            Point end = start + d*reach + normal*(reach*s*.76f);
+            b.stroke(start,(start+end)*.5f + d*.025f,end,radius*.46f,.73f);
+        }
     }
-    float shape = upperShape + lowerLobes;
-    return shape - r;
 }
 
-// 椭圆形(桂花): 简单光滑椭圆, 全缘
-static float leafElliptic(float nx, float ny, float aspect, float serration, float seed) {
-    float ax = nx / aspect;
-    float r = sqrtf(ax * ax + ny * ny);
-    // 基本椭圆, 两端略收窄
-    float tipNarrow = 1.0f - fabsf(ny) * 0.15f;
-    // 全缘: 无锯齿
-    return tipNarrow - r;
-}
-
-// 通用叶形SDF dispatcher
-static float leafSDF(float nx, float ny, const LeafParams& p) {
+void leafPattern(Blade& b, const LeafParams& p) {
+    b.teeth = p.serration*5.6f;
+    b.ripple = .52f;
+    float root = -64;
+    float stemWidth = 2;
+    int count = std::max(1,p.veins);
     switch (p.shape) {
-        case LEAF_OVATE:        return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_CORDATE:      return leafCordate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_PALMATE:      return leafPalmate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_SYCAMORE:     return leafSycamore(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_OAK:          return leafOak(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_LANCEOLATE:   return leafLanceolate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_FAN:          return leafFan(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_NEEDLE:       return leafNeedle(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_OBLANCEOLATE: return leafOblanceolate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_TRIFOILATE:   return leafTrifoliate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_SAGITTATE:    return leafSagittate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_ELLIPTIC:     return leafElliptic(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        default:                return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+    case LEAF_WILLOW:
+        root = -79; stemWidth = 3; b.bow = -13; b.twist = 9; b.pitch = 5;
+        b.outline({{0,root}, {22,-73},{36,-36}, {53,4},{24,49}, {9,74},{0,96}});
+        break;
+    case LEAF_MAPLE:
+        root = -52; b.pitch = 9; b.ripple = .22f;
+        b.outline({{0,root}, {15,-44},{36,-55}, {34,-48},{32,-45},
+            {51,-48},{67,-43}, {61,-39},{59,-35}, {78,-33},{91,-17},
+            {74,-15},{66,-12}, {71,-7},{73,-3}, {56,-8},{41,-5},
+            {52,4},{74,12}, {68,14},{64,17}, {81,23},{87,43},
+            {70,38},{60,40}, {61,45},{64,51}, {49,45},{40,35},
+            {32,26},{24,23}, {24,38},{37,55}, {29,54},{23,53},
+            {23,61},{24,70}, {16,65},{14,65}, {7,79},{0,96}});
+        break;
+    case LEAF_BAMBOO:
+        root = -81; stemWidth = 3.8f; b.bow = 10; b.twist = -4;
+        b.outline({{0,root}, {32,-77},{50,-46}, {68,-15},{48,25},
+                   {37,48},{18,69}, {8,82},{0,96}});
+        break;
+    case LEAF_SYCAMORE:
+        // 梧桐：心形基部，宽而浅的掌状裂片，全缘。
+        root = -46;
+        b.outline({{0,root}, {27,-72},{61,-52}, {81,-40},{90,-17},
+                   {71,-18},{66,-8}, {65,9},{85,49}, {61,44},{44,34},
+                   {35,28},{30,37}, {14,73},{0,95}});
+        break;
+    case LEAF_IVY:
+        root = -48;
+        b.outline({{0,root}, {19,-67},{54,-61}, {46,-43},{48,-31},
+                   {52,-17},{79,9}, {58,9},{40,17}, {22,24},{0,94}});
+        break;
+    case LEAF_GINKGO:
+        root = -38; b.ripple = 2.1f;
+        b.outline({{0,root}, {20,-9},{83,6}, {99,10},{93,27},
+                   {87,53},{63,70}, {40,87},{14,86}, {7,86},{0,55}});
+        break;
+    case LEAF_MULBERRY:
+        root = -54; b.pitch = 9; b.bow = 3;
+        b.outline({{0,root}, {22,-81},{57,-63}, {86,-47},{81,-8},
+                   {76,35},{30,64}, {9,76},{0,95}});
+        break;
+    case LEAF_CHERRY:
+        b.bow = -4; b.pitch = 6.5f; b.doubleTeeth = true;
+        b.outline({{0,root}, {62,-61},{78,-20}, {96,22},{43,57},
+                   {10,79},{0,95}});
+        break;
+    case LEAF_OAK:
+        root = -73; b.bow = 4;
+        b.outline({{0,root}, {42,-82},{53,-62}, {59,-51},{38,-47},
+                   {18,-43},{48,-36}, {83,-32},{74,-14}, {70,-6},{45,-6},
+                   {25,-5},{53,3}, {94,10},{86,27}, {82,38},{51,32},
+                   {27,29},{50,43}, {86,61},{57,69}, {47,72},{32,65},
+                   {22,60},{28,78}, {31,94},{0,95}});
+        break;
+    case LEAF_BIRCH:
+        root = -56; b.pitch = 13; b.doubleTeeth = true;
+        b.outline({{0,root}, {33,-56},{76,-34}, {94,-22},{79,2},
+                   {58,35},{27,61}, {10,77},{0,95}});
+        break;
     }
-}
 
-// ============================================================================
-// 叶脉计算 — 返回距最近叶脉的距离 [0,1], 0=叶脉上
-// ============================================================================
+    Point base = {0,root};
+    b.stroke({-7,-94},{2,lerp(-94.f,root,.48f)},{0,root+4},stemWidth,.5f,true);
+    if (p.shape != LEAF_GINKGO)
+        b.stroke(base,{0,10},{0,95},p.shape==LEAF_IVY ? 2.4f : 1.95f,1);
 
-// 羽状脉序(主脉+侧脉): 大多数阔叶
-static float venationPinnate(float nx, float ny, int numVeins, float seed) {
-    float minDist = 1e10f;
-    // 主脉(中央竖线)
-    minDist = std::min(minDist, fabsf(nx) * 10.0f);
-    // 侧脉: 从主脉向两侧斜上方分支
-    for (int v = 1; v <= numVeins; v++) {
-        float vy = -0.85f + (float)v / (numVeins + 1) * 1.6f; // 沿主脉分布
-        float sign1 = 1.0f, sign2 = -1.0f;
-        for (int side = 0; side < 2; side++) {
-            float s = side == 0 ? sign1 : sign2;
-            // 侧脉从(0,vy)出发, 向(s方向, 叶尖方向)延伸
-            float dx = nx - 0.0f;
-            float dy = ny - vy;
-            // 侧脉角度 ~45度
-            float veinLen = sqrtf(dx * dx + dy * dy);
-            // 投影到侧脉方向
-            float angle = 0.6f + (float)v * 0.02f; // 基础角度~35-45度
-            float vdx = s * cosf(angle);
-            float vdy = sinf(angle);
-            // 点到线段距离
-            float proj = dx * vdx + dy * vdy;
-            proj = std::max(0.0f, std::min(proj, 1.0f - fabsf(vy)));
-            float px = proj * vdx;
-            float py = proj * vdy;
-            float dist = sqrtf((dx - px) * (dx - px) + (dy - py) * (dy - py));
-            minDist = std::min(minDist, dist * 12.0f);
+    for (float s : {-1.f,1.f}) {
+        switch (p.shape) {
+        case LEAF_MAPLE:
+            branch(b,base,{87*s,43},1.75f,-.06f*s,5);
+            branch(b,base,{91*s,-17},1.55f,-.05f*s,4);
+            branch(b,base,{67*s,-43},1.2f,-.04f*s,2);
+            branch(b,{0,-7},{37*s,55},1.1f,-.05f*s,3);
+            branch(b,{0,28},{24*s,70},.9f,-.07f*s,2);
+            break;
+        case LEAF_SYCAMORE:
+            branch(b,base,{85*s,49},1.9f,-.08f*s,5);
+            branch(b,base,{90*s,-17},1.65f,-.06f*s,4);
+            branch(b,base,{61*s,-52},1.1f,-.09f*s,3);
+            branch(b,{0,-14},{35*s,34},1.28f,-.08f*s,3);
+            branch(b,{0,19},{20*s,58},.95f,-.05f*s,2);
+            break;
+        case LEAF_IVY:
+            branch(b,base,{79*s,9},2.05f,-.04f*s,4);
+            branch(b,base,{54*s,-61},1.72f,-.06f*s,3);
+            branch(b,{0,-19},{38*s,17},1.22f,-.09f*s,2);
+            branch(b,{0,11},{21*s,41},.97f,-.08f*s,2);
+            break;
+        case LEAF_GINKGO:
+            // 银杏脉从柄端二歧分叉，不设中脉。
+            for (int i=0; i<count; ++i) {
+                float angle = (i+.5f)*1.19f/count;
+                auto ray = [s,root](float a, float r) -> Point {
+                    return {s*r*sinf(a),root+r*cosf(a)};
+                };
+                Point split = ray(angle*.84f,36+5*sinf(i*2.f));
+                b.stroke(base,ray(angle*.69f,18),split,1.24f,.86f);
+                for (float j : {-.25f,.25f}) {
+                    float a = angle+j*1.19f/count;
+                    Point fork = ray(a*.94f,76+6*cosf(i*4.f+j));
+                    b.stroke(split,ray(a*.89f,56),fork,1.03f,.9f);
+                    for (float k : {-.125f,.125f})
+                        b.stroke(fork,ray(a,101),ray(a+k*1.19f/count,135),.89f,.98f);
+                }
+            }
+            break;
+        case LEAF_BAMBOO:
+            for (int i=1; i<=count; ++i) {
+                float x = 110*s*i/count;
+                b.stroke(base,{x,4},{0,96},1.04f,.84f);
+            }
+            break;
+        case LEAF_OAK:
+            branch(b,{0,-68},{53*s,-59},1.35f,-.10f*s,2);
+            branch(b,{0,-51},{74*s,-18},1.42f,-.09f*s,3);
+            branch(b,{0,-22},{86*s,23},1.39f,-.04f*s,4);
+            branch(b,{0,17},{66*s,62},1.21f,-.03f*s,3);
+            branch(b,{0,50},{24*s,86},.96f,-.05f*s,2);
+            break;
+        default:
+            if (p.shape==LEAF_MULBERRY) {
+                branch(b,base,{81*s,-9},1.66f,-.21f*s,4);
+                branch(b,base,{58*s,-61},1.23f,-.1f*s,2);
+            }
+            for (int i=0; i<count; ++i) {
+                float t = (i+.5f+.13f*s)/count;
+                float y = lerp(root,68,t);
+                float span = 1-t;
+                Point tip;
+                if (p.shape==LEAF_WILLOW)
+                    tip = {s*(44-34*t*t),y+9+17*span};
+                else if (p.shape==LEAF_BIRCH)
+                    tip = {s*100*span,y+14+12*span};
+                else if (p.shape==LEAF_MULBERRY)
+                    tip = {s*85*span,y+16+37*span};
+                else
+                    tip = {s*86*(1-t*t),y+11+21*span};
+                branch(b,{0,y},tip,1.26f-.43f*t,-s*(.09f+.06f*t),3);
+            }
+            break;
         }
     }
-    // 三级脉(细密网格) — 仅当numVeins>1时显示(樟树等只有主脉+1对侧脉)
-    if (numVeins > 1) {
-        float tertiary = turbulence2D(PerlinNoise2D((uint32_t)(seed * 7 + 13)), nx * 15.0f, ny * 15.0f, 3);
-        minDist = std::min(minDist * 0.7f, 0.3f + tertiary * 0.3f);
-    }
-    return clamp01(minDist);
 }
 
-// 掌状脉序(从基部辐射): 枫叶/梧桐叶 — 5条主脉对应5裂片
-// innerAng/outerAng: 内侧/外侧裂片相对竖直的夹角; baseY: 叶柄着生点
-static float venationPalmate(float nx, float ny, int numVeins, float seed,
-                             float innerAng = 0.55f, float outerAng = 1.10f, float baseY = -0.50f) {
-    float minDist = 1e10f;
-    float ox = 0.0f, oy = baseY;
-    float angles[5] = {0.0f, innerAng, -innerAng, outerAng, -outerAng};
-    int nVein = (numVeins <= 3) ? 3 : 5;
-    if (nVein > 5) nVein = 5;
-    for (int v = 0; v < nVein; v++) {
-        float dx = nx - ox, dy = ny - oy;
-        float vdx = sinf(angles[v]), vdy = cosf(angles[v]);
-        float proj = dx * vdx + dy * vdy;
-        proj = std::max(0.0f, std::min(proj, 1.8f));
-        float px = ox + proj * vdx;
-        float py = oy + proj * vdy;
-        float dist = sqrtf((nx - px) * (nx - px) + (ny - py) * (ny - py));
-        minDist = std::min(minDist, dist * 10.0f);
-    }
-    float tertiary = turbulence2D(PerlinNoise2D((uint32_t)(seed * 7 + 13)), nx * 18.0f, ny * 18.0f, 3);
-    minDist = std::min(minDist * 0.7f, 0.35f + tertiary * 0.3f);
-    return clamp01(minDist);
+float wrapHue(float h) {
+    return h-360*floorf(h/360);
 }
+} // namespace
 
-// 扇形脉序(银杏): 从基部密集辐射, 160°扇形范围
-static float venationFan(float nx, float ny, int numVeins, float seed) {
-    // 银杏叶基部在 (0, -0.5)
-    float ox = 0.0f, oy = -0.5f;
-    float dx = nx - ox, dy = ny - oy;
-    float r = sqrtf(dx * dx + dy * dy);
-    if (r < 0.01f) return 0.0f;
-    float theta = atan2f(dy, dx); // 从基部测量角度
-    float minDist = 1e10f;
-    // 密集辐射脉: 160°扇形范围 (±80° from vertical)
-    const float halfFan = 1.3962634f;
-    const float ang0 = 1.5708f - halfFan;
-    const float angSpan = halfFan * 2.0f;
-    for (int v = 0; v < numVeins; v++) {
-        float veinAngle = ang0 + (float)v / (numVeins - 1) * angSpan;
-        float da = theta - veinAngle;
-        da = atan2f(sinf(da), cosf(da));
-        // 脉间距与距基部距离成正比(越远越宽)
-        float dist = fabsf(da) * r * 8.0f;
-        minDist = std::min(minDist, dist);
-    }
-    // 三级脉(细密网格)
-    float tertiary = turbulence2D(PerlinNoise2D((uint32_t)(seed * 7 + 13)), nx * 15.0f, ny * 15.0f, 3);
-    minDist = std::min(minDist * 0.7f, 0.35f + tertiary * 0.3f);
-    return clamp01(minDist);
-}
-
-// 平行脉序(针叶/草): 沿叶长方向的平行线
-static float venationParallel(float nx, float ny, int numVeins, float seed) {
-    float minDist = fabsf(nx) * 10.0f; // 中央脉
-    // 平行侧脉
-    float spacing = 0.15f;
-    for (int v = 1; v <= numVeins; v++) {
-        float offset = v * spacing;
-        minDist = std::min(minDist, fabsf(fabsf(nx) - offset) * 15.0f);
-    }
-    return clamp01(minDist);
-}
-
-// ============================================================================
-// 树叶纹理 — 高质量生成
-// ============================================================================
 Texture generateLeaf(const LeafParams& p) {
-    int w = p.width, h = p.height;
-    Texture t = makeTex(w, h);
-    PerlinNoise2D perlin(p.seed);
-    PerlinNoise2D perlin2(p.seed + 100);
-    PerlinNoise2D perlin3(p.seed + 200);
-
-    float cx = w * 0.5f, cy = h * 0.5f;
-
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            // 归一化坐标 [-1,1], y轴向上=叶尖
-            float nx = (x - cx) / (w * 0.5f);
-            float ny = -(y - cy) / (h * 0.5f); // 翻转Y使正方向为叶尖
-
-            // 叶形SDF
-            float sdf = leafSDF(nx, ny, p);
-            float aaScale = (float)w / 16.0f;   // 分辨率自适应抗锯齿: 128px→8, 512px→32
-            float aa = clamp01(sdf * aaScale);  // 抗锯齿边缘
-            if (aa < 0.01f) continue;
-
-            // === 叶面颜色 ===
-            // 多层噪声: 粗粒度色斑 + 细粒度纹理
-            float n1 = fbm2D(perlin, nx * 3.0f + 5.0f, ny * 3.0f + 5.0f, 4) * 0.5f + 0.5f;
-            float n2 = turbulence2D(perlin2, nx * 8.0f, ny * 8.0f, 3);
-            float n3 = perlin3.noise(nx * 20.0f, ny * 20.0f) * 0.5f + 0.5f;
-
-            // 色调变化(模拟叶绿素分布不均)
-            float hueVar = p.hue + n1 * 12.0f - 6.0f + n3 * 4.0f;
-            float satVar = p.saturation * (0.8f + n1 * 0.2f);
-            float lightVar = p.lightness + n1 * 0.08f - 0.04f + n2 * 0.04f;
-
-            // === 叶脉 ===
-            float veinDist;
-            if (p.shape == LEAF_PALMATE) {
-                veinDist = venationPalmate(nx, ny, p.veins, (float)p.seed, 0.55f, 1.10f, -0.50f);
-            } else if (p.shape == LEAF_SYCAMORE) {
-                veinDist = venationPalmate(nx, ny, p.veins, (float)p.seed, 0.68f, 1.28f, -0.42f);
-            } else if (p.shape == LEAF_FAN) {
-                veinDist = venationFan(nx, ny, std::max(9, p.veins), (float)p.seed);
-            } else if (p.shape == LEAF_NEEDLE || p.shape == LEAF_LANCEOLATE) {
-                veinDist = venationParallel(nx, ny, p.veins, (float)p.seed);
-            } else {
-                veinDist = venationPinnate(nx, ny, p.veins, (float)p.seed);
-            }
-            float veinFactor = clamp01(veinDist);
-            float veinDark = 1.0f - p.veinContrast * (1.0f - veinFactor);
-            lightVar *= veinDark;
-
-            // === 边缘暗化 ===
-            float edgeDark = clamp01(sdf * (float)w / 32.0f); // 分辨率自适应: 128px→4, 512px→16
-            lightVar *= 0.55f + 0.45f * edgeDark;
-
-            // === 高光(模拟叶片表面反射) ===
-            float highlight = std::max(0.0f, n2 - 0.6f) * 0.15f;
-            lightVar += highlight;
-
-            Color c = hsl2rgb(hueVar, satVar, clamp01(lightVar));
-            c.a = aa;
-            packRGBA(t.pixel(x, y), c);
+    Blade b(p.width,p.height,p.seed);
+    leafPattern(b,p);
+    return b.paint([&](float x, float y, Tissue f) {
+        float t = (y+100)*.005f;
+        float patch = fbm2D(b.noise,x*.026f+3,y*.026f,4);
+        float fine = b.noise.noise(x*.31f,y*.31f);
+        float edge = bell(f.depth/5);
+        float age = ramp(.26f,.94f,.53f*t+.22f*edge+.8f*patch);
+        float hue = p.hue + 14*patch - 12*age;
+        float sat = p.saturation + .08f*patch;
+        float lit = p.lightness + .12f*patch + .019f*fine + .042f*(t-.5f);
+        if (p.shape==LEAF_MAPLE) {
+            hue += 24*(.52f-t) + 26*patch;
+            lit += .053f*(.5f-t);
+        } else if (p.shape==LEAF_GINKGO) {
+            float a = atan2f(x,y+38);
+            hue += 12*(.61f-t);
+            lit += .021f*sinf(44*a+3*patch) + .047f*t;
+        } else if (p.shape==LEAF_BAMBOO) {
+            lit += .022f*b.noise.noise(.36f*x,.019f*y) + .027f*sinf(x*.057f);
+        } else {
+            // 网脉只占低对比的细节层，主侧脉决定结构。
+            float web = voronoi2D(x+5*patch,y+3*patch,.134f,p.seed).edge;
+            lit += .018f*bell(web/.105f) + .022f*sinf(x*.072f+patch);
         }
-    }
-    return t;
+        lit += .023f*edge - .035f*age + p.veinContrast*(.43f*f.vein-.108f*f.relief);
+        sat *= 1-.54f*p.veinContrast*f.vein;
+        hue -= 24*f.vein*p.veinContrast;
+        Color c = hsl2rgb(wrapHue(hue),clamp01(sat),clamp01(lit));
+        float stemHue = p.shape==LEAF_MAPLE ? 18.f : lerp(p.hue,39.f,.54f);
+        Color stem = hsl2rgb(stemHue,.54f,.34f+.16f*f.vein+.045f*patch);
+        return lerpColor(c,stem,clamp01(f.stem/(f.cover+.001f))*(1-ramp(.1f,.9f,f.cover)));
+    });
 }
 
-// ============================================================================
-// 花瓣形状SDF — 对照真实花瓣(樱花/玫瑰参考图)
-// 关键: 多数花瓣是「先端宽圆 + 浅凹缺, 基部收窄」, 绝不是菱形/多边形!
-// 尖端=+Y, 基部=-Y; 返回正值=内部
-// ============================================================================
+namespace {
+// 瓣爪、肩部、瓣缘分段建形。脉序用不同展幅的曲线束描述。
+struct PetalFan {
+    float spread, shoulder;
+    int rays;
+    float folds, veins;
+};
 
-static float petalLen2(float x, float y) {
-    return sqrtf(x * x + y * y);
-}
-
-static float sdPetalEllipse(float nx, float ny, float a, float b, float cy) {
-    float px = nx / std::max(0.02f, a);
-    float py = (ny - cy) / std::max(0.02f, b);
-    return 1.0f - petalLen2(px, py);
-}
-
-// 平滑并集 / 交集 (正值=内部; 并=smax, 交=smin)
-static float petalSmin(float a, float b, float k) {
-    float h = clamp01(0.5f + 0.5f * (b - a) / k);
-    return lerp(b, a, h) - k * h * (1.0f - h);
-}
-static float petalSmax(float a, float b, float k) {
-    return -petalSmin(-a, -b, k);
-}
-
-// 扇形/心形主体: 单椭圆体 + 基部短收尖 (无细长柄!), 可选先端凹缺
-static float sdPetalFan(float nx, float ny, float halfW, float halfH, float cy,
-                       float basePoint, float notchAmt, float notchWide) {
-    float py = (ny - cy) / std::max(0.02f, halfH);
-    float base = clamp01(-py);
-    // 基部短距离收成钝尖 — 三次曲线: 只在很靠下才收, 避免蝌蚪长柄
-    float wa = halfW * (1.0f - basePoint * base * base * base);
-    float tip = clamp01(py);
-    wa *= (1.0f - 0.04f * tip * tip);
-    float sdf = 1.0f - petalLen2(nx / std::max(0.02f, wa), py);
-
-    if (notchAmt > 0.001f && ny > 0.10f) {
-        float t = clamp01((ny - 0.10f) / 0.90f);
-        float gx = expf(-(nx * nx) / std::max(0.02f, notchWide));
-        sdf -= powf(t, 1.35f) * gx * notchAmt;
-    }
-    return sdf;
-}
-
-// 玫瑰: 宽扇形浅心 — 先端宽浅凹, 基部短尖, 近方形 (参照玫瑰.jpeg)
-static float petalPointed(float nx, float ny, float curl) {
-    (void)curl;
-    float sdf = sdPetalFan(nx, ny, 0.92f, 0.78f, 0.06f, 0.55f, 0.16f, 0.10f);
-    if (ny > 0.0f) {
-        float shoulder = clamp01(ny / 0.7f);
-        float side = 1.0f - fabsf(fabsf(nx) - 0.55f) * 2.0f;
-        sdf += shoulder * 0.035f * clamp01(side);
-    }
-    return sdf;
-}
-
-// 樱花: 更宽更扁 + 深中央V缺 (参照樱花.jpeg, 宽>高)
-static float petalNotched(float nx, float ny, float curl) {
-    (void)curl;
-    return sdPetalFan(nx, ny, 0.98f, 0.72f, 0.02f, 0.48f, 0.48f, 0.055f);
-}
-
-// 梅花: 略瘦于樱、V缺较浅、更「尖圆」
-static float petalPlum(float nx, float ny, float curl) {
-    (void)curl;
-    return sdPetalFan(nx, ny, 0.86f, 0.82f, 0.00f, 0.42f, 0.32f, 0.048f);
-}
-
-// 倒卵/圆卵 (茶花/腊梅/桃/月见草): 光滑卵形, 无V缺 — 与玫瑰/樱花明显不同
-static float petalObovate(float nx, float ny, float curl) {
-    (void)curl;
-    float cy = 0.05f;
-    float a = 0.76f, b = 0.88f;
-    float py = (ny - cy) / b;
-    float base = clamp01(-py);
-    float tip = clamp01(py);
-    float wa = a * (1.0f - 0.22f * base * base) * (1.0f - 0.05f * tip * tip);
-    return 1.0f - petalLen2(nx / std::max(0.02f, wa), py);
-}
-
-// 茉莉: 近圆小瓣
-static float petalRound(float nx, float ny, float curl) {
-    float sdf = sdPetalEllipse(nx, ny, 0.82f, 0.86f, -0.02f);
-    if (ny > 0.40f) {
-        float t = clamp01((ny - 0.40f) / 0.60f);
-        sdf -= t * t * 0.04f;
-    }
-    if (sdf > -0.10f) {
-        float ang = atan2f(ny, nx + 1e-4f);
-        sdf += sinf(ang * 5.0f + curl * 3.0f) * 0.012f * clamp01(0.10f - fabsf(sdf));
-    }
-    return sdf;
-}
-
-// 风信子: 略长卵 + 波浪缘
-static float petalWavy(float nx, float ny, float curl) {
-    float sdf = sdPetalEllipse(nx, ny, 0.55f, 0.90f, -0.02f);
-    float ang = atan2f(ny, nx + 1e-4f);
-    float edge = clamp01(0.14f - fabsf(sdf));
-    sdf += (sinf(ang * 7.0f) * 0.055f + sinf(ang * 13.0f) * 0.022f) * (0.5f + curl) * edge;
-    return sdf;
-}
-
-// 玉兰: 窄卵形
-static float petalSpatulate(float nx, float ny, float curl) {
-    (void)curl;
-    float cy = -0.06f;
-    float a = 0.50f, b = 0.94f;
-    float py = (ny - cy) / b;
-    float tip = clamp01(py);
-    float base = clamp01(-py);
-    float wa = a * (1.0f - 0.18f * tip * tip) * (1.0f - 0.12f * base * base);
-    return 1.0f - petalLen2(nx / std::max(0.02f, wa), py);
-}
-
-// 蝶形侧瓣
-static float petalButterfly(float nx, float ny, float curl) {
-    (void)curl;
-    float wing = std::max(0.0f, sinf((ny + 0.1f) * 2.2f)) * 0.10f;
-    return sdPetalFan(nx, ny, 0.80f + wing, 0.85f, 0.0f, 0.35f, 0.06f, 0.08f);
-}
-
-// 康乃馨皱边
-static float petalFrilled(float nx, float ny, float curl) {
-    float sdf = sdPetalFan(nx, ny, 0.84f, 0.80f, 0.0f, 0.30f, 0.08f, 0.08f);
-    float ang = atan2f(ny, nx + 1e-4f);
-    float edge = clamp01(0.16f - fabsf(sdf));
-    float frill = sinf(ang * 16.0f) * 0.065f + sinf(ang * 28.0f) * 0.032f + sinf(ang * 8.0f) * 0.038f;
-    sdf += frill * (0.6f + curl) * edge;
-    return sdf;
-}
-
-// 彼岸花/菊花条瓣
-static float petalLanceolate(float nx, float ny, float curl) {
-    float bend = sinf(ny * 2.5f + curl) * 0.035f;
-    return sdPetalEllipse(nx - bend, ny, 0.30f, 0.94f, 0.0f);
-}
-
-// 牵牛
-static float petalTubular(float nx, float ny, float curl) {
-    float tube = sdPetalEllipse(nx, ny, 0.22f, 0.55f, -0.35f);
-    float flare = sdPetalEllipse(nx, ny, 0.78f, 0.48f, 0.35f);
-    float sdf = petalSmax(tube, flare, 0.12f);
-    if (ny > 0.15f) {
-        float ang = atan2f(ny, nx + 1e-4f);
-        float f = clamp01((ny - 0.15f) / 0.85f);
-        sdf += sinf(ang * 5.0f) * 0.055f * f;
-    }
-    (void)curl;
-    return sdf;
-}
-
-static float petalSDF(float nx, float ny, PetalShape shape, float curl) {
+PetalFan petalPattern(Blade& b, PetalShape shape) {
     switch (shape) {
-        case PETAL_ROUND:        return petalRound(nx, ny, curl);
-        case PETAL_POINTED:      return petalPointed(nx, ny, curl);
-        case PETAL_WAVY:         return petalWavy(nx, ny, curl);
-        case PETAL_SPATULATE:    return petalSpatulate(nx, ny, curl);
-        case PETAL_BUTTERFLY:    return petalButterfly(nx, ny, curl);
-        case PETAL_NOTCHED:      return petalNotched(nx, ny, curl);
-        case PETAL_FRILLED:      return petalPlum(nx, ny, curl); // 梅花专用
-        case PETAL_LANCEOLATE:   return petalLanceolate(nx, ny, curl);
-        case PETAL_OBOVATE:      return petalObovate(nx, ny, curl);
-        case PETAL_TUBULAR:      return petalTubular(nx, ny, curl);
-        default:                 return petalRound(nx, ny, curl);
+    case PETAL_ROSE:
+        b.bow = -3; b.twist = 2; b.ripple = 2.6f;
+        b.outline({{0,-89}, {15,-89},{31,-71}, {53,-49},{77,-34},
+            {97,-22},{91,25}, {89,58},{75,72}, {56,93},{28,89}, {11,86},{0,78}});
+        return {104,94,8,.065f,.034f};
+    case PETAL_SAKURA:
+        b.bow = 3; b.ripple = .53f;
+        b.outline({{0,-94}, {9,-95},{17,-78}, {31,-53},{64,-26},
+            {91,-3},{89,35}, {88,78},{43,91}, {27,96},{17,91}, {9,88},{0,67}});
+        return {94,91,6,.024f,.051f};
+    case PETAL_PEACH:
+        b.bow = -4; b.twist = 2; b.ripple = .8f;
+        b.outline({{0,-94}, {16,-92},{30,-65}, {48,-41},{69,-11},
+            {88,15},{73,51}, {60,83},{21,90}, {9,92},{0,96}});
+        return {77,89,6,.035f,.065f};
+    case PETAL_MAGNOLIA:
+        b.bow = 5; b.twist = -3;
+        b.outline({{0,-95}, {23,-95},{31,-83}, {78,-42},{87,10},
+            {94,52},{56,77}, {30,94},{0,95}});
+        return {42,143,9,.034f,.021f};
+    case PETAL_JASMINE:
+        b.bow = -3;
+        b.outline({{0,-94}, {12,-96},{18,-84}, {22,-65},{48,-45},
+            {83,-17},{79,30}, {73,86},{0,93}});
+        return {67,108,5,.022f,.024f};
+    case PETAL_SPIDER_LILY:
+        b.bow = 25; b.twist = -33; b.ripple = 7.2f;
+        b.outline({{0,-92}, {18,-93},{25,-79}, {38,-55},{41,-15},
+            {51,33},{32,65}, {19,83},{0,96}});
+        return {20,72,3,.059f,.063f};
+    case PETAL_CHRYSANTHEMUM:
+        b.bow = -6; b.twist = 3; b.ripple = 1;
+        b.outline({{0,-95}, {29,-96},{34,-77}, {45,-38},{60,1},
+            {78,40},{78,72}, {77,88},{45,92}, {35,93},{29,86}, {12,97},{0,95}});
+        return {79,70,4,.047f,.043f};
+    case PETAL_HYACINTH:
+        b.bow = -8; b.twist = 8; b.ripple = 1.6f;
+        b.outline({{0,-95}, {23,-94},{37,-90}, {32,-60},{58,-28},
+            {87,5},{66,44}, {55,69},{0,95}});
+        return {34,115,4,.051f,.048f};
+    case PETAL_PRIMROSE:
+        b.bow = 2; b.ripple = 1.65f;
+        b.outline({{0,-94}, {13,-93},{27,-68}, {43,-45},{69,-26},
+            {95,-7},{93,38}, {91,78},{58,88}, {30,99},{0,77}});
+        return {105,105,8,.036f,.061f};
+    case PETAL_CAMELLIA:
+        b.bow = 4; b.twist = -3; b.ripple = 1.15f;
+        b.outline({{0,-93}, {24,-94},{39,-70}, {57,-42},{72,-29},
+            {93,-7},{86,40}, {83,80},{49,88}, {27,94},{0,91}});
+        return {90,102,8,.035f,.045f};
+    case PETAL_PLUM:
+        b.bow = -2; b.ripple = .44f;
+        b.outline({{0,-92}, {12,-92},{24,-78}, {89,-51},{89,7},
+            {90,44},{66,67}, {41,93},{0,93}});
+        return {89,112,6,.023f,.045f};
+    case PETAL_WINTERSWEET:
+        b.bow = 6; b.ripple = .51f;
+        b.outline({{0,-94}, {27,-96},{50,-57}, {79,-6},{55,45},
+            {35,80},{0,95}});
+        return {30,101,5,.035f,.037f};
     }
+    return {};
 }
+} // namespace
 
-// ============================================================================
-// 花瓣纹理 — 高质量生成
-// ============================================================================
 Texture generatePetal(const PetalParams& p) {
-    int w = p.width, h = p.height;
-    Texture t = makeTex(w, h);
-    PerlinNoise2D perlin(p.seed);
-    PerlinNoise2D perlin2(p.seed + 77);
-    PerlinNoise2D perlin3(p.seed + 177);
-
-    float cx = w * 0.5f, cy = h * 0.5f;
-    float aaScale = (float)w / 12.0f;
-
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            float nx = (x - cx) / (w * 0.5f);
-            float ny = -(y - cy) / (h * 0.5f); // 正方向=花瓣尖端
-            // 轮廓由形状SDF决定; 宽高比由mesh shapeParam缩放 (避免贴图+网格双重压窄)
-            float sdf = petalSDF(nx, ny, p.shape, p.curl);
-            float aa = clamp01(sdf * aaScale);
-            if (aa < 0.01f) continue;
-
-            // 基部→尖端色相渐变 (最短弧, 避免 0↔350 绕色环变彩虹)
-            float gradient = clamp01((ny + 1.0f) * 0.5f);
-            float h1 = p.hue1, h2 = p.hue2;
-            float hd = h2 - h1;
-            while (hd > 180.0f) hd -= 360.0f;
-            while (hd < -180.0f) hd += 360.0f;
-            float hue = h1 + hd * gradient;
-            if (hue < 0.0f) hue += 360.0f;
-            if (hue >= 360.0f) hue -= 360.0f;
-
-            float n1 = fbm2D(perlin, nx * 4.0f + 2.0f, ny * 4.0f + 2.0f, 4) * 0.5f + 0.5f;
-            float n2 = turbulence2D(perlin2, nx * 10.0f, ny * 10.0f, 3);
-            hue += n1 * 4.0f - 2.0f; // 轻微色差, 不做大幅偏移
-            if (hue < 0.0f) hue += 360.0f;
-            if (hue >= 360.0f) hue -= 360.0f;
-
-            float sat = p.saturation * (0.88f + n1 * 0.12f);
-            float edgeSat = clamp01(1.0f - sdf * 3.5f);
-            bool softEdgeNoBorder = (p.shape == PETAL_POINTED) ||
-                (p.shape == PETAL_OBOVATE && p.saturation < 0.12f);
-            bool cherryBloom = (p.shape == PETAL_OBOVATE && p.seed == 2);
-            bool camelliaBloom = (p.shape == PETAL_OBOVATE && p.seed == 10); // 茶花: 中心粉边缘白
-
-            if (cherryBloom) {
-                // 中心=白与桃粉中间色 → 边缘=桃花粉, 柔和过渡
-                float t = clamp01(1.0f - sdf * 2.0f);
-                t = t * t * (3.0f - 2.0f * t);
-                sat = lerp(0.31f, 0.58f, t);
-                hue = lerp(348.0f, 345.0f, t);
-            } else if (camelliaBloom) {
-                // 从几何中心点连续渐变到边缘白 (无硬粉核、无陡峭S曲线)
-                float r = sqrtf(nx * nx + ny * ny);
-                float t = r / (r + std::max(0.04f, sdf)); // 中心0 → 轮廓边≈1
-                t = clamp01(t);
-                t = powf(t, 0.90f); // 略拉长粉色, 全程仍平滑
-                sat = lerp(0.58f, 0.02f, t);
-                hue = lerp(346.0f, 350.0f, t);
-            } else if (p.shape == PETAL_POINTED || softEdgeNoBorder) {
-                float baseFade = clamp01((-ny + 0.15f) / 0.95f);
-                sat = p.saturation * (0.92f + n1 * 0.06f) * (1.0f - 0.25f * baseFade);
-            } else if (p.shape == PETAL_NOTCHED || p.shape == PETAL_FRILLED || p.shape == PETAL_OBOVATE) {
-                sat = std::min(1.0f, sat * (0.55f + 0.55f * edgeSat));
-            }
-            float light = p.lightness + n1 * 0.05f - 0.025f + n2 * 0.03f;
-            if (cherryBloom) {
-                float t = clamp01(1.0f - sdf * 2.0f);
-                t = t * t * (3.0f - 2.0f * t);
-                light = lerp(0.845f, 0.74f, t) + n1 * 0.02f;
-                light = clamp01(light);
-            } else if (camelliaBloom) {
-                float r = sqrtf(nx * nx + ny * ny);
-                float t = r / (r + std::max(0.04f, sdf));
-                t = clamp01(t);
-                t = powf(t, 0.90f);
-                light = lerp(0.70f, 0.97f, t) + n1 * 0.012f;
-                light = clamp01(light);
-            } else if (softEdgeNoBorder || p.shape == PETAL_POINTED) {
-                light = clamp01(light + (1.0f - edgeSat) * 0.03f);
-            } else {
-                light = clamp01(light + (1.0f - edgeSat) * 0.10f);
-            }
-
-            // 从基部辐射的细脉
-            float bx = nx, by = ny + 0.85f;
-            float br = sqrtf(bx * bx + by * by) + 1e-4f;
-            float bang = atan2f(bx, by);
-            float vein = fabsf(sinf(bang * 5.0f + n1)) * br;
-            float veinF = clamp01(vein * 6.0f);
-            light *= 0.90f + 0.10f * veinF;
-
-            // 中脉
-            float mid = clamp01(fabsf(nx) * 10.0f);
-            light *= 0.92f + 0.08f * mid;
-
-            if (!softEdgeNoBorder && !cherryBloom && !camelliaBloom && p.shape != PETAL_POINTED) {
-                float edgeDark = clamp01(sdf * ((float)w / 40.0f));
-                light *= 0.62f + 0.38f * edgeDark;
-            }
-
-            Color c = hsl2rgb(hue, sat, clamp01(light));
-            if (softEdgeNoBorder || cherryBloom || camelliaBloom || p.shape == PETAL_POINTED) {
-                c.a = clamp01(sdf * ((float)w / 28.0f)); // 柔边同色淡出
-            } else {
-                c.a = aa;
-            }
-            packRGBA(t.pixel(x, y), c);
+    Blade b(p.width,p.height,p.seed);
+    PetalFan fan = petalPattern(b,p.shape);
+    for (int i=-fan.rays; i<=fan.rays; ++i) {
+        float u = float(i)/fan.rays;
+        float jitter = b.noise.noise(i*1.31f,4.3f);
+        Point a = {u*5,-94};
+        Point m = {fan.shoulder*u+6*jitter,-19-23*fabsf(u)};
+        Point c = {fan.spread*u+5*jitter,99-33*u*u+8*jitter};
+        b.stroke(a,m,c,1.42f,.92f);
+        if (fan.rays < 5) continue;
+        for (float s : {-1.f,1.f}) {
+            float t = .37f+.14f*s+.09f*jitter;
+            Point start = quad(a,m,c,t);
+            Point control = m*(1-t)+c*t;
+            b.stroke(start,control+Point{s*4,0},c+Point{s*12,-5},.96f,.79f);
         }
     }
-    return t;
+    float hueSpan = std::remainder(p.hue2-p.hue1,360.f);
+    return b.paint([&](float x, float y, Tissue f) {
+        float t = clamp01((y+94)/188);
+        float edge = bell(f.depth/7);
+        float cloud = fbm2D(b.noise,x*.028f,y*.024f,3);
+        float throat = bell(t/.31f)*bell(x/43);
+        float opening = lerp(5.f,fan.shoulder,t*2*(1-t)) + (fan.spread-5)*t*t;
+        float u = x/opening;
+        float fiber = b.noise.noise(u*39,t*5);
+        float grain = b.noise.noise(x*.43f,y*.43f);
+        float folds = b.noise.noise(u*4.3f+cloud*.42f,t*2.1f);
+        float relief = fan.folds*(folds*1.6f+.38f*fiber)*ramp(.02f,.38f,t);
+        float pigment = f.vein+.26f*f.relief;
+        float hue = p.hue1+hueSpan*t+cloud*5;
+        float sat = p.saturation + cloud*.055f;
+        float lit = p.lightness+.029f*cloud+.012f*grain+relief
+                  - fan.veins*pigment + .018f*edge;
+        float alpha = .99f-.048f*edge;
+        float mid = bell(u/.24f);
+        switch (p.shape) {
+        case PETAL_ROSE: {
+            // 丝绒面与不规则的反卷瓣缘。
+            float roll = bell((f.depth-6-4*cloud)/5)*ramp(.48f,.92f,t);
+            lit += .085f*(t-.55f) + p.curl*(.20f*roll-.12f*bell((f.depth-15)/6)*t);
+            sat -= .19f*roll;
+            break;
+        }
+        case PETAL_SAKURA:
+            lit += .041f*t - .19f*throat - .026f*edge;
+            sat += .21f*throat + .1f*edge;
+            alpha -= .08f*t;
+            break;
+        case PETAL_PEACH:
+            lit += .12f*(t-.38f) - .21f*throat - .036f*pigment*(1-t);
+            sat += .14f*throat;
+            break;
+        case PETAL_MAGNOLIA:
+            lit += .033f*t-.123f*throat-.053f*bell((fabsf(u)-.72f)/.23f);
+            sat += .35f*throat;
+            break;
+        case PETAL_JASMINE:
+            lit += .02f*t-.082f*throat-.029f*mid;
+            sat += .5f*throat;
+            break;
+        case PETAL_SPIDER_LILY:
+            lit += .112f*mid+.103f*throat-.062f*edge;
+            hue += 11*mid;
+            break;
+        case PETAL_CHRYSANTHEMUM:
+            lit += .108f*t-.097f*throat-.055f*mid+.023f*cosf(11*u);
+            break;
+        case PETAL_HYACINTH:
+            lit += .086f*t-.156f*mid-.124f*throat+.09f*edge;
+            sat += .13f*mid-.16f*edge;
+            break;
+        case PETAL_PRIMROSE:
+            lit += .097f*t-.18f*throat-.04f*f.vein;
+            alpha -= .09f*t;
+            break;
+        case PETAL_CAMELLIA: {
+            float white = 1-ramp(2,32,f.depth+cloud*9+f.vein*4);
+            lit += .235f*white-.102f*throat;
+            sat *= 1-.86f*white;
+            break;
+        }
+        case PETAL_PLUM:
+            lit += .061f*t-.2f*throat;
+            sat += .24f*throat;
+            break;
+        case PETAL_WINTERSWEET:
+            lit += .105f*t+.072f*edge+.064f*bell((u+.41f)/.24f);
+            alpha -= .07f+.12f*edge+.048f*t;
+            break;
+        }
+        Color c = hsl2rgb(wrapHue(hue),clamp01(sat),clamp01(lit),alpha);
+        if (p.shape==PETAL_WINTERSWEET)
+            c = lerpColor(c,{.52f,.14f,.12f,alpha},.83f*bell(t/.19f)*(.76f+.24f*pigment));
+        if (p.shape==PETAL_ROSE)
+            c = lerpColor(c,{1,.79f,.48f,alpha},.64f*bell(t/.13f));
+        return c;
+    });
 }
 
 // ============================================================================

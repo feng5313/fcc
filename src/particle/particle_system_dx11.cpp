@@ -3027,7 +3027,12 @@ void ParticleSystem::uploadEmitterData() {
 
         // 覆盖参数 (gravity不再受override → 统一9.8常量)
         if (em.windFactorOverride >= 0) tp.windFactor = em.windFactorOverride;
-        if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
+        if (em.sizeOverride >= 0) {
+            // 叶瓣的默认个体差随滑条等比变化，显式方差仍按绝对值覆盖。
+            if (em.type == (int)ParticleType::Leaf || em.type == (int)ParticleType::Petal)
+                tp.sizeVariance *= em.sizeOverride / tp.sizeBase;
+            tp.sizeBase = em.sizeOverride;
+        }
         if (em.sizeVariance >= 0) tp.sizeVariance = em.sizeVariance; // 按物种体长派生的方差
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 

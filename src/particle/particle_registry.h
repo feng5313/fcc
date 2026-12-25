@@ -307,8 +307,7 @@ public:
     // type 全部变体参数快照(GL 上传用, 主线程/owner线程; 容量=kMaxVariantsPerType)
     void snapshotParams(int type, VariantParams out[kMaxVariantsPerType]) const;
 
-    // 内置纸片10变体默认参数(内置观感基准, 零回归)
-    void initBuiltinPaperDefaults();
+    void initBuiltinVariantDefaults();
 
     bool hasCustomVariants(int type) const;
 

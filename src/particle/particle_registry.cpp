@@ -970,14 +970,49 @@ int ParticleRegistry::variantDomainCount(int type) const {
     return n > builtin ? n : builtin;
 }
 
-// 内置纸片10变体默认参数 — #2549: 原 lua/particle-papers.lua set_params 表迁入
-// (custom=false=未被脚本改过; initVariantParamsFromRegistry 自动上传GPU SSBO)
-// shape={mode,aspect,scale,bend} — mode: 0矩形 1三角切角 2撕裂边 3揉皱屑
-//   4不规则多边形 5真三角形; fallA={flutterMul,tumbleMul,yawSpin,swayAmp};
-// fallB={swayHz,glide,dragMul,massMul} — 废纸片×3+彩纸屑×4 出生每片大小
-// 随机(cs_emit 0.55~1.5×), 7种形状两两各异
-void ParticleRegistry::initBuiltinPaperDefaults() {
+void ParticleRegistry::initBuiltinVariantDefaults() {
     std::lock_guard<std::mutex> lk(mtx_);
+    // 同一大小滑条下，60 mm 对应一倍。采用含柄叶长和单瓣长度的代表值，不用花冠直径。
+    struct PlantSize { float lengthMm, meshAspect; };
+    static constexpr PlantSize leaves[] = {
+        {100, .35f}, // 柳叶
+        {130,1.08f}, // 枫叶
+        {145, .40f}, // 竹叶
+        {220,1.05f}, // 梧桐叶
+        { 80,1.28f}, // 常春藤
+        { 95,1.05f}, // 银杏叶
+        {135,1.14f}, // 桑叶
+        {110, .59f}, // 樱桃叶
+        {125, .55f}, // 橡树叶
+        { 70, .65f}, // 桦树叶
+    };
+    static constexpr PlantSize petals[] = {
+        {32,1.05f}, // 玫瑰
+        {15, .78f}, // 樱花
+        {17, .78f}, // 桃花
+        {80, .42f}, // 玉兰花
+        {10, .88f}, // 茉莉花
+        {45, .18f}, // 彼岸花
+        {30, .22f}, // 菊花
+        {18, .48f}, // 风信子
+        {28, .68f}, // 月见草
+        {38,1.05f}, // 茶花
+        {13, .95f}, // 梅花
+        {15, .82f}, // 腊梅
+    };
+    static_assert(std::size(leaves) == TEX_LEAF_COUNT && std::size(petals) == TEX_PETAL_COUNT);
+    auto initPlants = [this](ParticleType type, const auto& sizes) {
+        auto& entries = params_[(int)type];
+        entries.resize(16);
+        for (size_t i = 0; i < std::size(sizes); ++i) {
+            entries[i].shape[1] = sizes[i].meshAspect;
+            entries[i].shape[2] = sizes[i].lengthMm / 60.f;
+        }
+    };
+    initPlants(ParticleType::Leaf, leaves);
+    initPlants(ParticleType::Petal, petals);
+
+    // 纸片 shape={mode,aspect,scale,bend}，fallA/B 为翻滚、滑翔与阻力参数。
     auto& plist = params_[3];
     plist.resize(16);
     //            mode aspect scale bend | flutter tumble yawSpin swayAmp | swayHz glide dragMul massMul
@@ -1005,11 +1040,11 @@ void ParticleRegistry::initBuiltinPaperDefaults() {
 
 ParticleRegistry& ParticleRegistry::instance() {
     static ParticleRegistry s_reg;
-    static bool s_paperDefaults = [] {
-        s_reg.initBuiltinPaperDefaults();
+    static bool s_defaults = [] {
+        s_reg.initBuiltinVariantDefaults();
         return true;
     }();
-    (void)s_paperDefaults;
+    (void)s_defaults;
     return s_reg;
 }
 

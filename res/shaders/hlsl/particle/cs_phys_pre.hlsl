@@ -9,6 +9,7 @@
 // 空中薄片采用隐式阻力，漂浮后向 mid 传递水平风力。
 
 #include "hlsl/particle/physics/decl_core.hlsl"
+#include "hlsl/particle/common/plant_shape.hlsl"
     // 烟花子粒子分配器(供拖尾/爆星/星尘/陨石爆裂分配子槽)
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"
     // 碰撞/水域mask/生物网格声明 + common库

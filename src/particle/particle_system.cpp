@@ -79,7 +79,7 @@ TypeParams getDefaultParams(ParticleType type) {
             // #2902风主令: 风感度统一0~2线性, 全类型默认1.0(=旧观感基准)
             p.windFactor = 1.0f;
             p.sizeBase = 12.0f;
-            p.sizeVariance = 4.8f;
+            p.sizeVariance = p.sizeBase * 0.125f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 15.0f;
@@ -92,7 +92,7 @@ TypeParams getDefaultParams(ParticleType type) {
             // 同落叶 (#2902: 风感度默认1.0)
             p.windFactor = 1.0f;
             p.sizeBase = 12.0f;
-            p.sizeVariance = 4.0f;
+            p.sizeVariance = p.sizeBase * 0.10f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 15.0f;

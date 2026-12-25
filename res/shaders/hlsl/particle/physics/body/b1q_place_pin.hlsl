@@ -52,6 +52,8 @@
                 p.posSize.z = emQ.posShape.z;
                 // --- 尺寸实时同步(面板大小/滚轮) × sizeScale ---
                 float szScQ = (tyQ >= 18u) ? uTypeSizeScaleAt(tyQ) : 1.0;
+                if (tyQ <= 1u)
+                    szScQ = plantShape(tyQ, p.typeColor.y, emQ.extraParams.w).y;
                 p.posSize.w = max(emQ.lifeParams.z, 0.1) * max(szScQ, 0.0001);
                 // (#12366尺寸根治: 真实比例已烘焙进mesh顶点
                 //  kArtMeshScale — 钉定尺寸不再乘变体user.w)

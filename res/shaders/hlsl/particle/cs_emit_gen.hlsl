@@ -9,6 +9,7 @@
 // ============================================================================
 #define EMIT_U_GEN
 #include "cs_emit_base.hlsl"
+#include "hlsl/particle/common/plant_shape.hlsl"
 
 [numthreads(64,1,1)]
 void CSMain(uint3 DTid : SV_DispatchThreadID)
