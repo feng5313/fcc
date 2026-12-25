@@ -91,7 +91,7 @@
                         + perlin3D(float3(seed*0.13, time*0.41, pos.y*0.01)) * 5.0 * spinMul;
         aeroTorqueRoll = perlin3D(float3(seed*0.2, time*0.33, pos.x*0.01)) * spinBase * spinMul;
         aeroTorqueYaw = sin(time * (0.9 + frac(seed*0.037)*0.5) + seed*15.0) * 8.0 * spinMul;
-    } else if(type==18u && !grounded && p.extra2.x < 0.5){
+    } else if(type==18u && !grounded && p.extra3.w < 0.5){
         // #12362 器物/碎片下落随机小幅翻滚(风主令) — 实体坠落tumble:
         // 低频噪声扭矩持续缓转(非叶片高频颤动), 叠加出生随机初角速度
         // (cs_emit)与阵风扰动; 入水后(extra2.x≥1哨兵)浮态姿态由c2
@@ -123,7 +123,7 @@
        && !floatingW
        // #2990 漂浮器物(extra2.x≥1=已入水哨兵): 姿态由c2船体浮力块全权管理
        // (扶正/微摇/残余yaw), 此处残余角速度积分会与c2拉锯=水面姿态抖跳
-       && !(type == 18u && p.extra2.x > 0.5)
+       && !(type == 18u && p.extra3.w > 0.5)
        && !(type==4u && sparkSpdMul <= 0.0)){
     // 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼0.82(防翻滚瞬衰);
     // 器物(18)温和0.96 — 通用0.5会把tumble扭矩1-2帧掐死=下落姿态冻结

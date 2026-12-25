@@ -3830,6 +3830,7 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
     // 冰雹: click 量级再 ×0.33
     {
         static double s_rainDropAccum = 0.0;
+        static double s_rainOceanWaveAccum = 0.0;
         static double s_hailDropAccum = 0.0;
         static double s_weatherDropLastT = 0.0;
         const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
@@ -3982,19 +3983,41 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 s_rainDropAccum += (double)rainGated * dtDrop;
                 int n = (int)s_rainDropAccum;
                 if (n > 3) n = 3;
+                if (oceanWater && !soundRippleSuppress) {
+                    // 海洋雨波: 全水面随机, 48/s 恒定密度, 强度∝降水
+                    const float I = std::clamp(
+                        weather::params().precipIntensity, 0.0f, 1.5f);
+                    s_rainOceanWaveAccum += 48.0 * dtDrop;
+                    int nw = (int)s_rainOceanWaveAccum;
+                    if (nw > 3) nw = 3;
+                    if (nw > 0) {
+                        s_rainOceanWaveAccum -= (double)nw;
+                        const float Dm = 0.001f * (1.0f + 2.0f * I);
+                        const float vMs = 4.0f + 4.0f * I;
+                        const float massKg =
+                            1000.0f * 3.14159265f / 6.0f * Dm * Dm * Dm;
+                        const float ke = 0.5f * massKg * vMs * vMs;
+                            const float rainHf =
+                                (std::min)(1.15f * sqrtf((std::max)(ke, 0.0f)),
+                                           0.48f) * 0.1f;
+                            if (logDebugEnabled())
+                                LOGD("[rainOcean] I=%.2f rainHf=%.5f n=%d\n",
+                                     I, rainHf, nw);
+                        dx11ripples::injectRandomDropsUV(
+                            nw, 2.0f, rainHf, weatherSlot,
+                            true, nullptr, nullptr, 0);
+                    }
+                }
                 if (n > 0) {
                     s_rainDropAccum -= (double)n;
                     float cu[3] = {}, cv[3] = {};
                     int queued = 0;
-                    if (waterInject && !soundRippleSuppress) {
-                        // 波纹高度场注入(#2527: 海洋3D真波+2D水面
-                        // 统一; 落点限水面mask, 冠花与落点同位)
+                    if (waterInject && !soundRippleSuppress && !oceanWater) {
                         queued = dx11ripples::injectRandomDropsUV(
                             n, rad, str, weatherSlot,
                             true, cu, cv, 3);
                     } else {
-                        // 声浪抑制(波纹避让)或无水面mask: 只出冠花
-                        // (无mask回落底部带, #10268语义保留)
+                        // 海洋/声浪抑制/无水面mask: 只出冠花
                         queued = pickCrownUVs(cu, cv, n);
                     }
                     // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
@@ -4004,6 +4027,7 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 }
             } else {
                 s_rainDropAccum = 0.0;
+                s_rainOceanWaveAccum = 0.0;
             }
             if (hailN > 0 && hailRate > 0.0f) {
                 // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
@@ -4029,7 +4053,7 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                     // 额外特效 — CPU冠花(66+102·I)/GPU落水冠(c2_life_
                     // ground)/waterEvent全删; 全水面水波统一按降水
                     // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
-                    if (waterInject && !soundRippleSuppress) {
+                    if (waterInject && !soundRippleSuppress && !oceanWater) {
                         dx11ripples::injectRandomDropsUV(
                             n, rad, str, weatherSlot,
                             true, nullptr, nullptr, 0);
@@ -4041,6 +4065,7 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
         } else {
             s_weatherDropLastT = 0.0;
             s_rainDropAccum = 0.0;
+            s_rainOceanWaveAccum = 0.0;
             s_hailDropAccum = 0.0;
         }
     }
@@ -4263,7 +4288,8 @@ static void frameOceanAlignStep() {
                 else
                     vC = (vMin + vMax) * 0.5f;
             }
-            const float sinWm = sinf((anchorV - vC) * fovV);
+            const float pitchWm = atanf((anchorV - vC) * 2.0f * tanf(fovV * 0.5f));
+            const float sinWm = sinf(pitchWm);
             // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
             // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
             static double s_oaDiagT = 0.0;

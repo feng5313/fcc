@@ -2265,6 +2265,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 auto& regSs = ParticleRegistry::instance();
                 for (int t = 0; t < kMaxParticleTypes; t++) {
                     if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
+                    if (regSs.sceneModelOf(t) && particles::sceneModelOf(t)) continue;
                     // #2597 B1防御: t5/12/16已移出meshIdx(per-type专批),
                     // 本pass画meshIdx — 即使未来开depthMode也不在此绘
                     if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 ||
@@ -2488,6 +2489,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             auto& regOpq = ParticleRegistry::instance();
             for (int t = 0; t < kMaxParticleTypes; t++) {
                 if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
+                if (regOpq.sceneModelOf(t) && particles::sceneModelOf(t)) continue;
                 // 专属pass类型/行为域6鱼不参与(自有深度通道);
                 // #2597 B1防御: t5/12/16已移出meshIdx(per-type专批)
                 if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 || t == 12 ||
@@ -2545,6 +2547,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // 合并pass(无深度)再画一遍=远侧胸鳍/尾盖回身体上方(深度错乱) → 统一排除
                 // (动态bh5/12/16不排除: B1分类键=内置id, 动态域类型仍走本pass)
                 if (regMerge.behaviorOf(t) == 6) continue;
+                if (regMerge.sceneModelOf(t) && particles::sceneModelOf(t)) continue;
                 if ((mask & (1ull << t)) == 0) continue;
                 // #2343: beh17半透明部分(alpha<0.5)仍走本pass(VS -1模式对
                 // opqMesh天然剔除, 与AA=关时语义一致零漂移)
@@ -3918,7 +3921,7 @@ void ParticleSystem::trackSample() {
     std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
     if (!readParticlePoolDX(buf.data(), cnt)) return;
 
-    const size_t kStride = 25;
+    const size_t kStride = 28;
     std::vector<float> frame;
     frame.reserve(2 + (size_t)cnt * kStride);
     frame.push_back((float)trackElapsed_);
@@ -3984,6 +3987,9 @@ void ParticleSystem::trackSample() {
             }
             frame.push_back(rDeg);
         }
+        frame.push_back(b[24]);                          // extra2.x 器物 yaw / 叶浮态
+        frame.push_back(b[25]);                          // extra2.y 器物 pitch
+        frame.push_back(b[31]);                          // extra3.w 器物入水哨兵
         n++;
     }
     frame[1] = (float)n;

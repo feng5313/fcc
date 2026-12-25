@@ -1,6 +1,7 @@
 // ============================================================================
 // [cs_phys_mid.hlsl] 物理单元mid: 阶段5旋转气动力矩+阶段6寿命/地面碰撞 (§4.1)
 // 全类型通过(c1/c2通用段); c2陨石爆裂子粒子=fwAllocChild共享数据直写(原子§4.5)。
+// build-bump ocean-impact-phys13: 入水哨兵离面滞回且只在下落时发波
 // ============================================================================
 #include "hlsl/particle/physics/decl_core.hlsl"
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"

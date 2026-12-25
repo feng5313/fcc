@@ -1,6 +1,7 @@
 // ============================================================================
 // hlsl/particle/vs_particle_mesh.hlsl — mesh pass 顶点着色器
 // (DX11 移植自 glsl/particle/vs_particle_mesh.glsl, 逐段忠实转换)
+// build-bump ocean-impact-phys11: 导入模型接触网格不走旧mesh pass
 // ============================================================================
 // 绑定 (规范表2A/2C/2D):
 //   t0  StructuredBuffer<Pool128>  particleData (粒子池, 每粒子32f=128B; GL不写readonly
@@ -380,6 +381,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
       #endif
 #endif
      int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
+     if(meshInfo[ti].w >= 2){o.pos=float4(0,-10,1,1);o.vBlink=1.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;}
      // 非均匀变体偏移表 —
      // 表布局[type*258+v](v=0..255)=本type展开顶点流内相对偏移, [256]=末项总数,
      // [257]=max变体展开数; 变体域扩至256(动态注册类型大变体域)
@@ -1331,7 +1333,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 //   在水面上层"观感) — 现改3px锐带+局部高程, 水线切过mesh。
                 // 深度dMV用粒子中心(顶点共享同深度, 视角遮挡属物体级)。
                 float2 iuvV = worldPos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
-                float pitchP = (uOceanAlignB.x - iuvV.y) * uOceanAlignB.y;
+                float pitchP = atan((uOceanAlignB.x - iuvV.y) * 2.0
+                                    * tan(max(uOceanAlignB.y, 1e-4) * 0.5));
                 float cPxV = max(uOceanAlignA.w, 1.0);
                 float dMV = max(uOceanAlignA.z
                                 * max(cPxV - pos.z, cPxV * 0.08), 1e-3);
@@ -1347,7 +1350,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 // #2990 水线接触: 顶点↔局部波面有符号px距离(+水上/−吃水; 角差×
                 // RT高/fovV, 与 oceanSurfPx 的 v↔yPx 换算同源) + 泡沫噪声域
                 // (水域UV)/带宽/强度 (静水少沫, 浪高增强)。
-                float pxPerRad = uScreenSize.y / max(uOceanAlignB.y, 1e-4);
+                float pxPerRad = uScreenSize.y
+                    / max(2.0 * tan(max(uOceanAlignB.y, 1e-4) * 0.5)
+                          * max(cos(pitchC) * cos(pitchC), 1e-4), 1e-4);
                 vFloat = float4((pitchP - pitchC - angLoc) * pxPerRad,
                                 iuvV.x, iuvV.y,
                                 clamp(size * screenScale * 0.20, 2.5, 36.0));

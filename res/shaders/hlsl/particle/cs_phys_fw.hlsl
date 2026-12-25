@@ -2,6 +2,8 @@
 // [cs_phys_fw.hlsl] 物理单元fw: 物种烟花(t13, 自管物理全接管) (§4.1)
 // 双读撕裂防护(fireworks:12-14)原文保留; return=不pack → alive维持KILL置0值
 // → light/post跳过 ≡原"return跳过后续"语义(§4.3.3/§4.5)。
+// build-bump ocean-impact-phys7: 水线回角度模型
+// build-bump ocean-impact-phys11: 导入模型触水改场景网格顶点
 // ============================================================================
 #include "hlsl/particle/physics/decl_core.hlsl"
     // 烟花子粒子分配器(本单元主体依赖: 拖尾/爆星分配子槽)

@@ -2,6 +2,8 @@
 // [cs_phys_bird.hlsl] 物理单元bird: 物种运动块-飞鸟(t5) (§4.1/§4.3.3)
 // 骨架标准顺序(§phys_state): DECLARE→GATE→UNPACK→RECOMPUTE→类型过滤→KILL→片段→PACK
 // (与fish/insect段间零数据依赖§2.4 — sT/pxS/memberN/spacing同名局部已逐一排除)
+// build-bump ocean-impact-phys7: 水线回角度模型
+// build-bump ocean-impact-phys11: 导入模型触水改场景网格顶点
 // ============================================================================
 #include "hlsl/particle/physics/decl_core.hlsl"
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"

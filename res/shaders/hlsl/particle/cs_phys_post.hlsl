@@ -5,6 +5,8 @@
 // sparkPin4/ep0经UNPACK提供。
 // ============================================================================
 // build-bump 2919-20: shader缓存键=FNV(入口源文本), 改 physics/species/field.hlsl 须递增本行才重编
+// build-bump ocean-impact-phys7: 水线回角度模型
+// build-bump ocean-impact-phys11: 导入模型触水改场景网格顶点
 // (#3298 refine3项15) 电场索引表SRV: t51=槽位idx列表, t52=append计数(counter缓冲)
 StructuredBuffer<uint> fieldList : register(t51);
 StructuredBuffer<uint> fieldListCount : register(t52);

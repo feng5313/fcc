@@ -56,6 +56,8 @@ struct ParticleMesh {
     // 渲染端(VS/FS)据此跳过内置分区动画/皮肤路径, 由注入端自行消费原生UV
     // (采样槽位rect + 自绘动画)。上传端写入 meshInfo[type].w 供VS读取。
     bool uvRaw = false;
+    // 导入模型接触网格: 顶点已按场景VS归一化, 姿态只吃 pitch/yaw, 不吃 roll
+    bool sceneContact = false;
 
     // 蒙皮流, 与 vertices 一一对应 (每顶点 4 索引 + 4 权重)。空=该 mesh 不蒙皮。
     std::vector<uint16_t> skinIdx;

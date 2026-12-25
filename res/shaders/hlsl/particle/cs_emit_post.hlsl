@@ -59,7 +59,8 @@
             else life = clamp(life, 0.3, 30.0);
         }
         if(pt==11u || pt==12u) life = clamp(life, 2.0, 30.0); // 与UI寿命上限一致; 生消按比例25%/25%
-        if(pt==7u) life = min(life, 2.8);
+        // 雨寿命由发射器给出: 天气雨从屏顶落到水面, 高分屏行程可超过旧2.8s硬钳
+        if(pt==7u) life = clamp(life, 0.4, 16.0);
         // v57 烟雾(升腾系)与云雾分流: 烟组=明确上升初速 + per-variant 体量/寿命
         if(pt==11u || pt==12u){
             vel.x *= 0.15; vel.z = 0.0;

@@ -5,6 +5,7 @@
 // 本单元不可再拆)。
 // #2597 cs_emit拆分§3.1 — 行为域门=bhG==6 (内置鱼群+alias→6动态鱼缸);
 // 片段源零修改; 鱼出生采样库=cs_emit_fish_lib.hlsl(仅本单元消费)。
+// build-bump ocean-impact-phys7: 出生俯仰回角度模型
 // ============================================================================
 #define EMIT_HOST 6u
 #define EMIT_U_FISH

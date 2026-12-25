@@ -4009,11 +4009,11 @@ static bool rpcParticle_track_start_track_stop_track_status_track_export(const c
                 }
                 std::vector<float> data;
                 ps->trackExport(data, fr);
-                j["frames"] = fr; j["stride"] = 25;
+                j["frames"] = fr; j["stride"] = 28;
                 // #8860 JSON直出(默认): 帧数组[{t,n,parts:[{x,y,z,vx,vy,vz,yaw,
                 // beatE,roll,size,life,seed,variant,type,slot,yawEMAcos,shape,
                 // yawEMAsin,initLife,hueCode,alignDeg,spd3,yawEMAdeg,pitchEMA,
-                // renderAlignDeg}]}] — renderAlignDeg=真实渲染朝向
+                // renderAlignDeg,extra2x,extra2y,extra3w}]}] — renderAlignDeg=真实渲染朝向
                 // (Ry(yaw)Rx(pitchEMA)(-Z))与速度的3D夹角(°)
                 nlohmann::json frames = nlohmann::json::array();
                 size_t off = 0;
@@ -4022,7 +4022,7 @@ static bool rpcParticle_track_start_track_stop_track_status_track_export(const c
                     int n = (int)data[off + 1];
                     off += 2;
                     nlohmann::json frj = nlohmann::json::array();
-                    for (int k = 0; k < n && off + 25 <= data.size(); k++) {
+                    for (int k = 0; k < n && off + 28 <= data.size(); k++) {
                         frj.push_back(nlohmann::json{
                             {"x", data[off]}, {"y", data[off + 1]},
                             {"z", data[off + 2]}, {"vx", data[off + 3]},
@@ -4036,8 +4036,10 @@ static bool rpcParticle_track_start_track_stop_track_status_track_export(const c
                             {"initLife", data[off + 18]}, {"hueCode", data[off + 19]},
                             {"alignDeg", data[off + 20]}, {"spd3", data[off + 21]},
                             {"yawEMAdeg", data[off + 22]}, {"pitchEMA", data[off + 23]},
-                            {"renderAlignDeg", data[off + 24]}});
-                        off += 25;
+                            {"renderAlignDeg", data[off + 24]},
+                            {"extra2x", data[off + 25]}, {"extra2y", data[off + 26]},
+                            {"extra3w", data[off + 27]}});
+                        off += 28;
                     }
                     frames.push_back({{"t", ts}, {"n", n}, {"parts", frj}});
                 }

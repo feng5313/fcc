@@ -82,6 +82,7 @@
     float vCe = 1.0, vSe = 0.0;   // Rx(Δ)因子
     float vCeC = 1.0;             // |ce|≥0.15侧视钳(逆映射病态防护, fishPlaneY同款)
     float wAtC = 1.0;             // #11328 水域mask值(搁浅/大浪瞬态豁免; 1=mask内默认)
+    float viewAngL = 0.0;         // 叶族mesh视角(VS meshViewAng同源)
     if(uOceanAlignA.x > 0.5 && type != 6u){
         bool meshFam = (type <= 3u || type == 5u || type == 8u || type == 16u);
         bool bbFam   = (type == 4u || type == 9u || type == 10u || type == 13u);
@@ -97,6 +98,7 @@
                               : lerp(0.0, -1.5708, (tV-0.5)*2.0))
                 : ((tV < 0.5) ? lerp(1.10, 0.0, tV*2.0)
                               : lerp(0.0, -0.50, (tV-0.5)*2.0));
+            if(type <= 3u) viewAngL = angV;
             vCe = cos(angV); vSe = sin(angV);
             posScr = float2(pos.x, pos.y*vCe - pos.z*vSe);
             zScr   = pos.y*vSe + pos.z*vCe;
@@ -118,7 +120,8 @@
             // #2990 漂浮器物远场: 与叶族同款豁免 — 已入水物体漂到远场水线
             // 跌破屏底时不按陆地落地(否则mid-water突然坠屏底=跳变), 钳屏底
             // 继续随波; 深跌(>150px)=真岸带走陆地链。
-            if(!flBeach && p.extra2.x > 0.5
+            bool wetFar = (type == 18u) ? (p.extra3.w > 0.5) : (p.extra2.x > 0.5);
+            if(!flBeach && wetFar
                && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0
                && spC.x > groundY - 150.0)
                 flBeach = true;
@@ -129,8 +132,7 @@
                 surfDM = spC.z;
                 float mHtM = oceanMinHtM(type);
                 if(mHtM > 0.0){
-                    float pxPerM = uCollision2.x
-                                 / max(cos(surfPitchC) * surfDM * uOceanAlignB.y, 1e-3);
+                    float pxPerM = oceanPxPerM(surfPitchC, surfDM);
                     floorY = (max(groundY, floorYW + mHtM * pxPerM) + pos.z*vSe) / vCeC;
                 } else {
                     floorY = (floorYW + pos.z*vSe) / vCeC;
@@ -139,7 +141,15 @@
         }
     }
     // 烟花碎片落水熄灭 (#9888): 自管物理块在c2后运行, 此处先判水线(屏幕域)
-    if(type == 13u && overWater && posScr.y < floorYW) life = 0.0;
+    if(type == 13u && overWater && posScr.y < floorYW){
+        float pxMfw = particlePxPerM();
+        emitParticleImpact(13u, 0u, 0u, size,
+                           max(size * (uCollision2.x / 1080.0), 1.0),
+                           pxMfw, typeMassSlider(13u, p.extra.y),
+                           length(vel) / max(pxMfw, 1e-3),
+                           oceanHitUV(posScr, floorYW), 2.0);
+        life = 0.0;
+    }
     // 闪电体积整体保持水上 (#9888): 螺栓quad体积底=中心-size·sS·0.45
     if(type == 9u && overWater){
         float boltBot = size * screenScale * 0.45;
@@ -190,7 +200,35 @@
     // 排水/吃水按**未倾侧**船体: 小倾角下排水体积近不变, 而姿态(pitch/roll)每帧
     // 随波扶正会改变竖直投影高 → 与垂荡形成正反馈 = 乒乓式持续快速震荡(风主#15218-2)。
     float3 hullVB = hullVertBox(hullB, hullScalePx, 0.0, 0.0);
-    float hullBottom = posScr.y + hullVB.x - hullVB.y;   // 物体最低点(屏幕px)
+    float hullBottom = posScr.y + hullVB.x - hullVB.y;   // 未倾侧船体最低点(浮力)
+    // 触水最低点跟VS姿态: 器物 extra2.xy+roll, 叶族 pitch/roll+视角
+    float hullBottomEvt = hullBottom;
+    if(buoyRhoT > 0.0){
+        float pitO = (type == 18u) ? p.extra2.y : pitch;
+        float yawO = (type == 18u) ? p.extra2.x : 0.0;
+        float hullLow = orientedHullLowestY(hullB, pitO, yawO, roll);
+        if(overWater){
+            float meshLowO = meshContactLowestY(uint(p.typeColor.x), p.typeColor.y,
+                                                pitO, yawO, roll, 0.0, false);
+            if(meshLowO < 1e8) hullLow = meshLowO;
+        }
+        hullBottomEvt = posScr.y + hullLow * hullScalePx;
+    }
+    float leafMul = 1.0;
+    if(type == 2u){
+        leafMul = 2.5;
+        if(p.typeColor.y >= 28.0 && p.typeColor.y <= 30.0) leafMul *= 1.5;
+    }
+    float leafScale = max(size * leafMul * (uCollision2.x / 1080.0), 1.0);
+    float leafLowU = orientedLowestY(1.0, 1.0, 0.55, pitch, roll, viewAngL);
+    if(type <= 3u && overWater){
+        float meshLowL = meshContactLowestY(uint(p.typeColor.x), p.typeColor.y,
+                                            pitch, 0.0, roll, viewAngL, true);
+        if(meshLowL < 1e8) leafLowU = meshLowL;
+    }
+    float leafLow = leafLowU * leafScale;
+    float leafHalfH = max(-leafLow, 2.0);
+    float leafBotScr = posScr.y + leafLow;
     // === #2605 器物碎裂(#12304重做/#12349修复): 破损滑条(vfxB)≥0.999 →
     // 母体分裂为真实切割碎片(per-variant mesh自动切割, CPU splitArtifactMesh) ===
     // #12349风主三则修复:
@@ -291,9 +329,15 @@
                         // 碎裂冲击涟漪(水面处) — #2605风主令: 完全复用鼠标
                         // click/冰雹参数链, radius/strength由CPU消费端
                         // (main_dx11 kind==2)镜像rp滑条覆写, GPU只传位置
-                        if(overWater && posScr.y < floorYW + size * 2.0)
-                            waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                                       0.0, 0.0, 2.0);
+                        if(overWater && hullBottomEvt <= floorYW){
+                            float pxMsh = particlePxPerM();
+                            float vMsh = abs(vel.y) / max(pxMsh, 1e-3);
+                            emitParticleImpact(uint(p.typeColor.x), 0u, 0u, size,
+                                               hullScalePx, pxMsh,
+                                               typeMassSlider(uint(p.typeColor.x), p.extra.y),
+                                               max(vMsh, 0.5),
+                                               oceanHitUV(posScr, floorYW), 2.0);
+                        }
                         life = 0.0;   // 母体消亡(统一死亡回收)
                         vel = float3(0.0, 0.0, 0.0);
                     }
@@ -335,18 +379,25 @@
     // 持续进块 — 穿透判定单帧触发会让浮/沉物体在块内外乒乓(帧率级抖动);
     // 带内恒进=块体浮力连续模拟, 高位(空中抛物线)自然回落通用物理。
     } else if(pos.y < floorY
+              || (type <= 3u && p.extra2.x < 0.5 && overWater
+                  && leafBotScr <= floorYW + max(leafHalfH, 16.0))
               || (type <= 3u && p.extra2.x > 0.5 && overWater)
               || (buoyRhoT > 0.0 && overWater
-                  && hullBottom < floorYW
+                  && hullBottomEvt < floorYW
                      + max(hullVB.y * 1.5, size * screenScale))) {
         // 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
         // 陨石爆裂(陆地/水面同链): 水面在波线上爆+大波纹, 陆地在屏底爆
         if(type==8u && hvG >= 6u){
             pos.y = floorY;
-            if(overWater)
-                waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                           max(18.0, size * 0.8) * screenScale, 0.13, 3.0);
+            if(overWater){
+                float pxMm = particlePxPerM();
+                float vMm = length(vel) / max(pxMm, 1e-3);
+                emitParticleImpact(8u, hvG, 0u, size,
+                                   max(size * (uCollision2.x / 1080.0), 1.0),
+                                   pxMm, typeMassSlider(8u, p.extra.y), vMm,
+                                   oceanHitUV(posScr, floorYW), 3.0);
+            }
             // === 陨石落地爆炸 (四种爆炸方式完全不同) ===
             // 6陨铁=金属碎裂: 少量大碎片弹跳 + 白黄火花高速迸射
             // 7熔岩核=岩浆喷溅: 中速熔岩滴高抛 + 长燃残渣
@@ -434,17 +485,19 @@
             } else if(type <= 3u){
                 // 落叶/花瓣/蒲公英/纸片: 落水涟漪 + 随波漂浮 + 展平 + 租约内浸没消亡
                 bool firstW = (p.extra2.x < 0.5);
-                if(firstW){
+                float vFallL = abs(vel.y);
+                float pxPerML = oceanPxPerM(surfPitchC, surfDM);
+                float surfL = floorYW;
+                float2 iuvL = posScr * uOceanAlignC.xy + uOceanAlignC.zw;
+                float4 sL = oceanSurfAt(iuvL);
+                if(sL.w >= 0.0) surfL = floorYW + sL.r * pxPerML;
+                bool leafWait = firstW && (leafBotScr > surfL);
+                if(firstW && !leafWait){
                     p.extra2.x = 1.0;      // 浮态标记(c1停翻滚扭矩)
                     p.extra2.w = time;     // #2551 落水时刻(VS展平动画起点: 报纸V折+静态bend平滑摊平)
-                    // #11328 涟漪限开阔水面: 近岸带(floorYW贴屏底)水浅岸线
-                    // 处高频落水涟漪叠加=乱纹抖动观感, 不发事件
-                    if(floorYW > groundY + 30.0)
-                        waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                                   max(6.0, 8.0 + size * 0.10) * screenScale,
-                                   0.045, 1.0);
                     life = min(life, 7.0 + seedB * 9.0);  // 漂浮租约(无限寿命也消亡=防水面积累)
                 }
+                if(!leafWait){
                 // #9951 漂浮深度重采样(惰性初始化: extra2.y≈0=未设; 覆盖存量
                 // 浮叶): 钉线y=f(z)把任意z坍缩成一条屏线(f平坦: z跨460px仅摊
                 // ~130px屏y, 风主: 只落中间一条线) — 目标屏v均匀采自水域纵向
@@ -464,7 +517,7 @@
                     float vT = lerp(uFishPerspSpan.x,
                                    min(uFishPerspSpan.y, 0.72),
                                    frac(seed * 5.137));
-                    float pcT = (uOceanAlignB.x - vT) * uOceanAlignB.y;
+                    float pcT = oceanPitchFromV(vT, oceanAnchorV(), uOceanAlignB.y);
                     float sT = sin(pcT);             // <0(水域在地平线下)
                     float dMT = (sT < -0.02) ? (-uOceanAlignA.y / sT) : 1e9;
                     p.extra2.y = clamp(uOceanAlignA.w
@@ -473,8 +526,7 @@
                                        uOceanAlignA.w * 0.62);
                 }
                 // 随波起伏: 解析涌浪(幅度∝pxPerM·波高, 全GPU无FFT场近似) + GL交互波场
-                float pxPerM = uCollision2.x
-                             / max(cos(surfPitchC) * surfDM * uOceanAlignB.y, 1e-3);
+                float pxPerM = oceanPxPerM(surfPitchC, surfDM);
                 float ampPx = uOceanAlignB.w * 0.33 * pxPerM;
                 float bob = (sin(time * 1.15 + pos.x * 0.011 + seed * 6.28) * 0.62
                            + sin(time * 1.90 + pos.x * 0.006 - seed * 4.19) * 0.38) * ampPx;
@@ -602,6 +654,14 @@
                     pos.y = (yScr + pos.z * vSe) / vCeC;   // 逆Rx落地(平面域)
                     vel.y = (waterY - yScr) * kRelax * vCe; // 速度=松弛速度(一致性)
                 }
+                if(firstW && floorYW > groundY + 30.0 && leafBotScr <= surfL + 1.0){
+                    float pxMl = particlePxPerM();
+                    float vMl = vFallL / max(pxMl, 1e-3);
+                    emitParticleImpact(type, 0u, 0u, size,
+                                       max(size * (uCollision2.x / 1080.0), 1.0),
+                                       pxMl, typeMassSlider(type, p.extra.y),
+                                       vMl, oceanHitUV(posScr, floorYW), 1.0);
+                }
                 // #9971 穿底贴底防护(随波模式); 水流模式跳过 — 顺流出图
                 // (uv>1.03)销毁, 图片边界不得阻挡漂浮物(#10287 风主令)
                 if(uOceanAlignD.w < 0.5)
@@ -617,22 +677,23 @@
                 pitchVel = 0.0;
                 rollVel *= 0.5; yawVel *= 0.5;
                 roll += yawVel * dt * 0.3;    // 残余慢速水面旋转(自然)
+                }
             } else if(type == 8u && hvG <= 3u){
-                // 雪: 落水消失 (风主令: 消失即可, 雨涟漪由DX雨drop负责)
-                // #10150: 3D出生深度分布(见cs_emit) → 各flake落自深水线, 天然摊开
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 8u && hvG <= 5u){
-                // 冰雹: 落水消失 (#2527风主令: 删除落地附带的水花/水雾等
-                // 所有额外特效 — GPU水花子粒子/落水冠/waterEvent波纹全删,
-                // 全水面降水波纹改由CPU端按降水强度统一激发)
-                pos.y = (floorYW + pos.z*vSe) / vCeC;   // 屏幕水线逆Rx落地
+                if(frac(seed * 17.173 + p.typeColor.y * 0.37) < 0.01){
+                    float pxMh = particlePxPerM();
+                    emitParticleImpact(8u, hvG, 0u, size,
+                                       max(size * (uCollision2.x / 1080.0), 1.0),
+                                       pxMh, typeMassSlider(8u, p.extra.y),
+                                       length(vel) / max(pxMh, 1e-3),
+                                       oceanHitUV(posScr, floorYW), 2.0);
+                }
+                pos.y = (floorYW + pos.z*vSe) / vCeC;
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 14u){
-                // 水花子粒子回落入水(回归水体); #2426 流光(type4)入水不熄灭
-                // (#11422 风主令: 无"流光入水熄灭"设计 — 走链尾穿透水体,
-                // 负质量浮起/正质量沉底, 水下正常渲染可见)
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 15u) {
@@ -648,9 +709,7 @@
                 // 大物体忠实跟随毛细波乱跳根因); 姿态向平均波面坡度扶正(大物
                 // 迟钝)+风致微摇, roll经rotation.x由VS beh17/18消费。
                 // 水阻力(线性+二次·浸没比, #12359口径)/随流拖拽/附加质量同库。
-                float pxPerM_B = uCollision2.x
-                               / max(cos(surfPitchC) * surfDM
-                                     * uOceanAlignB.y, 1e-3);
+                float pxPerM_B = oceanPxPerM(surfPitchC, surfDM);
                 float2 iuvB = posScr * uOceanAlignC.xy + uOceanAlignC.zw;
                 float halfVH = max(hullVB.y, 1.0);
                 // 足迹低通下限18px: 小器物(屏幕高25~50px)若只按自身尺度取样,
@@ -665,14 +724,23 @@
                 // 源必须接触真实自由面(波谷也是水面)。无效区r=0回退平面水线。
                 float surfReal = floorYW;
                 if(hsB.w > 0.5) surfReal = floorYW + oceanSurfAt(iuvB).r * pxPerM_B;
-                float uSubEvt = clamp((surfReal - hullBottom) / max(hullVB.z, 1e-3), 0.0, 1.0);
+                float uSubEvt = clamp((surfReal - hullBottomEvt) / max(hullVB.z, 1e-3), 0.0, 1.0);
                 // #2990 离面复位入水哨兵: 漂浮物被浪抛离真实波面(uSubEvt=0)
                 // → 复位, 落回再发一次入水冲击(物理: 每次穿越自由面=一次
                 // 冲击)。必须在 bf.w>0 块外(离面时 uSub=0→bf.w=0, 块内=死码)
                 // 且抛高超带物体落回带内首帧(uSubEvt 仍=0)也先复位 → 接触
                 // 瞬间走首次入水链。==1.0精确匹配浮体哨兵(轨道17/18带小数/
                 // 搁浅2.0/内置类型不进浮力块, 均不受影响)。
-                if(p.extra2.x == 1.0 && uSubEvt <= 0.0)
+                float surfVel = 0.0;
+                if(p.extra2.w != 0.0)
+                    surfVel = (surfReal - p.extra2.w) / max(dt, 1e-4);
+                // 离面超过船体高度1/4且正在离开波面才清入水哨兵
+                float leaveGap = max(8.0, hullVB.z * 0.25);
+                bool leftSurf = hullBottomEvt > surfReal + leaveGap && vel.y > surfVel;
+                if(type == 18u){
+                    if(p.extra3.w > 0.5 && leftSurf)
+                        p.extra3.w = 0.0;
+                } else if(p.extra2.x == 1.0 && leftSurf)
                     p.extra2.x = 0.0;
                 // #11328 远场法线防护: 512²图远行量化+岸坡截断 → 法线可病态
                 // 近水平(nUpY<0.3浮力被侧倾困水底); 水平幅度钳≤0.6(nUpY≥0.8)
@@ -711,7 +779,7 @@
                     // →小器物1/10以下完全不可见(风主"大部分看不出效果"); 开方压缩
                     // **保物理序**(更重/更快→更强)同时抬小端到可感知(感知标定,
                     // 非伪造: 排序与比例关系保持)。
-                    float pxM = max(pxPerM_B, 1e-3);
+                    float pxM = particlePxPerM();
                     float hullRwM = hullB.x * hullScalePx / pxM;
                     float hullHyM = (hullB.z - hullB.y) * hullScalePx / pxM;
                     float hullRzM = hullB.w * hullScalePx / pxM;
@@ -723,36 +791,27 @@
                     // 旧门=绝对垂速, 漂浮物随浪起伏恒>0.2 → 恒发事件,
                     // 波源沿水流漂移路径排串 = 水面竖条纹根因。首帧存档
                     // 哨兵(extra2.w出生=0)时surfVel=0 → vRel=|vel.y|(旧语义)。
-                    float surfVel = 0.0;
-                    if(p.extra2.w != 0.0)
-                        surfVel = (surfReal - p.extra2.w) / max(dt, 1e-4);
                     p.extra2.w = surfReal;
                     float vRelMs = abs(vel.y - surfVel) / pxM;
-                    float sigM = max(hullRwM, 0.45);
-                    // crater振幅 a=½mv²/(ρw·g·πσ²) — v=**相对波面**速度:
-                    // 辐射能量源=相对运动动能(绝对随流动能不辐射波)。
-                    float ampM = 0.5 * (buoyRhoT * 1000.0 * volM3) * vRelMs * vRelMs
-                               / (1000.0 * 9.81 * 3.14159265 * sigM * sigM);
-                    // #3012 钳制重标 [0.35,1.3]→[0.25,1.0]: 下限0.35把小器物
-                    // (瓶amp~3mm)抬到0.44m注入=147倍过冲→σ钳8texel+深坑→HF
-                    // 梯度超海洋消费端clamp±1.5=法线饱和条纹+ps_drop过冲驻波
-                    // (形态混乱); 上限1.3超鼠标基准(人工点击=最强交互,自然
-                    // 事件不应反超)。0.25=最小可见波高(0.035m,~0.7texel@0.05
-                    // m/texel典型档); 1.0=0.14m=渲染链权威标定波高。
-                    float evRatio = clamp(pow(max(ampM / 0.14, 0.0), 0.5), 0.25, 1.0);
-                    // #3012 σ上界30→44 ref px(=1.43m): 大器物(船/大木箱)真实
-                    // 足迹被钳到0.975m低估=波环与器物不同尺; 44px@1024档
-                    // 波环直径~2.9m仍HF可分辨(≥8texel口径)。
-                    float evRad = clamp(sigM * (20.0 / 0.65), 8.0, 44.0);
+                    float vDownMs = max(surfVel - vel.y, 0.0) / pxM;
+                    float sigM = max(hullRwM, 1e-3);
+                    float massKgB = buoyRhoT * 1000.0 * volM3;
+                    float ampM = min(impactAmpM(massKgB, vRelMs, sigM),
+                                     max(2.0 * sigM, 0.02));
                     // 首次入水: slamming强吸收 + 随机朝向 + 涟漪(物理参数)
                     // #2990 uSubEvt门: 真实接触波面才做冲击吸收/设入水哨兵
                     // /发事件(平均波面波谷上方提前触发根因A)。
-                    if(p.extra2.x < 0.5 && uSubEvt > 0.0){
+                    bool firstHitB = (type == 18u) ? (p.extra3.w < 0.5)
+                                                   : (p.extra2.x < 0.5);
+                    bool fallingIn = (vel.y - surfVel) < 0.0;
+                    if(firstHitB && fallingIn && hullBottomEvt <= surfReal){
                         // 入水冲击动量强吸收(#12359口径): 曾放宽到0.85 → 反弹更
                         // 夸张(风主#15218-2实测), 恢复0.25。
                         vel.y *= 0.25;
-                        // #2605: extra2.x/y=轨道yaw/pitch (≥1保持已入水哨兵)
-                        if(type == 17u || type == 18u){
+                        // 器物 extra2.xy 保持 yaw/pitch; 入水哨兵走 extra3.w
+                        if(type == 18u){
+                            p.extra3.w = 1.0;
+                        } else if(type == 17u){
                             p.extra2.x = 1.0 + frac(seed * 0.7331) * 6.2832;
                             p.extra2.y = (frac(seed * 0.3719) - 0.5) * 0.8;
                         } else {
@@ -764,8 +823,8 @@
                          // #3012 vImpMs→vRelMs: 入水冲击动量=相对波面速度
                          // (波面上迎/下落方向叠加/抵消=物理真实; 首帧存档
                          // 哨兵surfVel=0时vRel=vImp, 旧行为兼容)。
-                         if(vRelMs > 0.5){
-                             waterEvent(iuvB, evRad, evRatio, 2.0);
+                         if(vDownMs > 0.5){
+                             waterEvent(oceanHitUV(posScr, surfReal), sigM, ampM, 2.0);
                          }
                     }
                     // === #2990 垂荡=临界阻尼伺服(一阶跟踪, 零过冲=无反弹) ===
@@ -785,7 +844,9 @@
                     // 已入水浮体垂荡限速: |vy| ≤ 260·worldK px/s(真实漂浮物升沉
                     // <1m/s) — FFT残波逐帧翻转驱动的小器物乒乓式快速震荡被钳住
                     // (风主#15218-2), 波浪缓升沉仍保留。
-                    if(p.extra2.x >= 0.5)
+                    bool wetB = (type == 18u) ? (p.extra3.w >= 0.5)
+                                              : (p.extra2.x >= 0.5);
+                    if(wetB)
                         vel.y = clamp(vel.y, -260.0 * worldK, 260.0 * worldK);
                      // === #2990 浮体升沉持续扰动(交互波=水面形变, 与泡沫无关) ===
                      // 只在真实升沉时注入, 相位错峰≈1次/s/物体(frac门);
@@ -809,10 +870,7 @@
                      // 周期波浪的峰值轨道速度量级。旧门恒真+frac节流1Hz →
                      // 波源沿漂移路径排串=竖条纹根因。ampM/evRatio已按相对
                      // 动能计算(辐射能量源=相对运动), 此处直接复用。
-                     if(p.extra2.x >= 0.5 && vRelMs > 0.4 && buoyRhoT <= 1.0
-                        && uSubEvt > 0.001 && uSubEvt < 0.999
-                        && frac(time * 1.0 + seed) < dt * 1.0)
-                         waterEvent(iuvB, evRad, evRatio * 0.6, 2.0);
+                     // 漂浮期周期波与首次触水无关, 不发交互波。
                     // === #2990 姿态随波: 向平均波面坡度扶正 + 风致微摇 ===
                     // roll(屏幕面侧倾)=波面法线x分量, pitch=法线深度分量;
                     // 松弛速率∝1/船体尺度(大木箱迟钝/小碎片灵敏) — 浮体恢复
@@ -838,7 +896,9 @@
                 // 惯性观感): 速度精确追踪水流; 仅漂浮态(extra2.x≥0.5已入水
                 // 哨兵)生效, 空中坠落物不受影响。速度绝对值仍由浮力/阻力
                 // 物理主导, 本伺服=水流拖拽的稳定下限(非叶族钉线式替代)。
-                if(p.extra2.x >= 0.5){
+                bool wetFlow = (type == 18u) ? (p.extra3.w >= 0.5)
+                                             : (p.extra2.x >= 0.5);
+                if(wetFlow){
                     float kFlow = min(1.0, 5.0 * dt);
                     vel.x += (vFlow.x - vel.x) * kFlow;
                     vel.z += (vFlow.z - vel.z) * kFlow;
@@ -884,9 +944,7 @@
                 // #2713 风主令: 烟雾接触/低于海洋FFT 3D水面(烟雾空间域下界)
                 // 淡出销毁 — 波面=平面水线(oceanSurfPx)+波面信息图真实波高
                 // (浮叶bob同源链); 纯粒子级, 无像素级深度裁剪
-                float pxPerMW = uCollision2.x
-                              / max(cos(surfPitchC) * surfDM
-                                    * uOceanAlignB.y, 1e-3);
+                float pxPerMW = oceanPxPerM(surfPitchC, surfDM);
                 float bobW = 0.0;
                 float2 iuvW = posScr * uOceanAlignC.xy + uOceanAlignC.zw;
                 if(iuvW.x > -0.03 && iuvW.x < 1.03
@@ -902,10 +960,24 @@
                     life = min(life, 2.2 + seedB * 1.6);
                 }
             } else {
-                // #2426 (#11422 风主令: 无"鸟/虫顶回水上"设计): 鸟/虫/火/云
-                // 入水穿透水体下沉(水下正常渲染可见; 烟雾#2713已分流=触水
-                // 淡出销毁), 水中重力/浮力由b4质量块驱动, 水下地板=屏底
-                // groundY落底停驻+水中阻尼
+                // 鸟/虫/流光等实体穿越水面: 按尺寸/质量/落速发一次冲击波。
+                // 火焰/云/烟为气相, 不发表面波。
+                if(type != 10u && type != 11u && type != 12u && type != 9u
+                   && type != 15u){
+                    float scrVy = vel.y * vCe - vel.z * vSe;
+                    float prevScrY = posScr.y - scrVy * dt;
+                    if(prevScrY >= floorYW && posScr.y < floorYW){
+                        float pxMx = particlePxPerM();
+                        uint svX = (type == 4u)
+                            ? uint(clamp(p.typeColor.y - 42.0, 0.0, 9.0)) : 0u;
+                        emitParticleImpact(uint(p.typeColor.x), 0u, svX, size,
+                                           max(size * (uCollision2.x / 1080.0), 1.0),
+                                           pxMx,
+                                           typeMassSlider(uint(p.typeColor.x), p.extra.y),
+                                           length(vel) / max(pxMx, 1e-3),
+                                           oceanHitUV(posScr, floorYW), 2.0);
+                    }
+                }
                 if(pos.y < groundY){
                     pos.y = groundY;
                     if(vel.y < 0.0) vel.y = 0.0;

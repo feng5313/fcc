@@ -388,7 +388,7 @@
     // #10251: 天气雪雹真实坠速 — CPU按"图片高=近场10米"把m/s换算成本屏px/s,
     // 经emitShift.w直传(b2/cs_emit单源双读, 出生=终端); <0.5=未设→滑条famK路径
     float fallAbs = 0.0;
-    if(type==8u && hvPhys <= 5u){
+    if(type==7u || (type==8u && hvPhys <= 5u)){
         int emIdEf = int(p.extra.y);
         if(emIdEf >= 0 && emIdEf < uEmitterWindCount)
             fallAbs = emitters[emIdEf].emitShift.w;

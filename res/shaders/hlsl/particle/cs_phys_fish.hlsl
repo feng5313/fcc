@@ -2,6 +2,8 @@
 // [cs_phys_fish.hlsl] 物理单元fish: 物种运动块-鱼群(t6, 5段) (§4.1/§4.3.3)
 // lua注入标记行(cs_fish_params/cs_fish_behavior)在f段内, 随本单元展开, 作用域不变;
 // 注入变更→仅本单元重编(正是需求)。骨架标准顺序; 类型过滤t6。
+// build-bump ocean-impact-phys7: 水线回角度模型
+// build-bump ocean-impact-phys11: 导入模型触水改场景网格顶点
 // ============================================================================
 #include "hlsl/particle/physics/decl_core.hlsl"
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"

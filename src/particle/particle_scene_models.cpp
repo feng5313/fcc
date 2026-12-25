@@ -329,6 +329,45 @@ std::shared_ptr<SceneModelData> sceneModelBuildData(
     return out;
 }
 
+static void uploadSceneContactMesh(int type, const SceneModelData& data) {
+    if (!g_particleMeshes) return;
+    auto* m = g_particleMeshes->ensureMesh(type);
+    if (!m) return;
+    *m = ParticleMesh{};
+    m->sceneContact = true;
+    m->uvRaw = true;
+    const float* src = data.verts8.empty() ? data.desc.verts8 : data.verts8.data();
+    const int srcN = data.verts8.empty() ? data.desc.vertexCount
+                                         : (int)(data.verts8.size() / 8);
+    int vbase = 0;
+    for (const auto& var : data.variants) {
+        m->variantOffsets.push_back(vbase);
+        for (int si : var.subs) {
+            if (si < 0 || si >= (int)data.desc.submeshes.size() || !src) continue;
+            const auto& sm = data.desc.submeshes[(size_t)si];
+            for (int k = 0; k < sm.vertexCount; ++k) {
+                const int vi = sm.vertexOffset + k;
+                if (vi < 0 || vi >= srcN) continue;
+                const float* v = src + (size_t)vi * 8;
+                MeshVertex mv{};
+                mv.x = (v[0] - var.center[0]) * var.scale;
+                mv.y = (v[1] - var.center[1]) * var.scale;
+                mv.z = (v[2] - var.center[2]) * var.scale;
+                mv.u = v[3];
+                mv.v = v[4];
+                mv.nx = v[5];
+                mv.ny = v[6];
+                mv.nz = v[7];
+                m->indices.push_back((uint32_t)m->vertices.size());
+                m->vertices.push_back(mv);
+                ++vbase;
+            }
+        }
+    }
+    m->variantOffsets.push_back(vbase);
+    requestMeshLibraryUpload();
+}
+
 bool sceneModelCommit(int type, std::shared_ptr<SceneModelData> data) {
     if (!data) return false;
     // (#2808 churn修复) 内容相同=GPU资产原样复用 — 上游重试环/import重放
@@ -341,6 +380,12 @@ bool sceneModelCommit(int type, std::shared_ptr<SceneModelData> data) {
             it->second->contentHash == data->contentHash) {
             it->second->variants = data->variants;   // CPU侧参数同步
             it->second->skeletal = data->skeletal;
+            if (g_particleMeshes) {
+                const bool inLib = type >= 0 && type < g_particleMeshes->getMeshCount();
+                const bool haveMesh = inLib && g_particleMeshes->getMesh(type).valid()
+                                      && g_particleMeshes->getMesh(type).sceneContact;
+                if (!haveMesh) uploadSceneContactMesh(type, *data);
+            }
             return true;
         }
     }
@@ -354,16 +399,8 @@ bool sceneModelCommit(int type, std::shared_ptr<SceneModelData> data) {
                  data->desc.textures.size());
         return false;
     }
-    // 清mesh库该类型残留(旧管线顶点流) — 否则meshCounts_>0时旧mesh pass
-    // 与场景实例pass双绘(重导入/旧版本数据残留防御); 幂等空赋值+重传
-    if (g_particleMeshes) {
-        if (auto* m = g_particleMeshes->mutableMesh(type)) {
-            if (!m->vertices.empty()) {
-                *m = ParticleMesh{};
-                requestMeshLibraryUpload();
-            }
-        }
-    }
+    // 物理触水要读与场景VS同源的归一化顶点; 旧mesh pass必须跳过sceneModel, 避免双绘
+    uploadSceneContactMesh(type, *data);
     asset->variants = std::move(data->variants);
     asset->skeletal = data->skeletal;
     asset->contentHash = data->contentHash;   // (#2808) 记录指纹(0=外部构建无指纹, 永不短路)
@@ -381,6 +418,14 @@ void sceneModelClear(int type) {
     if (it != s.end()) {
         it->second->gpu->destroy();
         s.erase(it);
+    }
+    if (g_particleMeshes) {
+        if (auto* m = g_particleMeshes->mutableMesh(type)) {
+            if (m->sceneContact) {
+                *m = ParticleMesh{};
+                requestMeshLibraryUpload();
+            }
+        }
     }
 }
 

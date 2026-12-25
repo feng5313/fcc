@@ -5,6 +5,7 @@
 // #2597 cs_emit拆分§3.1 — 门=排除特化六类(4/5/6/8/10/13, 见gate);
 // 含鱼初速块(alias动态类型前置)/叶反推/mode5/z分层/内置switch全case/
 // isVolType非火部分; mid/post宏门按EMIT_U_GEN生效。
+// build-bump ocean-impact-phys7: 叶/雪出生俯仰回角度模型
 // ============================================================================
 #define EMIT_U_GEN
 #include "cs_emit_base.hlsl"

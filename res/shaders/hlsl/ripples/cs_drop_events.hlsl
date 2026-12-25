@@ -4,8 +4,8 @@
 // t0 = waterEvents; u0 = 批落点槽; u1 = 计数
 // 海洋3D: 图片UV → 针孔逆投影世界XZ → 交互波盒 UV (HPWater 流体盒)
 // ============================================================================
-struct WaterEvtBuf { uint count; uint pad0[3]; float4 ev[64]; float kind[64]; };
-StructuredBuffer<WaterEvtBuf> events : register(t0);
+StructuredBuffer<uint> events : register(t0);
+static const uint kWaterEvtCap = 256u;
 
 cbuffer CB : register(b0) {
     float2 adv;            // 2D: HF 平流; 世界盒: 不用 (worldAdv 另槽)
@@ -53,44 +53,29 @@ bool imageUVToWorldXZ(float2 iuv, out float2 xz) {
 [numthreads(32, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     uint e = tid.x;
-    uint n = min(events[0].count, 64u);
+    uint n = min(events[0], kWaterEvtCap);
     if (e >= n) return;
 
-    float4 ev = events[0].ev[e];
-    int kind = (int)events[0].kind[e];
-    int k = clamp(kind, 1, 3);
-
-    uint cap = (k == 1) ? 2u : (k == 2) ? 4u : 64u;
-    uint rank;
-    InterlockedAdd(cnt[k], 1u, rank);
-    if (rank >= cap) return;
-
+    uint b = 4u + e * 4u;
+    float4 ev = float4(asfloat(events[b]), asfloat(events[b + 1u]),
+                       asfloat(events[b + 2u]), asfloat(events[b + 3u]));
     float2 iuv = ev.xy;
-    float radiusPx = max(ev.z, 0.05);
-    float strength = ev.w;
+    float Rm = ev.z;
+    float ampM = ev.w;
     if (iuv.x < 0.0 || iuv.x > 1.0 || iuv.y < 0.0 || iuv.y > 1.0) return;
-    if (strength <= 0.0) strength = 1e-4;
-
-    if (kind == 1) {
-        radiusPx = dropRadiusPx * 0.3 * 0.4;
-        strength = 0.14 * strengthScale * 0.405;
-    } else if (kind == 2) {
-        radiusPx = (radiusPx > 0.05) ? radiusPx : dropRadiusPx * 2.0;
-        strength = 0.14 * strengthScale * (strength > 0.0 ? strength : 1.0);
-        if (!(radiusPx > 1.0 && strength > 1e-5)) return;
-    }
-
-    if (kind == 1) {
-        float hCoef = max(0.1, 1.0 - persp * (1.0 - iuv.y));
-        strength *= hCoef;
-    }
+    if (Rm <= 0.0 || ampM <= 0.0) return;
+    // 物理坑深(米) → HF 无量纲振幅。波能∝振幅², 故振幅∝sqrt(动能);
+    // 动能由 a=½mv²/(ρgπσ²) 反解。线性米制会让雨/叶比鼠标弱多个数量级。
+    float ke = ampM * (1000.0 * 9.81 * 3.14159265 * Rm * Rm);
+    float strength = min(1.15 * sqrt(max(ke, 0.0)), 0.48);
 
     float radiusUV;
     float2 hf;
+    float radiusPx = Rm;
     if (oceanOn > 0.5) {
-        float sinP = sin((horizonV - iuv.y) * fovV);
-        if (sinP >= -0.02) return;
-        if (oceanWorld > 0.5) strength *= 3.0;
+        float tY = tan(fovV * 0.5);
+        float pitch = atan((horizonV - iuv.y) * 2.0 * tY);
+        if (pitch >= -0.02) return;
     }
 
     if (worldOn > 0.5 && boxSize >= 1.0) {
@@ -98,15 +83,18 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (!imageUVToWorldXZ(iuv, xz)) return;
         hf = (xz - worldAdv - boxCenter) / boxSize + 0.5;
         if (any(hf < 0.0) || any(hf > 1.0)) return;
-        float Rm = radiusPx * (0.65 / 20.0);
         radiusUV = max(Rm / boxSize, 2.0 / max(hfRes, 1.0));
     } else {
         if (oceanOn > 0.5 && oceanWorld > 0.5) {
-            float sinP = sin((horizonV - iuv.y) * fovV);
-            float Rm = radiusPx * (0.65 / 20.0);
+            float tY = tan(fovV * 0.5);
+            float pitch = atan((horizonV - iuv.y) * 2.0 * tY);
+            float sinP = sin(pitch);
+            if (sinP >= -0.02) return;
             float t = camH / (-sinP);
             float vSpanM = 2.0 * t * tan(fovV * 0.5);
             radiusPx = Rm / vSpanM * imgDh;
+        } else {
+            radiusPx = Rm * imgDh / 10.0;
         }
         hf = imgToHf(iuv, imgAspect);
         if (oceanWorld > 0.5) hf -= adv;
@@ -116,7 +104,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     uint slot;
     InterlockedAdd(cnt[0], 1u, slot);
-    if (slot >= 64u) return;
+    if (slot >= kWaterEvtCap) return;
     drops[slot * 2]     = float4(hf.x, hf.y, radiusUV, radiusUV);
     drops[slot * 2 + 1] = float4(hf.x, hf.y, strength, 0.0);
 }

@@ -167,6 +167,8 @@
     // own-domain texIdx)用 ptOrig(原始id, registry动态分配)
     const uint ptOrig = pt;
     if (aliasE) { uint pa = uBehaviorAlias[min(ptOrig, 63u) >> 2][min(ptOrig, 63u) & 3]; pt = pa; }
+    if(pt==7u && e.emitShift.w > 0.5)
+        vel = dir * e.emitShift.w;
     bool leafRT = false;
     float leafZT = 0.0;
 #if defined(EMIT_U_GEN)
@@ -211,7 +213,8 @@
                 float txL = uFishMaskRect.x + (rnd() - 0.5) * 2.0 * uFishMaskRect.z;
                 float syL = uFishMaskRect.y + (0.5 - vTL) * 2.0 * uFishMaskRect.w;
                 if(waterMaskAt(float2(txL, syL)) < 0.99) continue;  // 实心水才落
-                float pcTL = (uOceanAlignB.x - vTL) * uOceanAlignB.y;
+                float pcTL = atan((uOceanAlignB.x - vTL) * 2.0
+                                  * tan(max(uOceanAlignB.y, 1e-4) * 0.5));
                 float sTL = sin(pcTL);
                 if(sTL > -0.02) continue;              // 地平线上方带无效
                 float dMTL = -uOceanAlignA.y / sTL;
@@ -464,7 +467,8 @@
             float syP = uFishMaskRect.y + (0.5 - vTP) * 2.0 * uFishMaskRect.w;
             // 雪/雹全图宽下落(与叶不同: 叶必须落在水上漂浮, 雪雹列不限水;
             // 落点列若为陆, c2按屏位走地面分支落到图底=出图消失)
-            float pcTP = (uOceanAlignB.x - vTP) * uOceanAlignB.y;
+            float pcTP = atan((uOceanAlignB.x - vTP) * 2.0
+                              * tan(max(uOceanAlignB.y, 1e-4) * 0.5));
             float sTP = sin(pcTP);
             if(sTP > -0.02) continue;              // 地平线上方带无效
             float dMTP = -uOceanAlignA.y / sTP;

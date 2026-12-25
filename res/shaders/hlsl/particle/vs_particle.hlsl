@@ -657,7 +657,8 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         //    波峰叶直绘。深度遮挡关系=海洋FFT结果直读, 无自建计算。
         if (type <= 3u && pdF(base+24) > 0.5) {
             float2 iuvL = pos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
-            float pitchP = (uOceanAlignB.x - iuvL.y) * uOceanAlignB.y;
+            float pitchP = atan((uOceanAlignB.x - iuvL.y) * 2.0
+                                * tan(max(uOceanAlignB.y, 1e-4) * 0.5));
             float cPxL = max(uOceanAlignA.w, 1.0);
             float dML = max(uOceanAlignA.z
                             * max(cPxL - pos.z, cPxL * 0.08), 1e-3);

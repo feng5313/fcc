@@ -529,8 +529,8 @@ struct EmitterConfig {
     float vfxD = 0.6f;  // 四级: 水波衰减 / 流光亮度(-1~1)
     float vfxE = 0.0f;  // 五级: 水波透视
     float vfxF = 0.0f;  // 六级: 水波波纹速度; 昆虫飞行速度倍率
-    // 雪雹终端坠速px/s绝对覆盖 (#10251: 天气按"图片高度=近场10米"把真实m/s
-    // 换算成本屏px/s; 负=滑条famK路径; 经emitShift.w上传, b2/cs_emit直读)
+    // 雨/雪雹终端坠速px/s绝对覆盖 (#10251: 天气按"图片高度=近场10米"把真实m/s
+    // 换算成px/s; 负=滑条famK路径; 经emitShift.w上传, b2/cs_emit直读)
     float fallSpeedPx = -1.0f;
     // 电离光晕 RGB (原闪电光晕槽复用 → 流光·电场; 直接存储避免色相往返)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f;  // #38bdf8
@@ -1259,7 +1259,7 @@ public:
                          float strength);
 
     // #9888/#3016 水面事件源 — 物理CS触水事件(浮叶涟漪/器物升沉/陨石爆)写入
-    // GPU structured buffer waterEvents(头count+64事件+64kind); 本 SRV 交给
+    // GPU structured buffer waterEvents(uint槽: count+256×float4); 本 SRV 交给
     // dx11ripples::setParticleWaterEvents, 由 cs_drop_events 在 GPU 展开为水波
     // 落点槽 (纯GPU: 免 staging 回读/CPU队列/drain/injectDropAt 逐落点全幅pass)。
     // kind: 1=叶族轻物(雨滴基准轻微化) 2=浮力器物(物理σ直出) 3=陨石
@@ -1553,9 +1553,10 @@ public:
     void ensureRippleSim();
 
     // 粒子轨迹记录器(通用调试API): update()尾部分隔采样SSBO, 帧流=
-    // [tSec, n, n×25f](pos3/vel3/yaw/beatE/roll/size/life/seed/variant/type/
+    // [tSec, n, n×28f](pos3/vel3/yaw/beatE/roll/size/life/seed/variant/type/
     // slot/yawEMAcos/shape/yawEMAsin/initLife/hueCode/alignDeg水平夹角/spd3/
-    // yawEMAdeg/pitchEMA/renderAlignDeg=真实渲染朝向(Ry·Rx(-Z))与速度3D夹角)。
+    // yawEMAdeg/pitchEMA/renderAlignDeg=真实渲染朝向(Ry·Rx(-Z))与速度3D夹角/
+    // extra2.x/extra2.y/extra3.w)。
     // lua/HTTP: particle.track_start/track_stop/track_status/track_export。
     // typeFilter=-1=全部类型; 记录在owner线程(GL上下文)执行。
     bool trackStart(float intervalSec, float maxSec, int typeFilter, int maxFrames);
@@ -1703,7 +1704,7 @@ private:
         ID3D11ShaderResourceView* typeIdxSrv[4] = {nullptr, nullptr, nullptr, nullptr};
         ID3D11UnorderedAccessView* typeIdxUav[4] = {nullptr, nullptr, nullptr, nullptr};
         Buf aliveCounter;      // uint[16] t7 (mesh/bb/hail/fish/flake/bird/insect/paper/smoke alive, #2597 B1 stride36)
-        Buf waterEvents;       // RAW 16+64×16+64×4 (#9888 触水事件, #2530 kind尾数组)
+        Buf waterEvents;       // uint[4+256*4] (#9888 触水事件: count + float4位型)
         Buf luaSpawnStage;     // RAW 16+2048×80 (binding17 staging)
         Buf luaSetStateStage;  // RAW 16+2048×48 (binding18 staging)
         Buf bioGrid;           // uint[262144*8 + N*8] (bioCells[c*8+i]+owner区;

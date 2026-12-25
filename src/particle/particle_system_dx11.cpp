@@ -1222,16 +1222,12 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->aliveCounter.uav = createStructUav(gpu_->aliveCounter.buf, 4);
         gpu_->aliveCounter.srv = createStructSrv(gpu_->aliveCounter.buf, 4);
     }
-    // 水面事件(structured WaterEventsBuf stride1296×1, 与decl_env_water的
-    //   RWStructuredBuffer<WaterEventsBuf>声明一致: 头16B(count+pad)+64×vec4(iuv,rad,str)
-    //   +64×float kind(#2530 1=叶族轻物 2=浮物 3=陨石)):
-    //   物理CS触水事件原子append; #3016 起由 dx11ripples::cs_drop_events 以 SRV
-    //   直读 GPU 展开为水波落点 (纯GPU, 无 CPU 回读/drain)
+    // 水面事件: uint[4+256*4], [0]=计数, 其后每事件 4 个 uint 位型 float。
+    // 物理CS触水事件原子append; dx11ripples::cs_drop_events 以 SRV 直读展开。
     {
-        uint32_t initWE[4] = {};   // 16B头清零, 事件体无需初始化
-        gpu_->waterEvents.buf = createStructBuf(1296, 1, initWE, true, true);
-        gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 1296);
-        gpu_->waterEvents.srv = createStructSrv(gpu_->waterEvents.buf, 1296);
+        gpu_->waterEvents.buf = createStructBuf(4, 4 + 256 * 4, nullptr, true, true);
+        gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 4);
+        gpu_->waterEvents.srv = createStructSrv(gpu_->waterEvents.buf, 4);
         if (!gpu_->waterEvents.uav || !gpu_->waterEvents.srv) {
             LOGW("[particles] init: waterEvents UAV/SRV创建失败\n");
             shutdown(); return false;
@@ -1848,7 +1844,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         info[i * 4 + 1] = meshCounts_[i];
         // .w = uvRaw标志(1=来源原生UV, VS/FS跳过内置UV分区动画/
         // 皮肤路径, 由注入代码按原生UV自绘) — 上传端单源写, 渲染端只读。
-        if (i < count) info[i * 4 + 3] = meshes[i].uvRaw ? 1 : 0;
+        if (i < count) info[i * 4 + 3] = meshes[i].sceneContact ? 2 : (meshes[i].uvRaw ? 1 : 0);
     }
     // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
     // variantOffsets非空时.z=0 (VS走偏移表模式, 上方已置0)
@@ -2016,7 +2012,7 @@ void ParticleSystem::kickMeshBlobBuild(std::vector<ParticleMesh> meshes) {
         for (int i = 0; i < kMaxParticleTypes; i++) {
             blob->info[i * 4]     = blob->meshOffsets[i];
             blob->info[i * 4 + 1] = blob->meshCounts[i];
-            if (i < count) blob->info[i * 4 + 3] = m[i].uvRaw ? 1 : 0;
+            if (i < count) blob->info[i * 4 + 3] = m[i].sceneContact ? 2 : (m[i].uvRaw ? 1 : 0);
         }
         if (blob->meshVarMaxVerts[5]  == 0) blob->info[5 * 4 + 2]  = blob->meshCounts[5] / 10;
         if (blob->meshVarMaxVerts[16] == 0) blob->info[16 * 4 + 2] = blob->meshCounts[16] / 10;
@@ -3344,7 +3340,8 @@ void ParticleSystem::uploadEmitterData() {
         // #12295 摆放冻结标志优先(spark/雪雹与摆放类型域不相交): z=1保持
         g.emitShift[2] = placeFrozen ? 1.0f
                        : (em.type == (int)ParticleType::Spark) ? em.vfxD : 0.0f;
-        g.emitShift[3] = (em.type == (int)ParticleType::SnowHail)
+        g.emitShift[3] = (em.type == (int)ParticleType::SnowHail ||
+                          em.type == (int)ParticleType::Rain)
                              ? std::max(em.fallSpeedPx, 0.0f)
                          : (em.type == (int)ParticleType::Spark ||
                             em.type == (int)ParticleType::Fire)
@@ -4034,7 +4031,33 @@ void ParticleSystem::update(float dt) {
 
     physDispatchPass(csRange, wmActivePhy, dispatchBudgetLeft, phMark, tTag, tMs);
     phMark(4);   // #3119诊断: phys段(8单元dispatch, deferred时≈0)
+    if (logDebugEnabled() && gpu_->waterEvents.buf && gpu_->readScratch) {
+        const double nw = platformGetTime();
+        D3D11_BOX box = {0, 0, 0, 16 + 32 * 16, 1, 1};
+        ctx->CopySubresourceRegion(gpu_->readScratch, 0, 0, 0, 0,
+                                   gpu_->waterEvents.buf, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (SUCCEEDED(ctx->Map(gpu_->readScratch, 0, D3D11_MAP_READ, 0, &mapped))) {
+            const uint32_t* u = (const uint32_t*)mapped.pData;
+            const uint32_t nEv = u[0];
+            if (nEv > 0) {
+                LOGD("[weDiag] t=%.3f n=%u align=%.2f mask=%d C=(%.6f,%.6f,%.4f,%.4f)\n",
+                     nw, nEv, oceanAlignA_[0], wmActivePhy ? 1 : 0,
+                     oceanAlignC_[0], oceanAlignC_[1], oceanAlignC_[2], oceanAlignC_[3]);
+                const uint32_t nLog = nEv < 32u ? nEv : 32u;
+                for (uint32_t i = 0; i < nLog; i++) {
+                    float ev[4] = {};
+                    memcpy(ev, u + 4 + i * 4, sizeof(ev));
+                    LOGD("[weDiag] i=%u iuv=(%.3f,%.3f) sig=%.5f amp=%.5f\n",
+                         i, ev[0], ev[1], ev[2], ev[3]);
+                }
+            }
+            ctx->Unmap(gpu_->readScratch, 0);
+        }
+    }
     clearCsUavs(0, 8);
+    clearCsSrvs(dxb::kTMeshVerts, 2);   // t4/t5 物理触水网格
+    clearCsSrvs(dxb::kTMeshVarOff, 1);
     clearCsSrvs(dxb::kTAtlas, 16);   // t32..t47
     clearCsSrvs(dxb::kTFieldList, 2);   // (#3298) t51/t52电场索引表SRV解绑
 
@@ -5003,6 +5026,12 @@ void ParticleSystem::physDispatchPass(int csRange, bool wmActivePhy,
         // #2990 变体船体包围盒 (t23; 密度类型块体浮力按真实几何吃水/排水)
         ID3D11ShaderResourceView* srv23 = gpu_->hullParams.srv;
         ctx->CSSetShaderResources(dxb::kTHullParams, 1, &srv23);
+        ID3D11ShaderResourceView* srv4 = gpu_->meshVerts.srv;
+        ctx->CSSetShaderResources(dxb::kTMeshVerts, 1, &srv4);
+        ID3D11ShaderResourceView* srv5 = gpu_->meshInfo.srv;
+        ctx->CSSetShaderResources(dxb::kTMeshInfo, 1, &srv5);
+        ID3D11ShaderResourceView* srv11 = gpu_->meshVarOff.srv;
+        ctx->CSSetShaderResources(dxb::kTMeshVarOff, 1, &srv11);
     }
     phMark(3);   // #3119诊断: defrag+lua出生段
     // physDeferred(收尾job首帧先出窗口) — 跳过phys dispatch,
@@ -7229,7 +7258,7 @@ bool ParticleSystem::trackExport(std::vector<float>& out, int& frames) const {
     return true;
 }
 
-// update()尾部分隔采样 — 粒子池回读+25f/粒子帧流拼装(GL 6415-6508段)
+// update()尾部分隔采样 — 粒子池回读+28f/粒子帧流拼装(GL 6415-6508段)
 // 实现于 particle_system_dx11_render.cpp; D域间隔计时照常推进。
 
 // ============================================================================

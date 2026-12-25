@@ -182,8 +182,8 @@ enum : int {
 //         owner区:   bioBuf[BIO_OWNER_BASE + idx*8 + k], BIO_OWNER_BASE=262144*8
 //       总u32数 = 262144*8 + maxParticles*8 (8MB+maxParticles*32B)
 //   - 混合布局缓冲(结构化整块stride, shader侧声明为准):
-//       waterEvents: RWStructuredBuffer<WaterEventsBuf> stride1296×1
-//                    (头16B count+pad + 64×vec4(iuv.xy,radPx,str) + 64×float kind #2530)
+//       waterEvents: RWStructuredBuffer<uint> stride4
+//                    ([0]=count, [4+4i]=float4 位型 iuv.xy/σ米/坑深米, 容量256)
 //       luaSpawn staging: RWStructuredBuffer<float4> stride16
 //                    (头16B count+pad + 2048×80B, 条目luaSpawn[5i+1..5])
 //       luaSetState staging: RWStructuredBuffer<float4> stride16
@@ -196,7 +196,7 @@ enum : int {
 enum : int {
     kMaxEmittersGpu   = 64,    // 发射器SSBO槽位(稳定槽位, GL init同值)
     kCounterU32       = 506,   // counters(uint): 头鱼槽414+余量(GL同值)
-    kWaterEventsMax   = 64,    // 水面事件容量
+    kWaterEventsMax   = 256,   // 水面事件容量
     kLuaSpawnItems    = 2048,  // Lua出生staging条目
     kLuaSpawnItemF    = 20,    // 每条目float数
     kLuaSetStateItems = 2048,  // set_state staging条目

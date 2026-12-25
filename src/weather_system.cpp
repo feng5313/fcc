@@ -1251,6 +1251,19 @@ void syncWeatherParticles(float dt) {
                 vfxA = 0.05f + 0.45f * t;                 // 密度 0.05~0.5
                 vfxB = 0.5f + 0.30f * t;                 // 雨丝粗细
                 vfxC = 0.2f + 1.3f * t;                   // 水花 0.2~1.5
+                // 雨粒终端速度 4~8 m/s; 海洋模式按图片高=10m 换成 px/s,
+                // 与粒子物理尺度 particlePxPerM 同源, 触水时刻与落速一致
+                float imgH = sh;
+                if (particles::g_particleSystem) {
+                    const float* icr = particles::g_particleSystem->imgContentRect();
+                    if (icr && icr[3] > 1.0f) imgH = icr[3];
+                }
+                const float rainMs = 4.0f + 4.0f * I;
+                const float rainFall = p.oceanEnabled
+                    ? (rainMs * imgH / kSceneMeters)
+                    : (500.0f * (imgH / 1000.0f));
+                fallVpx = p.oceanEnabled ? rainFall : 0.0f;
+                fallLife = (sh * 1.225f) / (std::max)(rainFall, 40.0f) + 0.8f;
             }
             break;
         case 3:  // 雪 (flake变体0; #9656五轮: 大小域2~10随强度, 湍流0.3~0.6)
@@ -1379,8 +1392,12 @@ void syncWeatherParticles(float dt) {
             // 实测该bug曾把雪lifeOverride清0→粒子0.1s即死屏外带内不可见)
             if (fallVpx > 0.0f) {
                 c.fallSpeedPx = fallVpx;
+                c.speedOverride = -1.0f;
                 if (fallLife > 0.0f) c.lifeOverride = fallLife;
+            } else if (p.precipKind == 1) {
+                c.fallSpeedPx = -1.0f;
             }
+            if (p.precipKind == 1 && fallLife > 0.0f) c.lifeOverride = fallLife;
             // 发射带几何实时跟踪 (#2441: 全局风方向/风力动态变化 — 创建时
             // 冻结的偏移/带宽不再适用; posY/sizeY 顺带随窗口尺寸即时适配)
             c.posX = bandOffX;

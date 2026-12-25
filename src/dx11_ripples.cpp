@@ -573,6 +573,7 @@ ID3D11Buffer* s_evtDropsBuf = nullptr;              // Structured float4[128] UA
 ID3D11ShaderResourceView* s_evtDropsSrv = nullptr;
 ID3D11UnorderedAccessView* s_evtDropsUav = nullptr;
 ID3D11Buffer* s_evtCntBuf = nullptr;                // Structured int[4] UAV+SRV
+ID3D11Buffer* s_evtCntStaging = nullptr;           // 调试回读事件落点数
 ID3D11ShaderResourceView* s_evtCntSrv = nullptr;
 ID3D11UnorderedAccessView* s_evtCntUav = nullptr;
 bool s_evtResOk = false;                            // 事件展开资源齐备
@@ -764,6 +765,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_evtCntSrv);
     SAFE_RELEASE(s_evtCntUav);
     SAFE_RELEASE(s_evtCntBuf);
+    SAFE_RELEASE(s_evtCntStaging);
     s_evtResOk = false;
     s_evtInSrv = nullptr;
     s_evtPending = false;
@@ -1454,7 +1456,7 @@ static bool expandWaterEvents(const ImageXform& xf) {
     ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
     UINT zero[4] = { 0, 0, 0, 0 };
     ctx->ClearUnorderedAccessViewUint(s_evtCntUav, zero);
-    ctx->Dispatch(2, 1, 1);   // 64 事件槽 / 32线程组
+    ctx->Dispatch(8, 1, 1);   // 256 事件槽 / 32线程组
     // UAV→SRV 交接: 解绑计算阶段 UAV (批 PS 随后以 SRV 读同资源)
     ctx->CSSetUnorderedAccessViews(0, 2, nullUav, nullptr);
     // t0(粒子 waterEvents SRV)必须解绑 — physics 下一帧在 u6 以 UAV 写同源资源,
@@ -1496,10 +1498,28 @@ static void flushBatchDrops(const ImageXform& xf) {
         double nw = platformGetTime();
         if (nw - s_evtDbgT > 2.0) {
             s_evtDbgT = nw;
+            UINT evtN = 0;
+            if (s_evtCntBuf) {
+                if (!s_evtCntStaging) {
+                    D3D11_BUFFER_DESC sd = {};
+                    sd.ByteWidth = 16;
+                    sd.Usage = D3D11_USAGE_STAGING;
+                    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    g_dx11.device->CreateBuffer(&sd, nullptr, &s_evtCntStaging);
+                }
+                if (s_evtCntStaging) {
+                    g_dx11.context->CopyResource(s_evtCntStaging, s_evtCntBuf);
+                    D3D11_MAPPED_SUBRESOURCE mapped = {};
+                    if (SUCCEEDED(g_dx11.context->Map(s_evtCntStaging, 0, D3D11_MAP_READ, 0, &mapped))) {
+                        evtN = ((const UINT*)mapped.pData)[0];
+                        g_dx11.context->Unmap(s_evtCntStaging, 0);
+                    }
+                }
+            }
             dbgPrint("[ripples#3016] evtExpand frames=%ld res=%d ocean=%d world=%d "
-                     "anchor=%.3f cpuDrops=%d\n",
+                     "anchor=%.3f cpuDrops=%d evtN=%u\n",
                      s_evtFrames, s_res, (int)s_evtPolicy.oceanOn,
-                     (int)s_evtPolicy.oceanWorld, s_evtPolicy.horizonV, nCpu);
+                     (int)s_evtPolicy.oceanWorld, s_evtPolicy.horizonV, nCpu, evtN);
             logGpuPeak(0.0f, 0.0f, 1.0f, 1.0f, 0.5f, 0.5f);
         }
     }
@@ -2344,19 +2364,19 @@ void adoptShaders(ShaderBuild& b) {
         g_dx11.device->CreateBuffer(&d, nullptr, &s_cbShift);
     }
     if (!s_evtDropsBuf) {
-        D3D11_BUFFER_DESC d = {}; d.ByteWidth = 128 * 16; d.Usage = D3D11_USAGE_DEFAULT;
+        D3D11_BUFFER_DESC d = {};         d.ByteWidth = 512 * 16; d.Usage = D3D11_USAGE_DEFAULT;
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         g_dx11.device->CreateBuffer(&d, nullptr, &s_evtDropsBuf);
         if (s_evtDropsBuf) {
             D3D11_SHADER_RESOURCE_VIEW_DESC sr = {};
             sr.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
             sr.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-            sr.Buffer.FirstElement = 0; sr.Buffer.NumElements = 128;
+            sr.Buffer.FirstElement = 0; sr.Buffer.NumElements = 512;
             g_dx11.device->CreateShaderResourceView(s_evtDropsBuf, &sr, &s_evtDropsSrv);
             D3D11_UNORDERED_ACCESS_VIEW_DESC ur = {};
             ur.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
             ur.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-            ur.Buffer.FirstElement = 0; ur.Buffer.NumElements = 128;
+            ur.Buffer.FirstElement = 0; ur.Buffer.NumElements = 512;
             g_dx11.device->CreateUnorderedAccessView(s_evtDropsBuf, &ur, &s_evtDropsUav);
         }
     }

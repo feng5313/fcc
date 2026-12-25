@@ -612,6 +612,6 @@
         accel.xz = float2(0.0, 0.0);
     // #2990 漂浮器物(已入水哨兵+声明密度): 水阻力≫气动阻力, 水平运动由c2
     // 船体浮力块的随流拖拽全权 — 风力另推=速度偏离水流/岸边物体被吹出水面
-    if(type == 18u && p.extra2.x > 0.5
+    if(type == 18u && p.extra3.w > 0.5
        && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0)
         accel.xz = float2(0.0, 0.0);

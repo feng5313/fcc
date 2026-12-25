@@ -2,6 +2,8 @@
 // [cs_phys_vol.hlsl] 物理单元vol: 物种体积物理-火焰(t10)/云雾(t11)/烟雾(t12) (§4.1)
 // 全类型通过(片段顶层守卫照跑); isVolWx=纯派生归重算组§4.3.2—本单元用CORE宏版
 // (片段:7原文自声明+赋值, 铁律零修改); post经自身RECOMPUTE派生消费(值恒等价).
+// build-bump ocean-impact-phys7: 水线回角度模型
+// build-bump ocean-impact-phys11: 导入模型触水改场景网格顶点
 // ============================================================================
 #include "hlsl/particle/physics/decl_core.hlsl"
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"

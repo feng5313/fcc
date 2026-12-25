@@ -3,6 +3,7 @@
 // fwKindAlive随机种类/烟花随机色)
 // #2597 cs_emit拆分§3.1 — 行为域门=bhG==13; 烟花专属块(texIdx随机种类选择/
 // 烟花色/fwKindAlive/fwSfx)在mid/post内按EMIT_U_FW宏门生效; 片段源零修改。
+// build-bump ocean-impact-phys7: 出生俯仰回角度模型
 // ============================================================================
 #define EMIT_HOST 13u
 #define EMIT_U_FW
