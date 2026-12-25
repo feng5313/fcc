@@ -106,14 +106,12 @@ VS_OUT main(VS_IN i) {
         return o;
     }
 
-    // ── #10178 GPU侧取证 (r21.y=ohPad[0]真保留位, env FCC_GRID_DEBUG):
-    // ⚠️ 标志勿用 r22.w(=gridRadius 320) 或 r20.w(=morphPhase 云演化相位
-    // 随时间>0.5) — 两者恒/频>0.5 会劫持正常渲染, 均已踩坑实锤。
+    // FCC_GRID_DEBUG 使用负值，避免 HDR 帧误进调试投影。
     // mode1: 正交直出 VS 计算后顶点 (x→NDC.x, z→NDC.y), P.y 由 PS 上色 —
     //   网格结构/位移场成像 (已验证: 零错乱, |Δh|中位0.05m)。
     // mode2: 直出角度投影链终点 scrUV — 实锤角度线性模型压扁+身后顶点
     //   tan 爆炸 → tan 透视+身后剔除根修依据。
-    if (r21.y > 1.5) {
+    if (r21.y < -1.5) {
         float2 su = imageUVToScreenUV(worldToImageUV(P));
         o.pos = float4(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0, 0.3, 1.0);
         o.iuv = float2(0.5, 0.5);
@@ -122,7 +120,7 @@ VS_OUT main(VS_IN i) {
         o.xz0 = xz;
         return o;
     }
-    if (r21.y > 0.5) {
+    if (r21.y < -0.5) {
         o.pos = float4(P.x / 1600.0, P.z / 1600.0, 0.3, 1.0);
         o.iuv = float2(0.5, 0.5);
         o.scrUV = float2(0.5, 0.5);

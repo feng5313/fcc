@@ -2,7 +2,7 @@
 // [cs_drop_events.hlsl] #3016 粒子触水事件 → 高度场落点展开 (纯GPU)
 //
 // t0 = waterEvents; u0 = 批落点槽; u1 = 计数
-// 海洋3D: 图片UV → 针孔逆投影世界XZ → 交互波盒 UV (HPWater 流体盒)
+// 海洋3D: 可见触点 UV → 粒子波层
 // ============================================================================
 #include "hlsl/common/ripple_projection.hlsl"
 
@@ -48,30 +48,30 @@ void main(uint3 tid : SV_DispatchThreadID) {
                        asfloat(events[b + 2u]), asfloat(events[b + 3u]));
     float2 iuv = ev.xy;
     float Rm = ev.z;
-    float ampM = ev.w;
-    if (iuv.x < 0.0 || iuv.x > 1.0 || iuv.y < 0.0 || iuv.y > 1.0) return;
-    if (Rm <= 0.0 || ampM <= 0.0) return;
-    // 物理坑深(米) → HF 无量纲振幅。波能∝振幅², 故振幅∝sqrt(动能);
-    // 动能由 a=½mv²/(ρgπσ²) 反解。线性米制会让雨/叶比鼠标弱多个数量级。
-    float ke = ampM * (1000.0 * 9.81 * 3.14159265 * Rm * Rm);
-    float strength = min(1.15 * sqrt(max(ke, 0.0)), 0.48);
+    float energyPerWeight = ev.w;
+    if (!all(isfinite(ev)) || any(iuv < 0.0) || any(iuv > 1.0)) return;
+    if (Rm <= 0.0 || energyPerWeight <= 0.0) return;
+    const float pi = 3.14159265;
+    const float rhoG = 1000.0 * 9.81;
+    float waveJ = energyPerWeight * (rhoG * pi * Rm * Rm);
 
-    float radiusUV;
+    float amplitude, invWidthUV;
     float2 hf;
-    float radiusPx = Rm;
-    if (oceanOn > 0.5) {
-        float tY = tan(fovV * 0.5);
-        float pitch = atan((horizonV - iuv.y) * 2.0 * tY);
-        if (pitch >= -0.02) return;
-    }
-
     if (worldOn > 0.5 && boxSize >= 1.0) {
-        float2 xz;
-        if (!ripplePlaneXZ(iuv, horizonV, fovV, imgAspect, camH, xz)) return;
-        hf = (rippleFieldXZ(xz, camH) - worldAdv - boxCenter) / boxSize + 0.5;
+        hf = impactFieldUV(iuv, horizonV, fovV, imgAspect, camH, boxSize, worldAdv);
         if (any(hf < 0.0) || any(hf > 1.0)) return;
-        radiusUV = max(Rm / boxSize, 2.0 / max(hfRes, 1.0));
+        // 零净排水波包 h=A(q-1)exp(-q)，q=r²/w²，主波长 λ=πw。
+        // 接触半径与两格采样宽度按方差合成。
+        float texelM = boxSize / max(hfRes, 1.0);
+        float widthSq = Rm * Rm + 4.0 * texelM * texelM;
+        // 由重力势能 E=ρgπw²A²/8 求波幅（米），展宽不增加能量。
+        amplitude = min(sqrt(8.0 * waveJ / (rhoG * pi * widthSq)), 0.48);
+        invWidthUV = boxSize * rsqrt(widthSq);
     } else {
+        // 2D 高度场沿用无量纲高斯落点。
+        if (oceanOn > 0.5 && (iuv.y - horizonV) * 2.0 * tan(fovV * 0.5) < 0.02) return;
+        amplitude = min(1.15 * sqrt(waveJ), 0.48);
+        float radiusPx;
         if (oceanOn > 0.5 && oceanWorld > 0.5) {
             float tY = tan(fovV * 0.5);
             float pitch = atan((horizonV - iuv.y) * 2.0 * tY);
@@ -86,12 +86,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
         hf = imgToHf(iuv, imgAspect);
         if (oceanWorld > 0.5) hf -= adv;
         hf -= floor(hf);
-        radiusUV = max(radiusPx / max(imgLenPx, 1.0), 2.0 / max(hfRes, 1.0));
+        invWidthUV = rcp(max(radiusPx / max(imgLenPx, 1.0), 2.0 / max(hfRes, 1.0)));
     }
 
     uint slot;
     InterlockedAdd(cnt[0], 1u, slot);
     if (slot >= kWaterEvtCap) return;
-    drops[slot * 2]     = float4(hf.x, hf.y, radiusUV, radiusUV);
-    drops[slot * 2 + 1] = float4(hf.x, hf.y, strength, 0.0);
+    drops[slot] = float4(hf, amplitude, invWidthUV);
 }

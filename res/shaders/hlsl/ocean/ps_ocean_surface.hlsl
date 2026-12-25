@@ -54,9 +54,9 @@ float4 main(PS_IN i) : SV_Target {
         nGrad = ws.grad;
     }
 
-    // ── 交互波 (世界 XZ 盒高度场; 增益×2.0=细节级联量级) ──
-    float3 rip = interactionRipple(iuv, xz, 0);
-    float ripH = rip.z * rippleStr * 2.0;
+    // 着色和浮力共用分通道合成的波高。
+    float4 rip = interactionRipple(iuv, xz, 0);
+    float ripH = rip.w;
 
     // ── 岸坡浅水衰减/截断 (与 vs_ocean_grid 同式) ──
     float shoreM = shoreDistTex.Sample(sampMask, iuv).r;

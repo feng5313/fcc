@@ -39,23 +39,24 @@ float4 main(PS_IN i) : SV_Target {
     //   cardinal(N,S,E,W) weight 4/20=0.20 each; diagonal(NE,NW,SE,SW) weight 1/20=0.05 each
     //   总和 4×0.20 + 4×0.05 = 1.0 → 正确归一化
     //   对角采样打破方形网格各向异性 → 点脉冲也呈圆形扩散 (非菱形/棋盘)
-    float cardinal = (
-        tex.Sample(samp, i.uv - dx).r +
-        tex.Sample(samp, i.uv - dy).r +
-        tex.Sample(samp, i.uv + dx).r +
-        tex.Sample(samp, i.uv + dy).r
+    // RG=常规波，BA=海洋粒子波；共享邻域采样，各自积分高度和速度。
+    float2 cardinal = (
+        tex.Sample(samp, i.uv - dx).rb +
+        tex.Sample(samp, i.uv - dy).rb +
+        tex.Sample(samp, i.uv + dx).rb +
+        tex.Sample(samp, i.uv + dy).rb
     );
-    float diagonal = (
-        tex.Sample(samp, i.uv - dx - dy).r +
-        tex.Sample(samp, i.uv + dx - dy).r +
-        tex.Sample(samp, i.uv - dx + dy).r +
-        tex.Sample(samp, i.uv + dx + dy).r
+    float2 diagonal = (
+        tex.Sample(samp, i.uv - dx - dy).rb +
+        tex.Sample(samp, i.uv + dx - dy).rb +
+        tex.Sample(samp, i.uv - dx + dy).rb +
+        tex.Sample(samp, i.uv + dx + dy).rb
     );
-    float average = (4.0 * cardinal + diagonal) / 20.0;
+    float2 average = (4.0 * cardinal + diagonal) / 20.0;
 
-    info.g += (average - info.r) * 2.0;
-    info.g *= damp;
-    info.r += info.g;
+    info.ga += (average - info.rb) * 2.0;
+    info.ga *= damp;
+    info.rb += info.ga;
     // 高度耗散 — 抑制长时间运行驻波/直流堆积
     // damp 只衰减速度 g, 对"高度偏移"无效(静止高度 v=0 不受 damp 影响)。
     // 雨滴落下为负高斯凹陷(准直流), damp^∞ 无法消除 → 凹坑越积越多 → 满屏密集细小波纹。
@@ -63,15 +64,14 @@ float4 main(PS_IN i) : SV_Target {
     //   动态波纹(交流, h≈0 附近振荡)几乎不受影响 — 波环仅末期衰 ~15%;
     //   准直流/驻波分量按 e^(-(1-hd)t) 消散, 稳态 mean|h|≈注入/耗散 平衡。
     // CPU 端 (dx11_ripples.cpp updateSim) 保证: damp=1(vfxD=0"永不衰减")时 hd 仍有下限。
-    info.r *= heightDamp;
+    info.rb *= heightDamp;
     // #2514#11780 边缘吸收层 (风主令低中高全档去除): CLAMP边界=Neumann反射条件,
     // 真实水面是辐射边界。absorb=(带宽HFUV, 每步深度); 二次ramp防阻抗突变自身反射;
     // r/g双通道同步吸收(能量吸收). absorb.x=0 → kAbs=1 = 禁用回退原语义.
     float dEdge = min(min(i.uv.x, 1.0 - i.uv.x), min(i.uv.y, 1.0 - i.uv.y));
     float tAbs = saturate((absorb.x - dEdge) / max(absorb.x, 1e-6));
     float kAbs = 1.0 - absorb.y * tAbs * tAbs;
-    info.r *= kAbs;
-    info.g *= kAbs;
+    info *= kAbs;
     // #2988: 仿真域 = 水面/地面 mask (风主令: 水波不得超出水面mask范围)。
     // 旧版高度场整幅传播 — 波越过岸线进入陆地/天空区 (渲染层虽有门控, 场内容
     // 仍在外侧存活并在图片边界反射回流 = 二次进入水面的幻影波), 故按 mask
@@ -83,8 +83,7 @@ float4 main(PS_IN i) : SV_Target {
         float cov = inImg ? maskTex.SampleLevel(sampMask, muv, maskMip).r : 0.0;
         float covHard = inImg ? maskTex.SampleLevel(sampMask, muv, 0.0).r : 0.0;
         float kShore = smoothstep(0.0, 1.0, cov) * covHard;
-        info.r *= kShore;
-        info.g *= kShore;
+        info *= kShore;
     }
     return info;
 }

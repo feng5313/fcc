@@ -106,7 +106,7 @@ struct CBOcean {
     float partOrig[2], partSize[2];                      // r15 (#9657 overlay绘制矩形, 窗口像素)
     float casc0[4];                                      // r16 (#2100 FFT: uvScale.xy, dispScale, normScale)
     float casc1[4];                                      // r17 (级联1)
-    float fftOn, normalStr, skyOn, wireOn;             // r18 (#2100 FFT + #10112 skyOn + #2180 wireOn: 网格线框pass标志, 实体pass恒0)
+    float fftOn, rainIntensity, skyOn, wireOn;          // r18
     float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
     float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
     float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线;
@@ -1033,7 +1033,7 @@ constexpr unsigned kEcoFlowDecim = 3;
 // 水流帧平流步长上限: 长间隔(开关刚开/拖动缩放后)首帧防跳变, 常规间隔(≤50ms)不受影响。
 constexpr float kEcoFlowDtMax = 0.1f;
 
-void frame() {
+void frame(float rainIntensity) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
     ImageXform xf = makeImageXform();
@@ -1051,11 +1051,16 @@ void frame() {
     // 照旧缓存回放。ocFrozenHit 失配(拖动/缩放)帧不算水流帧, 平流仍冻结(#3445)。
     const bool gated = dynmode::oceanSkyGated();
     const bool trig = dynmode::consumeRenderTrigger();
+    // 节能档仅刷新接触波、雨波和水流，FFT 仍按原触发条件推进。
     static unsigned s_ecoFlowTick = 0;
-    const bool ecoFlowFrame =
-        gated && !trig && ecoFlowAnimOn() && ocFrozenHit(xf) &&
-        (++s_ecoFlowTick % kEcoFlowDecim) == 0;
-    if (gated && !trig && !ecoFlowFrame && ocFrozenHit(xf) && !sbClothMotionActive()) {
+    static bool hadRain = false;
+    const bool rainChanged = hadRain != (rainIntensity > 0.0f);
+    hadRain = rainIntensity > 0.0f;
+    const bool liveWater = ecoFlowAnimOn() || hadRain || dx11ripples::particleWavesActive();
+    const bool ecoWaterFrame = dynmode::isEco() && !trig && ocFrozenHit(xf) &&
+        (rainChanged || (liveWater && (++s_ecoFlowTick % kEcoFlowDecim) == 0));
+    const bool ecoFlowFrame = ecoWaterFrame && ecoFlowAnimOn();
+    if (gated && !trig && !ecoWaterFrame && ocFrozenHit(xf) && !sbClothMotionActive()) {
         ocFrozenReplay();
         return;
     }
@@ -1233,8 +1238,9 @@ void frame() {
     // 交互波 (水波高度场): 采样源 + 分辨率 + 强度
     ID3D11ShaderResourceView* rippleSrv = dx11ripples::heightFieldSrv();
     cb.rippleRes = (float)dx11ripples::heightFieldRes();
-    cb.rippleStr = p.rippleStr;
-    cb.rippleOn = (rippleSrv && cb.rippleRes > 8.0f && p.rippleStr > 0.001f) ? 1.0f : 0.0f;
+    cb.rippleStr = p.rippleStr > 0.001f ? p.rippleStr : 0.0f;
+    // 强度只控制常规交互波；粒子波在强度为零时仍参与着色和浮力。
+    cb.rippleOn = (rippleSrv && cb.rippleRes > 8.0f) ? 1.0f : 0.0f;
 
     cb.fogDensity = p.fogDensity;
     // (#2865) 云影/云遮挡同源参数包: sky 的 show 冻结快照 (与可见云同一参数域、
@@ -1287,8 +1293,8 @@ void frame() {
         cb.ohPad[0] = dx11HdrOut() ? 1.0f : 0.0f;
         // #2663 r21.z 云轨迹交互: 云影与天空云同步 (t13=dx11_sky 轨迹场)
         cb.ohPad[1] = dx11sky::cloudTrailOn();
-        // #2851 r21.w: 族别竖向发育量 (与天空云 march 同式 skTrailDev; 诊断回读)
-        cb.ohPad[2] = dx11sky::cloudTrailRodDev();
+        // 雨丝随粒子更新；节能档的海浪相位钟是冻结的。
+        cb.ohPad[2] = dynmode::isStatic() ? st.timeSec : (float)fmod(platformGetTime(), 4096.0);
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     // (#2281 I6) 低/中档禁 SSR — histOn=0 走 shader 既有 scene 回退
@@ -1346,7 +1352,7 @@ void frame() {
     cb.casc1[0] = ci1.uvScaleX; cb.casc1[1] = ci1.uvScaleY;
     cb.casc1[2] = ci1.dispScale; cb.casc1[3] = ci1.normScale;
     cb.fftOn = fftOn ? 1.0f : 0.0f;
-    cb.normalStr = 1.0f;
+    cb.rainIntensity = rainIntensity;
     // 云影 (#2100/#2865/#2908): 云场参数与 dx11_sky **show 冻结快照**同源
     // (noiseScale=1/900 在 shader 端硬编码) — 影子密度场与可见云逐点对齐、
     // 漂速同标度、演化相位为 prev/show 冻结值按 crossfade 揭示进度的插值

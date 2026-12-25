@@ -3641,9 +3641,10 @@ static void frameRipplesParamsStep(dx11ripples::Params& rp, bool& hasRippleEmitt
 // 雨丝冰雹落点+水花冠(lua_spawn type14)。
 // rp/hasRippleEmitter/rippleBreeze/rippleAirwave 只读; curTime=落点节拍钟;
 // s_soundRippleLastT/s_breeze*/s_rain*/s_hail*/s_weatherDrop* statics内化。
-static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippleEmitter,
+static float frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippleEmitter,
                                     float rippleBreeze, float rippleAirwave,
                                     double curTime) {
+    float oceanRain = 0.0f;
     // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
     // (声场冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
     static double s_soundRippleLastT = 0.0;
@@ -3793,12 +3794,12 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
             // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
         }
     }
-    // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
+    // 随机微风落点仅限 2D；海面风浪由海洋波谱生成。
     {
         static double s_breezeDropAccum = 0.0;
         static double s_breezeDropLastT = 0.0;
         if (aq::effectiveMode() != (int)aq::Mode::Low && hasRippleEmitter &&
-            rippleBreeze > 0.0f &&
+            !weather::params().oceanEnabled && rippleBreeze > 0.0f &&
             (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
              fxcurvemask::active(fxcurvemask::Slot::Ground))) {
             double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT)
@@ -3830,7 +3831,6 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
     // 冰雹: click 量级再 ×0.33
     {
         static double s_rainDropAccum = 0.0;
-        static double s_rainOceanWaveAccum = 0.0;
         static double s_hailDropAccum = 0.0;
         static double s_weatherDropLastT = 0.0;
         const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
@@ -3859,7 +3859,8 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
         // #10268: 发射器扫描不再被mask/声浪抑制门死 — 水花冠独立于
         // 波纹高度场(声浪抑制只让波纹避让, 冠花照常; 无mask场景冠花
         // 走底部带回落 = 旧"雨有花雹无花"根因之一)
-        if (rippleDriveOn && particles::g_particleSystem) {
+        const bool sea = waterMaskOn && dx11ocean::shouldRun();
+        if ((rippleDriveOn || sea) && particles::g_particleSystem) {
             for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
                 const auto& e = particles::g_particleSystem->getEmitter(i);
                 if (e.emitRate <= 0.0f) continue;
@@ -3874,7 +3875,7 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                     rainRate += e.emitRate * densN * kOldFull * 5.0f;
                     rainVfxCSum += e.vfxC;
                     rainN++;
-                } else if (e.type == (int)particles::ParticleType::SnowHail) {
+                } else if (rippleDriveOn && e.type == (int)particles::ParticleType::SnowHail) {
                     // 雪花(hv0-3)不触发水波 —
                     // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
                     // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波
@@ -3884,8 +3885,10 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 }
             }
         }
-        // 雨丝水花大小(vfxC)直接作为水波力度系数
-        // vfxC=0 → 无水波; vfxC越大水波越强 (范围0~1.5)
+        // 只有活跃雨丝驱动海洋雨波；水花大小和常规交互波参数不参与。
+        if (sea && rainRate > 0.0f)
+            oceanRain = std::clamp(weather::params().precipIntensity, 0.0f, 1.0f);
+        // vfxC 控制水花冠和 2D 雨波。
         float rainSplashCoef = 1.0f;
         if (rainN > 0) {
             rainSplashCoef = rainVfxCSum / (float)rainN;
@@ -3946,13 +3949,7 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 }
                 ps->setLuaSpawnBatch(items);
             };
-            // #2527风主令: 开雨/雹时按降水强度在全水面激发水波 —
-            // 海洋模式(ps_ocean 3D真波)与2D水面(ps_render扭曲)同源
-            // 高度场统一注入(#2520的2D禁注反转, 强度/密度∝降水强度)。
-            // 门控不越权: 注入经 pendingDrops→dropSegAtImageUV 既有
-            // 链(低特效波池60/环境48/FIFO窗口限流原样生效)。
-            // rp参数仅在有Ripple mask的路径上有效(hasRippleEmitter/
-            // oceanRipple), 故 rippleDriveOn+Ripple mask=水面确在。
+            // 仅 2D 雨波和冰雹走普通高度场；海洋雨波由着色器逐滴计算。
             const bool oceanWater =
                 weather::params().oceanEnabled &&
                 fxcurvemask::active(fxcurvemask::Slot::Ripple);
@@ -3983,31 +3980,6 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 s_rainDropAccum += (double)rainGated * dtDrop;
                 int n = (int)s_rainDropAccum;
                 if (n > 3) n = 3;
-                if (oceanWater && !soundRippleSuppress) {
-                    // 海洋雨波: 全水面随机, 48/s 恒定密度, 强度∝降水
-                    const float I = std::clamp(
-                        weather::params().precipIntensity, 0.0f, 1.5f);
-                    s_rainOceanWaveAccum += 48.0 * dtDrop;
-                    int nw = (int)s_rainOceanWaveAccum;
-                    if (nw > 3) nw = 3;
-                    if (nw > 0) {
-                        s_rainOceanWaveAccum -= (double)nw;
-                        const float Dm = 0.001f * (1.0f + 2.0f * I);
-                        const float vMs = 4.0f + 4.0f * I;
-                        const float massKg =
-                            1000.0f * 3.14159265f / 6.0f * Dm * Dm * Dm;
-                        const float ke = 0.5f * massKg * vMs * vMs;
-                            const float rainHf =
-                                (std::min)(1.15f * sqrtf((std::max)(ke, 0.0f)),
-                                           0.48f) * 0.1f;
-                            if (logDebugEnabled())
-                                LOGD("[rainOcean] I=%.2f rainHf=%.5f n=%d\n",
-                                     I, rainHf, nw);
-                        dx11ripples::injectRandomDropsUV(
-                            nw, 2.0f, rainHf, weatherSlot,
-                            true, nullptr, nullptr, 0);
-                    }
-                }
                 if (n > 0) {
                     s_rainDropAccum -= (double)n;
                     float cu[3] = {}, cv[3] = {};
@@ -4027,7 +3999,6 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
                 }
             } else {
                 s_rainDropAccum = 0.0;
-                s_rainOceanWaveAccum = 0.0;
             }
             if (hailN > 0 && hailRate > 0.0f) {
                 // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
@@ -4065,10 +4036,10 @@ static void frameRipplesImpactsStep(const dx11ripples::Params& rp, bool hasRippl
         } else {
             s_weatherDropLastT = 0.0;
             s_rainDropAccum = 0.0;
-            s_rainOceanWaveAccum = 0.0;
             s_hailDropAccum = 0.0;
         }
     }
+    return oceanRain;
 }
 
 
@@ -4226,8 +4197,8 @@ static void frameRipplesSimStep(dx11ripples::Params& rp, float rippleBreeze,
     // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
     auto* ps = particles::g_particleSystem;
     void* events = ps ? ps->takeWaterEventsSrv() : nullptr;
-    dx11ripples::setParticleWaterEvents(
-        s_oceanSplit && ps && ps->hasRenderableParticles() ? events : nullptr, ep);
+    // 本帧触水的粒子可能已经消亡；异步存活计数不能作为事件有效性判据。
+    dx11ripples::setParticleWaterEvents(s_oceanSplit ? events : nullptr, ep);
     dx11ripples::frame(mx, my, inside, down, rp);
 }
 
@@ -4409,7 +4380,7 @@ static void frameParticleComposeStep(bool contentReady, bool uplwDragFreeze,
 // partOX等值传入; s_noPart/s_particleTex/s_fishTex statics直访。
 static void frameOceanStep(bool doRender, bool contentReady, bool rippleEditorActive,
                            bool uplwDragFreeze, unsigned dbgSkip,
-                           int partOX, int partOY, int partOW, int partOH) {
+                           int partOX, int partOY, int partOW, int partOH, float oceanRain) {
     // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
     // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
     // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
@@ -4440,7 +4411,7 @@ static void frameOceanStep(bool doRender, bool contentReady, bool rippleEditorAc
         // (#3443) 静态/节能档: 海洋波相位经 timeSec 冻结呈静帧(同天空, 不做
         // frame()级门控防闪烁); FFT仿真推进由 dx11ocean 内部按动态模式节流。
         g_curStageStr = "ocean";
-        dx11ocean::frame();
+        dx11ocean::frame(oceanRain);
         // 海洋帧后水上层无mask直绘 (#3481 重影修复): 海洋折射底部采样sceneTex,
         // 水上漂浮物(树叶/花瓣)不得入sceneTex(否则被折射按refrUV采出扭曲重影),
         // 故前置blit已跳过(frameParticleComposeStep), 此处无mask直绘接管 —
@@ -7051,6 +7022,7 @@ static int mainImpl(int argc, char** argv) {
             // (#3313 C7a) ripples 段已纯搬运至本文件上方 4 函数
             // (gate/params/impacts/sim; rp 波参数与落点状态引用跨段传递)
             bool rippleEditorActive;   // gate函数赋值, 海洋段门控消费
+            float oceanRain = 0.0f;
             const bool rippleRun = frameRipplesGateStep(doRender, contentReady,
                                                         dbgSkip, uplwDragFreeze,
                                                         rippleEditorActive);
@@ -7065,8 +7037,8 @@ static int mainImpl(int argc, char** argv) {
                 float rippleBreeze = 0.0f, rippleAirwave = 0.0f;
                 frameRipplesParamsStep(rp, hasRippleEmitter, mx, my, inside, down,
                                        rippleBreeze, rippleAirwave);
-                frameRipplesImpactsStep(rp, hasRippleEmitter, rippleBreeze,
-                                        rippleAirwave, curTime);
+                oceanRain = frameRipplesImpactsStep(rp, hasRippleEmitter, rippleBreeze,
+                                                    rippleAirwave, curTime);
                 frameRipplesSimStep(rp, rippleBreeze, rippleAirwave, mx, my,
                                     inside, down);
             }
@@ -7083,7 +7055,7 @@ static int mainImpl(int argc, char** argv) {
             frameParticleComposeStep(contentReady, uplwDragFreeze, doRender, oceanRun,
                                      partOX, partOY, partOW, partOH);
             frameOceanStep(doRender, contentReady, rippleEditorActive, uplwDragFreeze,
-                           dbgSkip, partOX, partOY, partOW, partOH);
+                           dbgSkip, partOX, partOY, partOW, partOH, oceanRain);
             // (#16991诊断) 节能档粒子/海洋合成日志(每2s节流): 门控/overlay/粒子纹理态
             {
                 static double s_p2LogT = -1e9;

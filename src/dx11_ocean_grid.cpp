@@ -700,14 +700,12 @@ void draw(const DrawCtx& ctx) {
     g_dx11.context->OMSetBlendState(s_bsAlpha, nullptr, 0xffffffff);
 
     // cbuffer: 调用方 CBOcean 数据 Map 进本 pass 独立 CB, VS/PS b0 同绑
-    // FCC_GRID_DEBUG: r21.y=1 正交取证 / =2 scrUV 取证
-    // (r21.y=ohPad[0]真保留位恒0; 勿用 r22.w=gridRadius / r20.w=morphPhase
-    // — 两者运行期恒>0.5 会劫持正常渲染, 均已踩坑实锤)
+    // r21.y 的 0/1 用于 SDR/HDR；负值仅用于调试投影。
     float cbLocal[dx11ocean::kCBOceanFloats];   // CBOcean 字节域 (r0~r26)
     const void* cbSrc = ctx.cbData;
     if (s_debugProj > 0.5f && ctx.cbSize == sizeof(cbLocal)) {
         memcpy(cbLocal, ctx.cbData, sizeof(cbLocal));
-        cbLocal[21 * 4 + 1] = s_debugProj;   // r21.y = debugProj (1 or 2)
+        cbLocal[21 * 4 + 1] = -s_debugProj;
         cbSrc = cbLocal;
     }
     D3D11_MAPPED_SUBRESOURCE mapped;

@@ -227,11 +227,15 @@
             type, float3(posScr, zScr), contactScalePx,
             shapeParam, seed, seedA, length(vel));
         if(hit.y < 1e8){
-            // 波盒反投影用静水面的深度，局部浪高只影响接触时刻。
-            hitUV = oceanHitUV(hit.xy, floorYW);
-            float4 surface = oceanSurfAt(hitUV);
+            float4 surface = oceanSurfAt(oceanHitUV(hit.xy, floorYW));
             if(surface.w >= 0.0) contactY += surface.r * oceanPxPerM(surfPitchC, surfDM);
-            contactNow = hit.y <= contactY && waterAt3Scr(float2(hit.x, contactY)) > 0.5;
+            float2 touch = float2(hit.x, contactY);
+            contactNow = hit.y <= contactY && waterAt3Scr(touch) > 0.5;
+            // 与水域判定共用图片矩形和旋转。已越过水线时，落点不能脱离可见轮廓。
+            if (dryLeaf) touch.y = min(contactY, max(hit.y, leafScreen.y));
+            float2 halfRect;
+            float2 localHit = maskLocal19(touch, halfRect);
+            hitUV = 0.5 + localHit / max(2.0 * halfRect, 1.0);
             if(buoyRhoT > 0.0 && vel.y > 0.0 && hit.y > contactY + max(8.0, hullVB.z * 0.25))
                 p.extra3.w = 0.0;
         }

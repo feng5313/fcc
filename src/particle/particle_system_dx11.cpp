@@ -4025,7 +4025,6 @@ void ParticleSystem::update(float dt) {
         ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
     }
     physDispatchPass(csRange, wmActivePhy, dispatchBudgetLeft, phMark, tTag, tMs);
-    gpu_->waterEventsReady = gpu_->waterEvents.uav && oceanAlignA_[0] > 0.5f;
     phMark(4);   // #3119诊断: phys段(8单元dispatch, deferred时≈0)
     if (logDebugEnabled() && gpu_->waterEvents.buf && gpu_->readScratch) {
         const double nw = platformGetTime();
@@ -4044,7 +4043,7 @@ void ParticleSystem::update(float dt) {
                 for (uint32_t i = 0; i < nLog; i++) {
                     float ev[4] = {};
                     memcpy(ev, u + 4 + i * 4, sizeof(ev));
-                    LOGD("[weDiag] i=%u iuv=(%.3f,%.3f) sig=%.5f amp=%.5f\n",
+                    LOGD("[weDiag] i=%u iuv=(%.3f,%.3f) sig=%.5f amp=%.6g\n",
                          i, ev[0], ev[1], ev[2], ev[3]);
                 }
             }
@@ -4082,6 +4081,13 @@ void ParticleSystem::update(float dt) {
     // 跳过 → 破裂飞溅0绘制=特效完全不可见(风主#11608)。t2类型在场即预置
     // 子粒子类型位; 无活粒子时相应pass实例数=0, 零开销。
     if (typeMask & (1ull << 2)) typeMask |= (1ull << 3) | (1ull << 8);
+    // 鱼、程序雨和水面特效不写触水事件。保留上帧类型，覆盖触水当帧消亡的粒子。
+    constexpr uint64_t noImpact = (1ull << (int)ParticleType::Fish) |
+                                  (1ull << (int)ParticleType::Rain) |
+                                  (1ull << (int)ParticleType::Splash) |
+                                  (1ull << (int)ParticleType::Ripple);
+    gpu_->waterEventsReady = gpu_->waterEvents.uav && oceanAlignA_[0] > 0.5f &&
+                             ((drawTypeMask_ | typeMask) & ~noImpact) != 0;
     drawTypeMask_ = typeMask ? typeMask : 0ull;
     // 慢帧探针输出 (">200ms=卡死级冻结, 正常稳态<5ms)
     {

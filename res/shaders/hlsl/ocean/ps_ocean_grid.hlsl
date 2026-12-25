@@ -31,9 +31,8 @@ float4 main(PS_IN i) : SV_Target {
     float m = maskTex.Sample(sampMask, iuv).r;
     if (m < 0.015) discard;   // 线框外: 底图直接透出 (深度不写)
 
-    // #10178 GPU取证 (r21.y=ohPad保留位): 波浪高度 P.y 上色 — 红=波峰 蓝=波谷
-    // ⚠️ 勿用 r22.w(gridRadius)/r20.w(morphPhase) — 运行期>0.5 劫持正常渲染
-    if (r21.y > 0.5) {
+    // FCC_GRID_DEBUG：负值输出波高，0/1 均走正常着色。
+    if (r21.y < -0.5) {
         float h = clamp(i.wp.y, -2.0, 2.0);
         return float4(max(h, 0.0) * 0.5, 0.15, max(-h, 0.0) * 0.5, 1.0);
     }

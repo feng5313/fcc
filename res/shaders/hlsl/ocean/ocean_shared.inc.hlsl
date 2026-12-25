@@ -34,7 +34,7 @@ cbuffer CB : register(b0) {
     float4 r15;  // xy=粒子overlay绘制矩形origin(窗口像素), zw=矩形尺寸 (#9657)
     float4 r16;  // xy=FFT级联0 uvScale(1/tile), z=dispScale, w=normScale (#2100)
     float4 r17;  // FFT级联1 同上
-    float4 r18;  // x=fftOn, y=normalStr, z=skyOn(#10112天空mask有效), w=wireOn(#2180网格线框pass标志) (#2100)
+    float4 r18;  // x=fftOn, y=降雨强度, z=skyOn, w=wireOn
     float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve (#2100云影)
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112);
@@ -107,7 +107,8 @@ cbuffer CB : register(b0) {
 #define oceanHorizon r21.x
 #define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
 #define cloudBrushOn r21.z    // #2663 云轨迹交互 (云影与天空云同步调制)
-#define cloudBrushK  r21.w    // (#2851 起未用: 竖向窗改族别公式 skTrailRod) — CB 槽保留布局
+#define rainClock    r21.w
+#define rainIntensity r18.y
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
@@ -133,8 +134,7 @@ static const float G_ACC = 9.81;
 
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
-Texture2D rippleTex : register(t2);   // 交互波高度场 (R16G16F: R=height;
-                                      // 海洋3D=世界XZ盒 UV, 2D=图片UV各向异性空间)
+Texture2D rippleTex : register(t2);   // RG=常规波，海洋 BA=粒子波（高度、速度）
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)
@@ -415,38 +415,46 @@ float lightCloudShadow(float2 xz, float3 L) {
     return lerp(1.0, occ, saturate(Ly * 2.5));
 }
 
-// 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
-// 网格使用位移前 XZ；全屏和波面信息图按落点的投影还原静水面。
-// 2D 回退: 图片 UV → HF 各向异性域, WRAP 环面。
-float3 interactionRipple(float2 iuv, float2 xz, int gridMode) {
-    if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
+#include "hlsl/ocean/rain_impact.inc.hlsl"
+
+// xy=合成法线扰动，z=常规波原始高度（泡沫），w=合成波高（米）。
+float4 interactionRipple(float2 iuv, float2 xz, int gridMode) {
+    float4 result = 0.0;
+    if (rainIntensity > 0.0) result.xyw = rainImpact(iuv);
+    if (rippleOn < 0.5) return result;
     float dt_ = 2.0 / max(rippleRes, 8.0);
-    float h0 = 0.0, hP, hQ;
-    float2 g = 0.0;
+    float h0 = 0.0, hP = 0.0, hQ = 0.0;
     if (rippleBoxSize >= 1.0) {
-        if (!gridMode) {
-            if (!ripplePlaneXZ(iuv, oceanHorizon, fovV, aspect, camH, xz)) return 0.0;
-        }
+        // 触点位于投影后的可见水面。中心差分保证环心不随差分步长偏移。
+        float2 uv = impactFieldUV(iuv, oceanHorizon, fovV, aspect, camH, rippleBoxSize, r24.zw);
+        float2 dx = float2(dt_ * 0.5, 0.0);
+        float2 dy = dx.yx;
+        float2 slope = float2(
+            rippleTex.SampleLevel(sampMask, uv + dx, 0).b - rippleTex.SampleLevel(sampMask, uv - dx, 0).b,
+            rippleTex.SampleLevel(sampMask, uv - dy, 0).b - rippleTex.SampleLevel(sampMask, uv + dy, 0).b
+        ) / (dt_ * rippleBoxSize);
+        // 亚毫米扰动只放大光学响应，强冲击平滑限幅；浮力保持米制。
+        float2 optical = slope * 850.0;
+        result.xy += optical * rsqrt(1.0 + dot(optical, optical) / (0.48 * 0.48));
+        result.w += rippleTex.SampleLevel(sampMask, uv, 0).b;
+        if (rippleStr <= 0.0) return result;
+        if (!gridMode && !ripplePlaneXZ(iuv, oceanHorizon, fovV, aspect, camH, xz)) return result;
         float2 hf = (rippleFieldXZ(xz, camH) - r24.zw - rippleBoxC) / rippleBoxSize + 0.5;
-        if (any(hf < 0.0) || any(hf > 1.0)) return 0.0;
-        // CLAMP: 世界盒有限域, 出界为静水 (HPWater 海绵层外无波)
-        h0 = rippleTex.Sample(sampMask, hf).r;
-        hP = rippleTex.Sample(sampMask, hf + float2(dt_, 0)).r - h0;
-        hQ = rippleTex.Sample(sampMask, hf + float2(0, dt_)).r - h0;
-        // 高度场是 jquery 无量纲振幅; 用 HF UV 差分保持与旧交互波同量级。
-        // 若按 HPWater 米制坡度 (再除 boxSize), 法线会弱两个数量级。
-        g = float2(hP, hQ) / dt_;
-        // HF v 对齐世界 +Z; 法线坡度取 -∂h/∂z (与 FFT 法线链同号)
-        g.y = -g.y;
+        if (any(hf < 0.0) || any(hf > 1.0)) return result;
+        h0 = rippleTex.SampleLevel(sampMask, hf, 0).r;
+        hP = rippleTex.SampleLevel(sampMask, hf + float2(dt_, 0), 0).r - h0;
+        hQ = h0 - rippleTex.SampleLevel(sampMask, hf + float2(0, dt_), 0).r;
     } else {
+        if (rippleStr <= 0.0) return result;
         float2 hf = imageToHf(iuv, aspect) - r24.zw;
         h0 = rippleTex.Sample(sampW, hf).r;
         hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r - h0;
         hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r - h0;
-        g = float2(hP, hQ) / dt_;
     }
-    g = clamp(g, float2(-1.5, -1.5), float2(1.5, 1.5));
-    return float3(g * rippleStr * 0.55, h0);
+    result.xy += clamp(float2(hP, hQ) / dt_, -1.5, 1.5) * rippleStr * 0.55;
+    result.z = h0;
+    result.w += h0 * rippleStr * 2.0;
+    return result;
 }
 
 // GGX 高光
@@ -546,7 +554,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         waveGrad = ws.grad;
         jacProxy = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
     }
-    float3 rip = interactionRipple(iuv, xzRest, gridMode);
+    float4 rip = interactionRipple(iuv, xzRest, gridMode);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
 
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)

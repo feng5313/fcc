@@ -17,3 +17,15 @@ float2 rippleFieldXZ(float2 xz, float eyeH) {
     float r2 = dot(xz, xz);
     return float2(xz.x * sqrt(r2 / (r2 + eyeH * eyeH)), xz.y);
 }
+
+// 触水点已投影到图片。以可见水域中线的俯角标定切平面，边缘留出吸收带。
+// 注入和采样同用该映射，网格的水平位移不再重复移动波心。
+float2 impactFieldUV(float2 uv, float horizon, float vfov, float asp,
+                     float eyeH, float boxM, float2 advM) {
+    float band = max(1.0 - horizon, 0.01);
+    float slope = band * tan(0.5 * vfov);
+    float sinPitch = max(slope * rsqrt(1.0 + slope * slope), 0.15);
+    float span = min(2.0 * eyeH / band, 0.74 * boxM / max(asp, band / sinPitch));
+    float2 p = float2((uv.x - 0.5) * asp, (1.0 - 0.5 * band - uv.y) / sinPitch);
+    return 0.5 + (p * span - advM) / boxM;
+}

@@ -12,13 +12,14 @@ cbuffer CB : register(b0) {   // CBDropBatch (Dynamic, C++侧布局镜像)
 cbuffer CBFlags : register(b1) {   // CBFlags (Dynamic)
     int dropCount;   // 本批 CPU 注入数 (0=空批)
     int evtFlag;     // #3016 1=本帧 evtCnt/evtDrops 已绑定且有效 (cs_drop_events 已展开)
-    float2 pad0;
+    int particleField; // 海洋 BA 独立传播粒子波
+    int pad0;
 };
 Texture2D tex : register(t0);
 // #3016 粒子触水事件落点 (cs_drop_events 展开, CPU 零回读):
-//   evtCnt = int[4] ([0]=事件落点数); evtDrops = float4[512] (每落点2槽)
+//   evtCnt[0]=事件落点数；evtDrops 每落点一槽
 Buffer<uint>     evtCnt   : register(t1);   // [0]=事件落点数 (cs_drop_events typed UAV 写)
-Buffer<float4>   evtDrops : register(t2);   // 每落点2元: (dropUV.xy,rX,rY)/(segEnd.xy,strength,_,_)
+Buffer<float4>   evtDrops : register(t2);   // (中心UV.xy, 波幅, 逆宽度)
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
@@ -40,17 +41,18 @@ float4 main(PS_IN i) : SV_Target {
         float drop = -exp(-1.0 * nd * nd);
         info.r += drop * drops[k].strength;
     }
-    // #3016 GPU 粒子触水事件落点 (segEnd==dropUV → SDF 退化为单点, 数学同 ps_drop)
+    // 每个粒子独立注入中央凹陷和周围波峰；2D 回退仍用负高斯。
     if (evtFlag > 0) {
         int en = (int)min(evtCnt[0], 256u);
         for (int j = 0; j < 256; j++) {
             if (j >= en) break;
-            float4 a = evtDrops[j * 2];
-            float4 b = evtDrops[j * 2 + 1];
-            float2 r = max(a.zw, float2(1e-5, 1e-5));
-            float nd = length((i.uv - a.xy) / r);
-            if (nd > 3.0) continue;
-            info.r += -exp(-1.0 * nd * nd) * b.z;
+            float4 wave = evtDrops[j];
+            float2 d = (i.uv - wave.xy) * wave.w;
+            float q = dot(d, d);
+            if (q > 9.0) continue;
+            float h = wave.z * exp(-q);
+            if (particleField != 0) info.b += (q - 1.0) * h;
+            else info.r -= h;
         }
     }
     return info;

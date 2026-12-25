@@ -288,7 +288,7 @@ struct CBDropBatch {
 };
 static_assert(sizeof(CBDropBatch) == 32 * 32, "CBDropBatch = 8float×32 (=1024)");
 static_assert(sizeof(CBDropBatch::Slot) == sizeof(CBDrop), "DropSlot=CBDrop 布局一致");
-struct CBFlags { int dropCount; int evtFlag; float pad0[2]; };   // ps_drop_batch b1 (0=空批→纯原值写回; evtFlag=1→GPU事件槽有效)
+struct CBFlags { int dropCount; int evtFlag; int particleField; int pad; }; // ps_drop_batch b1
 static_assert(sizeof(CBFlags) == 16, "CBFlags 16B");
 
 // #3016 粒子触水事件 GPU 展开 CB (镜像 hlsl/ripples/cs_drop_events.hlsl b0)
@@ -334,6 +334,7 @@ ID3D11Texture2D* s_heightTex[2] = {};
 ID3D11RenderTargetView* s_heightRtv[2] = {};
 ID3D11ShaderResourceView* s_heightSrv[2] = {};
 ID3D11Texture2D* s_heightStaging = nullptr;
+bool s_particleField = false; // 海洋 RG=常规波高/速度，BA=粒子波高/速度
 int s_write = 0, s_read = 1;
 int s_res = 256;
 int s_dropDiagLeft = 0; // 前 N 次落点做 GPU 峰值回读 (#2316 风主令#10899: 调试回读默认关, 诊断时 env/调试开启)
@@ -569,7 +570,7 @@ int s_batchDropN = 0;
 // ── #3016 粒子触水事件纯GPU注入 (器物/3D模型浮力 → 水面交互波, 免回读) ──
 ID3D11ComputeShader* s_csDropEvents = nullptr;
 ID3D11Buffer* s_cbEvtExpand = nullptr;              // cs b0 (Dynamic 64B)
-ID3D11Buffer* s_evtDropsBuf = nullptr;              // Structured float4[128] UAV+SRV
+ID3D11Buffer* s_evtDropsBuf = nullptr;              // float4[256]: 中心UV、波幅、逆宽度
 ID3D11ShaderResourceView* s_evtDropsSrv = nullptr;
 ID3D11UnorderedAccessView* s_evtDropsUav = nullptr;
 ID3D11Buffer* s_evtCntBuf = nullptr;                // Structured int[4] UAV+SRV
@@ -835,7 +836,12 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 const D3D11_RECT* scissor);
 
 bool ensureHeight(int res) {
-    if (s_heightTex[0] && s_heightTex[1] && s_res == res) return true;
+    const bool sameDomain = s_particleField == s_worldOn;
+    if (s_heightTex[0] && s_heightTex[1] && s_res == res && sameDomain) return true;
+    // 只有世界波盒需要第二组波方程；2D 大图仍用双通道。
+    s_particleField = s_worldOn;
+    const DXGI_FORMAT format = s_particleField ? DXGI_FORMAT_R16G16B16A16_FLOAT
+                                               : DXGI_FORMAT_R16G16_FLOAT;
     // (#3024) 换分辨率重采样保留高度场: 滚轮缩放连续改变 L → pickRes 换档
     // (1:1 档每跨 64 边界; 迟滞 6.25% 不抵典型缩放步长) → 旧版 destroyHeight
     // 重建 = 高度场清零, 每个缩放步长把全部波纹抹掉 = "涟漪特效失效"根因。
@@ -855,10 +861,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16_FLOAT; // r=height,g=velocity; 16F 对波幅/速度
-                                               // 精度足够(#3322): 4K 1:1 档显存/带宽
-                                               // 再减半 (2×4096²×4B≈134MB)
-
+        td.Format = format;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -873,7 +876,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16_FLOAT; // 与高度场一致 (R16G16F, CopyResource 同格式)
+        td.Format = format;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -882,8 +885,8 @@ bool ensureHeight(int res) {
     }
     s_write = 0;
     s_read = 1;
-    // 旧场重采样进新纹理 (角色保持: 新 read←旧 read, 新 write←旧 write)
-    if (keepTex[0] && keepTex[1] && s_heightTex[0] && s_heightTex[1] &&
+    // 跨域必须清场：RG 的缺省 alpha=1 不是粒子垂直速度。
+    if (sameDomain && keepTex[0] && keepTex[1] && s_heightTex[0] && s_heightTex[1] &&
         s_vs && s_psCopy && s_inited) {
         drawQuadTo(s_heightRtv[1], res, res, s_psCopy, keepSrv[oldRead],
                    nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr);
@@ -899,13 +902,13 @@ bool ensureHeight(int res) {
 }
 
 // 回读高度场峰值 → 屏幕像素, 验证 GPU 落点是否跟鼠标一致
-// (#3322) 高度场 RG32F→R16G16F: staging 映射为半精度, 逐 texel 转 float
+// 粒子波高以米存储，需要保留半精度次正规数。
 static float rippleH2F(unsigned short h) {
     unsigned s = (unsigned)(h >> 15) << 31;
     unsigned e = (h >> 10) & 0x1F;
     unsigned m = h & 0x3FF;
     unsigned f;
-    if (e == 0) f = m << 13;                        // 次正规/0
+    if (e == 0) return (s ? -(float)m : (float)m) / 16777216.0f;
     else if (e == 31) f = 0x7F800000 | (m << 13);   // inf/nan
     else f = ((e + 112) << 23) | (m << 13);         // 规格数
     f |= s;
@@ -920,11 +923,15 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     if (FAILED(g_dx11.context->Map(s_heightStaging, 0, D3D11_MAP_READ, 0, &mapped))) return;
     int bestX = 0, bestY = 0;
     float best = -1e30f;
+    float particlePeak = 0.0f;
+    const int stride = s_particleField ? 4 : 2;
     for (int y = 0; y < s_res; y++) {
         const unsigned short* row =
             (const unsigned short*)((const char*)mapped.pData + y * mapped.RowPitch);
         for (int x = 0; x < s_res; x++) {
-            float h = rippleH2F(row[x * 2]); // R = height (R16G16F 步长2)
+            float h = rippleH2F(row[x * stride]);
+            if (s_particleField)
+                particlePeak = (std::max)(particlePeak, std::fabs(rippleH2F(row[x * stride + 2])));
             if (h > best) { best = h; bestX = x; bestY = y; }
         }
     }
@@ -934,9 +941,9 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     (void)elW; (void)elH; (void)expectX; (void)expectY;
     diagLog(
         "GPUPEAK texel=(%d,%d) h=%.5f gpuUV=(%.4f,%.4f) expectUV=(%.4f,%.4f) "
-        "duv=(%.4f,%.4f)\n",
+        "duv=(%.4f,%.4f) particlePeakM=%.7f\n",
         bestX, bestY, best, gpuU, gpuV, expectU, expectV,
-        gpuU - expectU, gpuV - expectV);
+        gpuU - expectU, gpuV - expectV, particlePeak);
 }
 
 void destroyScene() {
@@ -1454,7 +1461,7 @@ static bool expandWaterEvents(const ImageXform& xf) {
 }
 
 // 批注入 flush — 单 quad 汇总本执行帧全部落点: CPU 落点 (CB 32槽) + GPU 粒子
-// 触水事件 (SRV ≤64槽) 合并一次全幅 draw。逐槽判定叠加数学可交换, 与逐注入
+// 触水事件 (SRV ≤256槽) 合并一次全幅 draw。逐槽判定叠加数学可交换, 与逐注入
 // swap 链等价; 调用点 = 执行帧第一次 updateSim 之前 (保持注入→传播顺序)。
 static void flushBatchDrops(const ImageXform& xf) {
     const bool wantEvt = s_evtPending && s_evtInSrv && s_evtResOk && s_csDropEvents;
@@ -1468,7 +1475,7 @@ static void flushBatchDrops(const ImageXform& xf) {
     if (s_batchDropN <= 0 && !evt) return;
     if (!batchInjectOk()) { s_batchDropN = 0; return; }
     const int nCpu = s_batchDropN;
-    CBFlags flags = { nCpu, evt ? 1 : 0, { 0, 0 } };
+    CBFlags flags = { nCpu, evt ? 1 : 0, s_particleField ? 1 : 0, 0 };
     mapCB(s_cbFlags, &flags, sizeof(flags));
     mapCB(s_cbDropBatch, &s_batchDropsCpu, sizeof(s_batchDropsCpu));
     batchDrawQuad(s_heightRtv[s_write], s_heightSrv[s_read], s_psDropBatch,
@@ -1934,13 +1941,17 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor,
             memcpy(mp.pData, &cm, sizeof(cm));
             g_dx11.context->Unmap(s_cbUpdMask, 0);
             updMaskSrv = msk->srv;
-            g_dx11.context->PSSetConstantBuffers(1, 1, &s_cbUpdMask);
         }
     }
+    ID3D11Buffer* maskCB = updMaskSrv ? s_cbUpdMask : nullptr;
+    g_dx11.context->PSSetConstantBuffers(1, 1, &maskCB);
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], updMaskSrv, nullptr, nullptr, &cb, sizeof(cb),
                (weather::params().oceanEnabled && !s_worldOn) ? s_sampWrap : nullptr, scissor);
-    g_dx11.context->PSSetConstantBuffers(1, 0, nullptr);
+    if (maskCB) {
+        maskCB = nullptr;
+        g_dx11.context->PSSetConstantBuffers(1, 1, &maskCB);
+    }
     std::swap(s_write, s_read);
 }
 
@@ -2314,18 +2325,25 @@ void adoptShaders(ShaderBuild& b) {
     if (b.vsRing && !s_vsRing)
         g_dx11.device->CreateVertexShader(b.vsRing->GetBufferPointer(),
             b.vsRing->GetBufferSize(), nullptr, &s_vsRing);
-    if (b.psDropBatch && !s_psDropBatch)
-        g_dx11.device->CreatePixelShader(b.psDropBatch->GetBufferPointer(),
-            b.psDropBatch->GetBufferSize(), nullptr, &s_psDropBatch);
     if (b.psRingAnalytic && !s_psRingAnalytic)   // #2514 细圈解析PS (可选, 缺失=降级批路径)
         g_dx11.device->CreatePixelShader(b.psRingAnalytic->GetBufferPointer(),
             b.psRingAnalytic->GetBufferSize(), nullptr, &s_psRingAnalytic);
     // #3016 粒子触水事件展开 CS + typed 落点槽/计数缓冲 + 参数 CB
     // (任一缺失 = s_evtResOk false → 事件不注入, CPU 落点批路径照常)
-    if (b.csDropEvents) {
+    // 两个阶段共享落点布局，热重载必须成对换装。
+    ID3D11PixelShader* batch = nullptr;
+    ID3D11ComputeShader* expand = nullptr;
+    if (b.psDropBatch && SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psDropBatch->GetBufferPointer(), b.psDropBatch->GetBufferSize(), nullptr, &batch)) &&
+        (!b.csDropEvents || SUCCEEDED(g_dx11.device->CreateComputeShader(
+            b.csDropEvents->GetBufferPointer(), b.csDropEvents->GetBufferSize(), nullptr, &expand)))) {
+        SAFE_RELEASE(s_psDropBatch);
         SAFE_RELEASE(s_csDropEvents);
-        g_dx11.device->CreateComputeShader(b.csDropEvents->GetBufferPointer(),
-            b.csDropEvents->GetBufferSize(), nullptr, &s_csDropEvents);
+        s_psDropBatch = batch;
+        s_csDropEvents = expand;
+    } else {
+        SAFE_RELEASE(batch);
+        SAFE_RELEASE(expand);
     }
     if (s_cbEvtExpand) {
         D3D11_BUFFER_DESC od = {};
@@ -2350,19 +2368,20 @@ void adoptShaders(ShaderBuild& b) {
         g_dx11.device->CreateBuffer(&d, nullptr, &s_cbShift);
     }
     if (!s_evtDropsBuf) {
-        D3D11_BUFFER_DESC d = {};         d.ByteWidth = 512 * 16; d.Usage = D3D11_USAGE_DEFAULT;
+        constexpr UINT maxDrops = 256;
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = maxDrops * 16; d.Usage = D3D11_USAGE_DEFAULT;
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         g_dx11.device->CreateBuffer(&d, nullptr, &s_evtDropsBuf);
         if (s_evtDropsBuf) {
             D3D11_SHADER_RESOURCE_VIEW_DESC sr = {};
             sr.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
             sr.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-            sr.Buffer.FirstElement = 0; sr.Buffer.NumElements = 512;
+            sr.Buffer.FirstElement = 0; sr.Buffer.NumElements = maxDrops;
             g_dx11.device->CreateShaderResourceView(s_evtDropsBuf, &sr, &s_evtDropsSrv);
             D3D11_UNORDERED_ACCESS_VIEW_DESC ur = {};
             ur.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
             ur.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-            ur.Buffer.FirstElement = 0; ur.Buffer.NumElements = 512;
+            ur.Buffer.FirstElement = 0; ur.Buffer.NumElements = maxDrops;
             g_dx11.device->CreateUnorderedAccessView(s_evtDropsBuf, &ur, &s_evtDropsUav);
         }
     }
@@ -2655,14 +2674,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
              std::fabs(xfNow.cosR - s_dispView[4]) > 1e-4f ||
              std::fabs(xfNow.sinR - s_dispView[5]) > 1e-4f);
     }
-    // (#3446 #16825风主令) 静态/节能档水波冻结(与海洋一致, 仅触发帧放行):
-    // 静态=仅天气参数变化放行(lineFxUpdateGate); 节能=海洋触发帧放行
-    // (consumeRenderTrigger: 参数/缩放静定/昼夜tick); 动态档逐帧不冻结。
-    // 冻结时水波处理整段跳过(仿真+扭曲渲染+场景捕获零计算), blitDispFrame
-    // 铺回上帧扭曲画面(视图静止=视觉恒等); 仿真钟照常推进→放行帧无catch-up跳变。
+    // 节能档粒子仍在更新，触水事件只在下一次物理清零前有效。
     const bool rippleGateOk = dynmode::isStatic()
         ? dynmode::lineFxUpdateGate()
-        : dynmode::consumeRenderTrigger();
+        : dynmode::consumeRenderTrigger() || particleWavesActive();
     if (!viewChanged && s_frameLastT >= 0.0 && dynmode::oceanSkyGated() &&
         !rippleGateOk) {
         s_simLastTime = tNow;
@@ -3175,7 +3190,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                 break;
             }
             bool evtFresh = (s_simSteps - s_evtLastStep) <= evictSteps;
-            oceanSkip = (!anyActive && !evtFresh);
+            oceanSkip = !anyActive && !evtFresh && !particleWavesActive();
         }
         if (oceanSkip) {
             lowSimSkip = true;   // 场平+无GPU事件 → 跳过仿真(质量无损)
@@ -3379,6 +3394,10 @@ void getAdvUV(float out[2]) {   // #10288 涟漪HF累计平流偏移 (ocean CB r
 
 bool worldSpaceActive() { return s_worldOn && s_boxSize >= 1.0f; }
 
+bool particleWavesActive() {
+    return s_renderSuppressed && (s_evtPending || s_simSteps - s_evtLastStep <= 180);
+}
+
 void getWorldBox(float centerXZ[2], float sizeXZ[2]) {
     if (centerXZ) { centerXZ[0] = s_boxC[0]; centerXZ[1] = s_boxC[1]; }
     if (sizeXZ) { sizeXZ[0] = s_boxSize; sizeXZ[1] = s_boxSize; }
@@ -3458,6 +3477,8 @@ void requestSoftReset(float durationSec, float decayVfxD) {
 }
 
 void clearHeightField() {
+    s_evtLastStep = -1000000000LL;
+    s_evtPending = false;
     if (!g_dx11.context) return;
     // 清零双高度场 RTV (ping-pong 两块都要清, 否则读/写块残留)
     float clear[4] = {0, 0, 0, 0};
