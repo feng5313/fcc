@@ -154,7 +154,7 @@
                            max(size * (uCollision2.x / 1080.0), 1.0),
                            pxMfw, typeMassSlider(13u, p.extra.y),
                            length(vel) / max(pxMfw, 1e-3),
-                           oceanHitUV(posScr, floorYW), 2.0);
+                           oceanHitUV(posScr, floorYW));
         life = 0.0;
     }
     // 闪电体积整体保持水上 (#9888): 螺栓quad体积底=中心-size·sS·0.45
@@ -212,16 +212,20 @@
     float contactY = floorYW;
     float2 hitUV = 0.0;
     bool dryLeaf = type <= 3u && p.extra2.x < 0.5;
+    float contactScalePx = 0.0;
+    int hitVariant = 0;
     if(overWater && life > 0.0 && (dryLeaf || buoyRhoT > 0.0)){
         float mulSize = type == 2u ? 2.5 : 1.0;
         if(type == 2u && p.typeColor.y >= 28.0 && p.typeColor.y <= 30.0) mulSize *= 1.5;
         if(type == 3u) mulSize *= lerp(0.3, 1.0, smoothstep(0.0, 0.60, initLife - life)
                                             * smoothstep(0.0, 0.60, life));
+        contactScalePx = size * mulSize * uCollision2.x / 1080.0;
+        hitVariant = contactVariant(uint(p.typeColor.x), type, p.typeColor.y);
         bool orbit = type == 17u || type == 18u;
-        float3 hit = meshWaterContact(uint(p.typeColor.x), p.typeColor.y,
+        float3 hit = meshWaterContact(uint(p.typeColor.x), p.typeColor.y, hitVariant,
             orbit ? p.extra2.y : pitch, orbit ? p.extra2.x : 0.0, roll, viewAngL,
-            type, float3(posScr, zScr), size * mulSize * uCollision2.x / 1080.0,
-            shapeParam, seed, seedA, length(vel.xz));
+            type, float3(posScr, zScr), contactScalePx,
+            shapeParam, seed, seedA, length(vel));
         if(hit.y < 1e8){
             // 波盒反投影用静水面的深度，局部浪高只影响接触时刻。
             hitUV = oceanHitUV(hit.xy, floorYW);
@@ -334,7 +338,7 @@
                             emitParticleImpact(uint(p.typeColor.x), 0u, 0u, size,
                                                hullScalePx, pxMsh,
                                                typeMassSlider(uint(p.typeColor.x), p.extra.y),
-                                               -vel.y / pxMsh, hitUV, 2.0);
+                                               -vel.y / pxMsh, hitUV);
                         }
                         life = 0.0;   // 母体消亡(统一死亡回收)
                         vel = float3(0.0, 0.0, 0.0);
@@ -374,7 +378,7 @@
                 emitParticleImpact(8u, hvG, 0u, size,
                                    max(size * (uCollision2.x / 1080.0), 1.0),
                                    pxMm, typeMassSlider(8u, p.extra.y), vMm,
-                                   oceanHitUV(posScr, floorYW), 3.0);
+                                   oceanHitUV(posScr, floorYW));
             }
             // === 陨石落地爆炸 (四种爆炸方式完全不同) ===
             // 6陨铁=金属碎裂: 少量大碎片弹跳 + 白黄火花高速迸射
@@ -457,29 +461,48 @@
                 pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
                 life = min(life, 4.0 + seedB * 3.0);
             } else if(type <= 3u){
+                float sink = (1.0 - saturate(life / 3.0)) * 6.0 * screenScale;
+                float draft = sink + 2.5 * screenScale * (0.7 + seedB * 0.6);
+                float rtHalf = uCollision2.x * 0.5;
                 if(p.extra2.x < 0.5){
                     if(contactNow && life > 0.0 && vel.y < 0.0){
-                        float pxM = particlePxPerM();
-                        float down = -vel.y / pxM;
-                        vel.y = 0.0;
-                        // 入水不移动中心。y 保存贴水速度，z 保存低通浪高，均为投影像素域。
-                        p.extra2 = float4(1.0, 0.0, contactY - floorYW, time);
+                        emitSheetImpact(type, hitVariant, shapeParam, contactScalePx,
+                                        typeMassSlider(type, p.extra.y), -vel.y, hitUV);
+                        // 尖端触水时保留中心离水差，初始收拢速度不超过投影落速。
+                        float vy = vel.y * vCe - vel.z * vSe;
+                        float vz = vel.y * vSe + vel.z * vCe;
+                        if(zScr < leafCamera * 0.92) vy += leafScreen.y * vz / leafCamera;
+                        float target = contactY - draft;
+                        if(uOceanAlignD.w < 0.5) target = max(target, -rtHalf + 6.0);
+                        float gap = leafScreen.y - target;
+                        float downPx = max(-vy * leafProj, 0.0);
+                        p.extra3.y = gap > 0.0 ? min(5.0, downPx / max(gap, 1e-4)) : 5.0;
+                        p.extra2 = float4(1.0, gap, contactY - floorYW, time);
+                        // 入水后由水流和风重新驱动，不继承空中的侧滑和深度速度。
+                        vel = 0.0;
                         life = min(life, 7.0 + seedB * 9.0);
-                        emitParticleImpact(type, 0u, 0u, size, hullScalePx, pxM,
-                                           typeMassSlider(type, p.extra.y), down, hitUV, 1.0);
                     }
                 } else {
                     // 漂浮只在视空间积分一次，深度从实际触点延续，不追逐出生预估值。
                     float pxPerM = oceanPxPerM(surfPitchC, surfDM);
-                    float drift = type == 2u ? 0.5 : 1.0;
-                    float follow = 1.0 - exp(-8.0 * drift * dt);
-                    float vx = uOceanAlignD.x * uOceanAlignD.z * drift * pxPerM
-                             + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
-                    float vz = -uOceanAlignD.y * uOceanAlignD.z * drift / max(uOceanAlignA.z, 1e-6);
-                    vel.x = lerp(vel.x, vx / leafProj, follow);
-                    vel.z = lerp(vel.z, vz, follow);
+                    float sinceHit = time - p.extra2.w;
+                    float wet = smoothstep(0.0, 0.6, sinceHit);
+                    // X 与视深的投影尺度不同，先转 m/s 再求相对水速。
+                    float2 pxM = float2(pxPerM / leafProj, rcp(max(uOceanAlignA.z, 1e-6)));
+                    float2 flow = float2(uOceanAlignD.x, -uOceanAlignD.y) * oceanCurrentSpeed();
+                    int variant = type == 3u ? contactVariant(uint(p.typeColor.x), type, p.typeColor.y) : 0;
+                    float massArea = sheetMassPerArea(type, variant, typeMassSlider(type, p.extra.y));
+                    // 单位面积附加水质量 0.04 kg/m²。
+                    float inertia = massArea + 0.04;
+                    // b3 风源固定放大 100 倍，与图片缩放无关。每单位风输入按 0.4 Pa 推力标定。
+                    float2 windPressure = (accel.xz / 100.0) * 0.40;
+                    float2 freeRel = vel.xz / pxM - flow + windPressure * (dt / inertia);
+                    // 隐式水阻：低速线性阻尼 + ½ρCf|v|v，Cf≈0.006。
+                    float linearTerm = 1.0 + 3.0 * dt;
+                    float quadTerm = 0.5 * 1000.0 * 0.006 * dt / inertia;
+                    float denom = linearTerm + sqrt(linearTerm * linearTerm + 4.0 * quadTerm * length(freeRel));
+                    vel.xz = (flow + 2.0 * freeRel / denom) * pxM;
                     vel.y = 0.0;
-                    float rtHalf = uCollision2.x * 0.5;
                     if(uOceanAlignD.w < 0.5 && vel.z > 0.0){
                         float shore = smoothstep(-rtHalf + 24.0, -rtHalf + 72.0, floorYW);
                         vel.z *= shore;
@@ -495,23 +518,20 @@
                         float wave = surf.r * oceanPxPerM(sp.y, sp.z);
                         p.extra2.z = lerp(p.extra2.z, wave, 1.0 - exp(-2.5 * dt));
                     }
-                    float sink = (1.0 - saturate(life / 3.0)) * 6.0 * screenScale;
-                    float targetY = sp.x + p.extra2.z - sink - 2.5 * screenScale * (0.7 + seedB * 0.6);
+                    float targetY = max(sp.x, groundY) + p.extra2.z - draft;
                     if(uOceanAlignD.w < 0.5) targetY = max(targetY, -rtHalf + 6.0);
 
-                    // 临界阻尼解析步进：从静止接触开始随展平缓落，不把位置误差当下帧落速。
-                    float omega = 8.0;
-                    float decay = exp(-omega * dt);
-                    float errorY = leafScreen.y - targetY;
-                    float slope = p.extra2.y + omega * errorY;
-                    float nextY = targetY + (errorY + slope * dt) * decay;
-                    p.extra2.y = (p.extra2.y - omega * slope * dt) * decay;
+                    // 波面跟踪和展平分开。浪峰托住或侧视时投影落速可为零，浸润后仍要贴水。
+                    float surfaceY = leafScreen.y - p.extra2.y;
+                    float settleRate = max(p.extra3.y, smoothstep(0.6, 1.6, sinceHit));
+                    p.extra2.y *= exp(-settleRate * dt);
+                    float nextY = lerp(surfaceY, targetY, 1.0 - exp(-8.0 * dt)) + p.extra2.y;
                     // 先撤销透视，再对 y,z 成对逆旋转，侧视也无需除以 cos。
                     float viewY = nextY / newProj;
                     pos = float3(newX, viewY * vCe + newZ * vSe, newZ * vCe - viewY * vSe);
                     float flatA = 1.5707963 - abs(sp.y) + (surf.w >= 0.0 ? surf.g * 0.55 : 0.0);
                     float tgt = (abs(pitch - flatA) <= abs(pitch + flatA)) ? flatA : -flatA;
-                    pitch = lerp(pitch, tgt, 1.0 - exp(-5.0 * dt));
+                    pitch = lerp(pitch, tgt, 1.0 - exp(-5.0 * wet * dt));
                     pitchVel = 0.0;
                     rollVel *= 0.5; yawVel *= 0.5;
                     roll += yawVel * dt * 0.3;
@@ -526,7 +546,7 @@
                                        max(size * (uCollision2.x / 1080.0), 1.0),
                                        pxMh, typeMassSlider(8u, p.extra.y),
                                        length(vel) / max(pxMh, 1e-3),
-                                       oceanHitUV(posScr, floorYW), 2.0);
+                                       oceanHitUV(posScr, floorYW));
                 }
                 pos.y = (floorYW + pos.z*vSe) / vCeC;
                 life = 0.0;
@@ -569,7 +589,7 @@
                             float volume = 4.0 * hullB.x * hullB.w * (hullB.z - hullB.y)
                                          * unitM * unitM * unitM;
                             emitImpactWave(hitUV, max(hullB.x * unitM, 1e-3),
-                                           buoyRhoT * 1000.0 * max(volume, 1e-5), down, 2.0);
+                                           buoyRhoT * 1000.0 * max(volume, 1e-5), down);
                         }
                     }
                 }
@@ -580,11 +600,8 @@
                 // 浸没比: 船体竖直跨度被局部波面覆盖的比例(底部↔顶部)
                 float uSub = clamp((waterYB - hullBottom) / max(hullVB.z, 1e-3),
                                    0.0, 1.0);
-                // 相对水速: 流向屏幕x px/s + RT深度z px/s (随波模式×0.5同叶族
-                // driftMul语义; z分量÷A.z m/px不乘pxPerM — 量纲同叶族vel.z;
-                // #11328: RT深度z大=近, 世界+z=图顶=远 → 取负顺流)
-                float cFl = max(uOceanAlignD.z, 0.0)
-                          * ((uOceanAlignD.w > 0.5) ? 1.0 : 0.5);
+                // 水平输运只用水流速度，世界 +Z 与粒子视深方向相反。
+                float cFl = oceanCurrentSpeed();
                 float driftFar = saturate((pxPerM_B - 1.0) * 0.5);
                 float3 vFlow = float3(uOceanAlignD.x * cFl * pxPerM_B, 0.0,
                                       -uOceanAlignD.y * cFl * driftFar
@@ -631,18 +648,9 @@
                     p.extra2.x += yawVel * dt;      // 残余转向惯性缓慢衰减
                     yawVel *= max(0.0, 1.0 - 2.5 * dt);
                 }
-                // === #3483 漂浮器物水平随流(水流携带, 叶族#2551同语义) ===
-                // 物理拖拽下限问题: 浮体湿面积拖拽 dXZ=2.4·uSub — 低吃水
-                // (ρ=0.05球/浮桶 uSub≈0)几乎不受水流(0.12/s), 波峰间悬空帧
-                // (uSub=0)更是零拖拽 → 漂浮器物原地滞留(水流向上时应随流
-                // 向图顶漂)。随流伺服5/s(0.2s时间常数, 比叶族8/s慢=重物
-                // 惯性观感): 速度精确追踪水流; 仅漂浮态(extra2.x≥0.5已入水
-                // 哨兵)生效, 空中坠落物不受影响。速度绝对值仍由浮力/阻力
-                // 物理主导, 本伺服=水流拖拽的稳定下限(非叶族钉线式替代)。
+                // 低吃水时补充随流阻尼，静水中也保留风驱速度。
                 if(p.extra3.w >= 0.5){
-                    float kFlow = min(1.0, 5.0 * dt);
-                    vel.x += (vFlow.x - vel.x) * kFlow;
-                    vel.z += (vFlow.z - vel.z) * kFlow;
+                    vel.xz = vFlow.xz + (vel.xz - vFlow.xz) / (1.0 + 5.0 * dt);
                 }
                 // === #11328 风主令: 3D浮力物体真实边缘碰撞(不淡出) ===
                 // 物体随流漂到水面mask岸带(w<0.6): 取最近水点(BFS场一次
@@ -716,7 +724,7 @@
                                            pxMx,
                                            typeMassSlider(uint(p.typeColor.x), p.extra.y),
                                            length(vel) / max(pxMx, 1e-3),
-                                           oceanHitUV(posScr, floorYW), 2.0);
+                                           oceanHitUV(posScr, floorYW));
                     }
                 }
                 if(pos.y < groundY){

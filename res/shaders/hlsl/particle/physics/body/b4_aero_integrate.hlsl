@@ -28,11 +28,9 @@
         //  此处无后续读者=死代码; #2902风感度统一线性0~2)
     }
     // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
-    // #2551 风主令: 浮态落叶/花瓣/纸片(t0/1/3)完全跟随水流 — 空气阻力
-    // 豁免(稳态速度偏差源); 轻飘物蒲公英(t2)浮态保留(受风力语义)
-    bool floatW4 = ((type == 0u || type == 1u || type == 3u)
-                    && p.extra2.x > 0.5);
-    if(type!=16u && type!=5u && type!=6u && !floatW4)
+    // 浮态薄片由 c2 一次积分风力、水阻与位移。
+    bool sheetDrag = type <= 3u && uOceanAlignA.x > 0.5 && p.extra2.x < 0.5;
+    if(type!=16u && type!=5u && type!=6u && !floatingSheet && !sheetDrag)
         accel -= velDir * dragK * speed * speed;
 
     // (#2919)流光电弧(sv7→电场)高频颤抖已删除 — 电场粒子=超导体本体,
@@ -40,9 +38,8 @@
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
-    // #2551: 浮态叶/纸(t0/1/3)豁免(完全跟随水流, 侧向升力=速度偏差源);
-    // 蒲公英(t2)浮态保留(受风力影响语义)
-    if((isFlat || flakeFlat) && speed > 5.0 && !floatW4) {
+    // 漂浮后不再由空中翻滚产生升力。
+    if((isFlat || flakeFlat) && speed > 5.0 && !floatingSheet) {
         float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
         float2 perp = float2(-velDir.y, velDir.x);
         // 升力系数从0.15提高到0.5, 轻粒子升力更显著
@@ -63,10 +60,18 @@
 
     // === 积分 ===
     // 烟花走 fireworks-master 物理 (下方专用块), 跳过统一积分
-    if(type!=13u){
+    if(floatingSheet){
+        accel = windForce;
+        vel.y = 0.0;
+    } else if(type!=13u){
+        if(floatingHull) accel.xz = windForce.xz * 0.10;
         // 流光速度系数(b2): 统一时间缩放 — 初速/加速度/位移整体×系数;
         // 0=静止(vel/pos全冻结, 风力/浮力/湍流暂停作用)
         vel += accel*dt*sparkSpdMul;
+        if(sheetDrag){
+            // 隐式解 v + k·dt·|v|v = vFree，长帧下二次阻力也不会反向加速。
+            vel *= 2.0 / (1.0 + sqrt(1.0 + 4.0 * dragK * dt * length(vel)));
+        }
         // #2857: 烟雾(11/12)平流封顶删除(风主令#14331: 烟雾受风力影响十分
         // 微弱, 参照轻飘物) — 旧vel.x钳±advBase×(0.03+0.97·cloudAdvDrive),
         // 无风基准仅±54/76px/s: 风力加速度再大横向速度也被封顶吞掉=视觉
@@ -125,12 +130,7 @@
         }
         posPreSwim = pos;
         velStep = vel;
-        // 漂浮叶族的视深和屏幕位移由 c2 统一积分；轻飘物保留水平风力。
-        if(type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5){
-            vel.y = 0.0;
-        } else {
-            pos += vel*dt*sparkSpdMul;
-        }
+        pos += vel*dt*sparkSpdMul;
 
         // 4种陨石拖尾/发光互不相同: per-variant 拖尾风格 —
         //   6陨铁=稀疏迸溅金属火花(40Hz 大角度散射 短命白黄)

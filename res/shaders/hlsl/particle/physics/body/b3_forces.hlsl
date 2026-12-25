@@ -40,7 +40,13 @@
     float svSmoke = (type==11u||type==12u) ? clamp(p.typeColor.y - float(uTexBaseAt(12)), 0.0, 9.0) : 0.0;
     bool smokeCloudGrp = (type==11u) || (type==12u && svSmoke < 4.5);
     float cloudWindMul = (type==11u||type==12u) ? (smokeCloudGrp ? 2.0 : 5.0) : 1.0;
-    float3 windForce = (emWindBase*100.0*cloudWindMul + wn*emWindTurb*50.0*cloudWindMul*turbFactor) * windFactor;
+    // 水面只接受实际风源；发射器的向上分量对应水面远方(-Z)。
+    bool floatingSheet = type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5;
+    bool floatingHull = type == 18u && p.extra3.w > 0.5 && uOceanAlignA.x > 0.5
+                     && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0;
+    if(floatingSheet || floatingHull) emWindBase = float3(emWindBase.x, 0.0, -emWindBase.y);
+    float turbWind = (floatingSheet || floatingHull) ? 0.0 : emWindTurb;
+    float3 windForce = (emWindBase*100.0*cloudWindMul + wn*turbWind*50.0*cloudWindMul*turbFactor) * windFactor;
     // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
     // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
     // #2902风主令: 微风/声浪力×windFactor — 风感度0=完全不受风, 1.0=当前
@@ -177,7 +183,7 @@
     if(type==16u) totalDrift = gustDir * 0.18;
     // 流光萤火虫(sv5) — vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
     if(type==4u && svSp4==5u){ totalDrift *= 2.0; totalDrift.z *= 1.35; }
-    accel += totalDrift * driftMag;
+    if(!floatingSheet && !floatingHull) accel += totalDrift * driftMag;
 
     // --- 3.5 昆虫/飞鸟鼠标交互力 ---
     // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
@@ -604,14 +610,3 @@
         }
         } // end if(!waterMouseIgnore) — 水面鱼忽略水面外鼠标
     }
-
-    // === #2551 风主令: 落叶/花瓣/纸片落水后完全跟随水流 — 风/湍流等一切
-    // 水平外力豁免(速度精确=流速, c2以8/s快锁追踪); 轻飘物蒲公英(t2)落水
-    // 仍受风力+半速随流(轻飘体感)。重力保留: 垂直由c2贴面块接管。 ===
-    if((type == 0u || type == 1u || type == 3u) && p.extra2.x > 0.5)
-        accel.xz = float2(0.0, 0.0);
-    // #2990 漂浮器物(已入水哨兵+声明密度): 水阻力≫气动阻力, 水平运动由c2
-    // 船体浮力块的随流拖拽全权 — 风力另推=速度偏离水流/岸边物体被吹出水面
-    if(type == 18u && p.extra3.w > 0.5
-       && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0)
-        accel.xz = float2(0.0, 0.0);

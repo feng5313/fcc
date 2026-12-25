@@ -153,7 +153,7 @@ float4 buoyHullAccel(float uSub, float rho, float3 vRel_px,
     float dXZ = 2.4 * uSub;        // 水平: 温和拖拽(保留随流漂移)
     // "重力补偿项"(gPx·0.6u)与阻力同除 am ⇒ u=ρ 时竖直合力恒为0(吃水精确),
     // 恢复力被 am 抑制(低密度物不会猛地弹出水面)。
-    float3 aDrag = -float3(vRel_px.xz * dXZ, vRel_px.y * dY)
+    float3 aDrag = -vRel_px * float3(dXZ, dY, dXZ)
                    - vRel_px * vM * (0.012 * uSub * am);
     float3 a = (float3(0.0, aB + gPx * (am - 1.0), 0.0) + aDrag) / am;
     return float4(a, uSub);

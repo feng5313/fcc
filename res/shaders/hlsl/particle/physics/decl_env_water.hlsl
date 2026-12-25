@@ -33,11 +33,11 @@ float4 hullOf(uint ty, uint vv) { return uHullParams[ty * 256u + vv]; }
 float4 oceanSurfAt(float2 iuv) {
     return uOceanSurfTex.SampleLevel(s0, saturate(iuv), 0.0);
 }
-// 水面事件: uint 槽。 [0]=计数, [4+4i ..]=float4(iuv.xy, σ米, 坑深米)。
+// 水面事件: [0]=计数, [4+4i ..]=float4(iuv.xy, 半径m, 波能/(ρgπr²))。
 // 不用整块 struct, 避开 D3D11 structured stride 2048B 上限。
 static const uint kWaterEvtCap = 256u;
 RWStructuredBuffer<uint> waterEvents : register(u6);
-void waterEvent(float2 iuv, float radiusM, float ampM, float kind) {
+void waterEvent(float2 iuv, float radiusM, float ampM) {
     uint ei;
     InterlockedAdd(waterEvents[0], 1u, ei);
     if (ei < kWaterEvtCap) {
@@ -51,6 +51,10 @@ void waterEvent(float2 iuv, float radiusM, float ampM, float kind) {
 float oceanAnchorV() {
     return (uOceanAlignD.w > 0.5 && uOceanHorizon >= 0.0)
          ? uOceanHorizon : uOceanAlignB.x;
+}
+// D.w=0 时 D.z 是波峰相速，不是水体流速。
+float oceanCurrentSpeed() {
+    return uOceanAlignD.w > 0.5 ? max(uOceanAlignD.z, 0.0) : 0.0;
 }
 float oceanTanHalfFov(float fovV) {
     return tan(max(fovV, 1e-4) * 0.5);
@@ -86,8 +90,17 @@ float2 oceanHitUV(float2 posScr, float floorYW) {
     return float2(posScr.x, floorYW) * uOceanAlignC.xy + uOceanAlignC.zw;
 }
 #ifdef WATER_CONTACT_CS
+int contactVariant(uint ty, uint type, float texIdxF) {
+    int tb = uTexBaseAt((int)min(ty, 63u));
+    if (tb < 0) return 0;
+    if (type == 3u && texIdxF >= uContactDynBase &&
+        (uPaperVariantCount <= 0 || texIdxF >= tb + uPaperVariantCount))
+        return clamp((int)texIdxF - (uContactDynBase - 10), 10, 15);
+    return clamp((int)texIdxF - tb, 0, 255);
+}
+
 // xy 为可见最低顶点的 RT 像素坐标，z 为投影比例。
-float3 meshWaterContact(uint ty, float texIdxF, float pit, float yaw,
+float3 meshWaterContact(uint ty, float texIdxF, int fvidx, float pit, float yaw,
                         float rol, float viewA, uint type, float3 center,
                         float scalePx, float shape, float seed, float seedN, float contactSpeed) {
     bool leafChain = type <= 3u;
@@ -97,11 +110,6 @@ float3 meshWaterContact(uint ty, float texIdxF, float pit, float yaw,
     int4 info = meshInfo[ti];
     int sv = info.x, nv = info.y;
     if (nv <= 0) return lowest;
-    int tb = uTexBaseAt(ti);
-    int fvidx = tb >= 0 ? clamp((int)texIdxF - tb, 0, 255) : 0;
-    if (type == 3u && texIdxF >= uContactDynBase && tb >= 0 &&
-        (uPaperVariantCount <= 0 || texIdxF >= tb + uPaperVariantCount))
-        fvidx = clamp((int)texIdxF - (uContactDynBase - 10), 10, 15);
     if (info.z < 0) {
         int off = ti * 258 + min(fvidx, -info.z - 1);
         sv += meshVarOff[off];
@@ -145,7 +153,7 @@ float3 meshWaterContact(uint ty, float texIdxF, float pit, float yaw,
     return lowest;
 }
 #endif
-// 冲击坑深 a = ½mv² / (ρw g π σ²)
+// 消费端按同一面积还原波能。
 float impactAmpM(float massKg, float vMs, float sigmaM) {
     float sig = max(sigmaM, 1e-4);
     float ke = 0.5 * max(massKg, 0.0) * vMs * vMs;
@@ -168,21 +176,45 @@ float particlePxPerM() {
             : (max(uCollision.w, uCollision2.x) / 1000.0);
     return 100.0 * max(k, 1e-3);
 }
-// 触水冲击: 半径/质量/落速 → 事件。precip 用真实毫米尺度, 其余用场景米。
-void emitImpactWave(float2 iuv, float sigmaM, float massKg, float vMs, float kind) {
+float sheetMassPerArea(uint type, int variant, float massSlider) {
+    float density = type == 0u ? 0.060 : type == 1u ? 0.036 : type == 2u ? 0.008 : 0.016;
+    if (type == 3u) density *= max(varParams[3 * 1024 + variant * 4 + 2].w, 0.05);
+    return density * max(abs(massSlider) / (type == 2u ? 0.03 : 1.6), 0.02);
+}
+// 薄片按展开面积和面密度估算质量；入水动能只取重力轴分量。
+void emitSheetImpact(uint type, int variant, float shape, float scalePx,
+                     float massSlider, float downPx, float2 iuv) {
+    float pxM = particlePxPerM();
+    float r = scalePx / pxM;
+    float area = 3.14159265 * r * r;
+    if (type <= 1u) {
+        area *= clamp(shape, 0.1, 1.5);
+    } else if (type == 3u) {
+        float4 paper = varParams[3 * 1024 + variant * 4];
+        if (paper.y > 0.0 && paper.z > 0.0)
+            area = 4.0 * r * r * paper.y * paper.z * paper.z;
+    }
+    float massKg = area * sheetMassPerArea(type, variant, massSlider);
+    float v = max(downPx, 0.0) / pxM;
+    // 柔性薄片的波能耦合估值 20%，强冲击在 1 mJ 附近平滑限幅。
+    float waveJ = 0.20 * 0.5 * massKg * v * v;
+    waveJ /= 1.0 + waveJ / 0.001;
+    if (waveJ > 0.0)
+        waterEvent(iuv, sqrt(area / 3.14159265), waveJ / (1000.0 * 9.81 * area));
+}
+
+void emitImpactWave(float2 iuv, float sigmaM, float massKg, float vMs) {
     if (vMs < 0.05 || massKg <= 0.0 || sigmaM <= 0.0) return;
     float amp = impactAmpM(massKg, vMs, sigmaM);
     amp = min(amp, max(2.0 * sigmaM, 0.02));
     if (amp < 1e-7) return;
-    waterEvent(iuv, sigmaM, amp, kind);
+    waterEvent(iuv, sigmaM, amp);
 }
 void emitParticleImpact(uint type, uint hv, uint sv, float size, float sizePx,
-                        float pxPerM, float massSlider, float vMs, float2 iuv,
-                        float kind) {
+                        float pxPerM, float massSlider, float vMs, float2 iuv) {
     float sigmaM;
     float massKg;
     float sizeMul = abs(massSlider);
-    pxPerM = particlePxPerM();
     if (type == 7u) {
         float Dm = 0.001 * clamp(0.6 + 0.20 * size, 0.5, 5.0);
         sigmaM = Dm * 0.5;
@@ -203,17 +235,10 @@ void emitParticleImpact(uint type, uint hv, uint sv, float size, float sizePx,
         sigmaM = Dm;
         massKg = 1000.0 * 3.14159265 / 6.0 * Dm * Dm * Dm;
     } else {
-        float pxPhys = particlePxPerM();
-        float rM = max(sizePx * 0.5 / pxPhys, 1e-4);
+        float rM = max(sizePx * 0.5 / pxPerM, 1e-4);
         sigmaM = rM;
         float rho = 400.0;
-        float thick = 0.002;
-        bool flat = (type <= 3u);
-        if (type == 0u) { rho = 150.0; thick = 0.0004; }
-        else if (type == 1u) { rho = 120.0; thick = 0.0003; }
-        else if (type == 2u) { rho = 40.0; thick = 0.0002; rM *= 2.5; sigmaM = rM; }
-        else if (type == 3u) { rho = 80.0; thick = 0.0002; }
-        else if (type == 4u && sv == 6u) { rho = 2500.0; rM = min(rM, 0.012); sigmaM = rM; }
+        if (type == 4u && sv == 6u) { rho = 2500.0; rM = min(rM, 0.012); sigmaM = rM; }
         else if (type == 4u && sv == 8u) { rho = 3000.0; rM = min(rM, 0.012); sigmaM = rM; }
         else if (type == 4u) { rho = 600.0; rM = min(rM, 0.008); sigmaM = rM; }
         else if (type == 5u) { rho = 600.0; rM = min(rM, 0.18); sigmaM = rM; }
@@ -221,17 +246,13 @@ void emitParticleImpact(uint type, uint hv, uint sv, float size, float sizePx,
         else if (type == 13u) { rho = 900.0; rM = min(rM, 0.015); sigmaM = rM; }
         else if (type == 16u) { rho = 300.0; rM = min(rM, 0.012); sigmaM = rM; }
         else if (type == 17u) { rho = 1.2; }
-        if (flat) massKg = rho * thick * 3.14159265 * rM * rM;
-        else massKg = rho * 4.0 / 3.0 * 3.14159265 * rM * rM * rM;
+        massKg = rho * 4.0 / 3.0 * 3.14159265 * rM * rM * rM;
         float defM = 1.0;
-        if (type == 0u || type == 1u || type == 3u) defM = 1.6;
-        else if (type == 2u) defM = 0.03;
-        else if (type == 7u) defM = 10.0;
-        else if (type == 8u) defM = (hv <= 3u) ? 0.1 : (hv <= 5u) ? 1.5 : 10.0;
+        if (type == 8u) defM = (hv <= 3u) ? 0.1 : (hv <= 5u) ? 1.5 : 10.0;
         else if (type == 13u) defM = 5.0;
         massKg *= max(abs(sizeMul) / max(defM, 1e-3), 0.02);
     }
-    emitImpactWave(iuv, sigmaM, massKg, vMs, kind);
+    emitImpactWave(iuv, sigmaM, massKg, vMs);
 }
 // 水上运动域最小离水高度m (#9888 风主令: 空中实体永远在3D水面以上;
 // 与 vs oceanTypeHeight 同值)
