@@ -1129,6 +1129,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     else if(type==2u) sizeMul = 2.5;   // #2657风主令: 轻飘物渲染倍率×5减半(#2594口径) — 面板大小参数不变
     // #2657风主令: 轻飘物三种气球(家族v6-8=vTexIdx 28..30, 同balloonDom判定源)再×1.5
     if(type==2u && texIdxF >= 28.0 && texIdxF <= 30.0) sizeMul *= 1.5;
+    // #3895风主令: 蒲公英/蒲公英2/萝藦(家族v0-2=vTexIdx 22..24)尺寸减半
+    if(type==2u && texIdxF >= 22.0 && texIdxF <= 24.0) sizeMul *= 0.5;
     #include "type/vs_fish_c.hlsl"
     if(type==8u){
         // 雪雹家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×

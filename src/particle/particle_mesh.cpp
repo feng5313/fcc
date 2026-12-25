@@ -311,7 +311,7 @@ ParticleMesh generateDandelionMesh(int seed) {
     }
 
     // --- 120根辐射绒�?(Fibonacci球面分布) ---
-    const int NUM_FIL = 60;
+    const int NUM_FIL = 120;   // #3895风主令: 绒毛密度加倍(60→120, 恢复注释"120根辐射绒毛"口径)
     const float goldenAngle = 2.39996323f; // radians
     for (int i = 0; i < NUM_FIL; i++) {
         float t = (float)(i + 0.5f) / NUM_FIL;
