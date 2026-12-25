@@ -13,6 +13,7 @@
 // ----------------------------------------------------------------------------
 #include "hlsl/common/sky_common.hlsl"
 #include "hlsl/common/deform_warp.hlsl"   // #2191 布料变形场 UV 校正
+#include "hlsl/common/ripple_projection.hlsl"
 
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
@@ -414,21 +415,19 @@ float lightCloudShadow(float2 xz, float3 L) {
     return lerp(1.0, occ, saturate(Ly * 2.5));
 }
 
-// 世界 xz → 交互波盒 UV (HPWater WorldPosToFluidUV: 盒心为原点, 边长 boxSize)
-float2 worldToRippleUV(float2 xz) {
-    return (xz - rippleBoxC) / max(rippleBoxSize, 1e-3) + 0.5;
-}
-
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
-// 海洋3D: 高度场定义在世界 XZ 盒 (HPWater 流体盒), 采样 xz - 平流偏移;
+// 网格使用位移前 XZ；全屏和波面信息图按落点的投影还原静水面。
 // 2D 回退: 图片 UV → HF 各向异性域, WRAP 环面。
-float3 interactionRipple(float2 iuv, float2 xz) {
+float3 interactionRipple(float2 iuv, float2 xz, int gridMode) {
     if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
     float dt_ = 2.0 / max(rippleRes, 8.0);
-    float h0, hP, hQ;
-    float2 g;
+    float h0 = 0.0, hP, hQ;
+    float2 g = 0.0;
     if (rippleBoxSize >= 1.0) {
-        float2 hf = worldToRippleUV(xz - r24.zw);
+        if (!gridMode) {
+            if (!ripplePlaneXZ(iuv, oceanHorizon, fovV, aspect, camH, xz)) return 0.0;
+        }
+        float2 hf = (rippleFieldXZ(xz, camH) - r24.zw - rippleBoxC) / rippleBoxSize + 0.5;
         if (any(hf < 0.0) || any(hf > 1.0)) return 0.0;
         // CLAMP: 世界盒有限域, 出界为静水 (HPWater 海绵层外无波)
         h0 = rippleTex.Sample(sampMask, hf).r;
@@ -547,7 +546,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         waveGrad = ws.grad;
         jacProxy = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
     }
-    float3 rip = interactionRipple(iuv, xzRest);
+    float3 rip = interactionRipple(iuv, xzRest, gridMode);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
 
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)

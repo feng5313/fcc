@@ -645,32 +645,18 @@ float s_softResetDamp = 0.92f;      // 软重置期间使用的 damp 值
 // ── 渲染抑制 (海洋水体模式): 仅仿真, 渲染由 dx11ocean 接管 ──
 bool s_renderSuppressed = false;
 
-// 图片UV → 世界水面 xz。网格 VS 用针孔投影 worldToImageUV, 此处取其逆:
-// tan(yaw)=(u-0.5)·2·tan(fovH/2), tan(pitch)=(horizon-v)·2·tan(fovV/2)。
-// 角度模型 skImageUVToRay 只用于全屏远场; 近场鼠标落在网格上, 必须与 xz0 同源。
-bool imageUVToWorldXZ(float iu, float iv, float dw, float dh,
-                      float& x, float& z) {
-    const float fovV = weather::params().fovVRad();
-    float hzv = s_evtPolicy.horizonV;
-    if (hzv < 0.0f) hzv = 0.0f;
-    if (hzv > 0.92f) hzv = 0.92f;
+// 与 common/ripple_projection.hlsl 同式：网格逆投影后按俯角校正横向采样。
+bool imageUVToRippleXZ(float iu, float iv, float dw, float dh,
+                       float& x, float& z) {
+    const float k = 2.0f * tanf(s_evtPolicy.fovV * 0.5f);
     const float asp = (std::max)(dw, 1e-4f) / (std::max)(dh, 1e-4f);
-    const float tY = tanf(fovV * 0.5f);
-    const float fovH = proj::fovFromVFov(fovV, asp);
-    const float tX = tanf(fovH * 0.5f);
-    const float yaw = atanf((iu - 0.5f) * 2.0f * tX);
-    const float pitch = atanf((hzv - iv) * 2.0f * tY);
-    if (pitch >= -0.001f) return false;
-    const float cp = cosf(pitch);
-    const float rdx = sinf(yaw) * cp;
-    const float rdy = sinf(pitch);
-    const float rdz = cosf(yaw) * cp;
-    const float camHc = (std::max)(weather::params().camHeight,
-                                   weather::Params::kCamHeightMin);
-    float t = camHc / -rdy;
-    if (t > 1600.0f) t = 1600.0f;
-    x = rdx * t;
-    z = rdz * t;
+    const float tanYaw = (iu - 0.5f) * k * (std::max)(asp, 1e-4f);
+    const float slope = (iv - s_evtPolicy.horizonV) * k;
+    if (slope <= 0.001f) return false;
+    const float h = s_evtPolicy.camH;
+    const float range = (std::min)(h / slope, 1600.0f / sqrtf(1.0f + slope * slope));
+    z = range / sqrtf(1.0f + tanYaw * tanYaw);
+    x = tanYaw * z * (range / sqrtf(range * range + h * h));
     return true;
 }
 
@@ -1649,8 +1635,8 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     CBDrop cb = {};
     if (s_worldOn && s_boxSize >= 1.0f) {
         float x0, z0, x1, z1;
-        if (!imageUVToWorldXZ(iu0, iv0, dw, dh, x0, z0)) return;
-        if (!imageUVToWorldXZ(iu1, iv1, dw, dh, x1, z1)) return;
+        if (!imageUVToRippleXZ(iu0, iv0, dw, dh, x0, z0)) return;
+        if (!imageUVToRippleXZ(iu1, iv1, dw, dh, x1, z1)) return;
         worldXZToRippleUV(x0, z0, cb.dropUV[0], cb.dropUV[1]);
         worldXZToRippleUV(x1, z1, cb.segEnd[0], cb.segEnd[1]);
         // 线段裁到世界盒: 起点出盒整段丢弃会把划水切成断点

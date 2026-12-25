@@ -4,6 +4,8 @@
 // t0 = waterEvents; u0 = 批落点槽; u1 = 计数
 // 海洋3D: 图片UV → 针孔逆投影世界XZ → 交互波盒 UV (HPWater 流体盒)
 // ============================================================================
+#include "hlsl/common/ripple_projection.hlsl"
+
 StructuredBuffer<uint> events : register(t0);
 static const uint kWaterEvtCap = 256u;
 
@@ -33,17 +35,6 @@ RWBuffer<uint> cnt : register(u1);
 
 float2 imgToHf(float2 iuv, float asp) {
     return (asp < 1.0) ? float2(iuv.x * asp, iuv.y) : float2(iuv.x, iuv.y / asp);
-}
-
-// 图片UV → 世界水面 xz (网格 VS 针孔投影 worldToImageUV 的逆)
-bool imageUVToWorldXZ(float2 iuv, out float2 xz) {
-    float tY = tan(fovV * 0.5);
-    float tanYaw = (iuv.x - 0.5) * 2.0 * tY * max(imgAspect, 1e-4);
-    float slope = (iuv.y - horizonV) * 2.0 * tY;
-    if (slope <= 0.001) return false;
-    float range = min(camH / slope, 1600.0 * rsqrt(1.0 + slope * slope));
-    xz = float2(tanYaw, 1.0) * (range * rsqrt(1.0 + tanYaw * tanYaw));
-    return true;
 }
 
 [numthreads(32, 1, 1)]
@@ -76,8 +67,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     if (worldOn > 0.5 && boxSize >= 1.0) {
         float2 xz;
-        if (!imageUVToWorldXZ(iuv, xz)) return;
-        hf = (xz - worldAdv - boxCenter) / boxSize + 0.5;
+        if (!ripplePlaneXZ(iuv, horizonV, fovV, imgAspect, camH, xz)) return;
+        hf = (rippleFieldXZ(xz, camH) - worldAdv - boxCenter) / boxSize + 0.5;
         if (any(hf < 0.0) || any(hf > 1.0)) return;
         radiusUV = max(Rm / boxSize, 2.0 / max(hfRes, 1.0));
     } else {

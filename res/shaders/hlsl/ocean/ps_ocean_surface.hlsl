@@ -55,7 +55,7 @@ float4 main(PS_IN i) : SV_Target {
     }
 
     // ── 交互波 (世界 XZ 盒高度场; 增益×2.0=细节级联量级) ──
-    float3 rip = interactionRipple(iuv, xz);
+    float3 rip = interactionRipple(iuv, xz, 0);
     float ripH = rip.z * rippleStr * 2.0;
 
     // ── 岸坡浅水衰减/截断 (与 vs_ocean_grid 同式) ──
