@@ -351,9 +351,9 @@ void setPrecipKind(int k) {
         if (g_liveApply) return;   // 实时天气接管: 不联动
         float covMin = 0.0f, denMin = 0.0f;
         switch (k) {
-            case 1:  covMin = 0.98f; denMin = 0.60f; break;  // 雨
-            case 3:  covMin = 0.98f; denMin = 0.55f; break;  // 雪
-            case 4:  covMin = 0.98f; denMin = 0.80f; break;  // 冰雹
+            case 1:  covMin = coverageFromRatio(0.96f); denMin = 0.60f; break;  // 雨
+            case 3:  covMin = coverageFromRatio(0.96f); denMin = 0.55f; break;  // 雪
+            case 4:  covMin = coverageFromRatio(0.96f); denMin = 0.80f; break;  // 冰雹
             default:
                 if (k == 0) {   // 关: 复位云量默认 (#2528; 默认值单一来源)
                     Params d;
