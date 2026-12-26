@@ -5943,6 +5943,15 @@ static int mainImpl(int argc, char** argv) {
     // ---- 获取屏幕尺寸 (粒子簇需要fbW/fbH且需在sidecar解析前kick) ----
     int fbW = GetSystemMetrics(SM_CXSCREEN);
     int fbH = GetSystemMetrics(SM_CYSCREEN);
+    // 性能诊断: FCC_TEST_FB_W/H 覆盖帧缓冲尺寸 (分辨率 scaling 曲线测量用)
+    {
+        const char* ew = fcc::envGet("FCC_TEST_FB_W");
+        const char* eh = fcc::envGet("FCC_TEST_FB_H");
+        if (ew && *ew && eh && *eh) {
+            int tw = atoi(ew), th = atoi(eh);
+            if (tw >= 320 && th >= 240) { fbW = tw; fbH = th; }
+        }
+    }
     vacc::setScreenSize((float)fbW, (float)fbH);
 
     // 粒子owner=主线程: lua worker线程的粒子RPC(particleRunOnOwner)经

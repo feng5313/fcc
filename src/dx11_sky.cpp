@@ -4879,10 +4879,16 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
             }
         }
     }
-    // (#3072③) **光照生效(昼夜/闪电打光)时不做 bbox scissor**: scissor 底边处 ps_sky 输出
-    // (lerp(sceneG,skyOut,blend))与带外 ps_light 写的内容不连续 → 横贯全宽的暗线; 单纯
-    // 加大外扩只是把缝搬走。光照≈0(白天等效直通)时保留 #2316 scissor 优化。
-    if (cb.lightInfluence > 0.001f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
+    // 光照生效时保留天空 bbox scissor: 边界处 m≈0 → ps_sky 输出=sceneG=带外
+    // ps_light 值 (快照经 #2873 整图 bbox 同步 ≡ 主 RT), 数学连续。
+    // FCC_SKY_SCISSOR_LIT=0 → 回退 #3072③ 全屏形态 (暗线 A/B 开关)。
+    if (cb.lightInfluence > 0.001f && skyScX >= 0) {
+        static const bool noScissorLit = [] {
+            const char* e = fcc::envGet("FCC_SKY_SCISSOR_LIT");
+            return e && *e && *e == '0';
+        }();
+        if (noScissorLit) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
+    }
     // (#3072③) scissor/光照诊断快照 (env 只读, 定位硬横线归属)
     registerSkyAbEnv();
     if (s_abNoScissor > 0.5f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }

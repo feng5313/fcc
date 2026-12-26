@@ -1271,32 +1271,14 @@ float4 main(PS_IN i) : SV_Target {
         float3 pBase = rd * (cloudAltM / rdy);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
         float2 uvw = cduv * dims - 0.5;
-        float2 fl = floor(uvw);
-        float2 f = uvw - fl;
-        // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
-        float2 f2 = f * f;
-        float2 f3 = f2 * f;
-        float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
-                            3.0 * f3.x - 6.0 * f2.x + 4.0,
-                           -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
-                            f3.x) / 6.0;
-        float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
-                            3.0 * f3.y - 6.0 * f2.y + 4.0,
-                           -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
-                            f3.y) / 6.0;
         float4 cl = 0.0;
         if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)。
         // ⚠️ #2281 I5 原条件 aqMode<1.5 写反 — 低档走了 B-spline 16 采样,
         // Mid/High 反走双线性 = 高档画质意外降级 5 天。修复 + 中低档
         // (Low 512²/Mid 768² dome)统一双线性: dome 降分后 B-spline 增益
         // 微弱, 采样 16→1 = 合成端上采样质量与档位联动
-        [unroll] for (int yy = 0; yy < 4; yy++) {
-            float4 row = 0.0;
-            [unroll] for (int xx = 0; xx < 4; xx++)
-                row += cw[xx] * cloudTex.Sample(samp,
-                    (fl + float2(xx, yy) + 0.5) / dims);
-            cl += ch[yy] * row;
-        }
+            // 双线性硬件 4 采样等价实现 (skBspline4x4), 采样 16→4
+            cl = skBspline4x4(cloudTex, samp, uvw, dims);
         } else {
             // (#2316令1) 中低档: 双线性单采样 (dome 降分本糊, B-spline
             // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
@@ -1327,25 +1309,7 @@ float4 main(PS_IN i) : SV_Target {
                        * dims - 0.5;
             float4 cp = 0.0;
             if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
-            float2 fl2 = floor(puv);
-            float2 g = puv - fl2;
-            float2 g2 = g * g;
-            float2 g3 = g2 * g;
-            float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
-                                 3.0 * g3.x - 6.0 * g2.x + 4.0,
-                                -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
-                                 g3.x) / 6.0;
-            float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
-                                 3.0 * g3.y - 6.0 * g2.y + 4.0,
-                                -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
-                                 g3.y) / 6.0;
-            [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
-                float4 row2 = 0.0;
-                [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
-                    row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
-                        (fl2 + float2(xx2, yy2) + 0.5) / dims);
-                cp += ch2[yy2] * row2;
-            }
+                cp = skBspline4x4(cloudPrevTex, samp, puv, dims);   // 16→4 采样
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(

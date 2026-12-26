@@ -5587,26 +5587,36 @@ void dx11Present(int syncInterval) {    // (#2345) 首帧呈现时刻 — 启动
                 // (#3363根修) 遮挡自适应: 挂起态 Present(0) 立即交回(不再挂 DWM
                 // 合成队列), 主循环由 dx11PresentStalled() 抬 30fps 地板
                 int syncEff = (s_presentStallFrames > 0) ? 0 : syncInterval;
-                g_dx11.swapChain->Present(syncEff, pflags);
+                // sync=0 时带 DO_NOT_WAIT: flip 模型队列满(MaxLatency 在途)时
+                // 无标志 Present(0) 阻塞至 DWM retire, 高帧率提交下偶发 ≥80ms
+                // → 下方误判遮挡 → 30fps 地板死循环(自定义上限档 fpsMode=1 实测)。
+                // 队列满=无需再提交(屏幕保持在途帧), 跳过本帧与 pmode2 语义一致。
+                UINT pflagsWait = (syncEff == 0) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
+                HRESULT _hrP = g_dx11.swapChain->Present(syncEff, pflags | pflagsWait);
                 double _pMs = platformGetTime() - _p0;
-                if (_pMs > 0.080) {   // 挂起帧(≥80ms = DWM 跳合成特征)
-                    if (s_presentStallFrames < 2)
-                        LOGI("[P9] Present挂起%.0fms → 遮挡自适应(Present(0)+30fps地板)\n",
-                             _pMs * 1000.0);
-                    s_presentStallFrames = 600;   // ~10s维持(@30fps), 恢复可见快速退避
-                } else if (_pMs < 0.020 && s_presentStallFrames > 0) {
-                    s_presentStallFrames--;   // 恢复可见: 逐步退回 vsync 节律
-                }
-                pkdiag::p0Result(_pMs);
-                presented = true;
-                // (#2703) 拖动延迟测量链③呈现完成(pmode0路径) — 旧版仅
-                // pmode2 有打点, fpsMode=1(自定义上限, 用户最常用)恒走
-                // 此分支 → drag.mouseToPresentMs 恒 0 (xin 4K 实测)。
-                {
-                    extern double g_dragPresentT;
-                    extern double g_dragMouseT;
-                    if (g_dragMouseT > 0.0)
-                        g_dragPresentT = platformGetTime();
+                if (_hrP == DXGI_ERROR_WAS_STILL_DRAWING) {
+                    // 队列满: 本帧未提交, 不计挂起/不计 presented
+                    pkdiag::p0Result(_pMs);
+                } else {
+                    if (_pMs > 0.080) {   // 挂起帧(≥80ms = DWM 跳合成特征)
+                        if (s_presentStallFrames < 2)
+                            LOGI("[P9] Present挂起%.0fms → 遮挡自适应(Present(0)+30fps地板)\n",
+                                 _pMs * 1000.0);
+                        s_presentStallFrames = 600;   // ~10s维持(@30fps), 恢复可见快速退避
+                    } else if (_pMs < 0.020 && s_presentStallFrames > 0) {
+                        s_presentStallFrames--;   // 恢复可见: 逐步退回 vsync 节律
+                    }
+                    pkdiag::p0Result(_pMs);
+                    presented = true;
+                    // (#2703) 拖动延迟测量链③呈现完成(pmode0路径) — 旧版仅
+                    // pmode2 有打点, fpsMode=1(自定义上限, 用户最常用)恒走
+                    // 此分支 → drag.mouseToPresentMs 恒 0 (xin 4K 实测)。
+                    {
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0)
+                            g_dragPresentT = platformGetTime();
+                    }
                 }
             }
         }
