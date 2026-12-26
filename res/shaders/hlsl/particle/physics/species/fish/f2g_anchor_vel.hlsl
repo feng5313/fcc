@@ -22,10 +22,14 @@
                     anchorF = pos;
                 }
                 // 成员按剩余时间和队形点距离配速，落后最多追到 1.5 倍群速。
-                if(followF && haveGoal && !restOn6 && !soundLegF && p.extra2.w < 0.0){
+                // 声浪航段保持群速，靠近队形点时不降到下限。
+                if(followF && haveGoal && !restOn6 && p.extra2.w < 0.0){
                     float remainG = max(-p.extra2.w - time, dt);
                     float needG = distance(pos, goalP) / remainG;
-                    paceSp = clamp(needG, schoolFloor, schoolPace * 1.5);
+                    if(soundLegF || soundEvtW)
+                        paceSp = clamp(max(needG, schoolPace), schoolPace, schoolPace * 1.5);
+                    else
+                        paceSp = clamp(needG, schoolFloor, schoolPace * 1.5);
                 }
                 // 头鱼: 已入群, 不落群, 速度锁在巡游档.
                 // schoolPace已统一(去wobSp)=头鱼恒群速, 不领跑脱群

@@ -226,12 +226,14 @@
                 float edgeSpeedF = max(roomF, 0.0) / (remainingF + radiusF / paceSp);
                 speedGoalF = min(paceSp, max(edgeSpeedF, schoolFloor));
                 if(fishCruiseF > 115.0) speedGoalF = max(speedGoalF, 0.72 * maxSpdF);
-                if(wmOn6 && !flowOnF){
+                if(wmOn6 && !flowOnF && !soundLegF){
                     float lookF = radiusF + 0.5 * paceSp;
                     float3 probeF = pos + float3(forwardF, 0.0) * lookF;
                     if(waterAt3P(probeF, fishViewCe, fishViewSe) < 0.75)
                         speedGoalF = 0.0;
                 }
+                if(soundLegF && isSchool)
+                    speedGoalF = max(speedGoalF, schoolPace);
             }
             if(escRun6 || attOn){
                 float burstF = 0.35 + 0.65 * smoothstep(0.0, 120.0 * pxS, distF);
