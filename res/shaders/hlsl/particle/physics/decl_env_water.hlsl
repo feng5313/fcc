@@ -207,9 +207,8 @@ void emitSheetImpact(uint type, int variant, float shape, float scalePx,
     }
     float massKg = area * sheetMassPerArea(type, variant, massSlider);
     float v = max(downPx, 0.0) / pxM;
-    // 柔性薄片的波能耦合估值 20%，强冲击在 1 mJ 附近平滑限幅。
-    float waveJ = 0.20 * 0.5 * massKg * v * v;
-    waveJ /= 1.0 + waveJ / 0.001;
+    float waveJ = massKg * v * v;
+    waveJ /= 1.0 + waveJ / 0.01;
     if (waveJ > 0.0)
         waterEvent(iuv, sqrt(area / 3.14159265), waveJ / (1000.0 * 9.81 * area));
 }

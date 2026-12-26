@@ -78,7 +78,7 @@ TypeParams getDefaultParams(ParticleType type) {
             // 落叶柳叶实测参数 (所有落叶/花瓣/纸片统一)
             // #2902风主令: 风感度统一0~2线性, 全类型默认1.0(=旧观感基准)
             p.windFactor = 1.0f;
-            p.sizeBase = 12.0f;
+            p.sizeBase = 6.0f;  // #3957风主令: 落叶大小减半(12→6)
             p.sizeVariance = p.sizeBase * 0.125f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
