@@ -451,7 +451,12 @@ float4 interactionRipple(float2 iuv, float2 xz, int gridMode) {
         hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r - h0;
         hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r - h0;
     }
-    result.xy += clamp(float2(hP, hQ) / dt_, -1.5, 1.5) * rippleStr * 0.55;
+    // 先压缩梯度动态范围，再将 0~20 映射到法线可分辨的斜率区间。
+    // 弱波保留原增益，强波按向量长度限幅，保持传播方向。
+    float2 grad = float2(hP, hQ) * (0.55 / dt_);
+    const float maxSlopePerUnit = 1.5 / 20.0;
+    result.xy += grad * (rippleStr * rsqrt(1.0 + dot(grad, grad) /
+                                          (maxSlopePerUnit * maxSlopePerUnit)));
     result.z = h0;
     result.w += h0 * rippleStr * 2.0;
     return result;

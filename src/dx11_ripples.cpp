@@ -582,7 +582,7 @@ ID3D11ShaderResourceView* s_evtInSrv = nullptr;     // 粒子 waterEvents SRV (m
 WaterEvtPolicy s_evtPolicy;
 bool s_evtPending = false;                          // 本帧待展开 (清零于 flush)
 long s_evtFrames = 0;                               // 已展开帧数 (诊断: 纯GPU链活体自证)
-long long s_evtLastStep = -1000000000LL;            // #3375 最近GPU粒子触水事件展开的仿真步 (初值极旧=无事件)。GPU落点不登记s_scWaves, 海洋闲置旁路以此步龄判定残波是否已衰减
+static float s_oceanEnvelope = 0.0f;  // 最近一次注入后的相对振幅包络
 
 // #3016 注入批门 — 资源齐备即「CPU批 + GPU事件」单次全幅 draw。旧门
 // (batchGateCommon) 排除海洋档 ⇒ 海洋每落点一次全屏 RG32F pass(叶2+器4=6/帧)
@@ -1470,7 +1470,7 @@ static void flushBatchDrops(const ImageXform& xf) {
         if (!s_warned) { s_warned = true; dbgPrint("[ripples#3016] 事件展开资源未就绪(CS/SRV缺失), 粒子触水事件不注入\n"); }
     }
     const bool evt = wantEvt && expandWaterEvents(xf);
-    if (evt) s_evtLastStep = s_simSteps;   // #3375 记录GPU触水事件仿真步 (海洋闲置旁路判残波衰减)
+    if (evt && s_worldOn) s_oceanEnvelope = 1.0f;
     s_evtPending = false;
     if (s_batchDropN <= 0 && !evt) return;
     if (!batchInjectOk()) { s_batchDropN = 0; return; }
@@ -1692,6 +1692,12 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // 保证初始波形覆盖≥2 texel → 平滑圆形而非单texel激活
     const float minRadiusUV = 2.0f / (float)s_res;
     if (radiusUV < minRadiusUV) radiusUV = minRadiusUV;
+    if (s_worldOn) {
+        // 高斯源尺度决定波长。鼠标源最小半径为一个网格，其他波源不变。
+        if (kind && (strcmp(kind, "click") == 0 || strcmp(kind, "move") == 0))
+            radiusUV *= 0.5f;
+        s_oceanEnvelope = 1.0f;
+    }
     cb.radiusX = radiusUV;
     cb.radiusY = radiusUV;
     cb.strength = strength;
@@ -2677,7 +2683,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 节能档粒子仍在更新，触水事件只在下一次物理清零前有效。
     const bool rippleGateOk = dynmode::isStatic()
         ? dynmode::lineFxUpdateGate()
-        : dynmode::consumeRenderTrigger() || particleWavesActive();
+        : dynmode::consumeRenderTrigger() || oceanWavesActive();
     if (!viewChanged && s_frameLastT >= 0.0 && dynmode::oceanSkyGated() &&
         !rippleGateOk) {
         s_simLastTime = tNow;
@@ -2711,7 +2717,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         // #2429续2: 波池非空=有波在寿命期内显示中, 物理上不允许清场
         // (冰雹4.2/s÷30Hz消费≈87%执行帧队列瞬时空→wake失效, 曾导致
         // 衰减中的波被抹零="经常完全没有")
-        if (s_lowMode && !wake && idleFor > kLowIdleAfterSec && s_lowPoolN == 0) {
+        if (s_lowMode && !oceanWavesActive() && !wake && idleFor > kLowIdleAfterSec && s_lowPoolN == 0) {
             if (!s_lowIdle) {
                 dbgPrint("[ripples#2429] 闲置旁路: 波源静默>%.1fs, 清场\n",
                          kLowIdleAfterSec);
@@ -3110,7 +3116,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     D3D11_RECT lowUpdR = {};
     const D3D11_RECT* lowUpdP = nullptr;
     bool lowSimSkip = false;
-    if (s_lowMode) {
+    if (s_lowMode && !s_worldOn) {
         // 入档宽限: 高档期注入的遗留波不在池内 (union 不含 = 会冻结在可见
         // 幅值) — 宽限期内恒全幅 update, 遗留波沿同一 hd 曲线自然衰减到
         // 不可见后才切区域化。(#2532) 双条件收口: 墙钟 3s 且 仿真步
@@ -3168,40 +3174,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             lowUpdP = &lowUpdR;
         }
     } else {
-        // #3375 海洋模式闲置旁路: 海洋真渲染时2D水波渲染已抑制(setRenderSuppressed),
-        // 仿真仍每帧全幅updateSim(res≤1024)。全空闲无波源时场经heightDamp已衰减至
-        // 不可见, 步进平场纯浪费 → 跳过。条件=无待处理落点+无click锁存+s_scWaves无
-        // 活跃波(evictSteps同#3103)+evictSteps步内无GPU粒子触水事件(GPU落点不登记
-        // s_scWaves, 以s_evtLastStep步龄追踪, 防粒子消失后残波冻结)。鼠标/点击注入
-        // 当场登记s_scWaves→anyActive自动唤醒。海洋不做scissor区域化(WRAP语义保留)。
-        static bool s_oceanIdleSkip = false;   // 闲置旁路状态: 转换诊断(#3375, --debug可见)
-        bool oceanSkip = false;
-        if (s_pendingDrops.empty() && !s_clickLatch) {
-            float hd = dampToHeightDamp(damp);
-            long long evictSteps = (hd >= 1.0f) ? (long long)4e9 :
-                (long long)(logf(0.02f) / logf(hd));
-            if (evictSteps < 64) evictSteps = 64;
-            bool anyActive = false;
-            for (int i = 0; i < 256; i++) {
-                if (s_scWaves[i].r0 <= 0.0f) continue;   // 空槽
-                long long ageSt = s_simSteps - s_scWaves[i].step0;
-                if (ageSt < 0 || ageSt > evictSteps) continue;   // 已衰减不可见
-                anyActive = true;
-                break;
-            }
-            bool evtFresh = (s_simSteps - s_evtLastStep) <= evictSteps;
-            oceanSkip = !anyActive && !evtFresh && !particleWavesActive();
-        }
-        if (oceanSkip) {
-            lowSimSkip = true;   // 场平+无GPU事件 → 跳过仿真(质量无损)
-            if (!s_oceanIdleSkip) {
-                dbgPrint("[ripples#3375] 海洋闲置旁路: 无活跃波+无GPU触水事件, 跳过仿真 res=%d\n", s_res);
-                s_oceanIdleSkip = true;
-            }
-        } else if (s_oceanIdleSkip) {
-            dbgPrint("[ripples#3375] 海洋唤醒: 波源活跃, 恢复仿真\n");
-            s_oceanIdleSkip = false;
-        }
+        // 海洋全幅传播，CPU 和 GPU 波源共用同一个衰减周期。
+        lowSimSkip = s_worldOn && !oceanWavesActive();
     }
     // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
     // 子步上限: 每子步是整张 RTV pass; res≤1024 档 4→12 (#9745十四轮b:
@@ -3261,7 +3235,17 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (steps >= kMaxSteps) s_simAccum = 0.0;
     }
     }
-    if (s_worldOn) rebaseWorldAdv();
+    if (s_worldOn) {
+        rebaseWorldAdv();
+        if (steps > 0 && s_oceanEnvelope > 0.0f) {
+            // 振荡模态每步衰减 sqrt(hd*damp)，慢变高度分量按 hd 衰减。
+            const float hd = dampToHeightDamp(damp);
+            const float decay = (std::max)(hd, std::sqrt(hd * damp));
+            s_oceanEnvelope *= std::pow(decay, (float)steps);
+            // 最大强度下也留足梯度增益余量；归零双缓冲后才休眠。
+            if (s_oceanEnvelope < 1e-7f) clearHeightField();
+        }
+    }
     }  // (#2514) rplSim scope
 
     // 海洋水体模式: 渲染抑制 — 只仿真(落点/传播), 水面像素由 dx11ocean
@@ -3394,8 +3378,8 @@ void getAdvUV(float out[2]) {   // #10288 涟漪HF累计平流偏移 (ocean CB r
 
 bool worldSpaceActive() { return s_worldOn && s_boxSize >= 1.0f; }
 
-bool particleWavesActive() {
-    return s_renderSuppressed && (s_evtPending || s_simSteps - s_evtLastStep <= 180);
+bool oceanWavesActive() {
+    return s_renderSuppressed && (s_evtPending || s_oceanEnvelope > 0.0f);
 }
 
 void getWorldBox(float centerXZ[2], float sizeXZ[2]) {
@@ -3477,7 +3461,7 @@ void requestSoftReset(float durationSec, float decayVfxD) {
 }
 
 void clearHeightField() {
-    s_evtLastStep = -1000000000LL;
+    s_oceanEnvelope = 0.0f;
     s_evtPending = false;
     if (!g_dx11.context) return;
     // 清零双高度场 RTV (ping-pong 两块都要清, 否则读/写块残留)

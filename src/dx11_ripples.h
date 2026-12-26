@@ -158,8 +158,8 @@ void getAdvUV(float out[2]);
 
 /// 海洋3D: 高度场是否为世界 XZ 盒 (HPWater 流体盒)
 bool worldSpaceActive();
-/// 触水批到达或仍在传播，节能档也需刷新水面。
-bool particleWavesActive();
+/// 鼠标、粒子等波源仍在传播，节能档也需刷新水面。
+bool oceanWavesActive();
 /// 世界盒中心 xz / 边长 m (非世界模式 size=0)
 void getWorldBox(float centerXZ[2], float sizeXZ[2]);
 /// 世界盒平流累计偏移 m (消费端 xz-adv 采样)

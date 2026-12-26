@@ -1062,9 +1062,13 @@ void frame(float rainIntensity) {
     static bool hadRain = false;
     const bool rainChanged = hadRain != (rainIntensity > 0.0f);
     hadRain = rainIntensity > 0.0f;
-    const bool liveWater = ecoFlowAnimOn() || hadRain || dx11ripples::particleWavesActive();
+    static bool hadWaves = false;
+    const bool waves = dx11ripples::oceanWavesActive();
+    const bool wavesChanged = waves != hadWaves;
+    hadWaves = waves;
+    const bool liveWater = ecoFlowAnimOn() || hadRain || waves;
     const bool ecoWaterFrame = dynmode::isEco() && !trig && ocFrozenHit(xf) &&
-        (rainChanged || (liveWater && (++s_ecoFlowTick % kEcoFlowDecim) == 0));
+        (rainChanged || wavesChanged || (liveWater && (++s_ecoFlowTick % kEcoFlowDecim) == 0));
     const bool ecoFlowFrame = ecoWaterFrame && ecoFlowAnimOn();
     if (gated && !trig && !ecoWaterFrame && ocFrozenHit(xf) && !sbClothMotionActive()) {
         ocFrozenReplay();
