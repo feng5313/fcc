@@ -47,7 +47,7 @@ cbuffer CB : register(b0) {
     float4 r25;  // #2218 v5: x=级联0水平位移增益, y=级联1 (choppy滑条物理场)
                  // w=交互波世界盒边长 m (0=图片UV 2D 高度场)
     float4 r26;  // #3028 x=太阳视直径(度 sunDiskSize), y=月亮视直径(度 moonDiskSize),
-                 // zw=交互波世界盒中心 xz m
+                 // zw=图片 UV 到交互波场 UV 的缩放，偏移见 r24.zw
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -114,7 +114,6 @@ cbuffer CB : register(b0) {
 #define deformDiv    r23.y    // #2191 deform 网格分度
 #define flowXZ       r24.xy   // #2209 水流速度向量 m/s 世界xz (含方向)
 #define rippleBoxSize r25.w   // 交互波世界盒边长 m; 0=图片UV 高度场
-#define rippleBoxC    r26.zw  // 交互波世界盒中心 xz m
 // #2218 水流平流偏移 = r23.zw (CPU 每帧积分 u·dt, 仿涟漪 r24.zw 模式):
 // 旧式 flowXZ·time 乘法在拖流速滑条时 u 突变 → 偏移瞬跳 Δu·t 整场瞬移;
 // 积分式换速只改变后续增量, 波面连续。输运速度=flowSpeed 纯值
@@ -418,32 +417,31 @@ float lightCloudShadow(float2 xz, float3 L) {
 #include "hlsl/ocean/rain_impact.inc.hlsl"
 
 // xy=合成法线扰动，z=常规波原始高度（泡沫），w=合成波高（米）。
-float4 interactionRipple(float2 iuv, float2 xz, int gridMode) {
+float4 interactionRipple(float2 iuv) {
     float4 result = 0.0;
     if (rainIntensity > 0.0) result.xyw = rainImpact(iuv);
     if (rippleOn < 0.5) return result;
     float dt_ = 2.0 / max(rippleRes, 8.0);
     float h0 = 0.0, hP = 0.0, hQ = 0.0;
     if (rippleBoxSize >= 1.0) {
-        // 触点位于投影后的可见水面。中心差分保证环心不随差分步长偏移。
-        float2 uv = impactFieldUV(iuv, oceanHorizon, fovV, aspect, camH, rippleBoxSize, r24.zw);
+        // 两层共用同一采样中心，中心差分不引入半步相位偏移。
+        float2 uv = rippleFieldUV(iuv, r26.zw, r24.zw);
+        if (any(uv < 0.0) || any(uv > 1.0)) return result;
         float2 dx = float2(dt_ * 0.5, 0.0);
         float2 dy = dx.yx;
-        float2 slope = float2(
-            rippleTex.SampleLevel(sampMask, uv + dx, 0).b - rippleTex.SampleLevel(sampMask, uv - dx, 0).b,
-            rippleTex.SampleLevel(sampMask, uv - dy, 0).b - rippleTex.SampleLevel(sampMask, uv + dy, 0).b
-        ) / (dt_ * rippleBoxSize);
-        // 亚毫米扰动只放大光学响应，强冲击平滑限幅；浮力保持米制。
+        float2 h = rippleTex.SampleLevel(sampMask, uv, 0).rb;
+        float2 gx = rippleTex.SampleLevel(sampMask, uv + dx, 0).rb
+                  - rippleTex.SampleLevel(sampMask, uv - dx, 0).rb;
+        float2 gy = rippleTex.SampleLevel(sampMask, uv - dy, 0).rb
+                  - rippleTex.SampleLevel(sampMask, uv + dy, 0).rb;
+        float2 slope = float2(gx.y, gy.y) / (dt_ * rippleBoxSize);
         float2 optical = slope * 850.0;
         result.xy += optical * rsqrt(1.0 + dot(optical, optical) / (0.48 * 0.48));
-        result.w += rippleTex.SampleLevel(sampMask, uv, 0).b;
+        result.w += h.y;
         if (rippleStr <= 0.0) return result;
-        if (!gridMode && !ripplePlaneXZ(iuv, oceanHorizon, fovV, aspect, camH, xz)) return result;
-        float2 hf = (rippleFieldXZ(xz, camH) - r24.zw - rippleBoxC) / rippleBoxSize + 0.5;
-        if (any(hf < 0.0) || any(hf > 1.0)) return result;
-        h0 = rippleTex.SampleLevel(sampMask, hf, 0).r;
-        hP = rippleTex.SampleLevel(sampMask, hf + float2(dt_, 0), 0).r - h0;
-        hQ = h0 - rippleTex.SampleLevel(sampMask, hf + float2(0, dt_), 0).r;
+        h0 = h.x;
+        hP = gx.x;
+        hQ = gy.x;
     } else {
         if (rippleStr <= 0.0) return result;
         float2 hf = imageToHf(iuv, aspect) - r24.zw;
@@ -528,7 +526,6 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     // xzW 的全部消费点均为水面固有属性, 均应平流; 常数偏移不动 ddx/ddy)。
     // 与 vs_ocean_grid 顶点位移采样域同源平移 = 几何波峰/法线/泡沫对齐。
     // 不平流: xzPhys (云影物理点)/iuv (mask/岸距场/折射/SSR 图片空间)。
-    float2 xzRest = xzW;   // 交互波世界盒采样用未平流平面 xz
     xzW -= flowOff;
     // 采样域增益: 全屏=视觉增益(无几何位移, 假坡度×5 补观感); 网格=真顶点
     // 位移已承担大尺度起伏, 法线增益取 2.4 让光照响应与位移几何匹配
@@ -559,7 +556,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         waveGrad = ws.grad;
         jacProxy = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
     }
-    float4 rip = interactionRipple(iuv, xzRest, gridMode);
+    float4 rip = interactionRipple(iuv);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
 
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)

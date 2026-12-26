@@ -39,7 +39,7 @@ cbuffer CB : register(b0) {
                  // z=ring0 网格 cell 米 (含画质倍率, VS 位移 mip 低通用),
                  // w=交互波世界盒边长 m
     float4 r26;  // #3028 x=太阳视直径(度), y=月亮视直径(度),
-                 // zw=交互波世界盒中心 xz m (VS不用)
+                 // zw=图片 UV 到交互波场 UV 的缩放 (VS不用)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw

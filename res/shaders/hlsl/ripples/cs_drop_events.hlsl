@@ -10,7 +10,7 @@ StructuredBuffer<uint> events : register(t0);
 static const uint kWaterEvtCap = 256u;
 
 cbuffer CB : register(b0) {
-    float2 adv;            // 2D: HF 平流; 世界盒: 不用 (worldAdv 另槽)
+    float2 adv;            // 2D: HF 平流; 世界盒: 不用 (平流已计入 fieldOffset)
     float imgAspect;       // 图片 dw/dh
     float imgLenPx;        // max(dw,dh) — 半径 px→HF UV 归一
     float imgDh;           // 图片显示高 px (海洋世界半径→像素换算分母)
@@ -25,8 +25,8 @@ cbuffer CB : register(b0) {
     float oceanWorld;      // 1=海洋3D真渲染消费
     float worldOn;         // 1=高度场为世界 XZ 盒
     float boxSize;         // 世界盒边长 m
-    float2 boxCenter;      // 世界盒中心 xz m
-    float2 worldAdv;       // 世界盒平流累计偏移 m
+    float2 fieldScale;
+    float2 fieldOffset;
     float4 padW;           // 96B
 };
 
@@ -58,7 +58,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float amplitude, invWidthUV;
     float2 hf;
     if (worldOn > 0.5 && boxSize >= 1.0) {
-        hf = impactFieldUV(iuv, horizonV, fovV, imgAspect, camH, boxSize, worldAdv);
+        hf = rippleFieldUV(iuv, fieldScale, fieldOffset);
         if (any(hf < 0.0) || any(hf > 1.0)) return;
         // 零净排水波包 h=A(q-1)exp(-q)，q=r²/w²，主波长 λ=πw。
         // 接触半径与两格采样宽度按方差合成。

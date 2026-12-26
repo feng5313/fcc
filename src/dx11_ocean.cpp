@@ -114,7 +114,7 @@ struct CBOcean {
     float camGridX, camGridZ, gridOn, gridRadius;     // r22 (#2180 网格pass: 虚拟眼正下方世界xz / grid开关 / 覆盖半径m)
     float deformOn, deformDiv, ohPad2[2];             // r23 (#2191 布料变形场跟随)
     float flowVX, flowVZ;                     // r24.xy #2209 流速向量(m/s 世界xz)
-    float rippleAdvU, rippleAdvV;             // r24.zw #10288 涟漪HF累计平流偏移
+    float rippleOffset[2];             // r24.zw #10288 涟漪HF累计平流偏移
                                               // (HF UV; 消费端 -offset 采样=零扩散)
     float horizGain[2], hgPad[2];             // r25 #2218 v5: x=级联0水平位移增益
                                               // (作用于物理场, choppy滑条), y=级联1
@@ -1177,24 +1177,9 @@ void frame(float rainIntensity) {
         float fdir = p.flowDir * 3.14159265f / 180.0f;
         cb.flowVX = sinf(fdir) * p.flowSpeed;
         cb.flowVZ = cosf(fdir) * p.flowSpeed;
-        float adv[2] = {0.0f, 0.0f};
-        if (dx11ripples::worldSpaceActive()) {
-            dx11ripples::getWorldAdv(adv);
-            float boxC[2] = {0, 0}, boxS[2] = {0, 0};
-            dx11ripples::getWorldBox(boxC, boxS);
-            cb.rippleAdvU = adv[0];
-            cb.rippleAdvV = adv[1];
-            cb.hgPad[1] = boxS[0];
-            cb.pad26[0] = boxC[0];
-            cb.pad26[1] = boxC[1];
-        } else {
-            dx11ripples::getAdvUV(adv);
-            cb.rippleAdvU = adv[0];
-            cb.rippleAdvV = adv[1];
-            cb.hgPad[1] = 0.0f;
-            cb.pad26[0] = 0.0f;
-            cb.pad26[1] = 0.0f;
-        }
+        cb.hgPad[1] = dx11ripples::getFieldTransform(cb.pad26, cb.rippleOffset);
+        if (!dx11ripples::worldSpaceActive())
+            dx11ripples::getAdvUV(cb.rippleOffset);
     }
     // r23.zw: 水流平流累计偏移 (CPU 每帧积分 u·dt)。wrap 周期=7×tile0
     // (=25×tile1, 两级联均为整数周期) — wrap 瞬间纹样无缝; 非 tile 整数倍

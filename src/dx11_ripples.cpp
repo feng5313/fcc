@@ -308,8 +308,8 @@ struct CBEvtExpand {
     float oceanWorld;
     float worldOn;       // 1=高度场为世界 XZ 盒
     float boxSize;       // 世界盒边长 m
-    float boxCenter[2];  // 世界盒中心 xz m
-    float worldAdv[2];   // 世界盒平流累计偏移 m
+    float fieldScale[2];
+    float fieldOffset[2];
     float padW[4];
 };
 static_assert(sizeof(CBEvtExpand) == 96, "CBEvtExpand = 24×float = 96B");
@@ -344,7 +344,8 @@ int s_dropDiagLeft = 0; // 前 N 次落点做 GPU 峰值回读 (#2316 风主令#
 float s_advAccum[2] = {0.0f, 0.0f};
 // 海洋3D 世界 XZ 交互波盒 (HPWater FluidDynamics box)
 bool s_worldOn = false;
-float s_boxC[2] = {0.0f, 0.0f};
+float s_fieldScale[2] = {};
+float s_fieldCenterV = 0.5f;
 float s_boxSize = 0.0f;
 float s_worldAdv[2] = {0.0f, 0.0f};
 
@@ -646,25 +647,16 @@ float s_softResetDamp = 0.92f;      // 软重置期间使用的 damp 值
 // ── 渲染抑制 (海洋水体模式): 仅仿真, 渲染由 dx11ocean 接管 ──
 bool s_renderSuppressed = false;
 
-// 与 common/ripple_projection.hlsl 同式：网格逆投影后按俯角校正横向采样。
-bool imageUVToRippleXZ(float iu, float iv, float dw, float dh,
-                       float& x, float& z) {
-    const float k = 2.0f * tanf(s_evtPolicy.fovV * 0.5f);
-    const float asp = (std::max)(dw, 1e-4f) / (std::max)(dh, 1e-4f);
-    const float tanYaw = (iu - 0.5f) * k * (std::max)(asp, 1e-4f);
-    const float slope = (iv - s_evtPolicy.horizonV) * k;
-    if (slope <= 0.001f) return false;
-    const float h = s_evtPolicy.camH;
-    const float range = (std::min)(h / slope, 1600.0f / sqrtf(1.0f + slope * slope));
-    z = range / sqrtf(1.0f + tanYaw * tanYaw);
-    x = tanYaw * z * (range / sqrtf(range * range + h * h));
-    return true;
+// 注入与采样共用仿射变换；平流在每个仿真步都可能重定位。
+void fieldBias(float bias[2]) {
+    bias[0] = 0.5f - 0.5f * s_fieldScale[0] - s_worldAdv[0] / s_boxSize;
+    bias[1] = 0.5f - s_fieldCenterV * s_fieldScale[1] - s_worldAdv[1] / s_boxSize;
 }
 
-void worldXZToRippleUV(float x, float z, float& u, float& v) {
-    const float inv = 1.0f / (std::max)(s_boxSize, 1e-3f);
-    u = (x - s_worldAdv[0] - s_boxC[0]) * inv + 0.5f;
-    v = (z - s_worldAdv[1] - s_boxC[1]) * inv + 0.5f;
+void imageToField(float iu, float iv, float uv[2]) {
+    fieldBias(uv);
+    uv[0] += iu * s_fieldScale[0];
+    uv[1] += iv * s_fieldScale[1];
 }
 
 // 线段裁进高度场 [0,1]²; 整段在盒外返回 false
@@ -693,7 +685,7 @@ bool clipRippleSeg01(float& u0, float& v0, float& u1, float& v1) {
     return true;
 }
 
-void updateWorldBox() {
+void updateWorldBox(float aspect) {
     const bool want = weather::params().oceanEnabled && s_renderSuppressed;
     if (!want) {
         if (s_worldOn) {
@@ -708,8 +700,12 @@ void updateWorldBox() {
     float size = camH * 10.0f;
     if (size < 96.0f) size = 96.0f;
     if (size > 320.0f) size = 320.0f;
-    const float cx = 0.0f;
-    const float cz = size * 0.35f;   // 盒心前移, 覆盖相机前方可见水面
+    // 可见水域中线的俯角决定全场轴比，边缘预留吸收带和水流平移空间。
+    const float band = (std::max)(1.0f - s_evtPolicy.horizonV, 0.01f);
+    const float slope = band * tanf(0.5f * s_evtPolicy.fovV);
+    const float sinPitch = (std::max)(slope / sqrtf(1.0f + slope * slope), 0.15f);
+    const float span = (std::min)(2.0f * camH / band,
+                                  0.74f * size / (std::max)(aspect, band / sinPitch));
     if (!s_worldOn || std::fabs(size - s_boxSize) > 1.0f) {
         s_worldAdv[0] = s_worldAdv[1] = 0.0f;
         if (s_heightRtv[0] && g_dx11.context) {
@@ -719,8 +715,9 @@ void updateWorldBox() {
         }
     }
     s_worldOn = true;
-    s_boxC[0] = cx;
-    s_boxC[1] = cz;
+    s_fieldScale[0] = aspect * span / size;
+    s_fieldScale[1] = -span / (sinPitch * size);
+    s_fieldCenterV = 1.0f - 0.5f * band;
     s_boxSize = size;
 }
 
@@ -1431,11 +1428,7 @@ static bool expandWaterEvents(const ImageXform& xf) {
     cb.oceanOn = s_evtPolicy.oceanOn ? 1.0f : 0.0f;
     cb.oceanWorld = (s_evtPolicy.oceanOn && s_renderSuppressed) ? 1.0f : 0.0f;
     cb.worldOn = s_worldOn ? 1.0f : 0.0f;
-    cb.boxSize = s_boxSize;
-    cb.boxCenter[0] = s_boxC[0];
-    cb.boxCenter[1] = s_boxC[1];
-    cb.worldAdv[0] = s_worldAdv[0];
-    cb.worldAdv[1] = s_worldAdv[1];
+    cb.boxSize = getFieldTransform(cb.fieldScale, cb.fieldOffset);
     mapCB(s_cbEvtExpand, &cb, sizeof(cb));
 
     // 粒子 physics CS 的 u6 UAV 绑定与本帧 t0 SRV 读同源资源 → 先解绑
@@ -1595,21 +1588,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     float hCoef = skipPerspFade ? 1.0f : (1.0f - p * height);
     if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免视觉断层
     strength *= hCoef;
-    // #10283 海洋模式: 注入半径=世界恒定 (真实3D涟漪, 近大远小由透视投影
-    // 自然呈现) — 旧屏幕像素半径全场等大=2D伪波根因。半径不再走 hCoef 高度
-    // 衰减 (世界恒定已隐含透视缩小)。
-    // 数值链(全部可验证): 「细节波」定义=dx11_ocean_fft L490 权威标定「200m
-    // 取景下≈1%图宽=毛细波纹理观感」→ 环σ=0.65m (res1024 档=10 texel σ,
-    // ≥8 texel 模拟可分辨下限); 波高目标 0.14m=细节级联位移(0.30×H≈0.13m)
-    // 字面量级 (主波 0.85×H 的 ~16%) → 法线链×0.55 毛细纹理主力, vs 顶点
-    // 增益×0.8 (环<网格cell, 顶点只响应粗包络, 高频视觉归法线链)。
-    // 投影同源 skImageUVToRay(#9745 波速对齐同式): t=camH/-sin((hzv-v)·fovV),
-    // 图片 v 全跨世界米=2·t·tan(fovV/2) → 等效像素 = R/vSpan·dh。
-    // 平流=采样域偏移(adv 日志实证推进正常, 与浮叶/FFT 三方同速)。
-    // #9642 的"保留40%跳稀"已移至 injectRandomDrops 入队时 (只稀疏雨/雹/微风
-    // 环境注入): 此处是 click/move/声场/鱼群全部注入的共用路径, 跳稀会丢
-    // 60% 点击落点(#9656 "点击大概率无效"根因) + 划水线段断续(十二轮前
-    // jump阈值/锁存修复无效的真因 — 它们修在错误层面)
+    // 海洋切平面用米制半径，高度衰减只作用于强度。环境稀疏采样在入队端处理。
     float worldRm = 0.0f;
     if (weather::params().oceanEnabled) {
         const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
@@ -1641,11 +1620,9 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     float radiusUV = radiusPx / L;
     CBDrop cb = {};
     if (s_worldOn && s_boxSize >= 1.0f) {
-        float x0, z0, x1, z1;
-        if (!imageUVToRippleXZ(iu0, iv0, dw, dh, x0, z0)) return;
-        if (!imageUVToRippleXZ(iu1, iv1, dw, dh, x1, z1)) return;
-        worldXZToRippleUV(x0, z0, cb.dropUV[0], cb.dropUV[1]);
-        worldXZToRippleUV(x1, z1, cb.segEnd[0], cb.segEnd[1]);
+        if ((std::min)(iv0, iv1) <= s_evtPolicy.horizonV) return;
+        imageToField(iu0, iv0, cb.dropUV);
+        imageToField(iu1, iv1, cb.segEnd);
         // 线段裁到世界盒: 起点出盒整段丢弃会把划水切成断点
         if (!clipRippleSeg01(cb.dropUV[0], cb.dropUV[1],
                              cb.segEnd[0], cb.segEnd[1]))
@@ -2738,7 +2715,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
 
-    updateWorldBox();
+    updateWorldBox(xf.dw / xf.dh);
 
     const float L = (std::max)(xf.dw, xf.dh);
 
@@ -3382,15 +3359,12 @@ bool oceanWavesActive() {
     return s_renderSuppressed && (s_evtPending || s_oceanEnvelope > 0.0f);
 }
 
-void getWorldBox(float centerXZ[2], float sizeXZ[2]) {
-    if (centerXZ) { centerXZ[0] = s_boxC[0]; centerXZ[1] = s_boxC[1]; }
-    if (sizeXZ) { sizeXZ[0] = s_boxSize; sizeXZ[1] = s_boxSize; }
-}
-
-void getWorldAdv(float out[2]) {
-    if (!out) return;
-    out[0] = s_worldAdv[0];
-    out[1] = s_worldAdv[1];
+float getFieldTransform(float scale[2], float bias[2]) {
+    scale[0] = s_fieldScale[0];
+    scale[1] = s_fieldScale[1];
+    if (s_worldOn) fieldBias(bias);
+    else bias[0] = bias[1] = 0.0f;
+    return s_boxSize;
 }
 
 void injectDelayedDrops(int count, float radiusPx, float strength,

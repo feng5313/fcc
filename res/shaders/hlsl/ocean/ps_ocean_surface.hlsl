@@ -55,7 +55,7 @@ float4 main(PS_IN i) : SV_Target {
     }
 
     // 着色和浮力共用分通道合成的波高。
-    float4 rip = interactionRipple(iuv, xz, 0);
+    float4 rip = interactionRipple(iuv);
     float ripH = rip.w;
 
     // ── 岸坡浅水衰减/截断 (与 vs_ocean_grid 同式) ──

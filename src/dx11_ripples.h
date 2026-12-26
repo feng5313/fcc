@@ -160,10 +160,8 @@ void getAdvUV(float out[2]);
 bool worldSpaceActive();
 /// 鼠标、粒子等波源仍在传播，节能档也需刷新水面。
 bool oceanWavesActive();
-/// 世界盒中心 xz / 边长 m (非世界模式 size=0)
-void getWorldBox(float centerXZ[2], float sizeXZ[2]);
-/// 世界盒平流累计偏移 m (消费端 xz-adv 采样)
-void getWorldAdv(float out[2]);
+/// 场 UV = 图片 UV * scale + bias（含平流），返回场边长 m。
+float getFieldTransform(float scale[2], float bias[2]);
 
 /// 渲染抑制 (海洋水体模式): true=仅保留仿真(落点/传播), 扭曲渲染由
 /// dx11ocean 接管水面; 跳帧缓存/场景捕获一并停用 (无渲染无需)。
