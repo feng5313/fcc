@@ -5,6 +5,8 @@
 // ============================================================================
 
 
+static const float FISH_LEG_SEC = 3.0;
+
 // mask感知采样(判定域=屏幕px) — 图内=mask真值(边缘带赦blur软边)。
 // 边缘带(距矩形边<14px)也
 // 视为水 — mask栅格blur软边(256res×blur1≈4-8px渐变)在图片最后几像素
@@ -90,7 +92,7 @@ float3 wpExact(int cellE, float packedE){
     float3 gszE = bioGridStep();
     float nE = max(packedE, 0.0);
     if(nE > 16777215.0) nE = 0.0;   // 域外防御(负/NaN/脏数据→格中心)
-    int kE = int(nE + 0.5);
+    int kE = int(nE);  // 24 位整数字段；加 0.5 会让高半区奇数进位。
     float ox = float(kE / 65536) / 255.0 - 0.5;
     float oy = float((kE / 256) % 256) / 255.0 - 0.5;
     float oz = float(kE % 256) / 255.0 - 0.5;
@@ -424,7 +426,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 步进格向量=方向×距离/各轴格宽(长方格各轴独立换算)
     float spdWp = (spdOv > 0.5) ? spdOv : max(cruiseSpd, max(length(dir), 1.0));
     float durWp = (durOv > 0.1) ? durOv
-                : (sndZ ? 1.0 : (3.0 + frac(salt * 5.7) * 3.0));
+                : (sndZ ? 1.0 : (FISH_LEG_SEC + frac(salt * 5.7) * 3.0));
     float wantD = spdWp * durWp;
     float3 gszW3 = max(bioGridStep(), float3(1e-3, 1e-3, 1e-3));
     // 巡游3D重瞄俯仰应用: 绕水平侧轴旋转nd(过航向的竖直面) — z位移与

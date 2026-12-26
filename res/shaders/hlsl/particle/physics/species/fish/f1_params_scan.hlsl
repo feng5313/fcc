@@ -32,6 +32,9 @@
         float3 basicAccelF = accel;
         // 块首位置已含本帧 pos+=vel*dt. 满格退回再减 velStep*dt, 槽位留在游动前的格子.
         float3 posBegF = pos;
+        // 首次决策以实际发射速度为基准，兼容动态鱼和外部发射器。
+        if(p.extra3.x == 0.0 && dot(vel.xy, vel.xy) > 1.0)
+            yawVel = atan2(-vel.x, vel.y);
         // 生物网格: 块级共享状态(扫描块产出, 统一力块/迁移块消费)
         float bioMyLen = 1.0;                           // 本鱼有效体长px(扫描块按物种表+pxS细化)
         uint  bioSpecies = 0u;                          // speciesQ: 内置fsv / 动态256+variant
@@ -705,9 +708,7 @@
             float stL6 = p.extra3.y;
             if(stL6 > 3.5 && stL6 < 5.5) legState6 = stL6;
         }
-        // #3543 声浪节律活跃期(5s内有节律事件)且本发射器声浪系数非0: 禁休游
-        // (idle+慢游)=restGate6关门(全部决策点掷骰失效), 存量idle腿作废
-        // (f2决策点 idleInv, 同#2225); 5s无节律事件门自动恢复
+        // 声浪活跃时禁止休游。
         bool soundLive6 = soundRestBlock(int(p.extra.y), type);
         // #3543 活跃期巡游速度下限: 速度/体长 ≥ RatioSL = 大鱼群默认巡游比值
         // 0.9×115/(10×3.00×1.75) ≈ 1.97 体长/s(maxSpdF 95+20a 均值115,
@@ -728,20 +729,16 @@
                       && fishSteerW <= 0.001 && bioThreatD >= 1e8
                       && condT >= 0.0 && p.extra3.x >= -262144.5
                       && fishModeF != 3 && !schoolShow && !fishStatic;
-        // #2225 游动速度参数(flyMulF=滑条"游动速度"0~3, 1=原速)≥1的鱼
-        // 不得进入idle模式 — 仅拦idle(4)不拦慢游(5), idle骰值并入慢游分支;
-        // 存量idle腿当帧失效(restOn6清零+f2决策点作废强制重掷)。
+        // 游速倍率 ≥1 禁悬停，仍允许慢游。
         bool noIdle6 = (flyMulF >= 1.0);
-        bool restOn6 = restGate6 && (legState6 > 3.5)
-                    && !(noIdle6 && legState6 < 4.5);
+        if(legState6 > 3.5 && (!restGate6 || (noIdle6 && legState6 == 4.0))){
+            p.extra3.y = 0.0;
+            legState6 = -1.0;
+        }
+        bool restOn6 = legState6 > 3.5;
         if(restOn6){
             fishIdleK = (legState6 < 4.5) ? 1.0 : max(fishIdleK, 0.5);
         }
-        // #2225 航点arrive进场制动系数(1=不制动) — f4 seek块按目标距离
-        // 赋值(慢游腿持有期内近距/成员收敛点), f5模带匹配豁免消费;
-        // 声明于type6块级(f4的else块内声明f5不可见)。
-        float arrBrake6 = 1.0;
-        float arrMem6 = 1.0;
         float tierSp = 3.0;
         if(isSchool){
             // 群游鱼不进idle(物种固有). 只有逃离升档; #2212整群节律档
@@ -755,9 +752,9 @@
         // 腿被"fishIdleK>0.75→tierSp=0"钉死=决策要慢游但速度档悬停
         // =慢游永不起速+低速出口锁=鱼群渐进卡死88%根因)
         else if(restOn6) tierSp = 1.5;
-        else if(fishIdleK > 0.75) tierSp = 0.0;
         else if(bioThreatD < 1e8) tierSp = 6.0;
-        else if(fishIdleK > 0.20) tierSp = 1.5;
+        else if(restGate6 && fishIdleK > 0.75 && !noIdle6) tierSp = 0.0;
+        else if(restGate6 && fishIdleK > 0.20) tierSp = 1.5;
         float paceSp = baseNow * tierSp * wobSp;
         // 群游速度=巡游档. 下限=它的30%, 任何情况不许再低.
         // 群速统一去 wobSp 个体差 — 含 per-fish ±30% 会使头鱼(或快成员)

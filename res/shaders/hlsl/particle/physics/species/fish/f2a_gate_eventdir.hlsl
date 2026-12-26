@@ -18,27 +18,15 @@
         // 夺食激活(优先级门后) — 方向变化唯一源=下方航点状态机
         bool attOn = (fishSteerW > 0.001 && fishSteerOrbit > 1.5
                       && fishModeF != 3);
-        // 航点决策=目标驱动(目标=航点, 到达后重决策) — 3~6s
-        // 时间窗口/航向锁定(cruiseLock/cruiseYaw/extra2.w俯仰槽)全部删除;
-        // 转向由seek朝航点自然产生, 无窗口换向跳变。
-        // 事件(驱离/逃离/躲避/捕食) → 事件驱动的**新航点决策**
-        // (最高速度挡位×固定2秒, 方向=远离鼠标/威胁)。
-        // 吸引不走事件航点/不走连续场偏转 — 夺食转向
-        // 由四阶段航点状态机(attractWpCell)唯一承载: 连续场(穿掠-回转)的
-        // 期望方向为**航向相对**(dT=鼠标+航向ĥ旋转偏转), 转向→航向旋转→目标
-        // 跟随旋转=正反馈闭环, ×交互刚度10/C-start 32rad/s = 原地自旋
-        // (俯视Δ=0全在可视平面最明显); 状态机航点全部世界锚定(鼠标投影点/
-        // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
-        bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
-                    || (bioThreatD < 1e8);
-        // 声浪事件(节律事件/大音量重低音事件): 事件刺激 → 触发**航点决策**(鱼行为驱动),
-        // 强度受声浪系数节制。作用域: 未入群鱼(单鱼S分支/无头自巡游L分支, 有头鱼则先
-        // 追赶入群=f2g) 与 头鱼(H分支); 已入群成员不各自响应(随头鱼航点整体转向)。
-        // 不并入 evtW/fleeAll6: 逃离体态(ω地板/摆尾弯曲)随节拍通断会颤抖。
+        bool evtW = fleeAll6;
+        // 新节律或驱散立即打断巡游。同一事件的持续帧只加速，不重复选方向。
         float3 sndAF = soundEventAmp(int(p.extra.y), type);
         float sndPulseF = min(sndAF.x + sndAF.y, 1.0);
         bool soundEvtW = (sndPulseF > 0.01)
                          && !(fishSteerW > 0.001) && (bioThreatD >= 1e8) && !attOn;
+        // 两个 16 位事件计数之和精确映射到 [6,7)，与休游、夺食相位分开。
+        float soundTagF = 6.0 + (uSoundEvents.z + uSoundEvents.w) / 131072.0;
+        bool newSoundF = soundEvtW && p.extra3.y != soundTagF;
         // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
         float imgW_W = uBoundsMax.x - uBoundsMin.x;
         float inflR_W = abs(fishMouseAttract) * imgW_W * 0.5
@@ -95,11 +83,12 @@
             dirWpW = fleeDirStable(float3(fishSteerDir2, fishSteerDirZ), vel);
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + float3(1e-5, 1e-5, 1e-5));
-        } else if(soundEvtW){
+        } else if(newSoundF){
             // 声浪事件方向: 全体鱼同一共享目标方向(CPU每事件相对上次方向±90°),
             // 转角=自身声浪档位×45°(UI 0.5→45°, 满档→90°, #3543); 大音量重低音
-            // 驱散期 = 声浪力度方向
-            dirWpW = soundTurnFrom(dirWpW, int(p.extra.y), type);
+            // 驱散期 = 声浪力度方向; 声浪转向基准=头朝向
+            dirWpW = soundTurnFrom(float3(-sin(yawVel), cos(yawVel), 0.0),
+                                   int(p.extra.y), type);
             float3 fdSF = soundForceDir();
             if(sndAF.y > 0.01 && dot(fdSF, fdSF) > 0.5) dirWpW = fdSF;
             // 鱼为俯视 yaw 航向(xy 平面体轴推进, 深度 z 受边缘带/网格 z 域钳制):

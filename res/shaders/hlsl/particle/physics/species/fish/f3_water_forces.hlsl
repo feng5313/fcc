@@ -31,7 +31,8 @@
                     // (>0.55=正冲我来, 横穿/背离不吃)。被动重叠=分离力推开,
                     // 生态数量恒定不受影响。
                     if(bioThreatD < bioEatD && life > 0.5
-                       && bioThreatHunt && bioThreatChase > 0.55){
+                       && bioThreatHunt && bioThreatChase > 0.55
+                       && !(eventLegF && holdLegF && p.extra3.y == 7.0)){
                         // 捕食≠死亡 — 受创逃离重生(换个地方重生): 以捕食者为心
                         // 2.5~4×其体长的3D球面随机点(64³网格充分空间)。水域mask
                         // 场景从当前水内位置向目标收缩保水内; 网格域clamp防出域。
@@ -55,21 +56,19 @@
                                 tgt = pos + (tgt - pos) * 0.55;
                         }
                         tgt = clamp(tgt, uBioGridMin + bioMyLen, uBioGridMax - bioMyLen);
-                        // 重生点→航点格(1..dim-2避rim); 航点重写后本帧seek立即朝
-                        // 重生点, 下帧到达判定/重抽接管
+                        // 重生点替换本次逃离航点，持续接触不重复触发。
                         float3 relR = (tgt - uBioGridMin) * bioDim()
                                   / max(uBioGridMax - uBioGridMin, float3(1e-4, 1e-4, 1e-4));
                         int3 cR = clamp(int3(floor(relR)), int3(1, 1, 1),
                                          int3(bioDim()) - int3(2, 2, 2));
-                        p.extra3.x = -(float(bioCellIndex(cR)) + 1.0);
-                         // #10478/#10488 重生意图点=连续点tgt(格内xyz
-                         // 偏移编码, 本帧seek即朝精确重生点)
-                         {
-                             float3 gszR = bioGridStep();
-                             p.extra.x = wpEncOff((tgt - bioCellCenter(int(bioCellIndex(cR))))
-                                                  / gszR);
-                         }
-                        p.extra3.y = 0.0;   // #2212 重生=脱离休游节律(全新航段)
+                        int cellR = int(bioCellIndex(cR));
+                        p.extra3.x = -(float(cellR) + 262145.0);
+                        p.extra.x = wpEncOff((tgt - bioCellCenter(cellR)) / bioGridStep());
+                        p.extra3.y = 7.0; // 本次逃离已重生
+                        p.extra2.w = -(time + evtDurW);
+                        goalP = wpExact(cellR, p.extra.x);
+                        targetF = goalP;
+                        newLegF = true;
                     }
                 } else if(condT < 0.0 && bioPreyFarD < 1e8){
                     // hunt追击: 状态机5%触发后(condT<0)朝远场锁定猎物
