@@ -77,7 +77,19 @@ Texture2D<float4> cloudTex : register(t14);        // 云 dome show (oct uv, a=1
 Texture2D<float4> cloudPrevTex : register(t15);    // (#3139十轮b) 云 dome prev (crossfade 对)
 Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
 SamplerState samp : register(s0);
+// (#3959) LIT_VS: 云遮挡 4 个每帧常量 texel 由 vs_full_lit(LIT_CLOUD_OCC) 在
+// VS 每顶点采一次 noperspective 插值传入 (全屏 quad 4 顶点 vs 每像素 7.47M 次),
+// PS 端不再采样; 值逐位相同 → cloudShadowMul 数学不变。未定义时走原每像素采样
+// (VS 编译失败/源缺失的回退路径, drawQuadLit vsLit=null)。
+#ifdef LIT_VS
+struct PS_IN {
+    float4 pos : SV_POSITION; float2 uv : TEXCOORD0;
+    noperspective float4 cLit0 : TEXCOORD1;   // xy=(occlSun, occlUp) show 域
+    noperspective float4 cLit1 : TEXCOORD2;   // xy=(occlSun, occlUp) prev 域
+};
+#else
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+#endif
 
 // 屏幕像素 → 图片 UV (与 ps_sky 同一 ImageXform 刚性矩形; 图片边界即
 // 光照域边界 — 软体 deform 与 ps_sky 门控同样作用于此判定之后)
@@ -95,18 +107,16 @@ float2 pixelToImageUV(float2 px) {
 // 沿太阳方向取样 = 阳光穿层被挡程度, 沿天顶方向取样 = 天空漫射被挡程度;
 // 覆盖率/密度/厚度全部经 march 消光体现在 a → 三滑条拉满场景可见变暗
 // (旧只有 cloudCov>0.55 stormF, den/thk 对场景光照零影响)。
-float cloudShadowMul() {
+float cloudShadowMul(float occlSunIn, float occlUpIn, float oSPIn, float oUPIn) {
     if (cloudShadowK <= 0.001 || cloudOn < 0.5) return 1.0;
     float sunUp = smoothstep(-0.02, 0.12, sunDir.y);   // 夜间无日影
-    float occlSun = cloudTex.SampleLevel(samp, occSunUv, 0).a;
-    float occlUp  = cloudTex.SampleLevel(samp, occUpUv, 0).a;
+    float occlSun = occlSunIn;
+    float occlUp  = occlUpIn;
     // (#3139十轮b) prev 域 crossfade 对 (与 ps_sky 主合成同口径): 单域查询在
     // 轮换帧内容跳一周期演化 = 场景云影 4Hz 明暗跳变 (风主#15900 残余根因)
     if (cloudBlend < 0.999) {
-        float oSP = cloudPrevTex.SampleLevel(samp, occSunUvP, 0).a;
-        float oUP = cloudPrevTex.SampleLevel(samp, occUpUvP, 0).a;
-        occlSun = lerp(oSP, occlSun, cloudBlend);
-        occlUp  = lerp(oUP, occlUp, cloudBlend);
+        occlSun = lerp(oSPIn, occlSun, cloudBlend);
+        occlUp  = lerp(oUPIn, occlUp, cloudBlend);
     }
     // (#2873③ 风主令) 主体遮挡是物理量 (穿层透射 e^-τ, τ 经 march 体现在 a),
     // cloudShadow 滑条只调影深比例 — 旧式整项乘滑条 0.3 → 满铺厚云场景仍剩 57%
@@ -125,9 +135,8 @@ float cloudShadowMul() {
     return max(saturate(1.0 - (0.85 + 0.15 * cloudShadowK) * occ), 0.1);
 }
 
-float3 sceneLight(float3 disp) {
+float3 sceneLight(float3 disp, float shK) {
     if (lightInfl <= 0.001) return disp;
-    float shK = cloudShadowMul();
     // #2795 白天快路径: sat/con 恒等 (CPU 判定 lightKGOn=1) 时 gamma 往返
     // pow(pow(x,2.2)*k,1/2.2) ≡ x·pow(k,1/2.2) (k 均匀每帧常量, CPU 预算
     // G 已含 lerp(1,k0,lightInfl)) — 每像素省 2×vec3 pow (~36 ALU);
@@ -211,12 +220,30 @@ float4 main(PS_IN i) : SV_Target {
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
     float4 s = sceneTex.Sample(samp, i.uv);
+    // 云影遮挡: LIT_VS=VS 插值常量 (零采样) / 否则每像素采 4 固定 texel
+#ifdef LIT_VS
+    float shK = cloudShadowMul(i.cLit0.x, i.cLit0.y, i.cLit1.x, i.cLit1.y);
+#else
+    // 门控与 cloudShadowMul 内部同式: 云影关/无云时不采 texel; prev 域仅
+    // crossfade 期(<0.999)采样 — 与原 cloudShadowMul() 内联采样节奏逐项一致
+    float shK = 1.0;
+    if (cloudShadowK > 0.001 && cloudOn >= 0.5) {
+        float oS = cloudTex.SampleLevel(samp, occSunUv, 0).a;
+        float oU = cloudTex.SampleLevel(samp, occUpUv, 0).a;
+        float oSP = 0.0, oUP = 0.0;
+        if (cloudBlend < 0.999) {
+            oSP = cloudPrevTex.SampleLevel(samp, occSunUvP, 0).a;
+            oUP = cloudPrevTex.SampleLevel(samp, occUpUvP, 0).a;
+        }
+        shK = cloudShadowMul(oS, oU, oSP, oUP);
+    }
+#endif
     // (#2564) HDR wrap: sceneLight 公式域=显示空间(gamma往返保持照片反差)
     // 线性快照先解码到显示域, 处理后编码回线性存储; LDR 分支逐字节同旧
     float3 rgb = s.rgb;
     const bool wrapped = (hdrOut > 0.5);
     if (wrapped) rgb = pow(max(rgb, 0.0), 1.0 / 2.2);
-    float3 lit = sceneLight(rgb);
+    float3 lit = sceneLight(rgb, shK);
     if (wrapped) lit = pow(saturate(lit), 2.2);
     return float4(lit, s.a);
 }

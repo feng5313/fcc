@@ -193,6 +193,19 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
 };
 
 ID3D11VertexShader* s_vs = nullptr;
+// (#3959) 每帧常量 texel 前移 VS 变体 (null=未就绪/编译失败 → PS 走原每像素采样)
+ID3D11VertexShader* s_vsSkyLit = nullptr;    // ps_sky: cloudLightTex×4 → 插值
+ID3D11VertexShader* s_vsLightLit = nullptr;  // ps_light: 云遮挡 show/prev 各×2 → 插值
+ID3D11PixelShader* s_psSkyLit = nullptr;     // (#3959) LIT_VS 宏变体 PS (配对 VS)
+ID3D11PixelShader* s_psLightLit = nullptr;
+// (#3959) FCC_LIT_VS=0 诊断: 运行期禁用常量前移路径 (回退每像素采样, A/B 用)
+static bool litVsDisabled() {
+    static const bool off = [] {
+        const char* e = fcc::envGet("FCC_LIT_VS");
+        return e && *e && *e == '0';
+    }();
+    return off;
+}
 ID3D11PixelShader* s_psClouds = nullptr;
 ID3D11PixelShader* s_psSky = nullptr;
 ID3D11PixelShader* s_psLight = nullptr;   // (#2341) 全屏场景光照 (sceneLight 迁出 ps_sky)
@@ -1808,8 +1821,72 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
 }
 
-// 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)
-// (#2100 反馈#3: 不再单独设置; 高=最高设置→全分辨率+最多步数 #9642-3)
+// (#3959) 常量 texel 前移绘制: vsLit 非空时用常量前移 VS (vs_full_lit.hlsl
+// 宏变体), 同一 CB 绑到 VS b0 (VS 读 r18/r21 遮挡查询 UV), SRV/采样器额外
+// 绑到 VS 阶段 (VS 端纹理读取)。vsLit 空 → 完全等价 drawQuadSub 原路径
+// (PS 走每像素采样, 编译失败/源缺失零回归)。
+void drawQuadLit(ID3D11RenderTargetView* rtv, int vpX, int vpY,
+                 int vpW, int vpH, ID3D11PixelShader* ps,
+                 ID3D11ShaderResourceView* const* srvs, int nSrv,
+                 ID3D11Buffer* cb, const void* cbData, size_t cbSize,
+                 ID3D11VertexShader* vsLit,
+                 int scX, int scY, int scW, int scH) {
+    if (!vsLit) {   // 回退: 原每像素采样路径
+        drawQuadSub(rtv, vpX, vpY, vpW, vpH, ps, srvs, nSrv, cb, cbData, cbSize,
+                    scX, scY, scW, scH);
+        return;
+    }
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = (float)vpX; vp.TopLeftY = (float)vpY;
+    vp.Width = (float)vpW; vp.Height = (float)vpH; vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    D3D11_RECT rc = (scX >= 0 && scW > 0 && scH > 0)
+        ? D3D11_RECT{scX, scY, scX + scW, scY + scH}
+        : D3D11_RECT{vpX, vpY, vpX + vpW, vpY + vpH};
+    g_dx11.context->RSSetScissorRects(1, &rc);
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    g_dx11.context->OMSetBlendState(s_bs, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+    g_dx11.context->RSSetState(s_rs);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(vsLit, nullptr, 0);
+    g_dx11.context->PSSetShader(ps, nullptr, 0);
+    ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
+    g_dx11.context->PSSetSamplers(0, 2, samps);
+    g_dx11.context->VSSetSamplers(0, 1, samps);
+    if (cbData && cbSize > 0 && cb) {
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(g_dx11.context->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            memcpy(mapped.pData, cbData, cbSize);
+            g_dx11.context->Unmap(cb, 0);
+        }
+    }
+    if (cb) {
+        g_dx11.context->PSSetConstantBuffers(0, 1, &cb);
+        g_dx11.context->VSSetConstantBuffers(0, 1, &cb);
+    }
+    // VS 阶段 SRV: 与 PS 同一槽表 (vs_full_lit 按 LIT_* 宏读 t14/t15/t19 等,
+    // 调用方 srvs 已按 PS 声明布好同槽)
+    ID3D11ShaderResourceView* vsSrv[20] = {};
+    for (int i = 0; i < nSrv && i < 20; i++) vsSrv[i] = srvs[i];
+    g_dx11.context->VSSetShaderResources(0, 20, vsSrv);
+    ID3D11ShaderResourceView* sv6_10[5] = {};
+    g_dx11.context->PSGetShaderResources(6, 5, sv6_10);
+    ID3D11ShaderResourceView* srv[20] = {};
+    for (int i = 0; i < nSrv && i < 20; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 20, srv);
+    g_dx11.context->Draw(4, 0);
+    ID3D11ShaderResourceView* nullSrv[20] = {};
+    g_dx11.context->PSSetShaderResources(0, 20, nullSrv);
+    g_dx11.context->VSSetShaderResources(0, 20, nullSrv);
+    ID3D11Buffer* nullCb = nullptr;
+    g_dx11.context->VSSetConstantBuffers(0, 1, &nullCb);
+    g_dx11.context->PSSetShaderResources(6, 5, sv6_10);
+    for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
+}
+
+// 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)// (#2100 反馈#3: 不再单独设置; 高=最高设置→全分辨率+最多步数 #9642-3)
 // (#9656九轮: High 100→50 — 雷火/地平线标准: 高配也1/2分辨率march
 // (云低频体积半分无损, 双线性上采样); 全屏4K下100%分辨率72步march
 // =小窗口测试fps虚高/真机卡顿的根因, 半分=天空pass成本×0.25)
@@ -3087,6 +3164,10 @@ void ShaderBuild::release() {
     if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
     if (psSkyUp) psSkyUp->Release();       // (#2316令1方案①) skyLo blit
     if (psTrail) psTrail->Release();       // #2663 云轨迹场更新PS
+    if (vsSkyLit) vsSkyLit->Release();     // (#3959) 常量前移 VS 变体
+    if (vsLightLit) vsLightLit->Release();
+    if (psSkyLit) psSkyLit->Release();     // (#3959) LIT_VS 宏变体 PS
+    if (psLightLit) psLightLit->Release();
     *this = ShaderBuild{};
 }
 
@@ -3102,9 +3183,11 @@ bool compileShadersBg(ShaderBuild& b) {
     std::vector<const char*> names;
     tasks.reserve(8); dst.reserve(8); names.reserve(8);
     auto add = [&](const char* src, const char* target, ID3DBlob** out,
-                   const char* name) {
+                   const char* name, const char* macroName = nullptr) {
         Dx11ShTask t;
         t.src = src; t.entry = "main"; t.target = target; t.flags = 0;
+        if (macroName) t.macros.push_back({macroName, "1"});   // (#3959) 参与缓存hash
+        t.label = name;
         dst.push_back(out); names.push_back(name);
         tasks.push_back(std::move(t));
     };
@@ -3116,13 +3199,29 @@ bool compileShadersBg(ShaderBuild& b) {
         return false;
     }
     add(vsSrc.c_str(), "vs_5_0", &b.vs, "vs_full");
+    // (#3959) 常量前移 VS 两变体 (同源 vs_full_lit.hlsl, 宏区分; 可选族)
+    {
+        std::string vsLitSrc;
+        if (shaderMgr::getSourceCopy("hlsl/sky/vs_full_lit.hlsl", "sky", vsLitSrc)) {
+            add(vsLitSrc.c_str(), "vs_5_0", &b.vsSkyLit, "vs_full_lit(LIT_CLOUD_LIGHT)",
+                "LIT_CLOUD_LIGHT");
+            add(vsLitSrc.c_str(), "vs_5_0", &b.vsLightLit, "vs_full_lit(LIT_CLOUD_OCC)",
+                "LIT_CLOUD_OCC");
+        } else {
+            dbgPrint("[sky] vs_full_lit 源缺失 (常量前移 VS 停用, PS 走原路径)\n");
+        }
+    }
     add(psCloudsSrc.c_str(), "ps_5_0", &b.psClouds, "ps_clouds");
     add(psSkySrc.c_str(), "ps_5_0", &b.psSky, "ps_sky");
+    // (#3959) LIT_VS 宏变体 PS (读 VS 插值, 零常量采样; 与 VS 配对, 可选族)
+    add(psSkySrc.c_str(), "ps_5_0", &b.psSkyLit, "ps_sky(LIT_VS)", "LIT_VS");
     // 可选族: 文件源(ps_light #2341/ps_mean_avg #2316)+内联源(ps_mean
     // #2228/ps_sky_up #2316令1) — 源缺失/编译失败留空各自回退
     std::string psLightSrc, psMeanAvgSrc;
-    if (shaderMgr::getSourceCopy("hlsl/sky/ps_light.hlsl", "sky", psLightSrc))
+    if (shaderMgr::getSourceCopy("hlsl/sky/ps_light.hlsl", "sky", psLightSrc)) {
         add(psLightSrc.c_str(), "ps_5_0", &b.psLight, "ps_light");
+        add(psLightSrc.c_str(), "ps_5_0", &b.psLightLit, "ps_light(LIT_VS)", "LIT_VS");
+    }
     else
         dbgPrint("[sky] 场景光照 PS 源缺失 (保留旧/停用)\n");
     if (shaderMgr::getSourceCopy("hlsl/sky/ps_mean_avg.hlsl", "sky", psMeanAvgSrc))
@@ -3205,6 +3304,22 @@ void adoptShaders(ShaderBuild& b) {
     adoptOpt(b.psMeanAvg, s_psMeanAvg);   // (#2316) 均值GPU归约 PS
     adoptOpt(b.psSkyUp, s_psSkyUp);       // (#2316令1方案①) skyLo blit PS
     adoptOpt(b.psTrail, s_psTrail);       // #2663 云轨迹场更新 PS
+    // (#3959) 常量前移 VS 变体 (可选: 失败留 null → drawQuadLit 回退 s_vs 原路径)
+    {
+        auto adoptVs = [&](ID3DBlob* bl, ID3D11VertexShader*& slot) {
+            if (!bl) return;
+            ID3D11VertexShader* v = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    bl->GetBufferPointer(), bl->GetBufferSize(), nullptr, &v)) && v) {
+                SAFE_RELEASE(slot);
+                slot = v;
+            }
+        };
+        adoptVs(b.vsSkyLit, s_vsSkyLit);
+        adoptVs(b.vsLightLit, s_vsLightLit);
+        adoptOpt(b.psSkyLit, s_psSkyLit);           // (#3959) LIT_VS 宏变体 PS
+        adoptOpt(b.psLightLit, s_psLightLit);
+    }
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
@@ -3315,6 +3430,29 @@ int precompileShaders() {
         t.target = "ps_5_0";
         t.label = "embed:sky/ps_skyup";
         tasks.push_back(std::move(t));
+    }
+    // (#3959) 常量前移 4 变体 (vs_full_lit×2 宏 + ps_sky/ps_light LIT_VS 宏):
+    // 运行期 compileShadersBg 收录, 本清单必须同集同宏同 flags (内容寻址键
+    // 含宏) → 否则安装版首启现场冷编 (#3928 同类 MISS)。
+    {
+        std::string vsLit, psSkySrc, psLightSrc;
+        const bool hasVs = shaderMgr::getSourceCopy("hlsl/sky/vs_full_lit.hlsl", "sky", vsLit);
+        const bool hasSky = shaderMgr::getSourceCopy("hlsl/sky/ps_sky.hlsl", "sky", psSkySrc);
+        const bool hasLight = shaderMgr::getSourceCopy("hlsl/sky/ps_light.hlsl", "sky", psLightSrc);
+        auto addMacro = [&](const std::string& src, const char* target, const char* label,
+                            const char* macro) {
+            Dx11ShTask t;
+            t.src = src; t.entry = "main"; t.target = target;
+            t.macros.push_back({macro, "1"});
+            t.label = label;
+            tasks.push_back(std::move(t));
+        };
+        if (hasVs) {
+            addMacro(vsLit, "vs_5_0", "hlsl/sky/vs_full_lit.hlsl#LIT_CLOUD_LIGHT", "LIT_CLOUD_LIGHT");
+            addMacro(vsLit, "vs_5_0", "hlsl/sky/vs_full_lit.hlsl#LIT_CLOUD_OCC", "LIT_CLOUD_OCC");
+        }
+        if (hasSky) addMacro(psSkySrc, "ps_5_0", "hlsl/sky/ps_sky.hlsl#LIT_VS", "LIT_VS");
+        if (hasLight) addMacro(psLightSrc, "ps_5_0", "hlsl/sky/ps_light.hlsl#LIT_VS", "LIT_VS");
     }
     return dx11PrecompileTasksParallel(tasks);
 }
@@ -4893,8 +5031,7 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
     registerSkyAbEnv();
     if (s_abNoScissor > 0.5f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
     s_diagSc[0] = skyScX; s_diagSc[1] = skyScY;
-    s_diagSc[2] = skyScW; s_diagSc[3] = skyScH;
-    s_diagLightInfl = cb.lightInfluence;
+    s_diagSc[2] = skyScW; s_diagSc[3] = skyScH;    s_diagLightInfl = cb.lightInfluence;
     registerSkyDiagEnv();
     {
         const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
@@ -5044,8 +5181,14 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
                     r17[3] = 0.0f;
                 }
             }
-            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 16,
-                     s_cbSky, &cbLight, sizeof(cb), lscX, lscY, lscW, lscH);
+            // (#3959) 常量前移: LIT_VS 配对 VS+PS 均就绪才走 lit 路径, 否则原路径
+            {
+                const bool lit = s_vsLightLit && s_psLightLit && !litVsDisabled();
+                drawQuadLit(rtv, 0, 0, g_dx11.width, g_dx11.height,
+                            lit ? s_psLightLit : s_psLight, lsrv, 16,
+                            s_cbSky, &cbLight, sizeof(cb), lit ? s_vsLightLit : nullptr,
+                            lscX, lscY, lscW, lscH);
+            }
             // 光照后主 RT → 共享快照: 图片 bbox 增量同步 (bbox 外主 RT 未被
             // 写, 快照仍=主 RT 值, SYNCED 保持); 先解绑 OM 同旧版拷贝路径
             ID3D11RenderTargetView* nullRtv = nullptr;
@@ -5102,15 +5245,21 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
         const float zero[4] = {0, 0, 0, 0};
         g_dx11.context->ClearRenderTargetView(s_skyLoRtv, zero);
     }
-    drawQuad(skyLo ? s_skyLoRtv : rtv,
-             (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
-               s_psSky, srvs,
-               (cloudLightSrv || trailLiveSrv) ? 20   // t18 trail活场(#2804) /
-                                               // t19 云重光照常量(#2873)
+    {
+        // (#3959) 常量前移: LIT_VS 配对 VS+PS 均就绪且 cloudLight SRV 在槽(t19,
+        // nSrv≥20)才走 lit 路径, 否则原路径 (逐像素 4 采样, 零回归)
+        const int nSrvSky =
+                (cloudLightSrv || trailLiveSrv) ? 20   // t18 trail活场(#2804) /
+                                                // t19 云重光照常量(#2873)
             : (s_conSegSrv || srvs[17]) ? 18        // t14-16 连线 / t17 LUT
-              : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
-              s_cbSky, &cb,
-              sizeof(cb), scX, scY, scW, scH);
+              : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8;
+        const bool lit = s_vsSkyLit && s_psSkyLit && nSrvSky >= 20 && !litVsDisabled();
+        drawQuadLit(skyLo ? s_skyLoRtv : rtv, 0, 0,
+                    (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
+                    lit ? s_psSkyLit : s_psSky, srvs, nSrvSky,
+                    s_cbSky, &cb, sizeof(cb), lit ? s_vsSkyLit : nullptr,
+                    scX, scY, scW, scH);
+    }
     if (skyLo) {
         // 上采样 blit: skyLo → 主 RT (bbox 区域双线性; 全屏 quad + 原
         // scissor — bbox 外不写, 保持图片区)
@@ -5363,6 +5512,10 @@ void shutdown() {
     SAFE_RELEASE(s_microCellBuf);
     SAFE_RELEASE(s_microCellSrv);
     SAFE_RELEASE(s_vs);
+    SAFE_RELEASE(s_vsSkyLit);     // (#3959) 常量前移 VS 变体
+    SAFE_RELEASE(s_vsLightLit);
+    SAFE_RELEASE(s_psSkyLit);     // (#3959) LIT_VS 宏变体 PS
+    SAFE_RELEASE(s_psLightLit);
     SAFE_RELEASE(s_psClouds);
     SAFE_RELEASE(s_psSky);
     SAFE_RELEASE(s_psLight);   // (#2341) 全屏场景光照 PS (热重载链)

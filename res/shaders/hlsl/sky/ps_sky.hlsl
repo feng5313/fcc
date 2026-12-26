@@ -142,7 +142,19 @@ Texture2D cloudLightTex : register(t19);  // #2873 云重光照常量 2×2 (ps_c
 // 云合成段注释)。回查高度改用层几何常量 cloudAltM。
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
+// (#3959) LIT_VS: cloudLightTex 2×2 四常量 texel 由 vs_full_lit(LIT_CLOUD_LIGHT)
+// VS 每顶点采一次插值传入; 未定义走原每像素采样 (VS 编译失败回退路径)。
+#ifdef LIT_VS
+struct PS_IN {
+    float4 pos : SV_POSITION; float2 uv : TEXCOORD0;
+    noperspective float4 cLit0 : TEXCOORD1;
+    noperspective float4 cLit1 : TEXCOORD2;
+    noperspective float4 cLit2 : TEXCOORD3;
+    noperspective float4 cLit3 : TEXCOORD4;
+};
+#else
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+#endif
 
 float2 pixelToImageUV(float2 px) {
     float2 d = px - imageCenter;
@@ -1330,10 +1342,17 @@ float4 main(PS_IN i) : SV_Target {
         // pos(0,1)=(gnd.b,haze.rgb) 在 uv(0.25,0.75)。旧解包把两者写反 →
         // ambS=(ambR,gndB,hazeR) / atmoGnd=(hazeG,hazeB,ambG) / haze=(ambB,gndR,gndG)
         // = 云暗部绿调 + 远距雾色变暗 (风主#14452 天空云色两根因)。
-        float4 lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
-        float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
-        float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
-        float4 lp3 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.75), 0);
+        float4 lp0, lp1, lp2, lp3;
+#ifdef LIT_VS
+        // (#3959) 每帧常量 4 texel 由 vs_full_lit(LIT_CLOUD_LIGHT) VS 每顶点采一次
+        // noperspective 插值传入 (4 顶点 vs 每像素 2.58M 次), 值逐位相同
+        lp0 = i.cLit0; lp1 = i.cLit1; lp2 = i.cLit2; lp3 = i.cLit3;
+#else
+        lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
+        lp1 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
+        lp2 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
+        lp3 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.75), 0);
+#endif
         float3 atmoSun = lp0.rgb;
         float3 ambS    = float3(lp0.w, lp1.x, lp1.y);
         float3 atmoGnd = float3(lp1.z, lp1.w, lp2.x);

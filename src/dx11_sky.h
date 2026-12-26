@@ -96,7 +96,16 @@ struct ShaderBuild {
                                    // blit PS(内联源,可选: 失败中低档
                                    // 全分辨率路径不回归)
     ID3DBlob* psTrail = nullptr;  // #2663 云轨迹场更新PS(文件源,可选:
-                                      // 失败保留旧, 交互停用)
+                                       // 失败保留旧, 交互停用)
+    // (#3959) 每帧常量 texel 前移 VS: ps_sky 的 cloudLightTex×4 /
+    // ps_light 的 cloudTex/cloudPrevTex 遮挡×2+2 — PS 每像素重复采样改
+    // VS 每顶点(全屏 quad 4 顶点)一次, noperspective 插值=原常量, 逐位等价。
+    // 可选族: 编译失败留空 → 对应 PS 走原每像素采样路径(零回归)。
+    ID3DBlob* vsSkyLit = nullptr;
+    ID3DBlob* vsLightLit = nullptr;
+    // (#3959) 同源 LIT_VS 宏变体 PS (读 VS 插值, 零常量采样); 与上方 VS 配对
+    ID3DBlob* psSkyLit = nullptr;
+    ID3DBlob* psLightLit = nullptr;
     void release();
 };
 /// 任意线程: 收集全族源码快照后**并行编译**产 blob(#2349; 源码经
