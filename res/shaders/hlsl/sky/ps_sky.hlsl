@@ -166,59 +166,32 @@ float2 pixelToImageUV(float2 px) {
 // (bicubic 上采样已回退 #9656三改 — 见 main 内体积云合成注释)
 // ----------------------------------------------------------------------------
 
-// ----------------------------------------------------------------------------
-// 程序化星空 — 真实天球 (#9656二轮): 天球绕北天极(纬35°N)随 timeOfDay 旋转
-//   背景: 三层网格 hash (az/el 取自赤道系 → 整体随天球转)
-//   前景: 亮星星表 t6 (~56颗主要星座骨干, 真实 RA/Dec/星等/色温)
-//   行星: 金星/火星/木星/土星 (CB 方向含天球旋转, 黄道圆轨道)
-//   银河: 沿银道面 (J2000 银极) 的云絮带, 随天球转
-// 星星尺寸以 像素/弧度 标定 (#9633); 角距离 chord²=2-2·dot 各向同性。
-// ----------------------------------------------------------------------------
-// ----------------------------------------------------------------------------
-// cellular 星点采样 (#2100风主五轮 格子纹根治): 3x3 邻域 score=hash-k·d²
-// 竞争, 仅赢家格出星 = Poisson-disk 样 min-distance 分布 (蓝噪声), 替代
-// 纯格网 hash (近满存活率下格子节奏可见 = "格子纹/汉字"根因)。
-// gate: 参赛格 hash 门限 (密度语义); 返回 float4=(格xy, 格内连续位置xy),
-// scoreWin<=-1e8 表示邻域无参赛星。
-// ----------------------------------------------------------------------------
-float4 skStarCellular(float2 sc, float2 seed, float gate, out float scoreWin) {
-    float2 base = floor(sc);
-    float best = -1e9;
-    float4 bestv = 0.0;
-    [unroll] for (int py = -1; py <= 1; py++) {
-        [unroll] for (int px = -1; px <= 1; px++) {
-            float2 cell = base + float2(px, py);
-            float h = skHash12(cell + seed);
-            if (h < gate) continue;
-            float2 pos = cell + 0.5 + (float2(skHash12(cell + seed + 3.1),
-                                              skHash12(cell + seed + 9.7)) - 0.5) * 0.8;
-            float2 d = sc - pos;
-            float score = h - dot(d, d) * 0.13;
-            if (score > best) { best = score; bestv = float4(cell, pos); }
-        }
+// 银道坐标固定的暗星层。经度整圈取模，缩放只改变可分辨星等与像素足迹。
+float3 galacticPoints(float2 turns, uint level, float pxPerTurn, float cosLat) {
+    uint period = 1u << level;
+    float2 cell = turns * period;
+    int2 origin = int2(floor(cell - 0.5));
+    float2 local = cell - origin;
+    float2 pitch = float2(cosLat, 1.0) * (pxPerTurn / period);
+    float3 result = 0.0;
+    // 最小间距约 2.4px，四邻域覆盖半径 1.2px 的点扩散核。
+    [unroll] for (int k = 0; k < 4; ++k) {
+        int2 delta = int2(k & 1, k >> 1);
+        uint2 id = uint2(origin + delta);
+        id.x &= period - 1u;
+        uint h = (id.x * 0x9e3779b9u) ^ (id.y * 0x85ebca6bu) ^ (period * 0x27d4eb2du);
+        h ^= h >> 16; h *= 0x7feb352du;
+        h ^= h >> 15; h *= 0x846ca68bu;
+        h ^= h >> 16;
+        float2 jitter = (float2(h & 1023u, (h >> 10) & 1023u) + 0.5) / 1024.0;
+        float2 d = (local - delta - jitter) * pitch;
+        float r2 = dot(d, d);
+        float psf = max(0.0, exp2(-3.4 * r2) - 0.0336);
+        float rank = float((h >> 20) & 255u) / 255.0;
+        float3 tint = lerp(float3(0.67, 0.81, 1.0), float3(1.0, 0.82, 0.62), float(h >> 28) / 15.0);
+        result += tint * (psf * (0.15 + 5.0 * rank * rank * rank * rank));
     }
-    scoreWin = best;
-    return bestv;
-}
-
-// #2100风主八轮: 星场专用正确梯度噪声 — 共享 skNoise3 梯度
-// normalize(h)*2-1 = 单位向量再线性变换, 分量偏斜 [-2.15,0.15]
-// (方向性偏差 → 双噪声交集峰锁在格点 = 柏林星场"格子纹"顽固根源,
-// 实测放大图斜向行列结构)。星场独立使用正确单位向量梯度。
-// (共享 skFbm3 服务银河/云的已认可观感, 不动)
-float starNoise3(float3 p) {
-    float3 i = floor(p), f = frac(p);
-    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // quintic C2
-    float n = 0.0;
-    [unroll] for (int c = 0; c < 8; c++) {
-        float3 o = float3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
-        float3 g = normalize(skHash13(i + o) * 2.0 - 1.0);  // 正确: 单位向量
-        n += dot(g, f - o)
-           * ((c & 1) ? u.x : 1.0 - u.x)
-           * (((c >> 1) & 1) ? u.y : 1.0 - u.y)
-           * (((c >> 2) & 1) ? u.z : 1.0 - u.z);
-    }
-    return saturate(n * 1.2 + 0.5);
+    return result;
 }
 
 float3 starField(float3 rd, float intensity, float2 iuv) {
@@ -545,14 +518,32 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float gy = dot(eq, float3( 0.49410943, -0.44482963,  0.74698224));
             // 4096 x 512 strip, 16 wrap texels on either side. Preserve the
             // angular scale of the dust lanes and the positions of catalogue stars.
-            float2 uv = 0.5 + float2(atan2(gy, gx) * (2048.0 / 4128.0),
-                                    -asin(sinLat) * 4.0) / SKY_PI;
-            float lod = max(0.0, log2(2048.0 / (SKY_PI * pxPerRad)) - 0.35);
+            float2 turns = float2(atan2(gy, gx), -asin(sinLat)) / (2.0 * SKY_PI);
+            float2 uv = 0.5 + turns * float2(4096.0 / 4128.0, 8.0);
+            float pxPerTurn = 2.0 * SKY_PI * pxPerRad;
+            float lod = max(0.0, log2(4096.0 / pxPerTurn) - 0.35);
             float3 flux = milkyMap.SampleLevel(samp, uv, lod).rgb;
             flux *= flux;
             float gate = saturate((intensity - 0.3) / 1.7);
-            band = dot(flux, float3(0.213, 0.715, 0.072)) * gate;
-            col += flux * (0.72 * gate);
+            float density = dot(flux, float3(0.213, 0.715, 0.072));
+            band = density * gate;
+            // 放大后将弥散光逐步分配给可分辨的星群，不放大贴图中的单颗星。
+            float resolved = smoothstep(2048.0, 12288.0, pxPerTurn);
+            float3 light = flux * (0.60 - 0.30 * resolved);
+            [branch] if (density > 0.0001) {
+                float octave = log2(pxPerTurn / 5.3);
+                uint level = (uint)floor(octave);
+                float cosLat = sqrt(1.0 - sinLat * sinLat);
+                float3 coarse = galacticPoints(turns, level, pxPerTurn, cosLat);
+                float3 fine = galacticPoints(turns, level + 1u, pxPerTurn, cosLat);
+                float f = frac(octave);
+                // 两级星等连续交接，按单位面积的星数归一化通量。
+                float blend = smoothstep(0.0, 1.0, f);
+                float3 points = lerp(coarse, fine, blend);
+                points *= exp2(2.0 * f) * cosLat / (1.0 + 3.0 * blend);
+                light += points * (sqrt(density) * (0.82 + 1.65 * resolved));
+            }
+            col += light * gate;
         }
         // ── #2100 全天微星: 白噪声星表桶查找 (#9656 格子纹终局) ──
         // 格子hash各变体"每格一星"拓扑=格子纹根源, 柏林噪声密度受限;
