@@ -47,8 +47,8 @@ struct Params {
     float starYaw = 0.0f;          // 星空方位偏转 (度, + = 图案右移)
     float starPitch = 0.0f;        // 星空俯仰偏转 (度, + = 图案下移)
     // #2762 天体盘视觉直径 (度): 滚轮悬停缩放写入 (Shift=1px 步进);
-    // 1.35/1.24 = 历史默认 (#8 月亮与太阳盘平衡)
-    float sunDiskSize = 1.35f;     // 太阳盘直径 (度, 域 0.2~30)
+    // #4026 风主令: 太阳默认 1.35→2.7 (加倍); 月亮保持 1.24 (#8 平衡)
+    float sunDiskSize = 2.7f;      // 太阳盘直径 (度, 域 0.2~30)
     float moonDiskSize = 1.24f;    // 月亮盘直径 (度, 域 0.2~30)
     float exposure = 1.0f;         // 天空/海洋曝光 0.3~2
     float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)

@@ -347,14 +347,24 @@
                 flyMul7 = (flyMul7 > 0.05) ? clamp(flyMul7, 0.0, 3.0) : 1.0;
                 float cru7 = 13.0 * m2pxB * 3.0 * flyMul7;
                 float spdM7 = cru7 * 0.65;   // 群巡游速=鸽子同速~130px/s(#10931v8)
-                // 换向面=画面矩形(v9修正): uBounds物理域≫画面(v5"上缘裁切"即
-                // 群心飞出画面顶边的证据!) — 航线必须按画面半宽高(uImgContent)
-                // 定界, 扣群半径1.3×裕量=群心永远留在画面内(边缘鸟探出=允许
-                // 一半出图#10928); 触画面边即整体反射飞向另一边(不滞留)。
+                // 换向面=活动域: 航线按活动域半宽高定界, 扣群半径1.3×裕量=
+                // 群心永远留在活动域内(边缘鸟探出=允许一半出图#10928);
+                // 触域边即整体反射飞向另一边(不滞留)。
+                // #3977: 活动域分模式 — 全图=图片矩形(uImgContent; uBounds物理域
+                // ≫画面=v5"上缘裁切"证据); 顶部/底部/固定位置/全屏=发射盒
+                // (boundsExtentB=盒半幅)。旧全模式按图片半幅: 顶部模式锚点y最高
+                // 到图顶上方(航线y∈[0.1sh,0.67sh]≫盒顶0.5sh), 头鸟目标钳到盒顶
+                // +高度带锚定向上拉+盒硬钳=群被压成顶部1/16薄层(而非盒=顶1/3)。
                 float rmBase7 = 21.0 * m2pxB;
-                float2 imgH7 = (uImgContent.z > 1.0) ? float2(uImgContent.z, uImgContent.w) * 0.5
-                                                     : float2(768.0, 416.0);
-                float2 limM7 = max(imgH7 - rmBase7 * 1.3, float2(40.0, 40.0));
+                float2 limM7;
+                if(emitModeB == 0){
+                    float2 imgH7 = (uImgContent.z > 1.0) ? float2(uImgContent.z, uImgContent.w) * 0.5
+                                                         : float2(768.0, 416.0);
+                    limM7 = max(imgH7 - rmBase7 * 1.3, float2(40.0, 40.0));
+                } else {
+                    limM7 = max(float2(boundsExtentB.x, boundsExtentB.y) - rmM7 * 1.3,
+                                float2(40.0, 40.0));
+                }
                 float2 ratM7 = spdM7 * dM7 / (4.0 * max(limM7, float2(1.0, 1.0)));
                 float2 phsM7 = float2(hhP7, frac(hhP7 + 0.31));
                 float wz7 = 0.043 + hhY7 * 0.02;               // 纵深漂移角频率
@@ -367,9 +377,13 @@
                     float2 triQ7 = 1.0 - 4.0 * abs(frac(ratM7 * tt7 + phsM7 + 0.25) - 0.5);
                     // v18i(风主#10915: 全图模式头鸟活动范围=整图, 禁卡顶部1/3):
                     // y恢复全域三角波扫动(#10931"高处偏好"曾把y钉在[0.35,0.75]带);
-                    // 保留轻微上偏0.15 + 幅度0.85 → y∈[-0.70,1.00]全域巡游
+                    // 全图保留轻微上偏0.15 + 幅度0.85 → y∈[-0.70,1.00]全域巡游;
+                    // 盒域(顶/底/固定/全屏, #3977): y对称全域扫动(上偏会把顶部
+                    // 模式群再压向盒顶=1/16薄层残留)
+                    float2 yLimQ7 = (emitModeB == 0)
+                        ? float2(0.15, 0.85) : float2(0.0, 1.0);
                     float3 pQ7 = float3(boundsCenterB.x + limM7.x * triQ7.x,
-                                        boundsCenterB.y + limM7.y * (0.15 + 0.85 * triQ7.y),
+                                        boundsCenterB.y + limM7.y * (yLimQ7.x + yLimQ7.y * triQ7.y),
                                         boundsCenterB.z + boundsExtentB.z * (0.42 + 0.40 * sin(tt7 * wz7 + hhP7 * 6.2832)));
                     // 段状态机: hash<0.62直线/0.62-0.80大盘旋/>=0.80上下波浪
                     float segQ7 = floor(tt7 / segPer7);
@@ -665,14 +679,13 @@
                         float yBand7 = anchor.y + (frac(seed * 0.617) - 0.5) * 80.0;
                         accel.y += clamp(yBand7 - pos.y, -100.0, 100.0) * 0.35;
                     }
-                    // 画面软墙: 非全图生效; mode5(全屏)墙=系统bounds=整屏
-                    // (旧uImgContent在FS空→768x416回退=活动范围只比图片大一点点的根因)
+                    // 软墙=活动域边界内60px(与盒/盘硬钳同源): 全图不生效(域=
+                    // 图片由oob销毁兜底); 顶部/底部/固定位置=发射盒/盘半幅,
+                    // mode5(全屏)=系统bounds。旧非全屏按图片半幅: 顶部/底部y向
+                    // 永不触发(rel≤盒半幅<图半幅-60)=死代码, 固定位置盘贴图缘时
+                    // 与盘钳冲突(#3977同源修正)。
                     if(emitModeB != 0){
-                        float2 half7 = (emitModeB == 5)
-                            ? float2(boundsExtentB.x, boundsExtentB.y)
-                            : ((uImgContent.z > 1.0)
-                               ? float2(uImgContent.z, uImgContent.w) * 0.5
-                               : float2(768.0, 416.0));
+                        float2 half7 = float2(boundsExtentB.x, boundsExtentB.y);
                         float2 rel7 = pos.xy - boundsCenterB.xy;
                         float2 over7 = abs(rel7) - (half7 - 60.0);
                         if (over7.x > 0.0) accel.x -= sign(rel7.x) * over7.x * 2.2;
