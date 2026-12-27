@@ -153,19 +153,6 @@ static std::wstring sidecarPathFor(const std::wstring& srcPath) {
     return dir + L"\\.fcc_cache\\" + fn + L".fcc.json";
 }
 
-// 缓存新鲜度: mtime(cache) >= mtime(源)。
-// #13708-4 (风主令架构): 主程序每次内容变化(含 sidecar)必异步 FB 截图
-// 写回 .fcc_cache + SHChangeNotify — cache 由主程序维护为最新渲染。
-// sidecar 不再参与判定: sidecar 新于 cache 只是主程序写回的秒级竞态窗
-// (期间用旧 cache, 写回后通知刷新; 旧 #13683 "sidecar 必判"是主程序
-// 无写回闭环时代的语义)。src 新于 cache = 源像素被外部改写 → 需再生成。
-static bool cacheFresh(const std::wstring& cachePath, const std::wstring& srcPath) {
-    ULONGLONG ct = 0, st = 0;
-    if (!fileMtimeW(cachePath, ct)) return false;
-    if (!fileMtimeW(srcPath, st)) return false;
-    return ct >= st;
-}
-
 // 缩略图缓存路径集合（源目录 .fcc_cache + %TEMP% 回退 + sidecar）→ GetDateStamp 取最大 mtime
 static void cacheCandidates(const std::wstring& srcPath, std::wstring& jpgPath,
                             std::wstring& avifPath, std::wstring& tmpJpg,
@@ -1196,14 +1183,22 @@ public:
         // 无写权限源目录的 %TEMP% 回退缓存（gen 侧写, 见 thumb_gen_cli）
 
         HBITMAP hb = nullptr;
-        if (cacheFresh(jpgPath, m_path)) {
-            thumbDbgLog("get %ux%u: jpg cache HIT", cx, cx);
-            hb = decodeToHBITMAP(jpgPath, cx);
-        }
-        if (!hb && !tmpJpg.empty() && cacheFresh(tmpJpg, m_path))
-            hb = decodeToHBITMAP(tmpJpg, cx);
-        if (!hb && cacheFresh(avifPath, m_path))
-            hb = decodeToHBITMAP(avifPath, cx);
+        // (#4024) 磁盘缓存存在即出图，不再按 mtime 代际(ct>=st)判 miss：
+        //   .fcc 容器把特效参数内嵌于源文件(改参=源 mtime 更新)，FB 采集有 1s 门控+回读
+        //   延迟 → Explorer 收到写事件立即重取时 jpg 必然略旧于 src → 旧逻辑判 miss →
+        //   返回空(Explorer 回退 fcc 图标=风主看到的"图标中间态") → 派生 --gen-thumb
+        //   CPU 链(只烘焙 adjust/rotate/flip, 丢布料/粒子/天气等 GPU 特效)覆盖 FB 产物。
+        //   缓存是"最近一次 FB 合成帧"真源，宁可稍旧也不退化为图标/无特效；Explorer 由
+        //   GetDateStamp(max(src,jpg,sidecar)) 感知代际变化重取，应用 FB 写回新 jpg+touch
+        //   后 Explorer 下一轮即拿到最新帧 — 最终一致。
+        //   仅当缓存不存在(从未生成/被显式失效)才派生 gen。
+        auto tryCache = [&](const std::wstring& p) -> HBITMAP {
+            if (p.empty() || GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+            return decodeToHBITMAP(p, cx);
+        };
+        hb = tryCache(jpgPath);
+        if (!hb) hb = tryCache(tmpJpg);
+        if (!hb) hb = tryCache(avifPath);
         if (hb) return hb;
 
         // (#13677/#13686) 系统原生位图(jpg/png/bmp/tiff)且 sidecar 无待起效的显示状态 →
@@ -1321,6 +1316,16 @@ static void regDelKeyTree(HKEY root, const wchar_t* subkey) {
     RegDeleteKeyW(root, subkey);
 }
 
+static bool regGetStr(HKEY root, const wchar_t* subkey, const wchar_t* valueName,
+                      wchar_t* out, DWORD outCch) {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
+    DWORD sz = outCch * sizeof(wchar_t);
+    LONG r = RegQueryValueExW(k, valueName, nullptr, nullptr, (LPBYTE)out, &sz);
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+
 // 探测 HKLM 写权限（提升的 regsvr32 / 管理员安装器）
 static bool canWriteHklm() {
     HKEY k = nullptr;
@@ -1367,6 +1372,17 @@ static HRESULT STDAPICALLTYPE DllRegisterServerImpl() {
         regSetStr(root, (sfa + kExtractImageKey).c_str(), nullptr, kClsidStr);
         regSetStr(root, (shellex + kThumbProviderKey).c_str(), nullptr, kClsidStr);
         regSetStr(root, (sfa + kThumbProviderKey).c_str(), nullptr, kClsidStr);
+        // (#4024) ProgID 级：Explorer 解析缩略图 handler 时 ProgID\ShellEx 优先于 .ext\shellex。
+        // fcc 把 .jpg 的默认 ProgID 改成 fcc.jpg 后该键缺失 → Explorer 按 OpenWithProgids
+        // 回落 jpegfile 的微软 PhotoThumbnailProvider → WIC 直解原始像素，应用侧 FB 写出的
+        // 带特效缓存永不生效（thumbcache 实测与原图 aHash 距离 0）。
+        // ProgID 默认值可能写在 HKCU（文件关联按用户设置）→ 从 HKCR 合并视图读。
+        wchar_t progId[128] = {};
+        if (regGetStr(HKEY_CLASSES_ROOT, ext, nullptr, progId, 128) && progId[0]) {
+            std::wstring prog = std::wstring(classesPrefix) + progId + L"\\ShellEx\\";
+            regSetStr(root, (prog + kExtractImageKey).c_str(), nullptr, kClsidStr);
+            regSetStr(root, (prog + kThumbProviderKey).c_str(), nullptr, kClsidStr);
+        }
     }
 
     // Approved 列表（best-effort, 缺失不影响缩略图）
@@ -1396,6 +1412,17 @@ static HRESULT STDAPICALLTYPE DllUnregisterServerImpl() {
                 L"\\ShellEx\\";
             regDelKeyTree(root, (k2 + kThumbProviderKey).c_str());
             regDelKeyTree(root, (k2 + kExtractImageKey).c_str());
+            // (#4024) ProgID 级同清（值=本 CLSID 才删，不误删他人注册；ProgID 从 HKCR 合并视图读）
+            wchar_t progId[128] = {};
+            if (regGetStr(HKEY_CLASSES_ROOT, ext, nullptr, progId, 128) && progId[0]) {
+                std::wstring prog = std::wstring(L"Software\\Classes\\") + progId + L"\\ShellEx\\";
+                wchar_t cur[128] = {};
+                for (const wchar_t* k : {kThumbProviderKey, kExtractImageKey}) {
+                    if (regGetStr(root, (prog + k).c_str(), nullptr, cur, 128) &&
+                        _wcsicmp(cur, kClsidStr) == 0)
+                        regDelKeyTree(root, (prog + k).c_str());
+                }
+            }
         }
 
         HKEY k = nullptr;

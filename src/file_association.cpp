@@ -1070,7 +1070,43 @@ void deleteShellExtensionInfo(const std::wstring& ext) {
     removeFromOpenWithProgids(ext, progId);
 }
 
-// ProgID 键树写入：默认值=类型显示名 + DefaultIcon + shell\open\command
+// FccThumb.dll 缩略图 provider 的 COM 类与双契约键（IThumbnailProvider + IExtractImage）
+static const wchar_t* kThumbExtClsid =
+    L"{4E8A2C71-6B3F-4D9E-9A45-2F7C81D0E5B3}";
+static const wchar_t* kThumbProviderKey =
+    L"{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}";  // IExtractImage 契约键(收完整路径)
+static const wchar_t* kThumbContractKeys[] = {
+    L"{E357FCCD-A995-4576-B01F-234630154E96}",  // IThumbnailProvider(Vista+ 缩略图主路径)
+    L"{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}",  // IExtractImage
+};
+
+// (#4024) ProgID 级缩略图 handler：Explorer 解析缩略图 provider 时 ProgID\ShellEx 优先于
+// .ext\shellex。fcc 把 .jpg 默认 ProgID 改成 fcc.jpg 却不建此键 → Explorer 按 OpenWithProgids
+// 回落 jpegfile 的微软 PhotoThumbnailProvider → WIC 直解原始像素，应用侧 FB 写出的带特效
+// 缩略图永不生效（thumbcache 实测与原图 aHash 距离 0）。HKCU 无需 UAC，Explorer 读 HKCR
+// 合并视图即命中。幂等：已存在且值正确则不重写。
+static void ensureProgIdThumbShellEx(HKEY root, const std::wstring& progIdName) {
+    if (progIdName.empty()) return;
+    std::wstring shexPath = L"Software\\Classes\\" + progIdName + L"\\ShellEx";
+    for (const wchar_t* contract : kThumbContractKeys) {
+        std::wstring keyPath = shexPath + L"\\" + contract;
+        HKEY hC = nullptr;
+        wchar_t cur[96] = {};
+        DWORD cb = sizeof(cur);
+        if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_QUERY_VALUE, &hC) == ERROR_SUCCESS) {
+            LONG r = RegQueryValueExW(hC, nullptr, nullptr, nullptr, (LPBYTE)cur, &cb);
+            RegCloseKey(hC);
+            if (r == ERROR_SUCCESS && _wcsicmp(cur, kThumbExtClsid) == 0) continue;
+        }
+        if (RegCreateKeyExW(root, keyPath.c_str(), 0, nullptr, 0,
+                            KEY_WRITE, nullptr, &hC, nullptr) == ERROR_SUCCESS) {
+            regSetString(hC, nullptr, kThumbExtClsid);
+            RegCloseKey(hC);
+        }
+    }
+}
+
+// ProgID 键树写入：默认值=类型显示名 + DefaultIcon + shell\open\command + ShellEx 缩略图双契约键
 static LONG writeProgIdTree(HKEY root, const std::wstring& progIdName,
                             const std::wstring& programTitle,
                             const std::wstring& programOpenCommand,
@@ -1115,6 +1151,9 @@ static LONG writeProgIdTree(HKEY root, const std::wstring& progIdName,
             RegCloseKey(hShell);
         }
     }
+
+    // (#4024) ProgID 级缩略图 handler 双契约键（幂等）
+    ensureProgIdThumbShellEx(root, progIdName);
 
     RegCloseKey(hProgId);
     return ERROR_SUCCESS;
@@ -1535,6 +1574,8 @@ int registerExtensionsForInstall(const std::string& exePath,
         // 已生效且命令指向当前 exe：只刷新类型显示名，避免重写 UserChoice/UCL（缩小竞态窗口）
         if (isExtAssociatedWithFcc("." + el) && progIdCommandCurrent(wExt, command)) {
             updateProgIdDisplayName(wExt, title);
+            // (#4024) 快路径不重建 ProgID 树 → 补齐缩略图 ShellEx 双契约键（幂等）
+            ensureProgIdThumbShellEx(HKEY_CURRENT_USER, getProgIdForExt(wExt));
             continue;
         }
         addShellExtensionInfo(wExt, title, command, wExe, 0);
@@ -2091,11 +2132,6 @@ bool isContextMenuRegistered() { return false; }
 // Win11 24H2 实测: HKCU per-user COM 激活无效 → 优先提升 regsvr32(HKLM,
 // 已提升进程无 UAC 弹窗), 拒绝 UAC/失败回退进程内 LoadLibrary(HKCU)。
 // ============================================================================
-static const wchar_t* kThumbExtClsid =
-    L"{4E8A2C71-6B3F-4D9E-9A45-2F7C81D0E5B3}";
-static const wchar_t* kThumbProviderKey =
-    L"{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}";  // IExtractImage 契约键(收完整路径)
-
 // FccThumb.dll 路径: 指定目录(安装器场景)或当前 exe 目录
 static std::wstring shellThumbDllW(const std::string& dirUtf8) {
     std::wstring dir;
