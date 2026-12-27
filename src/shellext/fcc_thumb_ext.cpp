@@ -194,9 +194,10 @@ static bool isNativeBitmapExt(const std::wstring& path) {
 }
 
 // (#13677/#13686) sidecar 是否含“决定画面但未烘焙进源像素”的显示状态: adjust(调色/滤镜/
-// 美颜) / rotation(看图旋转, 非0) / flipH(true) / particles / weather / ripple(粒子·天气·
-// 水波只在 GPU 合成帧里)。命中 → 禁止 WIC 直解原始像素, 必须派生 --gen-thumb 走 CPU
-// 效果链 + 旋转。整文件读入(≤2MB)后按键名+值判定，避免分块重叠漏判。
+// 美颜) / rotation(看图旋转, 非0) / flipH(true) / particles / weather / ripple / curves /
+// physics / airwave / shadow(粒子·天气·水波·矢量·布料·声波·阴影只在 GPU 合成帧里)。
+// 命中 → 禁止 WIC 直解原始像素, 必须派生 --gen-thumb 走 CPU 效果链 + 旋转。
+// 整文件读入(≤2MB)后按键名+值判定，避免分块重叠漏判。
 static bool sidecarHasVisualState(const std::wstring& srcPath) {
     std::wstring sidecar = sidecarPathFor(srcPath);
     HANDLE h = CreateFileW(sidecar.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -219,7 +220,12 @@ static bool sidecarHasVisualState(const std::wstring& srcPath) {
         return i;
     };
     auto has = [&](const char* key) { return s.find(key) != std::string::npos; };
-    if (has("\"adjust\"") || has("\"particles\"") || has("\"weather\"") || has("\"ripple\""))
+    // (#4024) curve OverlayState::saveToJson 写的 curves(矢量曲线) / physics(布料 sb*/风
+    // wind*，active=false 时 erase) / airwave(声波) / settings(shadow 阴影/sw* 声波) 与
+    // adjust/particles/weather/ripple 同属"只在 GPU 合成帧里"的显示状态 — 必须一并识别，
+    // 否则 WIC 直解原始像素把无特效原图固化进 Explorer thumbcache 覆盖 FB 特效缩略图。
+    if (has("\"adjust\"") || has("\"particles\"") || has("\"weather\"") || has("\"ripple\"") ||
+        has("\"curves\"") || has("\"physics\"") || has("\"airwave\"") || has("\"shadow\""))
         return true;
 
     // "rotation": <度数> — 归一化后非 0 才需旋转（0/360 = 原样）

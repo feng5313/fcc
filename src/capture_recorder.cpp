@@ -387,9 +387,18 @@ void requestThumbnailUpdate(const std::string& pathUtf8, bool force) {
 }
 // isThumbnailCapturePending 定义在 s_thumbRead 声明之后(#2797: 语义含回读挂起)
 
-// 特效参数持久化但当前没在看这张图(或视频/编辑器模式)：删旧磁盘缓存并让预览线程
-// 异步重建；资源管理器按 sidecar/缓存 mtime(内容代际)失效旧位图后自行派生生成
+// FB 无法出图(非当前图/尺寸未就绪/回读超时/签发失败/落盘失败)：只失效内存预览条，
+// 磁盘缓存(.fcc_cache/{fn}.jpg)原样保留 — 它可能是此前 FB 写出的带特效帧(GPU 合成
+// 效果只在帧里, CPU 链重建不出来)，删掉即被 CPU 链/WIC 直解的无特效图覆盖(#4024)。
+// 缓存新鲜度由 cacheFileValid(mtime ≥ max(源,sidecar)) 守卫：sidecar 更新而缓存过期
+// 时预览线程/资源管理器派生重建(此时确无更好来源)；未过期直接命中。
 void thumbFallback(const std::string& pathUtf8) {
+    pluginsDropThumbnailCache(pathUtf8);
+}
+
+// 加密 fcc：缩略图必须重建为占位图/排除加密层(风主令#15438 不得泄露加密内容)，
+// 唯一仍需删除磁盘缓存的场景。
+void thumbFallbackDropDisk(const std::string& pathUtf8) {
     thumbgen::invalidateThumbFile(pathUtf8);
     pluginsDropThumbnailCache(pathUtf8);
 }
@@ -599,8 +608,7 @@ static void issueThumbnailCapture() {  // 主线程, Present 前完整帧时点
     if (thumbguard::fccEncKind(path) != 0) {
         dbgPrint("[capture] (#15378) 加密fcc跳过GPU采集, CPU链重建缩略图: %s\n",
                  path.c_str());
-        thumbFallback(path);
-        pluginsDropThumbnailCache(path);
+        thumbFallbackDropDisk(path);
         return;
     }
 
