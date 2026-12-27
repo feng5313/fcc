@@ -48,6 +48,12 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT.
   6.3 若本协议任何条款被具有实权的法律机构认定为无效，不影响其余条款的效力。
   6.4 本协议分中文和英文版本，如果表述或理解不一致的，以中文版为准。
 
+第七条 第三方组件
+  7.1 本软件包含或链接若干按其自身许可条款授权的第三方组件（开源软件、数据与素材）。各第三方组件的著作权归其各自权利人所有，不受本协议约束；本协议仅约束作者对本软件享有的权利。
+  7.2 各第三方组件的名称、许可类型与完整许可全文见随软件分发的《第三方许可》（THIRD_PARTY_LICENSES.md）。本协议与任何第三方组件自身许可冲突的，就该组件而言以其自身许可为准。
+  7.3 对以 GNU 宽通用公共许可证（LGPL）授权的组件（如 LibRaw、libmpv），您享有该许可赋予的全部权利（包括获取源代码、修改并以修改后的库重新链接/替换运行本软件的权利）。相应组件的完整对应源代码可自本软件源码仓库及其指明的上游地址获取。
+  7.4 第三方名称与商标归各自所有者，仅用于标识目的。
+
 ---------------------------------------------------------------------
 User Agreement (Binding Full Terms)
 ---------------------------------------------------------------------
@@ -150,6 +156,32 @@ you shall immediately delete all copies thereof.
    6.3 If any provision of this Agreement is held invalid by a legal
         authority with substantive power, the validity of the
         remaining provisions shall not be affected.
-   6.4 This Agreement is provided in Chinese and English versions.
+    6.4 This Agreement is provided in Chinese and English versions.
         In case of any inconsistency in wording or understanding,
         the Chinese version shall prevail.
+
+7. Third-Party Components
+   7.1 The Software contains or links third-party components
+       (open-source software, data, and assets) licensed under
+       their own license terms. The copyright of each third-party
+       component remains with its respective owner and is not
+       governed by this Agreement; this Agreement only governs the
+       Author's rights in the Software.
+   7.2 The names, license types, and full license texts of the
+       third-party components are set out in the Third-Party
+       Licenses document (THIRD_PARTY_LICENSES.md) distributed
+       with the Software. In case of conflict between this
+       Agreement and the license of any third-party component,
+       that component's own license shall prevail with respect to
+       that component.
+   7.3 For components licensed under the GNU Lesser General Public
+       License (LGPL) (e.g., LibRaw, libmpv), you enjoy all rights
+       granted by that license, including the right to obtain the
+       source code, modify it, and relink or replace the modified
+       library when running the Software. The complete corresponding
+       source code of such components is obtainable from the
+       Software's source repository and the upstream locations
+       indicated therein.
+   7.4 Third-party names and trademarks are the property of their
+       respective owners and are used for identification purposes
+       only.

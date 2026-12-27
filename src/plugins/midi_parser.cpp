@@ -148,6 +148,9 @@ MidiFile parseMidiFile(const std::string& path) {
 
     // 解析各轨道
     size_t pos = 8 + headerLen; // 第一个 MTrk 位置
+    // tempo 为全曲共享（SMF format 1 的 tempo 事件集中在首轨，音符轨不含 tempo；
+    // 若每轨重置为默认 120BPM，音符轨时序会按错误速度计算 —— 风主实测 #17605）
+    double tempo = 500000.0;    // 当前tempo（微秒/四分音符），默认120BPM
     for (int trk = 0; trk < ntrks && pos + 8 <= data.size(); trk++) {
         // MTrk 块
         if (memcmp(data.data() + pos, "MTrk", 4) != 0)
@@ -160,7 +163,6 @@ MidiFile parseMidiFile(const std::string& path) {
         size_t p = pos + 8;
         uint32_t tick = 0;           // 当前绝对tick
         double timeSec = 0;          // 当前绝对秒数
-        double tempo = 500000.0;     // 当前tempo（微秒/四分音符），默认120BPM
         uint8_t runningStatus = 0;   // running status
 
         while (p < trkEnd) {

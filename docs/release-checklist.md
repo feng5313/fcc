@@ -1,7 +1,7 @@
 # fcc 发布检查单（release checklist）
 
 > 用途：每次发布前逐项核对。updater 链路源码：`src/updater.cpp`。
-> 仓库：`fcc`（闭源，不公开）　产物：`fcc-setup-<M.m.b>-x64.exe`
+> 仓库：`fcc`（source-available，https://github.com/feng5313/fcc）　产物：`fcc-setup-<M.m.b>-x64.exe`
 
 ---
 
@@ -190,6 +190,9 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
   停止计费/≤2年=暂停计费，UI 文案按风主 #10877 定稿）
 - [ ] AGENTS.md / pay_stub.h 文件头 / paycrypt --help 三处
   AI 协作协议声明一致（docs/pay.md 已作废删除，2026-10-20）
+- [ ] 第三方许可：`3rd/THIRD_PARTY_LICENSES.md` 与实际链接/分发组件一致
+  （新增 3rd 组件、`res/` 素材或 plugins 时同步更新清单与许可全文；
+  LGPL 组件 LibRaw/libmpv 的源码获取说明有效）
 - [ ] PayPal 托管按钮核对：作者 paypal.com 按钮设置中金额与产品年费一致
   （18 USD；若按钮端保存了固定金额则以按钮端为准，客户端 amount 参数
   仅在按钮未保存金额时生效）

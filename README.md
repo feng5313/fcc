@@ -42,10 +42,18 @@ full use of it.
   **This software is NOT free.** Full terms: [LICENSE](./LICENSE).
 - **风险自担**：本软件按「现状」提供，不附带任何明示或默示担保；使用者须自行承担运行本软件的一切风险与后果。不得使用软件内未提供的沟通方式打扰作者。
   **Use at your own risk**: provided "as is" without any express or implied warranty; users bear all risks and consequences of running this software. Do not contact the author through channels not provided within the software.
+- **隐私政策**：见 [Privacy-Policy.md](./Privacy-Policy.md)。
+  **Privacy policy**: see [Privacy-Policy.md](./Privacy-Policy.md).
 
 ### 第三方组件许可 / Third-Party Licenses
 
-- [THIRD_PARTY_LICENSES.md](./3rd/THIRD_PARTY_LICENSES.md)。
+- [THIRD_PARTY_LICENSES.md](./3rd/THIRD_PARTY_LICENSES.md) — 随附第三方组件、数据与素材的许可全文（随安装包分发，软件「关于」页可查看）。
+  [THIRD_PARTY_LICENSES.md](./3rd/THIRD_PARTY_LICENSES.md) — full license texts of the bundled third-party components, data, and assets (shipped inside the installer; viewable from the About dialog).
+
+### 演示素材 / Demo assets
+
+- `assets/` 内的演示照片、示意图与视频由作者拍摄/制作；其中天体贴图、音效等随软件分发的素材来源与许可见上述第三方许可清单。
+  The demo photo, sketches, and videos under `assets/` were taken/produced by the author; sources and licenses of the assets shipped with the software (celestial maps, sound clips, etc.) are listed in the third-party licenses document above.
 
 
 ## ⚠️ 开发中，限时免费。 **
