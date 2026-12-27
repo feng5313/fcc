@@ -214,20 +214,9 @@ float hazeAmbientMul(float turbidity);
 // (autoCycle 开启时天空立即跳到新时刻继续循环; 面板滑条/env/lua 均走此口)
 void setTimeOfDay(float t);
 
-// ── #2762 右键拖动交互 (input_handler 调用; 灵敏度基准=图片显示宽度:
-// 水平拖动一图宽 dispW = 转整轮 360°, 风主令) ──
-// 白天拖太阳: 水平 dx=方位角 (sunAzimuth); 垂直已移交 dragSkyTime
-// (#3029: 旧高度反解拖到地平线卡死, 由时间轮回取代)
-void dragSun(float dxPx, float dispW);
-// 夜晚拖星空: starYaw/starPitch 增量 (天球矩阵叠加用户偏转, 星空整体
-// 跟手); 垂直分量与 dragSkyTime 叠加 — 跟手转星空同时改变时间 (风主令)
-void dragStars(float dxPx, float dyPx, float dispW);
-// #3029 垂直拖动=24小时轮回: 拖下=时间前进, 一屏高 dispH=整轮回 24h。
-// 走 setTimeOfDay (autoCycle/面板/落盘全联动), 太阳方位冻结补偿
-// (拖动中太阳只沿垂直弧线移动不水平漂, 同旧 dragSun 式);
-// 白天↔星空随时刻连续渐变 (天色/星亮/光照全周期函数, 平滑无跳)
-void dragSkyTime(float dyPx, float dispH);
-// #3029 天空拖动系统活跃 (dragSun/dragStars/dragSkyTime 更新时刻 1.5s 内):
+// 右拖天空：一图宽转 360°，星空模式同时推进 24h；下拖一图高推进 24h 而不改变方位。
+void dragSky(float dxPx, float dyPx, float dispW, float dispH, bool stars);
+// 最近 1.5s 内发生天空拖动：
 // 拖动=连续手势 (tod 快漂移, 语义同 autoCycle 连续漂移而非离散手设编辑),
 // dx11_sky show live 重 march 间隔据此放宽 1.0s — 消除拖动帧率暴降
 bool skyDragActive(double now);

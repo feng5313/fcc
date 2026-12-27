@@ -5022,9 +5022,7 @@ static void pmRmbPlaceRot(ViewerState &v, const POINT &cursorPos,
 // 优先不接管) + 天空在渲 + 按下在图片内地平线以上 → 拖动接管; 拖动过
 // 松开不弹菜单, 纯单击保留主链右键菜单。拖动模式按下时按太阳高度锁定
 // (白天太阳/夜晚星空, 防拖动中太阳被拖到地平线瞬间切换)。
-// #3029 垂直轴统一=24h时间轮回 (dragSkyTime): 拖下=时间前进, 太阳沿弧
-// 线连续沉升跨昼夜 → 白天↔星空随时刻平滑切换 (不再地平线卡死); 夜晚
-// 模式与 dragStars 叠加 = 星空跟手转同时时间变化 (风主令)。
+// 两种模式均可上下拖动调整时刻；星空模式左右拖动也驱动时刻和月亮。
 // (s_rmbSkyDrag文件级: 主链长按判定读)
 static void pmRmbSkyRotate(ViewerState &v, const POINT &cursorPos,
                            bool rmbDown, bool rmbOnEditorPanel, double curTime) {
@@ -5072,13 +5070,7 @@ static void pmRmbSkyRotate(ViewerState &v, const POINT &cursorPos,
         s_rmbSkyMoved = true;
         float dispW = (float)(v.baseW * v.scale);   // 灵敏度基准=图片显示宽
         float dispH = (float)(v.baseH * v.scale);   // 垂直轮回基准=图片显示高
-        if (s_rmbSkyModeStars)
-          weather::dragStars(dxS, dyS, dispW);   // 夜: 星空跟手(水平+垂直)
-        else
-          weather::dragSun(dxS, dispW);          // 昼: 水平=太阳方位
-        // #3029: 垂直=24h轮回(所有模式), 拖下=时间前进 — 昼↔星平滑切换;
-        // 夜晚与 dragStars 叠加=跟手转星空同时改变时间
-        weather::dragSkyTime(dyS, dispH);
+        weather::dragSky(dxS, dyS, dispW, dispH, s_rmbSkyModeStars);
         v.needsUpdate = true;
         s_rmbSkyLastX = (float)cursorPos.x;
         s_rmbSkyLastY = (float)cursorPos.y;

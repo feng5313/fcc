@@ -10,6 +10,9 @@
 
 #include "crt_safe.h"
 #include "dx11_sky.h"
+#include "fpk.h"
+extern "C" unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int);
+extern "C" void stbi_image_free(void*);
 #include "input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
 #include "dx11_context.h"
 #include "dx11_ocean.h"     // radLutSrv (#2795 ps_sky 天空辐射LUT查表)
@@ -741,6 +744,52 @@ static bool s_domeCycleResetPending = true;
 // starCell[j]=uint2(start, count) — 桶内星连续存放 (桶序)
 static ID3D11Buffer* s_starBuf = nullptr;
 static ID3D11ShaderResourceView* s_starSrv = nullptr;
+
+// NASA SVS 4851 (NASA/GSFC, Gaia/ESA, Hipparcos, Tycho-2):
+// starmap_2020_4k.exr, Galactic strip |b| <= 22.5 deg, 16 wrap texels per side.
+// NASA SVS 4720 (NASA/GSFC/ASU/MIT): LROC color + LOLA elevation,
+// near hemisphere projected to a disc; R=albedo, GB=east/north slopes.
+struct SkyAtlas {
+    const char* path;
+    ID3D11ShaderResourceView* srv = nullptr;
+    bool attempted = false;
+
+    bool load() {
+        std::vector<uint8_t> data;
+        if (!fpk::vfsRead(path, data) || data.empty() || data.size() > INT_MAX) return false;
+        int w, h, channels;
+        auto* pixels = stbi_load_from_memory(data.data(), (int)data.size(), &w, &h, &channels, 4);
+        if (!pixels) return false;
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = w;
+        d.Height = h;
+        d.ArraySize = d.SampleDesc.Count = 1;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ID3D11Texture2D* tex = nullptr;
+        HRESULT hr = g_dx11.device->CreateTexture2D(&d, nullptr, &tex);
+        if (SUCCEEDED(hr)) {
+            g_dx11.context->UpdateSubresource(tex, 0, nullptr, pixels, w * 4, 0);
+            hr = g_dx11.device->CreateShaderResourceView(tex, nullptr, &srv);
+            if (SUCCEEDED(hr)) g_dx11.context->GenerateMips(srv);
+            tex->Release();
+        }
+        stbi_image_free(pixels);
+        return SUCCEEDED(hr);
+    }
+    void ensure() {
+        if (attempted) return;
+        attempted = true;
+        if (!load()) LOGW("[sky] cannot load celestial atlas: %s\n", path);
+    }
+    void reset() {
+        SAFE_RELEASE(srv);
+        attempted = false;
+    }
+};
+static SkyAtlas s_milkyWay{ "res/textures/milkyway_svs.jpg" };
+static SkyAtlas s_lunar{ "res/textures/lunar_lroc_lola.png" };
 static ID3D11Buffer* s_starCellBuf = nullptr;
 static ID3D11ShaderResourceView* s_starCellSrv = nullptr;
 // #2793 星座连线 GPU 数据 (风主令#13708: 纯GPU渲染 + 500fps 性能令):
@@ -5254,11 +5303,18 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
             : (s_conSegSrv || srvs[17]) ? 18        // t14-16 连线 / t17 LUT
               : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8;
         const bool lit = s_vsSkyLit && s_psSkyLit && nSrvSky >= 20 && !litVsDisabled();
+        // t20..21 are PS-only, outside the shared cloud/light t0..19 range.
+        if (cb.dayF <= 0.97f && cb.starInt > 0.3f) s_milkyWay.ensure();
+        if (cb.moonI > 0.001f) s_lunar.ensure();
+        ID3D11ShaderResourceView* celestial[] = { s_milkyWay.srv, s_lunar.srv };
+        g_dx11.context->PSSetShaderResources(20, 2, celestial);
         drawQuadLit(skyLo ? s_skyLoRtv : rtv, 0, 0,
                     (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
                     lit ? s_psSkyLit : s_psSky, srvs, nSrvSky,
                     s_cbSky, &cb, sizeof(cb), lit ? s_vsSkyLit : nullptr,
                     scX, scY, scW, scH);
+        ID3D11ShaderResourceView* clearCelestial[2] = {};
+        g_dx11.context->PSSetShaderResources(20, 2, clearCelestial);
     }
     if (skyLo) {
         // 上采样 blit: skyLo → 主 RT (bbox 区域双线性; 全屏 quad + 原
@@ -5498,6 +5554,8 @@ void shutdown() {
     SAFE_RELEASE(s_psTrail);   // 热重载链 (与 RT 分离: 闭场时 shader 可存活)
     dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
     SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
+    s_milkyWay.reset();
+    s_lunar.reset();
     SAFE_RELEASE(s_starSrv);
     SAFE_RELEASE(s_starCellBuf);   // #风主十一轮 桶索引
     SAFE_RELEASE(s_starCellSrv);

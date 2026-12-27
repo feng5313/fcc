@@ -131,73 +131,42 @@ float hazeAmbientMul(float turbidity) {
     return expf(-tauAerosol(turbidity) * 1.5f);
 }
 
-// 用户手设时刻唯一写入口: 持久化基线 + 运行钟同步 (autoCycle 立即从新时刻继续)
+// 手设基线与自动循环钟同步，调用者在同一次参数发布中完成关联调整。
+static void setSkyClock(Params& p, float t) {
+    p.timeOfDay = g_cycleT = t;
+}
+
 void setTimeOfDay(float t) {
     if (t < 0.0f) t = 0.0f;
     if (t >= 24.0f) t -= 24.0f * floorf(t / 24.0f);
-    mutateParams([&](Params& p) { p.timeOfDay = t; });
-    g_cycleT = t;   // autoCycle 关闭时帧循环会复位本钟, 无副作用
+    mutateParams([&](Params& p) { setSkyClock(p, t); });
 }
 
-// #13708-3 (风主令: 拖动期间不应该更新系统缩略图): 拖动天球期间参数持续
-// 变化, 若照常落盘 → saveToJson 每次强制缩略图重生成 = 卡死风暴。
-// 拖动时刻标记, autoSaveIfChanged 静默期跳过, 静止后统一落盘一次。
+// 连续拖动期间延迟自动保存和缩略图更新。
 static double g_lastSkyDragT = -1e9;
 
-// #3029 天空拖动系统活跃 (最近 1.5s 内有 dragSun/dragStars/dragSkyTime 调用;
-// 与 autoSaveIfChanged 静默窗同阈同源) — dx11_sky 据此区分连续拖动/离散编辑
 bool skyDragActive(double now) {
     return now - g_lastSkyDragT < 1.5;
 }
 
-// #2762 白天右键拖动太阳 (input_handler 调用): 水平 dx=方位角增量。
-// 灵敏度基准 (风主令): 水平拖动一图宽 (dispW) = 太阳方位转整轮 360°。
-// #3029: 垂直分量已移交 dragSkyTime (24h 时间轮回) — 旧高度反解在日出/
-// 日落线卡死无法跨昼夜, 时间轮回下太阳沿弧线连续沉升, 昼夜平滑切换。
-void dragSun(float dxPx, float dispW) {
-    if (dispW < 1.0f) return;
+void dragSky(float dxPx, float dyPx, float dispW, float dispH, bool stars) {
+    if (dispW < 1.0f || dispH < 1.0f || (dxPx == 0 && dyPx == 0)) return;
+    const float x = dxPx / dispW;
+    const float y = dyPx / dispH;
     mutateParams([&](Params& p) {
-        p.sunAzimuth += dxPx * (360.0f / dispW);   // 拖右=太阳右移 (yaw+)
-        p.sunAzimuth -= 360.0f * floorf(p.sunAzimuth / 360.0f);   // wrap [0,360)
-    });
-    g_lastSkyDragT = platformGetTime();
-}
+        // 从最新运行钟或手设值累积，不依赖上一渲染帧的派生时刻。
+        const float t = p.autoCycle && g_cycleT >= 0.0f ? g_cycleT : p.timeOfDay;
+        const float next = t + 24.0f * (y + (stars ? x : 0.0f));
+        setSkyClock(p, next - 24.0f * floorf(next / 24.0f));
 
-// #3029 (风主令) 垂直拖动=24小时轮回: 右键上下拖动平滑切换白天和星空。
-// 拖下=时间前进, 一屏高 (dispH) = 整轮回 24h。走 setTimeOfDay →
-// autoCycle/面板滑条/天色/星亮/光照全随时刻连续渐变 (渲染量均为 tod
-// 周期函数, wrap 无跳变)。太阳方位冻结补偿 (同旧 dragSun 反解式):
-// az 反向抵消 t 漂移引起的 yaw 变化 = 拖动中太阳只沿垂直弧线移动。
-// 夜晚与 dragStars 叠加: 星空跟手转动 + 时间同步变化 (风主令)。
-void dragSkyTime(float dyPx, float dispH) {
-    if (dispH < 1.0f) return;
-    const float t = g_state.timeOfDay;   // 生效时刻 (autoCycle=运行钟)
-    float tNew = t + dyPx * (24.0f / dispH);   // 拖下=时间前进
-    while (tNew >= 24.0f) tNew -= 24.0f;
-    while (tNew < 0.0f) tNew += 24.0f;
-    const float yawOld = (t - 12.0f) / 12.0f * 180.0f
-                       + (params().sunAzimuth - 180.0f);
-    float az = yawOld - (tNew - 12.0f) / 12.0f * 180.0f + 180.0f;
-    az -= 360.0f * floorf(az / 360.0f);   // wrap [0,360)
-    setTimeOfDay(tNew);
-    mutateParams([&](Params& p) { p.sunAzimuth = az; });
-    g_lastSkyDragT = platformGetTime();
-}
-
-// #2762 夜晚右键拖动星空: starYaw/starPitch 增量 — dx11_sky 天球旋转矩阵
-// 左乘 Ru=RotX(pitch)·RotY(yaw), 星空/银河整体随指针转动。灵敏度同太阳:
-// 水平拖一图宽 = 星空转整轮 360°。垂直分量与 dragSkyTime 叠加 (#3029):
-// 星空跟手转动同时时间轮回 (昼夜切换)。g_lastSkyDragT 静默 (前述
-// #13708-3 缩略图风暴)。
-void dragStars(float dxPx, float dyPx, float dispW) {
-    if (dispW < 1.0f) return;
-    mutateParams([&](Params& p) {
-        const float degPerPx = 360.0f / dispW;   // 一图宽=整轮 (与太阳同基准)
-        p.starYaw += dxPx * degPerPx;            // +=图案右移
-        p.starPitch += dyPx * degPerPx;          // +=图案下移
-        if (p.starYaw > 180.0f) p.starYaw -= 360.0f;
-        if (p.starYaw < -180.0f) p.starYaw += 360.0f;
-        p.starPitch = (std::min)((std::max)(p.starPitch, -85.0f), 85.0f);
+        // 轨道每小时转 15°。仅抵消垂直拖动的方位差；夜间水平分量由时钟驱动月亮。
+        p.sunAzimuth += 360.0f * ((stars ? 0.0f : x) - y);
+        p.sunAzimuth -= 360.0f * floorf(p.sunAzimuth / 360.0f);
+        if (stars) {
+            p.starYaw += 360.0f * x;
+            p.starYaw -= 360.0f * floorf((p.starYaw + 180.0f) / 360.0f);
+            p.starPitch = clampf(p.starPitch + 360.0f * dyPx / dispW, -85.0f, 85.0f);
+        }
     });
     g_lastSkyDragT = platformGetTime();
 }
@@ -231,7 +200,7 @@ void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
             R0[i][j] = A[i][0] * M0[0][j] + A[i][1] * M0[1][j] + A[i][2] * M0[2][j];
     if (R0Out) memcpy(R0Out, R0, sizeof(R0));
     memcpy(R, R0, sizeof(R0));
-    // 用户拖转 Ru=RotX(pitch)·RotY(yaw) 世界系左乘 (与 dragStars 增量对应)
+    // 用户拖转 Ru=RotX(pitch)·RotY(yaw) 世界系左乘 (与 dragSky 星空增量对应)
     const Params& p = params();
     if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
         const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
