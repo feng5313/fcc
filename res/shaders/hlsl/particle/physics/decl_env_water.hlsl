@@ -249,8 +249,7 @@ void emitParticleImpact(uint type, uint hv, uint sv, float size, float sizePx,
         float rM = max(sizePx * 0.5 / pxPerM, 1e-4);
         sigmaM = rM;
         float rho = 400.0;
-        if (type == 4u && sv == 6u) { rho = 2500.0; rM = min(rM, 0.012); sigmaM = rM; }
-        else if (type == 4u && sv == 8u) { rho = 3000.0; rM = min(rM, 0.012); sigmaM = rM; }
+        if (type == 4u && sv == 8u) { rho = 3000.0; rM = min(rM, 0.012); sigmaM = rM; }
         else if (type == 4u) { rho = 600.0; rM = min(rM, 0.008); sigmaM = rM; }
         else if (type == 5u) { rho = 600.0; rM = min(rM, 0.18); sigmaM = rM; }
         else if (type == 8u) rho = 3000.0;

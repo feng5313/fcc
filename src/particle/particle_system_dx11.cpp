@@ -3175,6 +3175,9 @@ void ParticleSystem::uploadEmitterData() {
         if (em.type == (int)ParticleType::Spark && em.textureIndex == 50)
             emitThisFrame = (int)((float)emitThisFrame *
                 weather::astroVisibility(weather::params().turbidity, 0.7f));
+        // 极光在渲染阶段直接积分光幕，不分配粒子槽。
+        if (em.type == (int)ParticleType::Spark && em.textureIndex == kSparkAuroraVariant)
+            emitThisFrame = 0;
         g.emitParams[0] = (float)emitThisFrame;
         // (#2540诊断) 发射参数链每2s一采样(原180帧阈值在低帧率机上=分钟级, 失去诊断价值)
         {
@@ -3233,7 +3236,7 @@ void ParticleSystem::uploadEmitterData() {
                 // 彩虹锁定变体(sv9): vfxD重语义=彩虹透明度(render弧alpha
                 // 直读e.vfxD, 0=无1=最亮) — 点光域写0(不照亮), resolve
                 // 聚合跳过(不覆盖其他流光发射器的亮度值)
-                bool rbEm = (em.textureIndex == 9);
+                bool rbEm = (em.textureIndex == 9 || em.textureIndex == kSparkAuroraVariant);
                 typeVfx_[ti][3] = rbEm ? 0.0f : em.vfxD;
                 if (!rbEm)
                     sparkVfxD_ = em.vfxD;   // resolve uMode正负判定(存活发射器最新值)
@@ -6083,6 +6086,7 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (meshHostTypeFor(rel.c_str()) >= 0)   // #2597 B2: 宿主槽表
                 sw(gpu_->meshPSByType[meshHostTypeFor(rel.c_str())]);
             else if (rel == "hlsl/particle/fs_fullscreen_rain.hlsl") sw(gpu_->rainPS);
+            else if (rel == "hlsl/particle/fs_aurora.hlsl") sw(gpu_->auroraPS);
             else if (rel == "hlsl/particle/fs_rainbow.hlsl") sw(gpu_->rainbowPS);   // #2622独立彩虹
             else if (rel == "hlsl/particle/fs_ripple_drop.hlsl") sw(gpu_->rippleDropPS);
             else if (rel == "hlsl/particle/fs_ripple_update.hlsl") sw(gpu_->rippleUpdatePS);

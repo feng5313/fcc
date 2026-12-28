@@ -165,6 +165,7 @@ inline bool isSmokeCloudVariant(int sv) { return sv >= 0 && sv < 5; }
 // (#2919) 电场 (流光 sv7, 原「电弧」改名) — 空气电离放电特效
 // ============================================================================
 // 旧闪电(type9)独立类别删除 → 归一化为流光 sv7电场 (变体号1-based由调用侧+1)
+inline constexpr int kSparkAuroraVariant = 6;
 inline constexpr int kSparkFieldVariant = 7;   // 流光变体7=电场
 inline bool isFieldSparkVariant(int sv) { return sv == kSparkFieldVariant; }
 inline int legacyLightningSvToField(int sv) { (void)sv; return kSparkFieldVariant; }
@@ -1924,6 +1925,8 @@ private:
         ID3D11PixelShader* rainPS = nullptr;
         // (#2622) 独立彩虹FS(VS共用rainVS大三角源)
         ID3D11PixelShader* rainbowPS = nullptr;
+        ID3D11PixelShader* auroraPS = nullptr;
+        ID3D11Buffer* cbAurora = nullptr;
         // (#2904) 镜头水滴FS(VS共用rainVS大三角源; 全屏雨联动屏幕空间特效)
         ID3D11PixelShader* lensRainPS = nullptr;
         ID3D11VertexShader* rippleDropVS = nullptr;
@@ -2408,6 +2411,7 @@ private:
     // t34=atmos遮蔽) — 断开与雨pass的关联; 几何=显示参考域(归一化), 与UI
     // 十字参考圆对齐. 返回true=本帧实际绘制(FXAA内容门控消费)
     // (ensureRainbowProgram在public区供gen预热)
+    bool drawAurora();
     bool drawRainbow();
     // (#2904) 镜头水滴(vs_fullscreen_rain大三角+fs_lens_rain; b1=LensRainParams,
     // t33=场景折射). 全屏雨开启时雨滴溅上镜头+滑落; 水滴数量/大小受降雨量,

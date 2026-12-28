@@ -241,33 +241,17 @@ float sdHexagramStar(float2 p, float r){
 
 #include "hlsl/common/sky_common.hlsl"
 
-// 同 ps_sky 的显示快照：相机、风偏、云底和云中面单位均沿用天空域。
-Texture2D<float4> mLayerShow : register(t53);
-Texture2D<float4> mLayerPrev : register(t54);
-
-float3 meteorRay(float2 uv){
-    return skImageUVToRay(uv, mCamera.x, mCamera.y, mCamera.z);
-}
+#include "hlsl/particle/sky_strata.hlsl"
 
 float meteorRadius(float t, float4 mat);
 float3 meteorCloudLight(float3 emission, float2 uv, float age, float sourceDepth){
-    if(mPrevious.z < 0.5 || (mFrame.w > 0.5 && mBounds.x <= mBounds.z &&
-        any(uv < mBounds.xy || uv > mBounds.zw))) return emission;
+    if(!insideCloudDome(uv)) return emission;
     float3 rd = meteorRay(uv);
     if(rd.y <= 0.0002) return emission;
     float midM = mWind.z;
     float baseM = mFrame.z;
     float thickM = max(1.0, 2.0 * (midM - baseM));
-    float3 midPos = rd * (midM / rd.y);
-    float3 wind = float3(mWind.x, 0.0, mWind.y);
-    float2 showUv = skOctEncode(midPos - wind * mFrame.x);
-    float4 layers = mLayerShow.SampleLevel(s0, showUv, 0);
-    if(mCamera.w < 0.999){
-        float3 prevWind = float3(mPrevious.x, 0.0, mPrevious.y);
-        float2 prevUv = skOctEncode(midPos - prevWind * mFrame.y);
-        layers = lerp(mLayerPrev.SampleLevel(s0, prevUv, 0), layers, mCamera.w);
-    }
-    layers *= smoothstep(0.0, max(0.0002, mWind.w), rd.y);
+    float4 layers = skyStrata(rd);
     float3 head = vFieldC.xyz;
     // 当前视线在发光体深度处穿过的云层比例；头与尾各自有世界深度。
     float h = (sourceDepth * rd.y - baseM) / thickM;

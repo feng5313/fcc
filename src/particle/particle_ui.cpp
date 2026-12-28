@@ -859,7 +859,7 @@ static constexpr int kMeteorPanelIndex = 9;  // sv8，面板0为随机
 //  复刻 — 调试用途以纸片类为准)
 // 火星→流光变体默认闪烁频率(Hz, vfxA): 0=恒亮 — 变体切换/恢复默认/
 // RPC select_variant三路径共用; 与vs_particle.hlsl blink消费端对应
-// sv: 0光影 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6熔滴 7电场(#2919原电弧)
+// sv: 0光影 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6极光 7电场(#2919原电弧)
 //     8流星 9光斑
 static float sparkBlinkDefault(int sv) {
   if (sv == particles::kSparkFieldVariant)
@@ -1085,6 +1085,7 @@ void ParticleUI::setPanelVariant(int texIdx) {
       paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
       vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
     }
+    if (ssv == particles::kSparkAuroraVariant) { emitPositionMode_ = 1; vfxF_ = 1.0f; }
     if (ssv == 8) {
       vfxF_ = 1.0f;
       paramMass_ = 3.0f;
@@ -1587,7 +1588,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0变体切换时覆盖为30无限)
     emitPositionMode_ = 0; // 流光默认全图发射 (电场sv7默认同为全图·12粒; 光影sv0固定位置、流星sv8顶部另有专属默认)
     vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫1.2, 电场=平均电离频率kFieldBlinkDefaultHz=2)
-    // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电场/流星/喷溅)
+    // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/极光/电场/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
     paramHue_ = -1.0f;  // 随机模型用贴图色
@@ -3732,6 +3733,7 @@ void ParticleUI::particleUiRenderRestoreDefaultsBtn() {
         paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
         vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
       }
+      if (ssv == particles::kSparkAuroraVariant) { emitPositionMode_ = 1; vfxF_ = 1.0f; }
       if (ssv == 8) {
         vfxF_ = 1.0f;
         paramMass_ = 3.0f;         // 陨石正质量下坠 (绝不为负!)
@@ -3989,6 +3991,7 @@ void ParticleUI::particleUiRenderVariantSelect() {
           paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
           vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
         }
+        if (ssv == particles::kSparkAuroraVariant) { emitPositionMode_ = 1; vfxF_ = 1.0f; }
         if (ssv == 8) {
           vfxF_ = 1.0f;
           paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
@@ -4522,7 +4525,10 @@ void ParticleUI::particleUiRenderVfxParams(bool isRipple) {
         // (衬景粒零尺寸恒钉死, 参数无意义)
         const bool rbSv =
             selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
-        if (rbSv) {
+        const bool aurora = paramTexIdx_ == particles::kSparkAuroraVariant + 1;
+        if (rbSv || aurora) {
+          if (aurora)
+            pSliderFloat(TI(u8"速度系数", "##sparkspeed").c_str(), &vfxF_, 0.0f, 5.0f, "%.2f");
           pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
                        0.0f, 1.0f, "%.3f");
           vfxD_ = std::clamp(vfxD_, 0.0f, 1.0f);
@@ -4934,8 +4940,8 @@ bool ParticleUI::particleUiRenderColorAniso(bool isRipple) {
   bool colorEnabled = (useCustomColor_ || forceInsectColor) &&
                       (!randomModel || dynImportType);
   // 风主令#12378: 彩虹(sv9锁定)禁用自定义颜色 — 彩虹七色由FS固定
-  const bool rbLockC =
-      selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+  const bool rbLockC = selectedType_ == (int)ParticleType::Spark &&
+      (paramTexIdx_ == 10 || paramTexIdx_ == particles::kSparkAuroraVariant + 1);
   if (rbLockC)
     ImGui::BeginDisabled();
   ImGui::BeginDisabled(isRipple);
@@ -5779,12 +5785,14 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   // 旧UI无此滑条恒存0)按新语义会变"静止" — 归一到原生速度1.0;
   // 用户主动设置的小值(0.001~0.1静止带)不受影响;
   // 光影(sv0)默认静止(0)是本义不迁移
-  if (selectedType_ == (int)ParticleType::Spark && vfxF_ <= 0.0f &&
+  const bool legacySpark = selectedType_ == (int)ParticleType::Spark &&
+                           paramTexIdx_ != particles::kSparkAuroraVariant + 1;
+  if (legacySpark && vfxF_ <= 0.0f &&
       paramTexIdx_ != 1)
     vfxF_ = getDefaultVfxF(ParticleType::Spark);
   // 流光亮度迁移: 旧档vfxD=0.0(旧UI无此滑条恒存0; 0=发光变体全灭
   // 不可见, 几乎不可能是用户意图) — 归一到变体级默认亮度
-  if (selectedType_ == (int)ParticleType::Spark && vfxD_ == 0.0f) {
+  if (legacySpark && vfxD_ == 0.0f) {
     if (paramTexIdx_ == 10)   // 彩虹(sv9): 重语义=弧透明度, 走变体默认
       vfxD_ = sparkRainbowBrightnessDefault();
     else if (paramTexIdx_ == 1)   // 光影(sv0): 点光亮度默认0.5

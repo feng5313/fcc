@@ -394,7 +394,10 @@
 #endif
     } else {
         // 随机选择变体
-        texIdx = e.typeParams.y + floor(rnd()*numVariants);
+        // 极光是连续光幕，不参与单粒子随机抽取。
+        bool skipAurora = ptOrig == 4u && numVariants > 6.0;
+        float pick = floor(rnd() * (numVariants - (skipAurora ? 1.0 : 0.0)));
+        texIdx = e.typeParams.y + pick + ((skipAurora && pick >= 6.0) ? 1.0 : 0.0);
         // @LUA_INJECT:cs_variant_pick
         // (扩展注入槽: 按变体存活计数+每变体上限重采样texIdx — 随机模式下
         //  每物种数量不超过其默认最大粒子数; 全满员时归还槽位/配额并中止出生。

@@ -113,10 +113,8 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     }
                     break;
                 }
-                case 6: // 熔滴(拉长)
-                    { float ddx = dx / 0.6f; float rr = sqrtf(ddx*ddx+dy*dy);
-                    alpha = std::max(clamp01(1.0f-rr/(5.0f*s)), clamp01(1.0f-rr/(20.0f*s))*0.6f);
-                    if (dy < -5.0f*s) alpha *= 0.7f; }
+                case 6: // 极光由独立全屏着色器绘制
+                    alpha = 0.0f;
                     break;
                 case 7: // 电弧(锯齿)
                     { float jag = sinf(dy*0.5f/s)*3.0f*s;

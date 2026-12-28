@@ -399,6 +399,8 @@ void ParticleSystem::GPUResources::releaseRenderState() {
         SAFE_RELEASE(meshPSByType[i]);
     }
     SAFE_RELEASE(rainVS);     SAFE_RELEASE(rainPS);
+    SAFE_RELEASE(auroraPS);
+    SAFE_RELEASE(cbAurora);
     SAFE_RELEASE(rainbowPS);  // #2622独立彩虹(VS共用rainVS)
     SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
     SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
@@ -962,6 +964,61 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     return true;
+}
+
+// 极光是远景自发光，绘制在天气粒子之前。
+bool ParticleSystem::drawAurora() {
+    struct alignas(16) AuroraParams {
+        float width, height, time, brightness;
+        float cx, cy, dispW, dispH;
+        float cosR, sinR, local, masked;
+        float mode, originX, originY, seed;
+        dx11sky::MeteorSky sky;
+    } p{};
+    static_assert(sizeof(p) == 9 * 16);
+    if (!gpu_->rainVS) return false;
+    auto* ctx = g_dx11.context;
+    bool drawn = false;
+    for (const auto& e : emitters_) {
+        if (e.type != (int)ParticleType::Spark || e.textureIndex != kSparkAuroraVariant ||
+            e.emitRate <= 0 || e.vfxD <= 0) continue;
+        if (!gpu_->auroraPS && !compilePSFrom("hlsl/particle/fs_aurora.hlsl", &gpu_->auroraPS))
+            return false;
+        if (!gpu_->cbAurora) gpu_->cbAurora = createCb(sizeof(p));
+        if (!gpu_->cbAurora) return false;
+        p.width = (float)gpu_->rtW;
+        p.height = (float)gpu_->rtH;
+        p.time = (float)env_.time * e.vfxF;
+        p.brightness = e.vfxD;
+        const float k = p.width / (float)std::max(screenW_, 1);
+        p.cx = atmosMaskCenterX_ * k;
+        p.cy = atmosMaskCenterY_ * k;
+        p.dispW = atmosMaskDispW_ * k;
+        p.dispH = atmosMaskDispH_ * k;
+        p.cosR = atmosMaskCosR_;
+        p.sinR = atmosMaskSinR_;
+        p.local = maskUvLocal_ ? 1.f : 0.f;
+        p.mode = (float)e.emitPositionMode;
+        p.originX = 0.5f + (float)e.posX / p.width;
+        p.originY = 0.5f - (float)e.posY / p.height;
+        p.seed += 17.31f;
+        const bool masked = e.emitPositionMode == 1 && atmosMaskMode_ == 1;
+        p.masked = masked ? 1.f : 0.f;
+        p.sky = masked ? dx11sky::meteorSky() : dx11sky::MeteorSky{};
+        uploadCb(gpu_->cbAurora, &p, sizeof(p));
+        ctx->VSSetShader(gpu_->rainVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->auroraPS, nullptr, 0);
+        ctx->PSSetConstantBuffers(1, 1, &gpu_->cbAurora);
+        ID3D11ShaderResourceView* mask = masked ? gpu_->atmosMaskSrv : nullptr;
+        ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &mask);
+        dx11sky::bindMeteorClouds(p.sky.active > 0.5f);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        dx11slot::audit("ps-fs");
+        ctx->Draw(3, 0);
+        dx11sky::bindMeteorClouds(false);
+        drawn = true;
+    }
+    return drawn;
 }
 
 // ============================================================================
@@ -1718,9 +1775,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // ===== Pass 0: 全屏程序化雨丝(零mesh, 含配套水花/水波) =====
     // (#2361) rtContent: FXAA内容门控 — 空转帧(雨未画+0活粒子)RT全透明,
     // FXAA三pass纯浪费(4K实测空转-20fps构成之一), 跳过
-    bool rtContent = false;
+    bool rtContent = (drawTypeMask_ & (1ull << 4)) && drawAurora();
     if ((drawTypeMask_ & (1ull << 7)) != 0)
-        rtContent = drawFullscreenRain(false);
+        rtContent = drawFullscreenRain(false) || rtContent;
     // ===== Pass 0.5: (#2622) 独立全屏彩虹 — 与雨pass解耦 =====
     // 位4(Spark流光彩虹sv9)/位7(Rain mode4彩虹雨)任一在场即尝试; 内部
     // 自扫mode4彩虹发射器, 无弧早退(位来自普通流光/普通雨时零成本)
