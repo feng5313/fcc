@@ -540,7 +540,7 @@ struct alignas(16) ParticleBBVSParams {
 };
 static_assert(sizeof(ParticleBBVSParams) == 1184, "ParticleBBVS=74reg(uLightScale #2422)");
 
-// fs_particle b2 (12624B = 789 reg)
+// fs_particle b2 (12704B = 794 reg)
 struct alignas(16) ParticleBBFSParams {
     F4 uTypeVfx[64];            // +0
     F4 uTypeLight[64];          // +1024
@@ -553,8 +553,9 @@ struct alignas(16) ParticleBBFSParams {
     float uAtmosDisp[2]; float uAtmosCosSin[2];   // +12336
     int32_t uAtlasCount; int32_t uAtmosMode; int32_t uMaskUvLocal; int32_t _p2; // +12352
     int32_t uTexBaseArr[64];    // +12368 (hlsl int4[16], 4个/reg打包)
+    F4 meteorSky[5];             // +12624 dx11sky::MeteorSky
 };
-static_assert(sizeof(ParticleBBFSParams) == 12624, "ParticleBBFS=789reg(反射实测)");
+static_assert(sizeof(ParticleBBFSParams) == 12704, "ParticleBBFS=794reg");
 
 // vs_particle_mesh b1 (5584B = 349 reg)
 struct alignas(16) ParticleMeshVSParams {

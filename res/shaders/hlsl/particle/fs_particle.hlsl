@@ -52,7 +52,9 @@ cbuffer ParticleBBFS : register(b2) {
     int    uAtmosMode;         // 0=off 1=sky 2=obstacle
     int    uMaskUvLocal;       // 1=FBO即图片矩形 (ImageArea)
     int    _p2;
+    // 天空参数位于贴图索引之后，保持共享布局。
     int4   uTexBaseArr[16];    // 64 int (每类型贴图基址, 变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
+    float4 mCamera, mWind, mFrame, mPrevious, mBounds;
 };
 // GLSL uniform int uTexBase[64] — 按4/reg打包(规范2C), 同名访问函数保持语义
 int uTexBase(int i){ return uTexBaseArr[(i) >> 2][(i) & 3]; }
@@ -98,19 +100,21 @@ static float4 gl_FragCoord;   // = i.pos (像素中心 (x+0.5,y+0.5), 与GL一�
     fragColor = float4((c).rgb * (1.0 - u_fs), (c).a * (1.0 - u_fs)); \
     fragUnder = float4((c).rgb * u_fs, (c).a * u_fs); } while(0)
 
-float2 fragToImageUv(){
+float2 particleImageUv(float2 pixel){
   if(uMaskUvLocal != 0){
     // ImageArea: 粒子 FBO 与图片显示矩形 1:1; 图片 v=0 在顶
-    return float2(gl_FragCoord.x / max(uScreenSize.x, 1.0),
-                  1.0 - gl_FragCoord.y / max(uScreenSize.y, 1.0));
+    return float2(pixel.x / max(uScreenSize.x, 1.0),
+                  1.0 - pixel.y / max(uScreenSize.y, 1.0));
   }
-  float sx = gl_FragCoord.x;
-  float sy = uScreenSize.y - gl_FragCoord.y;
+  float sx = pixel.x;
+  float sy = uScreenSize.y - pixel.y;
   float dx = sx - uAtmosCenter.x, dy = sy - uAtmosCenter.y;
   float lx = uAtmosCosSin.x * dx + uAtmosCosSin.y * dy;
   float ly = -uAtmosCosSin.y * dx + uAtmosCosSin.x * dy;
   return float2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
 }
+
+float2 fragToImageUv(){ return particleImageUv(gl_FragCoord.xy); }
 
 // GL frag → 图片 UV; mode1=天空仅云雾内可见; mode2=障碍内天气不可见
 // 返回连续覆盖率 [0,1], 供柔边淡出 (禁止硬 discard 锯齿)
@@ -235,6 +239,161 @@ float sdHexagramStar(float2 p, float r){
 // 类型渲染函数 (#10646 模块化: bb_fns 聚合器内部 type/bb_fn_* 逐个过滤)
 #include "hlsl/particle/bb_fns.hlsl"
 
+#include "hlsl/common/sky_common.hlsl"
+
+// 同 ps_sky 的显示快照：相机、风偏、云底和云中面单位均沿用天空域。
+Texture2D<float4> mLayerShow : register(t53);
+Texture2D<float4> mLayerPrev : register(t54);
+
+float3 meteorRay(float2 uv){
+    return skImageUVToRay(uv, mCamera.x, mCamera.y, mCamera.z);
+}
+
+float meteorRadius(float t, float4 mat);
+float3 meteorCloudLight(float3 emission, float2 uv, float age, float sourceDepth){
+    if(mPrevious.z < 0.5 || (mFrame.w > 0.5 && mBounds.x <= mBounds.z &&
+        any(uv < mBounds.xy || uv > mBounds.zw))) return emission;
+    float3 rd = meteorRay(uv);
+    if(rd.y <= 0.0002) return emission;
+    float midM = mWind.z;
+    float baseM = mFrame.z;
+    float thickM = max(1.0, 2.0 * (midM - baseM));
+    float3 midPos = rd * (midM / rd.y);
+    float3 wind = float3(mWind.x, 0.0, mWind.y);
+    float2 showUv = skOctEncode(midPos - wind * mFrame.x);
+    float4 layers = mLayerShow.SampleLevel(s0, showUv, 0);
+    if(mCamera.w < 0.999){
+        float3 prevWind = float3(mPrevious.x, 0.0, mPrevious.y);
+        float2 prevUv = skOctEncode(midPos - prevWind * mFrame.y);
+        layers = lerp(mLayerPrev.SampleLevel(s0, prevUv, 0), layers, mCamera.w);
+    }
+    layers *= smoothstep(0.0, max(0.0002, mWind.w), rd.y);
+    float3 head = vFieldC.xyz;
+    // 当前视线在发光体深度处穿过的云层比例；头与尾各自有世界深度。
+    float h = (sourceDepth * rd.y - baseM) / thickM;
+    float transmission = saturate(1.0 - dot(layers, saturate(h * 4.0 - float4(0,1,2,3))));
+    float3 direct = emission * transmission;
+    float footprint = length(vUV) / max(1.0, vFieldB.z);
+    if(footprint >= 1.0) return direct;
+    // 对可见云体积分点光源，沿射线取各层最靠近流星的点，散射量由真实消光决定。
+    float power = smoothstep(0.0, 26.0, vFieldB.x);
+    float radiusM = max(45.0, lerp(0.045, 0.19, power) * midM);
+    float closest = dot(head,rd);
+    float scatter = 0.0;
+    [unroll] for(int layer = 0; layer < 4; ++layer){
+        float y = baseM + layer * 0.25 * thickM;
+        float t = clamp(closest, y / rd.y, (y + thickM * 0.25) / rd.y);
+        float3 delta = rd * t - head;
+        float d2 = dot(delta,delta) / (radiusM * radiusM);
+        scatter += layers[layer] * exp2(-d2 * 0.65) / (1.0 + d2);
+    }
+    float glow = (1.0 - smoothstep(0.48,1.0,footprint)) * (0.24 + 1.75 * power);
+    glow *= smoothstep(0.0,0.04,age * vFieldB.y) * smoothstep(0.0,0.18,meteorRadius(age,vFieldA));
+    float3 tint = lerp(float3(1.0,0.42,0.12),float3(1.0,0.85,0.60),transmission);
+    return direct + tint * scatter * glow;
+}
+
+// 归一化飞行时间下的剩余半径。密度随下降增加，破裂时剥离部分外层。
+float meteorRadius(float t, float4 mat){
+    float dose = t * (0.25 + 0.75 * t);
+    return saturate(1.0 - dose / mat.y) * (1.0 - 0.16 * smoothstep(mat.z, mat.z + 0.035, t));
+}
+
+float meteorGauss(float x){ return exp2(-x*x); }
+
+float3 meteorRadiance(float2 p, float4 mat, float4 flight, float age){
+    float sizeM = max(2.0, flight.x);
+    float timeM = age * flight.y;
+    float speedM = max(1.0, flight.z);
+    float phase = 6.2831853 * flight.w;
+    float3 plasma = lerp(float3(0.42,0.86,1.0), float3(1.0,0.66,0.27), mat.x);
+    float3 hot = float3(1.0,0.93,0.77);
+    float3 ember = float3(1.0,0.21,0.032);
+    float3 lightM = 0.0;
+
+    // 用沿轨距离回推气体沉积时刻。烧尽后已有的尾迹独立冷却。
+    float delay = max(0.0, -p.y) / speedM;
+    float past = timeM - delay;
+    float t = max(0.0, past / flight.y);
+    float fuel = meteorRadius(t, mat);
+    float wakeAge = delay / vSeed;
+    float wake = smoothstep(0.0, 0.025, past) * (1.0 - smoothstep(0.54, 1.0, wakeAge));
+    wake *= smoothstep(0.0, 0.17, fuel) * smoothstep(0.0, 0.4 * sizeM, -p.y);
+    [branch] if(wake > 0.0){
+        float cool = exp2(-wakeAge * 3.8);
+        float wave = past * 57.0 + phase;
+        float swirl = sin(wave + 2.2 * sin(wave * 0.41)) + 0.42 * sin(2.73 * wave);
+        float x = p.x - sizeM * delay * swirl;
+        float width = max(0.85, sizeM * (0.12 * fuel + 0.55 * delay));
+        float filament = meteorGauss(x / width) * cool;
+        float cloud = meteorGauss((x + width * swirl * 0.45) / (2.5 * width));
+        float sheath = meteorGauss((abs(x) / width - 1.8) * 1.6);
+        float flare = 1.0 + 1.7 * meteorGauss((t - mat.z) * 55.0);
+        lightM += wake * flare * (lerp(plasma, hot, cool) * filament * 1.35
+            + (0.18 * cloud + 0.13 * sheath) * lerp(ember, plasma, cool)
+              * exp2(-wakeAge * 2.2) * (1.0 + 0.24 * swirl));
+    }
+
+    float remaining = meteorRadius(age, mat);
+    float dist = length(p);
+    [branch] if(dist < 3.2 * sizeM && remaining > 0.0){
+        float r = max(0.65, 0.5 * sizeM * remaining);
+        float2 q = p / r;
+        float d = length(q);
+        float solid = smoothstep(3.0, 8.0, r);
+        float heat = smoothstep(0.0, 0.22, remaining);
+        float burst = meteorGauss((age - mat.z) * 66.0);
+        float3 body = hot * (2.6 * meteorGauss(d * 1.23));
+        [branch] if(solid > 0.0 && d < 1.35){
+            float spin = timeM * (2.8 + 5.0 * mat.w) + phase;
+            float2 axis = float2(cos(spin), sin(spin));
+            float2 uv = float2(dot(q, axis), dot(q, float2(-axis.y,axis.x)));
+            float3 rock = float3(uv, sqrt(saturate(1.0 - d*d)) + phase);
+            float rough = perlin3D(rock * 2.4) + 0.38 * perlin3D(rock * 7.0);
+            float rim = d + 0.26 * rough + 0.085 * uv.x - 0.9;
+            float mask = 1.0 - smoothstep(-0.8/r, 0.8/r, rim);
+            float cracks = meteorGauss((rough - 0.07) * 25.0);
+            float molten = saturate(0.52 + 0.46 * q.y + rough);
+            float3 crust = lerp(float3(0.23,0.083,0.045), float3(0.33,0.3,0.26), mat.x);
+            crust *= 0.6 + 0.5 * molten;
+            crust += ember * (cracks + 1.6 * meteorGauss(rim * 7.0)) * molten;
+            body = lerp(body, crust, mask * solid);
+        }
+        // 迎风侧压缩层和散射晕。
+        float bow = length(float2(q.x * 0.81, q.y + 0.27)) - 1.44;
+        body += lerp(plasma, hot, 0.72) * meteorGauss(bow * 4.6) * smoothstep(-0.9, 0.8, q.y) * 2.1;
+        body += plasma * (0.48 + burst) * meteorGauss(dist / (0.94 * sizeM))
+              * (1.0 - 0.84 * solid * saturate(1.5 - d));
+        lightM += body * heat * smoothstep(0.0, 0.026, timeM);
+    }
+
+    // 子块沿法向分离，阻力差产生二次纵向滞后；按子块过境时间还原各自尾线。
+    float elapsed = timeM - mat.z * flight.y;
+    [branch] if(elapsed > 0.0 && elapsed < 0.55){
+        float breakupR = meteorRadius(mat.z, mat);
+        int countM = (int)clamp(2.0 + sizeM * 0.13 * (1.0 - 0.55 * mat.x), 2.0, 7.0);
+        [loop] for(int j = 0; j < countM; ++j){
+            float randM = frac(mat.w * 13.17 + j * 0.618034);
+            float duration = 0.12 + 0.28 * randM;
+            float k = elapsed / duration;
+            float lag = speedM * min(0.64 * vSeed, elapsed * min(0.34, 0.26 * k));
+            float back = -p.y - lag;
+            float dtM = saturate(k - max(0.0, back) / (speedM * duration * 0.75));
+            float spread = (j % 2 == 0 ? 1.0 : -1.0) * (0.8 + 1.64 * randM);
+            float side = p.x - spread * sizeM * dtM;
+            float radiusM = max(0.68, sizeM * breakupR * (0.055 + 0.08 * randM) * (1.0 - 0.7 * dtM));
+            float spark = meteorGauss(length(float2(side,back)) / radiusM);
+            float lineAge = max(0.0, back) / (speedM * vSeed);
+            float lineM = meteorGauss(side / (radiusM * 0.68)) * exp2(-lineAge * 10.0)
+                        * (1.0 - smoothstep(0.20, 0.36, lineAge));
+            lineM *= smoothstep(0.0, radiusM, back);
+            float fade = smoothstep(0.0, 0.12, dtM) * (1.0 - smoothstep(0.5, 1.0, dtM));
+            lightM += fade * (hot * spark * 2.3 + lerp(plasma, ember, dtM) * lineM);
+        }
+    }
+    return lightM;
+}
+
 void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
     // varying 展开 (等价 GLSL 全局 in)
     vUV = i.vUV; vColor = i.vColor; vTexIdx = i.vTexIdx;
@@ -251,6 +410,51 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
     float atmosW = atmosCoverage(vType);
     if(atmosW < 0.002) discard;
 
+    [branch] if(vType == 4u && vTexIdx == 50){
+        bool skyFlight = vFieldC.w > 0.5 && uAtmosMode == 1;
+        float2 skyUv = fragToImageUv();
+        if(skyFlight){
+            if(any(skyUv < 0.0) || any(skyUv > 1.0)) discard;
+            atmosW = uAtmosMask.SampleLevel(s0, skyUv, 0).r;
+            if(atmosW < 0.002) discard;
+        }
+        float ageM = vGlow / vFieldB.y; // 飞行秒数 / 独立烧蚀时间尺度
+        float3 radiance = 0.0;
+        [branch] if(vFieldC.w > 1.5){
+            // 视线到世界轨迹的最近点：解出尾气沉积时间和到相机的距离。
+            float3 rd = meteorRay(skyUv);
+            float3 head = vFieldC.xyz;
+            float3 velocity = float3(vFlipScale,vSplash,vBillRs);
+            float3 transverse = velocity - rd * dot(velocity,rd);
+            float speed2 = dot(transverse,transverse);
+            float lag = dot(head,transverse) / max(0.01,speed2);
+            float3 deposit = head - velocity * clamp(lag,0.0,min(vSeed,ageM*vFieldB.y));
+            float depthM = dot(deposit,rd);
+            float3 axis = speed2 > 0.01 ? transverse * rsqrt(max(0.01,speed2))
+                           : normalize(rd * rd.y - float3(0,1,0));
+            float3 across = cross(axis,rd);
+            // 入射直径为初版的 0.2，随后按真实视距缩放。
+            float entryY = (mFrame.z + max(1.0,2.0*(mWind.z-mFrame.z))) * (1.22 + 0.26 * vFieldB.w);
+            float entryRange = entryY / sin(clamp(mCamera.x*mCamera.y,0.08,1.42));
+            float meter = 0.2 * mCamera.y * entryRange / 1080.0;
+            float2 p = -float2(dot(head,across), dot(head,axis)) / meter;
+            float4 flight = vFieldB;
+            flight.z = sqrt(speed2) / meter;
+            float bound = 3.2 * max(2.0,flight.x);
+            [branch] if(abs(p.x) < bound && p.y < bound && p.y > -bound - vSeed * flight.z && depthM > 0.0)
+                radiance = meteorRadiance(p,vFieldA,flight,ageM);
+            radiance = meteorCloudLight(radiance,skyUv,ageM,depthM);
+        } else {
+            radiance = meteorRadiance(vUV,vFieldA,vFieldB,ageM);
+        }
+        float gain = vBlink * clamp(uTypeVfx[4].w / 0.66, 0.0, 1.5);
+        float alphaM = saturate(vColor.a * gain) * smoothstep(0.0, 1.0, vLifeRatio);
+        // 预乘 over 中 (E,0) 表示透射率为一的纯发射，不遮暗已有背景。
+        float3 energy = max(0.0, radiance * vColor.rgb * (atmosW * gain * alphaM));
+        if(max(energy.r, max(energy.g, energy.b)) < 0.00025) discard;
+        fragSet(float4(energy, 0.0));
+        return;
+    }
     // 类型分发(#10646 模块化): 函数定义在 type/bb_fn_firework.hlsl
     #include "type/bb_call_firework.hlsl"
 
@@ -299,29 +503,14 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
     float3 col;
     if(vGlow>0.0){
         // 流光/萤火虫/烟花: 随机模型必须用贴图色, 禁止 vColor 染色成青蓝
-        // 流星(sv8)例外: VS已按粒子种子从合理色板随机取色(vColor),
-        //   贴图仅提供alpha形状 — 用vColor实现流星颜色随机+年龄动态
-        bool meteorSv8 = (vType==4u && vTexIdx==50);
-        // #2240三轮(风主钦定): 流光闪烁增益 = VS按烟花「闪烁半球」随机明灭机制给的
-        // 全范围值(无闪烁=1.0) — 流光全部分类含流星/ember一律生效;
-        // 昆虫星尘借道粒子保留原 0.88/0.12 微闪(已验收观感, 不吃流光面板)
         float blinkGain = 1.0;
         float blinkMicro = 1.0;
         if(vDust > 0.5) blinkMicro = 0.88 + vBlink * 0.12;
         else if(vType == 4u) blinkGain = vBlink;
-        // 三元选swizzle触发fxc优化器内部bug(argument pulled into unrelated
-        // predicate), 改if/else等价形式(GL: mcol = meteorSv8 ? vColor.rgb : tc.rgb)
-        float3 mcol;
-        if(meteorSv8) mcol = vColor.rgb; else mcol = tc.rgb;
+        float3 mcol = tc.rgb;
         if(vAtlasColor != 0){
-            // 真实炭火余烬: 程序化色温梯度主体(白热核→饱和主色晕) + 贴图形状余晖
-            // (additive LDR下色温梯度是唯一能同时保"亮"与"饱和"的路径:
-            //  贴图色×统一增益会R/G同爆→黄白; 分通道色温让外围G/B<1显饱和橙红)
-            col = mcol * blinkMicro;                // 贴图原色底(暗部/臂余晖) — 星尘微闪, 流光走blinkGain
-            if(!meteorSv8){
-                // 流星跳过程序化核/晕: 速度拉伸quad上头部锚定核(圆心v≈0.94,
-                // 半径0.06~0.16)上缘超出quad边界被硬切=方头; 流星自有VS色温
-                // 动态+贴图白热头核+锥形尾迹的完整设计, 仅提亮即可
+            col = mcol * blinkMicro;
+            {
                 float2 pc = vUV - 0.5;
                 float rad2 = dot(pc, pc) * 4.0;      // 0=中心, 1=quad边缘(半径归一平方)
                 // 白热核快速过渡(半径12~21%) — 过渡带过宽会让中段G 0.5~1成黄带
@@ -337,8 +526,6 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
                 // #10542(二轮): 辉光alpha再加倍透明(0.275→0.1375); 核心不透明(max锚定)
                 a = clamp(a + haloG * 0.1375 * vColor.a * lifeAlpha, 0.0, 1.0);
                 a = clamp(max(a, heatCore * vColor.a * lifeAlpha), 0.0, 1.0);
-            } else {
-                col += mcol * vGlow * 1.1;           // 流星: 贴图色温+形态直出提亮
             }
         } else {
             // 自定义色: 形状=alpha, 颜色=用户色 (亮度随 alpha, 禁止满亮铺方块)
@@ -376,12 +563,8 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
             bodyU = lerp(bodyU, float3(1.0, 0.97, 0.88) * 4.8, heatU * 0.52);
             col = lerp(col, bodyU, 0.85);
             col += emberU * tc.a * 0.5;
-            // #10542: 辉光alpha减半(0.55→0.1375); 流星恢复昨天0.55不受调优影响
-            float haloMulU = 0.1375;
-            if(meteorSv8) haloMulU = 0.55;
-            a = clamp(a + haloU * haloMulU * vColor.a * lifeAlpha, 0.0, 1.0);
-            // 核心不透明锚定 — 流星豁免(保持昨天形态)
-            if(!meteorSv8) a = clamp(max(a, heatU * vColor.a * lifeAlpha), 0.0, 1.0);
+            a = clamp(a + haloU * 0.1375 * vColor.a * lifeAlpha, 0.0, 1.0);
+            a = clamp(max(a, heatU * vColor.a * lifeAlpha), 0.0, 1.0);
         }
         // 流光亮度滑条(vfxD): 正值=发光强度调制(sv1-9发光变体的"照亮";
         // 标定基准(风主#2416): 0.66=原有效果(×1.0), 默认0.9=×1.36稍亮,

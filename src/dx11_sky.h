@@ -135,6 +135,17 @@ void kickEarlyAssets();
 /// 当前帧是否应跑: 天气开 + 天空mask激活 + 特效未禁用
 bool shouldRun();
 
+// 云穹顶显示快照，5 个 float4 与流星 PS 一致。
+struct MeteorSky {
+    float horizon, fov, aspect, blend;
+    float windX, windZ, mid, gate;
+    float age, prevAge, base, clip;
+    float prevX, prevZ, active, reserved;
+    float bounds[4];
+};
+MeteorSky meteorSky();
+void bindMeteorClouds(bool bind);
+
 /// 每帧渲染 (主循环在 mask sync 后、水波前调用)
 void frame();
 

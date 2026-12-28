@@ -586,7 +586,8 @@ CloudLight cloudLightTerms(float solid) {
     return c;
 }
 
-float4 main(PS_IN i) : SV_Target {
+float4 main(PS_IN i, out float4 strata : SV_Target1) : SV_Target0 {
+    strata = 0.0;
     float solid = smoothstep(0.5, 0.8, density);
     // (#2873) 重光照常量打包 pass (2×2 RT, lightPack=1): 只写四个逐帧 uniform
     // 光照项, dome 方向/形态采样整段跳过 — 打包布局见 cloudLightTerms 注释
@@ -741,6 +742,9 @@ float4 main(PS_IN i) : SV_Target {
             // 折算 (78aed96 全额消光, 生成材质浓度由 1/3 幅单独承担)
             float dT = exp(-d * extK * densK * dt);   // 视消光 (天然云与笔迹同式, 一半密度经 densK)
             float w = Tn * (1.0 - dT);          // 本步散射能量权重 (#2873: 与光源无关)
+            // 每层累计前方透射加权后的遮挡，四层之和即 1-Tn。
+            float3 above = step(float3(0.25, 0.50, 0.75), hf.xxx);
+            strata += w * float4(1.0 - above.x, above.x - above.y, above.y - above.z, above.z);
             Dacc += w * direct;
             Gacc += w * (1.0 - sF) * ambMul;
             Vacc += w * sF * ambMul;

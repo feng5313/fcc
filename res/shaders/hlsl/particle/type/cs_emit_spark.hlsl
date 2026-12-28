@@ -1,5 +1,7 @@
 // [cs_emit|switch] Spark 流光 (pt4) — 10种发光模型, 行为按变体分化
 // 0光影 1星芒 2十字 3螺旋 4六角 5萤火虫(漂浮) 6熔滴 7电弧 8流星 9光斑(同光影)
+const float meteorPlayback = 0.25;
+float meteorKms = 0.0;
 if(pt==4u){
     shapeParam = float(min(variant, 9u)); // 记录变体供CS物理variant分支
     if (variant == 5u) {
@@ -14,27 +16,31 @@ if(pt==4u){
         vel = float3(cos(angE) * spd, (rnd() - 0.5) * 40.0, (rnd() - 0.5) * 60.0);
     }
     // v9光斑行为=光影(默认发射), 无特殊分支
-    // 真实流星(sv8): 陨石高速斜向划落 — 绝非普通流光的慢速漂移!
-    //  - 初速 900~1600 px/s 斜向下 (倾角10°~35°)
-    //  - 寿命 1.0~2.2s: 短暂划过画面即烧蚀殆尽
-    //  - 头部 11~17px (VS按速度再拉伸成火球+长尾)
-    //  - 水平方向: 发射域在图片内(UI锚定), dirCone.x≠0时沿进场方向
-    //    (逆风侧UI设dirX=进场向), 否则随机左/右划入
+    // 流星：面板大小为入射直径，速度按入射方向分解。
     if (variant == 8u) {
-        // 尊重面板「寿命」/「大小」滑条 — 面板值=均值(±20%/±15%随机)
-        // (默认1.8s/12px; 用户拉大寿命/大小流星必须实时响应)
-        life = max(e.lifeParams.x * (0.8 + rnd() * 0.4), 0.3);
+        life = max(e.lifeParams.x, 0.001);
         initLife = life;
-        psize = max(e.lifeParams.z * (0.85 + rnd() * 0.3), 4.0);
-        float mSpd = 900.0 + rnd() * 700.0;
-        float mDirX = (abs(e.dirCone.x) > 0.01)
-                          ? sign(e.dirCone.x)
-                          : ((rnd() > 0.5) ? 1.0 : -1.0);
-        float mPitch = radians(10.0 + rnd() * 25.0);
-        vel = normalize(float3(mDirX * cos(mPitch), -sin(mPitch),
-                               (rnd() - 0.5) * 0.06)) * mSpd;
-        iyv = 0.0; ipv = 0.0; irv = 0.0;   // 禁角速度扰动尾迹朝向
-        meteRoll = atan2(-vel.x, vel.y);    // 与物理CS sv8对齐公式一致
+        psize = max(e.lifeParams.z, 0.0);
+        // NASA/JPL Fireball API req-vel=true，363 个峰值亮度时速度样本（km/s）。
+        // 低速段每 8 个秩一个节点，最高 11 个样本逐个保留。
+        static const float speedQ[45] = {
+            9.8,11.5,11.7,12.2,12.3,12.7,13.0,13.3,13.6,13.8,14.1,14.3,
+            14.5,14.9,15.1,15.3,15.7,15.9,16.2,16.4,16.7,16.9,17.1,17.4,
+            17.6,17.8,18.1,18.3,18.7,19.2,19.6,19.8,20.1,20.7,21.0,21.5,
+            21.9,22.6,23.3,24.2,25.1,26.6,28.3,30.8,36.5
+        };
+        static const float fastQ[11] = {36.5,36.5,37.3,39.2,40.4,42.3,44.8,46.4,49.0,69.2,71.1};
+        float rankM = min(362.0, floor(rnd() * 363.0));
+        uint binM = min(43u, uint(rankM) >> 3);
+        meteorKms = rankM >= 352.0 ? fastQ[uint(max(0.0,rankM - 352.0))]
+                  : lerp(speedQ[binM],speedQ[binM+1u],frac(rankM * 0.125));
+        // 同一播放倍率用于天空世界和普通粒子域，烧蚀仍按实测速度计算。
+        float mSpd = meteorKms * meteorPlayback * 70.0;
+        float mDirX = abs(e.dirCone.x) > 0.01 ? sign(e.dirCone.x) : (rnd() > 0.5 ? 1.0 : -1.0);
+        float mPitch = radians(lerp(21.0, 53.0, rnd()));
+        vel = normalize(float3(mDirX * cos(mPitch), -sin(mPitch), (rnd() - 0.5) * 0.06)) * mSpd;
+        iyv = 0.0; ipv = 0.0; irv = 0.0;
+        meteRoll = atan2(-vel.x, vel.y);
     }
     // (#2919) sv7电场出生态(满能量/强度随机/影响半径)在 cs_emit_post 扩展槽
     // 清零之后写入(本片段先于post, 直写会被归零) — 见cs_emit_post电场块

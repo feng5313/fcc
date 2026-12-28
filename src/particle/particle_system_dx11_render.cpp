@@ -3097,10 +3097,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 注: GL防御性上传的uLightDir/uEnvAmbient/uEnvAmbientCoef/uWeatherLight
         // 在fs_particle.hlsl未声明(loc<0跳过) — HLSL cbuffer无此字段, 不传
         uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+        const auto sky = atmosMaskMode_ == 1 ? dx11sky::meteorSky() : dx11sky::MeteorSky{};
+        static_assert(sizeof(sky) == sizeof(bf.meteorSky));
+        memcpy(bf.meteorSky, &sky, sizeof(sky));
         uploadCb(gpu_->cbBbFS, &bf, sizeof(bf));
         ctx->VSSetShader(gpu_->renderVS, nullptr, 0);
         ctx->PSSetShader(gpu_->renderPS, nullptr, 0);
         ctx->VSSetConstantBuffers(1, 1, &gpu_->cbBbVS);
+        ctx->VSSetConstantBuffers(2, 1, &gpu_->cbBbFS);
         ctx->PSSetConstantBuffers(2, 1, &gpu_->cbBbFS);
         // VS SRV: t0粒子池(float视图) / t8=bbIdx / t3=emitters
         ctx->VSSetShaderResources(dxb::kTParticles, 1, &gpu_->particleSrvFloat);
@@ -3119,12 +3123,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             ctx->PSSetShaderResources(dxb::kTAtlasPages, 1, &gpu_->atlasPages.srv);
         }
 
-        // Pass 2a: 非发光 billboard
+        // Pass 2a: 预乘 billboard，流星只贡献 RGB 辐射。
+        dx11sky::bindMeteorClouds(sky.active > 0.5f);
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
         // GL TRIANGLE_FAN 4顶点 → DX TRIANGLESTRIP(平行四边形+仿射varying逐像素等价)
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
         dx11slot::audit("ps-inst"); ctx->DrawInstanced(4, drawBbPad_, 0, 0);
+        dx11sky::bindMeteorClouds(false);
         // 火焰细分网格pass — 单列×48行=288顶点 TRIANGLES, 弧线弯曲逐顶点求值
         // (单列禁中缝劈裂; 单quad对角线折角 → 多三角形平滑过渡)
         bv.uSkipMeshTypes = 3;
@@ -3213,6 +3219,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
         dx11slot::audit("ps-inst"); ctx->DrawInstanced(4, drawBbPad_, 0, 0);
+        ID3D11Buffer* noSky = nullptr;
+        ctx->VSSetConstantBuffers(2, 1, &noSky);
     }
 
     rMark2(2);

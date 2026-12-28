@@ -117,12 +117,8 @@
         if(pt!=9u && !leafRT && !precipRT) vel.z += (rnd()-0.5)*sp*0.3;
         // (#2919)闪电(pt9)专属出生(vel清零/psize 140~520/life≤0.9)随独立类别删除
     }
-    // 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
-    // ≈27.7h, 不因寿命到期销毁; 出图(oob出界回收)/
-    // killType等显式清除不受影响。置于所有类型钳制之后(先钳后判, 冰雹陨石2.8s/
-    // 闪电0.9s等短寿命钳制不被顶格值覆盖); 与鸟case5/火焰isVolType既有1e5幂等。
-    // 寿命>29.9对**全部类型**无限寿命处理(含流光/雨/烟花/水花/水波随机寿命路径)。
-    if(life >= 29.9){
+    // 流星顶格仍是有限上限，其他类型顶格常驻。
+    if(life >= 29.9 && !(pt == 4u && variant == 8u)){
         life = 100000.0;
         initLife = life;
     }
@@ -217,11 +213,29 @@
     float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
     p.extra=float4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
     p.extra2=float4(0.0,0.0,0.0,0.0); p.extra3=float4(0.0,0.0,0.0,0.0); // 扩展自定义状态槽: 出生清零(自定义状态默认无效)
-    // (#2919) sv7电场出生态(扩展槽清零之后写入): extra2=(能量1.0满格, 电离剩余0,
-    // boltSeed随机, 强度S万伏/米) — #14899/#14904: **面板强度为0**(默认) 或
-    // **非固定位置模式**(emitShift.w=出生位置模式, 流光域上传) 或 随机变体域
-    // (extraParams.z=锁变体标志=0) → 逐粒子在±5000万伏/米均匀随机(天然正负电场对);
-    // 固定位置+锁定sv7+非零强度时用面板值(velParams.y=vfxB)便于精确调参
+#if defined(EMIT_U_SPARK)
+    if(pt==4u && variant==8u){
+        uint key = asuint(p.angVel.y) * 747796405u + 2891336453u;
+        key = ((key >> ((key >> 28u) + 4u)) ^ key) * 277803737u;
+        float4 m = float4(uint4(key,key >> 8,key >> 16,key >> 24) & 255u) / 256.0;
+        float metal = m.x < 0.94 ? 0.0 : (m.x < 0.99 ? 1.0 : 0.5);
+        float strength = lerp(0.74,1.26,m.y) * (1.0 + 1.35 * metal);
+        float capacity = max(0.01, psize * strength / 15.0);
+        float splitProb = smoothstep(5.0,32.0,psize) * (0.94 - 0.62 * metal);
+        float splitAt = m.z < splitProb ? lerp(0.23,0.56,m.w) : 100.0;
+        // 烧蚀时钟独立于寿命。反解 dose(t)=0.25t+0.75t²=capacity。
+        float thermalSec = 1.8 * pow(17.2 / meteorKms, 1.5);
+        float burnout = thermalSec * (sqrt(0.0625 + 3.0 * capacity) - 0.25) / 1.5;
+        // 余迹冷却时间随粒径增大；画面投影过长时由 VS 收窄。
+        p.extra.w = lerp(0.12, 0.20, smoothstep(2.0, 30.0, psize));
+        float endSec = min(life, burnout + p.extra.w);
+        p.velLife.w = endSec;
+        p.rotation.z = endSec;
+        p.extra2 = float4(meteorKms * meteorPlayback, thermalSec, capacity, splitAt);
+        p.extra3.yzw = float3(metal, m.y, m.w);
+    }
+#endif
+    // 电场：固定位置且锁定变体时可指定非零强度，其余随机正负电场。
     if(pt==4u && variant==7u){
         float erE = e.dirCone.z;
         float sgnE = (e.extraParams.z < 0.5 || abs(e.emitShift.w - 4.0) > 0.5

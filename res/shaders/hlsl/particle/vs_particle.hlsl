@@ -131,6 +131,35 @@ struct PsoOut {
     float4 vFieldC : TEXCOORD16;   // (#2919)电场: yz=伙伴位移px(贯通电弧)
 };
 
+// 与 PS 共用 ParticleBBFS 的 RT→图像变换和天空相机快照。
+cbuffer ParticleBBFS : register(b2) {
+    float2 skyRt : packoffset(c769.x);
+    float2 skyCenter : packoffset(c770.z);
+    float2 skyDisp : packoffset(c771.x);
+    float2 skyCS : packoffset(c771.z);
+    int skyMode : packoffset(c772.y);
+    int skyLocal : packoffset(c772.z);
+    float4 skyCam : packoffset(c789);
+    float4 skyWind : packoffset(c790);
+    float4 skyFrame : packoffset(c791);
+    float4 skyPrev : packoffset(c792);
+};
+
+// skImageUVToRay 的逆变换，返回粒子域中心坐标（Y 向上）。
+float2 projectMeteor(float3 world){
+    float hfov = 2.0 * atan(tan(skyCam.y * 0.5) * skyCam.z);
+    float2 uv = float2(0.5 + atan2(world.x,world.z) / hfov,
+                       skyCam.x - atan2(world.y,length(world.xz)) / skyCam.y);
+    float2 local = (uv - 0.5) * skyDisp;
+    float2 px = skyCenter + float2(dot(local,float2(skyCS.x,-skyCS.y)), dot(local,skyCS.yx));
+    if(skyLocal == 0) uv = px / skyRt;
+    return (uv - 0.5) * float2(uScreenSize.x, -uScreenSize.y);
+}
+
+float meteorWakeLimit(float diameter){
+    return lerp(0.045, 0.115, smoothstep(2.0, 60.0, diameter)) * uScreenSize.y;
+}
+
 float3 typeClassicRGB(uint type){
     if(type==4u) return float3(1.00, 0.28, 0.04); // 流光橙红 (hue18,s0.95,l0.62)
     if(type==5u) return float3(0.55, 0.42, 0.30); // 飞鸟暖棕 (hue30,s0.40,l0.60; 随机模型时由贴图主导)
@@ -214,6 +243,8 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
                      && pdF(base+28) <= 0.5);
     float sN = 1.0;
     bool lightSpot = false;
+    bool topSpark = false;
+    float meteorRate = 1.0;
     if(sparkDom){
         int emIdL=(int)pdF(base+21);
         float vfxDL = 0.5;  // 无归属emitter回退默认亮度
@@ -223,6 +254,9 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
             vfxDL = emitters[emIdL].emitShift.z;
             nEm = emitters[emIdL].velParams.x;
             epm = emitters[emIdL].emitShift.w;
+            topSpark = abs(epm - 1.0) < 0.5;
+            meteorRate = clamp(emitters[emIdL].emitParams.w, 0.0, 5.0);
+            if(meteorRate < 0.1) meteorRate = 0.0;
         }
         lightSpot = (vfxDL < 0.0) || (texIdxF == 42.0);
         // 能量标度: 固定位置模式(4)=N粒子同位重叠, 分摊e×1.6/N使中心
@@ -231,6 +265,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         // 光影摊成不可见 — 随机变体只见亮片不见光照的根因)
         sN = (epm > 3.5) ? (1.6 / max(nEm, 1.25)) : 1.0;
     }
+    bool meteor = type == 4u && (int)texIdxF == 50 && !lightSpot;
     if(uSkipMeshTypes==4){
         if(!lightSpot){
             o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
@@ -238,10 +273,12 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     } else {
     // additive 仅流光(星尘/余烬)/烟花; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
     // 昆虫(type=16)/飞鸟(type=5)走mesh路径, 不渲染billboard (含Pass 2b additive)
-    if(uSkipMeshTypes==2 && (!(type==4u||type==13u) || lightSpot)){
+    // 流星在预乘通道写入纯发光 RGB，不累加遮挡 alpha。
+    bool additive = (type == 4u || type == 13u) && !lightSpot && !meteor;
+    if(uSkipMeshTypes==2 && !additive){
         o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
     }
-    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==6u||type==13u||type==16u)){
+    if(uSkipMeshTypes!=2 && !meteor && (type==4u||type==5u||type==6u||type==13u||type==16u)){
         o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
     }
     // 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 72顶点): 只画type10;
@@ -438,15 +475,19 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         off = qo[vi];
         uvq = qu[vi];
     }
-    // 真实流星(sv8, texIdx=50): 按速度拉伸 (火球+长尾)
-    // 贴图头部在sprite最顶(v≈0.94) = 运动方向前端 (CS roll已对齐速度方向);
-    // 头侧锚定(off.y>0不动=头部钉在粒子位置), 仅向尾侧(-off.y)拉伸 → 头前尾后真实拖尾
-    if(type==4u && (int)texIdxF==50){
-        float2 mv = float2(pdF(base+4), pdF(base+5));
-        float mvLen = length(mv);
-        float stretch = 1.0 + clamp(mvLen * 0.011, 0.0, 15.0); // 1400px/s → ~16倍尾迹
-        off.y = (off.y > 0.0) ? off.y : off.y * stretch; // 头侧锚定, 尾侧拉伸
-        rs *= 1.15;                                      // 头部更醒目
+    float meteorSpeed = 0.0;
+    float wakeSec = 0.0;
+    if(meteor){
+        meteorSpeed = length(float2(pdF(base+4), pdF(base+5)));
+        float margin = 3.2 * max(size, 2.0);
+        float maxLength = meteorWakeLimit(size);
+        float projectedSpeed = meteorSpeed * 0.2 * depthF * screenScale;
+        wakeSec = min(pdF(base+23), maxLength / max(1.0, projectedSpeed));
+        float train = meteorSpeed * min(initLife - life, wakeSec);
+        off = float2(off.x * 2.0 * margin, lerp(-margin - train, margin, off.y + 0.5));
+        uvq = off;  // 头心为原点，+Y 为飞行方向，单位为场景像素
+        rs = size < 0.01 ? 0.0 : 0.2 * depthF * screenScale;
+        flipSY = 1.0;
     }
     float c=cos(roll),s=sin(roll);
     float2 rot=float2(off.x*c-off.y*s,off.x*s+off.y*c);
@@ -707,7 +748,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         float crl = cos(-roll), srl = sin(-roll);
         o.vFieldC.yz = float2(dP2.x * crl - dP2.y * srl, dP2.x * srl + dP2.y * crl);
     }
-    o.vUV = (type==10u && vid < (uint)FIRE_VERTS) ? uvq : qu[vi];
+    o.vUV = (meteor || (type==10u && vid < (uint)FIRE_VERTS)) ? uvq : qu[vi];
     o.vLifeRatio=life/max(initLife,0.001); o.vFlipScale=flipS;
     o.vSplash = vSplash;
     if(hue < 0.0){
@@ -757,35 +798,62 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     }
     }
     o.vTexIdx=(int)texIdxF;
-    // 真实流星(sv8)色温: 白热(新生) → 明黄 → 橙红(烧蚀将尽)
-    // 自定义颜色(hue>=0): 完全尊重用户色 —
-    //   新生段向白冲亮60%(烧蚀高温), 将尽段压暗35%(烧尽), 色相全程=用户色
-    if(type==4u && (int)texIdxF==50){
-        float ageR = clamp(1.0 - o.vLifeRatio, 0.0, 1.0);
-        if(hue >= 0.0){
-            float3 uc   = o.vColor.rgb;
-            float3 hotU = lerp(uc, float3(1.0,1.0,1.0), 0.60);  // 新生: 冲白60%
-            float3 oldU = uc * 0.65;                 // 将尽: 压暗35%
-            float3 colU = (ageR < 0.5) ? lerp(hotU, uc, ageR / 0.5)
-                                       : lerp(uc, oldU, (ageR - 0.5) / 0.5);
-            o.vColor = float4(colU, o.vColor.a);
-        } else {
-            // 贴图色/随机: 流星颜色在合理范围随机 (真实流星观测:
-            //   白热/暖白黄/明黄橙/橙红为主, 偶发青绿=镍镁谱线), 按粒子种子取色
-            float mh = frac(sin(seed * 12.9898) * 43758.5453);
-            float3 baseC;
-            if(mh < 0.30)      baseC = float3(1.00, 0.99, 0.93); // 白热
-            else if(mh < 0.55) baseC = float3(1.00, 0.90, 0.68); // 暖白黄
-            else if(mh < 0.80) baseC = float3(1.00, 0.72, 0.28); // 明黄橙
-            else if(mh < 0.93) baseC = float3(1.00, 0.48, 0.14); // 橙红
-            else               baseC = float3(0.55, 0.95, 0.72); // 偶发青绿
-            // 年龄动态: 新生冲白55%(高温), 将尽压暗40%(烧尽), 保持所选色相
-            float3 hotM = lerp(baseC, float3(1.0,1.0,1.0), 0.55);
-            float3 oldM = baseC * 0.60;
-            float3 tempC = (ageR < 0.4) ? lerp(hotM, baseC, ageR / 0.4)
-                                        : lerp(baseC, oldM, (ageR - 0.4) / 0.6);
-            o.vColor = float4(tempC, o.vColor.a);
+    if(meteor){
+        float4 sampleM = float4(frac(seed * 0.173), pdF(base+30), frac(seed * 0.713), pdF(base+31));
+        o.vFieldA = float4(pdF(base+29), pdF(base+26), pdF(base+27), sampleM.y);
+        o.vFieldB = float4(size, pdF(base+25), meteorSpeed, sampleM.w);
+        o.vFieldC = float4(0.0,0.0,0.0,topSpark ? 1.0 : 0.0);
+        [branch] if(topSpark && skyMode == 1 && skyCam.y > 0.0 && size > 0.01){
+            // 米制斜入射轨迹，入射点在云顶之上，穿出点在云底之下。
+            float baseM = skyFrame.z;
+            float thickness = max(1.0, 2.0 * (skyWind.z - baseM));
+            float topM = baseM + thickness;
+            float elevation = clamp(skyCam.x * skyCam.y, 0.08, 1.42);
+            float startY = topM * (1.22 + 0.26 * sampleM.w);
+            float rangeM = startY / tan(elevation);
+            float hfov = 2.0 * atan(tan(skyCam.y * 0.5) * skyCam.z);
+            float heading = (sampleM.y - 0.5) * hfov * 0.86;
+            float3 forward = float3(sin(heading),0.0,cos(heading));
+            float3 side = float3(forward.z,0.0,-forward.x);
+            float3 origin = rangeM * forward + float3(0.0,startY,0.0);
+            // 方向由入射几何决定，模长为出生速度（km/s → m/s）。
+            float fall = startY - 0.55 * baseM;
+            float lateral = (heading < 0.0 ? 1.0 : -1.0) * rangeM * hfov * (0.12 + 0.26 * sampleM.z);
+            float3 direction = side * lateral + forward * ((sampleM.x - 0.62) * 0.48 * rangeM)
+                             - float3(0.0,fall,0.0);
+            float3 velocity = normalize(direction) * (1000.0 * pdF(base+24) * meteorRate);
+            float elapsed = max(0.0, initLife - life);
+            float3 head = origin + elapsed * velocity;
+            float2 center = projectMeteor(head);
+            // 在真实投影上求尾端，避免近景和高速流星拉出跨屏尾线。
+            float limitPx = meteorWakeLimit(size);
+            wakeSec = min(elapsed, pdF(base+23));
+            float2 tail = projectMeteor(head - velocity * wakeSec);
+            if(length(center - tail) > limitPx){
+                float lo = 0.0, hi = wakeSec;
+                [unroll] for(int it = 0; it < 8; ++it){
+                    float mid = 0.5 * (lo + hi);
+                    float2 probe = projectMeteor(head - velocity * mid);
+                    if(length(center - probe) <= limitPx) lo = mid;
+                    else hi = mid;
+                }
+                wakeSec = lo;
+                tail = projectMeteor(head - velocity * wakeSec);
+            }
+            // 云层照明范围独立于尾迹长度。
+            float radiusPx = (skyPrev.z > 0.5 ? 0.16 : 0.035) * uScreenSize.y;
+            float2 extent = abs(center-tail) * 0.5 + max(radiusPx, size * 1.2 * screenScale);
+            float2 corner = 0.5 * (center+tail) + qo[vi] * (2.0 * extent);
+            o.pos = float4(corner * 2.0 / uScreenSize, 0.0, 1.0);
+            o.vUV = corner - center;
+            o.vFieldC = float4(head,2.0);
+            o.vFlipScale = velocity.x;
+            o.vSplash = velocity.y;
+            o.vBillRs = velocity.z;
+            o.vFieldB.z = radiusPx;
+            o.vUnder = 0.0;
         }
+        if(hue < 0.0) o.vColor.rgb = 1.0;
     }
     o.vGlow=0.0;
     if(type==4u||type==5u)o.vGlow=1.0;else if(type==9u)o.vGlow=0.0;
@@ -793,6 +861,11 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // 点光/阴影域粒子复用vGlow传能量标度sN(FS点光分支读; additive
     // 域流光不进pass 2c, vGlow语义不受影响)
     if(lightSpot) o.vGlow = sN;
+    if(meteor){
+        o.vSeed = max(0.0001, wakeSec); // 流星专用：投影限制后的余迹时长
+        o.vGlow = max(0.0, initLife - life); // 流星专用：已飞行秒数
+        o.vLifeRatio = saturate(life / min(0.16, max(0.001, 0.4 * initLife)));
+    }
     float blinkFreq = 0.0;
     if(type==4u){
         // 风主钦定(#2240三轮): 流光全部分类(含流星/ember)统一受面板「闪烁频率」控制

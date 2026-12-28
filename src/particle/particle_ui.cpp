@@ -849,6 +849,9 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
   }
 }
 
+static constexpr float kMeteorSizeMax = 100.0f;
+static constexpr int kMeteorPanelIndex = 9;  // sv8，面板0为随机
+
 // 面板程序化选变体(rpc select_variant调用; owner线程) —
 // 等价"模型分类"滑条切到texIdx: 设值+杀当前粒子+重建发射器。
 // (纸片等无变体专属默认逻辑的类型与滑条onChange完全同效; 昆虫/鸟/鱼等
@@ -1083,6 +1086,7 @@ void ParticleUI::setPanelVariant(int texIdx) {
       vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
     }
     if (ssv == 8) {
+      vfxF_ = 1.0f;
       paramMass_ = 3.0f;
       paramLife_ = 1.8f;
       paramSize_ = 12.0f;
@@ -2486,7 +2490,9 @@ bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
     return true;
   }
   float step = shift ? 1.0f : (std::max)(2.0f, paramSize_ * 0.06f);
-  paramSize_ = std::clamp(paramSize_ + (dir > 0 ? step : -step), 0.1f, 1000.0f);
+  const bool meteor = selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == kMeteorPanelIndex;
+  paramSize_ = std::clamp(paramSize_ + (dir > 0 ? step : -step),
+                          meteor ? 0.0f : 0.1f, meteor ? kMeteorSizeMax : 1000.0f);
   applyCustomParamsToEmitters(emitterIds_); // sizeOverride实时 → pin块同步
   return true;
 }
@@ -3727,6 +3733,7 @@ void ParticleUI::particleUiRenderRestoreDefaultsBtn() {
         vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
       }
       if (ssv == 8) {
+        vfxF_ = 1.0f;
         paramMass_ = 3.0f;         // 陨石正质量下坠 (绝不为负!)
         paramLife_ = 1.8f;
         paramSize_ = 12.0f;
@@ -3983,6 +3990,7 @@ void ParticleUI::particleUiRenderVariantSelect() {
           vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
         }
         if (ssv == 8) {
+          vfxF_ = 1.0f;
           paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
           paramLife_ = 1.8f;         // 短暂划过即烧蚀殆尽
           paramSize_ = 12.0f;        // 火球头部基准
@@ -4094,6 +4102,8 @@ void ParticleUI::particleUiRenderCoreParams(bool isRipple) {
         // 4K全屏对角(半径=2×paramSize, 半径滑条联动同域)
         if (spt == ParticleType::Spark && paramTexIdx_ == 1)
           szMax = 4096.0f;
+        if (spt == ParticleType::Spark && paramTexIdx_ == kMeteorPanelIndex)
+          szMax = kMeteorSizeMax;
         // 流光·彩虹(sv9锁定): 大小=彩虹弧占圆形周长%(0~100, 同雨彩虹语义)
         if (spt == ParticleType::Spark && paramTexIdx_ == 10)
           szMax = 100.0f;
@@ -6781,7 +6791,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.sizeOverride =
             (t == 4 && s.paramTexIdx == 1)
                 ? std::clamp(e.sizeOverride, 0.0f, 4096.0f)
-                : std::clamp(e.sizeOverride, 0.0f, 30.0f);
+                : std::clamp(e.sizeOverride, 0.0f,
+                             (t == 4 && s.paramTexIdx == kMeteorPanelIndex) ? kMeteorSizeMax : 30.0f);
       // 鱼群(t6): 七种鱼跨小杂鱼~鲸鱼大型化(鲨340px/鲸380px), 上限与UI滑条一致放宽到800
       // 大小最小值0全类型生效 — 0=合法值(不可见), 未设置(<0)→类型默认
       else if (t == 6)

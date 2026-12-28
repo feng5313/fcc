@@ -570,8 +570,10 @@ struct DomeRT {
     ID3D11Texture2D* tex;
     ID3D11RenderTargetView* rtv;
     ID3D11ShaderResourceView* srv;
+    ID3D11RenderTargetView* strataRtv;
+    ID3D11ShaderResourceView* strataSrv;
 };
-static DomeRT s_dome[3] = {{nullptr, nullptr, nullptr}};
+static DomeRT s_dome[3] = {};
 // (#3193) 旧 t20「低频等效高度场」(96×96 R32F, 每周期 mip 读回 + ramp 下传)
 // 已整体退役: 逐方向内容高度作为 advection 投影锚 = 云图案被自身平整版本
 // 揉皱 (水波样扭曲), 且可见带仅 ~7 texel (各向异性横向波纹)。回查高度改为
@@ -1337,6 +1339,8 @@ static bool s_weatherValid = false;
 
 void destroyCloudRT() {
     for (int i = 0; i < 3; i++) {
+        SAFE_RELEASE(s_dome[i].strataSrv);
+        SAFE_RELEASE(s_dome[i].strataRtv);
         SAFE_RELEASE(s_dome[i].srv);
         SAFE_RELEASE(s_dome[i].rtv);
         SAFE_RELEASE(s_dome[i].tex);
@@ -1455,6 +1459,20 @@ bool ensureCloudRT(int w, int h, int scalePct) {
         g_dx11.device->CreateRenderTargetView(s_dome[i].tex, nullptr, &s_dome[i].rtv);
         g_dx11.device->CreateShaderResourceView(s_dome[i].tex, nullptr, &s_dome[i].srv);
         if (!s_dome[i].rtv || !s_dome[i].srv) return false;
+        auto layerDesc = td;
+        layerDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        ID3D11Texture2D* layers = nullptr;
+        auto* dev = g_dx11.device;
+        if (FAILED(dev->CreateTexture2D(&layerDesc, nullptr, &layers)) ||
+            FAILED(dev->CreateRenderTargetView(layers, nullptr, &s_dome[i].strataRtv)) ||
+            FAILED(dev->CreateShaderResourceView(layers, nullptr, &s_dome[i].strataSrv))) {
+            SAFE_RELEASE(layers);
+            destroyCloudRT();
+            return false;
+        }
+        layers->Release();
+        const float clearLayers[4] = {};
+        g_dx11.context->ClearRenderTargetView(s_dome[i].strataRtv, clearLayers);
         // 创建即清零 — 默认池纹理=显存垃圾, 快照未完成期合成采样会读到
         if (s_dome[i].rtv) {
             g_dx11.context->OMSetRenderTargets(1, &s_dome[i].rtv, nullptr);
@@ -1831,7 +1849,12 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
         D3D11_RECT rc = { vpX, vpY, vpX + vpW, vpY + vpH };
         g_dx11.context->RSSetScissorRects(1, &rc);
     }
-    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    ID3D11RenderTargetView* targets[2] = {rtv, nullptr};
+    if (ps == s_psClouds) {
+        for (const auto& dome : s_dome)
+            if (rtv == dome.rtv) targets[1] = dome.strataRtv;
+    }
+    g_dx11.context->OMSetRenderTargets(targets[1] ? 2 : 1, targets, nullptr);
     g_dx11.context->OMSetBlendState(s_bs, nullptr, 0xffffffff);
     g_dx11.context->OMSetDepthStencilState(s_dss, 0);
     g_dx11.context->RSSetState(s_rs);
@@ -3583,6 +3606,29 @@ bool shouldRun() {
            (wp.oceanEnabled && fxcurvemask::active(fxcurvemask::Slot::Ripple));
 }
 
+static MeteorSky s_meteorSky = {};
+MeteorSky meteorSky() {
+    if (!weather::params().skyEnabled || !fxcurvemask::active(fxcurvemask::Slot::Sky) ||
+        aq::effectsDisabled()) return {};
+    MeteorSky sky = s_meteorSky;
+    if (!s_domeReady || s_domeShow < 0) {
+        const auto& p = weather::params();
+        sky.base = p.cloudAltitude;
+        sky.mid = sky.base + 0.5f * p.cloudThickness;
+        sky.active = 0.0f;
+    }
+    return sky;
+}
+
+void bindMeteorClouds(bool bind) {
+    ID3D11ShaderResourceView* layers[2] = {};
+    if (bind && s_domeShow >= 0) {
+        layers[0] = s_dome[s_domeShow].strataSrv;
+        if (s_domePrev >= 0) layers[1] = s_dome[s_domePrev].strataSrv;
+    }
+    g_dx11.context->PSSetShaderResources(53, 2, layers);
+}
+
 float morphPhase() { return (float)s_morphPhase; }
 
 // (#2865) 云影同源参数包 — ocean 云影链与天空可见云共用 show 的冻结参数域
@@ -5313,6 +5359,11 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
                     lit ? s_psSkyLit : s_psSky, srvs, nSrvSky,
                     s_cbSky, &cb, sizeof(cb), lit ? s_vsSkyLit : nullptr,
                     scX, scY, scW, scH);
+        s_meteorSky = {cb.horizonV, cb.fovV, cb.aspect, cb.cloudBlend,
+                       cb.cloudWind2[0], cb.cloudWind2[1], cb.cloudAltM, cb.cloudGateY,
+                       cb.ageShow, cb.agePrev, cb.cloudBaseF, cb.cloudClip,
+                       cb.cloudWindPrev2[0], cb.cloudWindPrev2[1], cb.cloudOn, 0.0f,
+                       {cb.trailBox[0], cb.trailBox[1], cb.trailBox[2], cb.trailBox[3]}};
         ID3D11ShaderResourceView* clearCelestial[2] = {};
         g_dx11.context->PSSetShaderResources(20, 2, clearCelestial);
     }
