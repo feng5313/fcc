@@ -7,6 +7,7 @@
 // 输出能量(rgb=光色·e, a=e) → resolve(fs_light_resolve)合成光照。
 // cbuffer仅声明uTypeVfx头段(b2槽offset对齐, 读[4].w=亮度)。
 // ============================================================================
+#include "hlsl/particle/common/spot_energy.hlsl"
 cbuffer ParticleBBFS : register(b2) {
     float4 uTypeVfx[64];       // [4].w=流光亮度vfxD(-1~1)
 };
@@ -38,9 +39,7 @@ float4 PSMain(PsoIn i) : SV_Target0 {
     // pow(1-d,1.3)近线性缓衰减 — 中心最强边缘归零, 全区域有效照亮
     // saturate: quad四角d∈(1,1.414], 负底数pow非整数幂=NaN(比较/blend
     // 全false→NaN能量直写RT=亮斑脏块), 必须钳0
-    float2 pc = i.vUV - 0.5;
-    float d = length(pc) * 2.0;
-    float w = pow(saturate(1.0 - d), 1.3);
+    float w = spotWeight((i.vUV - 0.5) * 2.0);
     // 能量=径向形状×k×分摊标度(纯空间分布; 亮度强度全权归resolve端
     // uB直入 — 风主裁定: 亮度线性映射, 1.0=满)
     float eL = w * i.vColor.a * lifeAlpha * i.vGlow;

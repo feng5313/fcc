@@ -302,7 +302,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
         a = 0.0f;
         b = 0.60f;
         c = 0.50f;
-        break;  // 流光: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
+        break;  // 流光: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星默认12, 萤火虫0.66, 电场=平均电离频率)
     case ParticleType::Dandelion:
         a = 0.80f;
         b = 0.70f;
@@ -320,7 +320,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
 /// 四级特效默认值（水波:衰减; 火焰:分离度; 鱼群:编队紧凑度; 雪雹:自发光强度;
 ///                 流光: 亮度 -1~1, 正值照亮/负值变暗, 1.0全白/-1.0全黑, 0.5默认。
 ///                 哨兵边界: ≥0.5=已初始化(fillDefaultTypeVfx), 默认值必须≥0.5）
-inline float getDefaultVfxD(ParticleType t) {
+inline float getDefaultVfxD(ParticleType t, int variant = -1) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple:
@@ -335,7 +335,7 @@ inline float getDefaultVfxD(ParticleType t) {
         return 0.60f;  // 镜头水滴强度 (#2904: 0=关, 0.6=默认六成; 雨帘溅上
                        // 镜头的水滴密度/大小, 滑落姿态随风; 哨兵≥0.5约定保持)
     case ParticleType::Spark:
-        return 0.90f;  // 流光: 亮度 (sv1-9发光变体默认0.9; sv0光影变体切换默认0.5)
+        return (variant == 0 || variant == 5) ? 0.50f : 0.90f;  // 光影、萤火虫默认半亮
     default:
         return 0.60f;
     }
@@ -1884,6 +1884,11 @@ private:
         ID3D11Texture2D* lightTex = nullptr;  // RGBA8 RT|SRV (lightFullW×H)
         ID3D11RenderTargetView* lightRtv = nullptr;
         ID3D11ShaderResourceView* lightSrv = nullptr;
+        // 萤火虫能量已含逐发射器亮度，RGB=正光，A=阴影。
+        ID3D11RenderTargetView* lampRtv = nullptr;
+        ID3D11ShaderResourceView* lampSrv = nullptr;
+        bool lampDrawn = false;
+        bool ensureLampRT();
         ID3D11PixelShader* lightPS = nullptr;      // fs_light_resolve.hlsl(懒编译+gen预热)
         ID3D11PixelShader* lightSpotPS = nullptr;  // fs_light_spot.hlsl(光影粒子PS完全独立实现)
         ID3D11VertexShader* lightResolveVS =

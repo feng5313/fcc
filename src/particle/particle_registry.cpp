@@ -1380,6 +1380,8 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("colorLightness", cfg.colorLightness);
     rdF("colorAlpha", cfg.colorAlpha);
     rdF("vfxA", cfg.vfxA); rdF("vfxB", cfg.vfxB); rdF("vfxC", cfg.vfxC);
+    if (cfg.type == (int)ParticleType::Spark && cfg.textureIndex == 5)
+        cfg.vfxD = getDefaultVfxD(ParticleType::Spark, cfg.textureIndex);
     rdF("vfxD", cfg.vfxD); rdF("vfxE", cfg.vfxE); rdF("vfxF", cfg.vfxF);
     rdF("breezeScale", cfg.breezeScale);
     rdF("airwaveScale", cfg.airwaveScale);

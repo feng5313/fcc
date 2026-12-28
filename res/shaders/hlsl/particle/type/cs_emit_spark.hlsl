@@ -4,16 +4,17 @@ const float meteorPlayback = 0.25;
 float meteorKms = 0.0;
 if(pt==4u){
     shapeParam = float(min(variant, 9u)); // 记录变体供CS物理variant分支
-    if (variant == 5u) {
-        // 萤火虫:
-        // 水平慢飞 + 长寿命30±10 (流光默认3s) + size14±4 + speed90±50水平随机
-        iyv = (rnd() - 0.5) * 1.0;                 // 近水平发射
-        psize = 14.0 + (rnd() - 0.5) * 8.0;        // size 14±4
-        life = 30.0 + (rnd() - 0.5) * 20.0;        // life 30±10
-        initLife = life;
-        float spd = 90.0 + (rnd() - 0.5) * 100.0;  // speed 90±50
-        float angE = rnd() * 6.2831853;            // 水平面随机方向
-        vel = float3(cos(angE) * spd, (rnd() - 0.5) * 40.0, (rnd() - 0.5) * 60.0);
+    if (ptOrig == 4u && variant == 5u) {
+        // 保留流光发射器，粒子本身进入甲虫的物理与网格专批。
+        pt = 16u;
+        texIdx = float(uTexBase[4].x + 5);
+        initPitch = 0.0;
+        iyv = ipv = irv = 0.0;
+        // 甲虫体长约为网格单位的0.59，面板半径换算为虫体直径。
+        psize = max(psize, 0.0) * 3.4;
+        float spd = lerp(32.0, 76.0, rnd());
+        float az = rnd() * 6.2831853;
+        vel = float3(cos(az) * spd, (rnd() - 0.5) * 24.0, sin(az) * spd);
     }
     // v9光斑行为=光影(默认发射), 无特殊分支
     // 流星：面板大小为入射直径，速度按入射方向分解。

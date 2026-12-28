@@ -41,6 +41,7 @@
 //       int   uTexBaseArr[16][4];     // 64 int 每类型贴图基址 (reg 785-800)
 //   };
 // ============================================================================
+#include "hlsl/particle/common/spot_energy.hlsl"
 #include "hlsl/common/noise.hlsl"       // hash33/perlin3D/fbm3/fbm3Rot
 #include "hlsl/common/wind_ripple.hlsl" // windRippleVec (鱼群风生微波折射)
 #include "hlsl/common/pbr_core.hlsl"    // PbrCoreCtx/pbrShadeCore/schlickF/rgb2hsv/hsv2rgb

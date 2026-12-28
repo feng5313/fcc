@@ -278,11 +278,13 @@
         {
             int emIdAt = int(p.extra.y);
             if(emIdAt >= 0 && emIdAt < uEmitterWindCount){
-                attract *= abs(emitters[emIdAt].velParams.z); // per-emitter |vfxC| 强度
+                // 流光没有昆虫的吸引强度滑杆，使用全局交互方向。
+                bool firefly = type == 16u && emitters[emIdAt].typeParams.x == 4.0;
+                attract *= firefly ? 0.68 : abs(emitters[emIdAt].velParams.z);
                 // 发射位置为固定位置且半径>0 — 鼠标吸引/驱散/
                 // 点击散开忽略发射半径范围外的鼠标事件 (飞鸟/昆虫/鱼群统一;
                 // 半径==0点发射器无鼠标域限制, 交互全图生效)
-                int emModeAt = int(emitters[emIdAt].extraParams.x + 0.5);
+                int emModeAt = int((firefly ? emitters[emIdAt].emitShift.w : emitters[emIdAt].extraParams.x) + 0.5);
                 // 发射位置为全图(0)/顶部(1)/底部(2)/全屏(5)时, 鼠标交互
                 // 不限制在水面mask内 — 仅mode3(逆风侧)/mode4(固定位置)保留
                 // mask限制; #2225: 全屏(5)鱼不受mask范围约束(整屏可交互)

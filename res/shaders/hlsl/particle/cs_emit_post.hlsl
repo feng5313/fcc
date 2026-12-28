@@ -160,6 +160,9 @@
         texIdx = typeBase + rSp;
     }
     p.typeColor=float4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
+#if defined(EMIT_U_SPARK)
+    if(pt == 16u) p.typeColor.x = float(pt);
+#endif
 #if defined(EMIT_U_FW)
     // 烟花随机色: 禁止白色主粒子 — 仅彩色 (S=0.99 L=0.5)
     if(pt==13u && e.typeParams.z < 0.0){

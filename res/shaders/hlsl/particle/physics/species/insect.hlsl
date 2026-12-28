@@ -29,15 +29,17 @@
         float baseFreq = speciesFreq[isv];
         // 翅膀频率 per-emitter (velParams.w=vfxA) — 多昆虫发射器不互串;
         // 无归属(emId越界)回退 per-type uTypeBuoyancy[4].x
+        bool firefly = false;
         float vfxA = uTypeBuoyancy[4].x;
         {
             int emIdF = int(p.extra.y);
             if(emIdF >= 0 && emIdF < uEmitterWindCount){
+                firefly = emitters[emIdF].typeParams.x == 4.0;
                 vfxA = emitters[emIdF].velParams.w;
             }
         }
         float freqMul = 0.3 + vfxA * 1.4;
-        float wingFreq = baseFreq * freqMul;
+        float wingFreq = firefly ? 20.0 : baseFreq * freqMul;
 
         // === 每粒子独特参数 ===
         float activity = 0.5 + seedC * 1.0;  // 活跃度 0.5~1.5
@@ -103,7 +105,7 @@
         {
             int emIdEI = int(p.extra.y);
             if(emIdEI >= 0 && emIdEI < uEmitterWindCount){
-                emitModeI = int(emitters[emIdEI].extraParams.x + 0.5);
+                emitModeI = int((firefly ? emitters[emIdEI].emitShift.w : emitters[emIdEI].extraParams.x) + 0.5);
                 if(emitModeI == 4){
                     // 全尺寸sizeDir(=出生盘半径) — 半尺寸会把出生盘外圈
                     // 首帧clamp拽回(单帧瞬移)

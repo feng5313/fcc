@@ -598,8 +598,9 @@ struct alignas(16) ParticleMeshVSParams {
     float _pGW[2];                 // +5848 对齐垫片
     // ---- #2566 模型方向光阴影: 光空间VP行主序(uCurrentType==-4 caster pass) ----
     F4 uShadowVP[4];               // +5856 行0..3 (行主序; 与FS b2 uShadowVP同值)
+    F4 uLightNdc;                  // +5920 粒子NDC→全屏点光NDC: xy缩放 zw平移
 };
-static_assert(sizeof(ParticleMeshVSParams) == 5920, "ParticleMeshVS=370reg(+uShadowVP #2566)");
+static_assert(sizeof(ParticleMeshVSParams) == 5936, "ParticleMeshVS=371reg");
 
 // fs_particle_mesh b2 (12816B = 801 reg)
 struct alignas(16) ParticleMeshFSParams {

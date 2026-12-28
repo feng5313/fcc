@@ -11,8 +11,25 @@
      float utag = vUV.x;
      int isv = (vType==5u) ? 1 : clamp(vTexIdx - uTexBase(16), 0, 9);  // 槽位查表
 
-     // === 光晕溢出pass: isv>=8 输出halo色 (放大mesh已在VS处理) ===
-     if(uHaloPass == 1){
+     bool firefly = isv == 5 && vBlink < 0.0;
+     float3 lampTint = vAtlasColor != 0 ? lerp(float3(0.54,1.0,0.10),float3(1.0,0.87,0.08),frac(vSeed*0.317)) : vColor.rgb;
+     float gain = 2.0 * max(vSplash,0.0);
+     float pulse = max(0.0,-vBlink);
+     [branch] if(uHaloPass == 2){
+         // 光影能量：RGB累积有色光，A独立累积负亮度遮蔽。
+         float e = spotWeight(vUV) * vColor.a * endFade * atmosW * pulse;
+         fragColor = float4(lampTint * max(vSplash,0.0), max(-vSplash,0.0)) * e;
+         return;
+     }
+     float3 lampFlux = lampTint * (gain * pulse);
+     float3 bounce = lampFlux * max(0.0,-vGlow);
+     [branch] if(uHaloPass == 1){
+         [branch] if(firefly){
+             float r2 = dot(vUV,vUV);
+             float halo = (0.66*exp(-65.0*r2) + 0.26*exp(-6.0*r2)) * (1.0-smoothstep(0.6,1.0,r2));
+             fragSet(float4(lampTint * pulse, halo * gain * vColor.a * endFade * atmosW));
+             return;
+         }
          if(isv >= 8 && utag < 2.25){
              float wingFu = frac(utag);
              // halo色: 跟随昆虫自定义色 (保持饱和度)
@@ -94,7 +111,8 @@
          if(vAtlasColor == 0) col = lerp(col, vColor.rgb*0.8, 0.3);
          a *= (1.0 - vein*0.15);
          if(a < 0.005) discard;
-         col *= uWeatherLight; // 甲虫膜翅×昼夜/天气光照 (#10077)
+          col *= uWeatherLight; // 甲虫膜翅×昼夜/天气光照 (#10077)
+          if(firefly) col += bounce * (1.4 + vein);
          fragSet(float4(col*a, a));
        return;
        }
@@ -374,6 +392,7 @@
           // 不乘 (风主: 自发光粒子亮度不随昼夜变暗)
           bool glowInsect = (isv >= 8) || (vGlow > 0.01);
           if(!glowInsect) col *= uWeatherLight;
+          if(firefly) col = float3(0.085,0.072,0.053) * dot(col,float3(0.3,0.6,0.1)) * 3.0 + bounce;
           fragSet(float4(col*a, a));
          return;
       } else if(vType==5u){
@@ -507,6 +526,14 @@
           }
           // 昼夜/天气光照 (#10077): 受光昆虫身体乘; 发光种类(炫彩蝶/小精灵)豁免
           if(!(isv >= 8 || vGlow > 0.01)) bodyCol *= uWeatherLight;
+          if(firefly){
+              float collar = smoothstep(0.12,0.20,bodyPos) * (1.0-smoothstep(0.28,0.36,bodyPos));
+              float3 cuticle = lerp(float3(0.058,0.044,0.032),float3(0.71,0.19,0.042),collar);
+              float lantern = smoothstep(0.67,0.76,bodyPos) * (1.0-smoothstep(0.93,1.0,bodyPos));
+              float sutures = 1.0 - 0.32 * smoothstep(0.78,1.0,cos((bodyPos-0.835)*36.0));
+              bodyCol = (cuticle * (0.45 + vLight + 0.18*furN1) + 0.12*vRim) * uWeatherLight;
+              bodyCol += bounce*0.65 + lantern*sutures*(lampTint*(0.16*gain) + lampFlux*2.4);
+          }
           fragSet(float4(bodyCol*bodyA,bodyA));
         return;
       } else if(utag >= 4.0) {

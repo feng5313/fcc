@@ -867,7 +867,7 @@ static float sparkBlinkDefault(int sv) {
   if (sv == 1 || sv == 2 || sv == 4)
     return 12.0f;  // 星芒/十字光/六角星: 锐利形态闪烁醒目(风主#10539定12Hz)
   if (sv == 5)
-    return 1.2f;   // 萤火虫: 慢闪(原shader硬编码1.2Hz观感保留)
+    return 0.66f;  // 萤火虫: 慢闪(风主令0.66Hz)
   return 0.0f;     // 其余+流星: 恒亮
 }
 
@@ -1058,12 +1058,13 @@ void ParticleUI::setPanelVariant(int texIdx) {
     if (bsz >= 0.0f)
       paramSize_ = bsz;
   }
-  // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
+  // 流光: 内置变体级默认 — 闪烁频率 + 亮度 + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
   if (selectedType_ == (int)ParticleType::Spark && texIdx > 0) {
     int ssv = texIdx - 1;
     vfxA_ = sparkBlinkDefault(ssv);
-    vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+    vfxD_ = getDefaultVfxD(ParticleType::Spark, ssv);
+    if (ssv == 5) { paramLife_ = 20.0f; particleCount_ = 20; }   // 萤火虫默认寿命20s/最大20粒(风主令)
     if (ssv == particles::kSparkFieldVariant) {   // (#2919)电场: 专属默认(单源helper)
       applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
                               paramSize_, paramLife_, paramSpeed_, paramMass_,
@@ -1583,11 +1584,11 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     break;
   // (#2919)闪电独立类别删除 — 旧type9档加载侧归一化为流光·电场(sv7), 无类别默认
   case ParticleType::Spark:
-    particleCount_ = 300; // 默认最大粒子数 300
+    particleCount_ = 300; // 默认最大粒子数 300 (萤火虫sv5覆盖20)
     paramEmitRate_ = 10.0f;
-    paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0变体切换时覆盖为30无限)
+    paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0覆盖30无限; 萤火虫sv5覆盖20)
     emitPositionMode_ = 0; // 流光默认全图发射 (电场sv7默认同为全图·12粒; 光影sv0固定位置、流星sv8顶部另有专属默认)
-    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫1.2, 电场=平均电离频率kFieldBlinkDefaultHz=2)
+    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫0.66, 电场=平均电离频率kFieldBlinkDefaultHz=2)
     // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/极光/电场/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
@@ -3706,12 +3707,13 @@ void ParticleUI::particleUiRenderRestoreDefaultsBtn() {
       if (bsz >= 0.0f)
         paramSize_ = bsz;
     }
-    // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)恢复默认
+    // 流光: 变体级闪烁频率默认 + 亮度 + 光影(sv0)点光默认 + 真实流星(sv8)恢复默认
     // 同样回到真实流星参数 (与变体切换路径一致)
     if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
       int ssv = paramTexIdx_ - 1;
       vfxA_ = sparkBlinkDefault(ssv);
-      vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+      vfxD_ = getDefaultVfxD(ParticleType::Spark, ssv);
+      if (ssv == 5) { paramLife_ = 20.0f; particleCount_ = 20; }   // 萤火虫默认寿命20s/最大20粒(风主令)
       if (ssv == particles::kSparkFieldVariant) {   // (#2919)电场: 专属默认(单源helper)
         applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
                                 paramSize_, paramLife_, paramSpeed_, paramMass_,
@@ -3963,13 +3965,14 @@ void ParticleUI::particleUiRenderVariantSelect() {
         // #12791 全10变体支持自定义色(同setPanelVariant)
         getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
       }
-      // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
+      // 流光: 变体级闪烁频率默认 + 亮度 + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
       // — 流星不是负质量上升的流光! 正质量陨石下坠 + 顶部划落 + 高速短命 +
       // 零风感零湍流(弹道直线) (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
       if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
         int ssv = paramTexIdx_ - 1;
         vfxA_ = sparkBlinkDefault(ssv);
-        vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+        vfxD_ = getDefaultVfxD(ParticleType::Spark, ssv);
+        if (ssv == 5) { paramLife_ = 20.0f; particleCount_ = 20; }   // 萤火虫默认寿命20s/最大20粒(风主令)
         if (ssv == particles::kSparkFieldVariant) {  // (#2919)电场: 专属默认(单源)
           applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
                                   paramSize_, paramLife_, paramSpeed_, paramMass_,
@@ -5795,10 +5798,8 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   if (legacySpark && vfxD_ == 0.0f) {
     if (paramTexIdx_ == 10)   // 彩虹(sv9): 重语义=弧透明度, 走变体默认
       vfxD_ = sparkRainbowBrightnessDefault();
-    else if (paramTexIdx_ == 1)   // 光影(sv0): 点光亮度默认0.5
-      vfxD_ = 0.5f;
     else
-      vfxD_ = getDefaultVfxD(ParticleType::Spark);
+      vfxD_ = getDefaultVfxD(ParticleType::Spark, paramTexIdx_ - 1);
   }
   // 光影(sv0)发光强度vfxA迁移: 旧语义为亮片发光默认0.7,
   // 新语义为屏幕光照核半径系数默认0 — 恰为旧默认值时归0

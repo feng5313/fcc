@@ -3224,7 +3224,9 @@ void ParticleSystem::uploadEmitterData() {
             typeVfx_[ti][0] = em.vfxA;
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
-            typeVfx_[ti][3] = tp.sizeBase;
+            // 萤火虫逐发射器读取 emitShift.z，不覆盖同屏光影的亮度。
+            const bool firefly = ti == (int)ParticleType::Spark && em.textureIndex == 5;
+            if (!firefly) typeVfx_[ti][3] = tp.sizeBase;
             // 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度;
             // 流光: w=亮度vfxD(-1~1, FS点光分支读uTypeVfx[4].w)
             // (#2919)闪电槽退役 — 原 w=递归深度分支已删除
@@ -3232,7 +3234,7 @@ void ParticleSystem::uploadEmitterData() {
                 typeVfx_[ti][3] = 1.0f;
             if (ti == (int)ParticleType::SnowHail)
                 typeVfx_[ti][3] = em.vfxD;
-            if (ti == (int)ParticleType::Spark) {
+            if (ti == (int)ParticleType::Spark && !firefly) {
                 // 彩虹锁定变体(sv9): vfxD重语义=彩虹透明度(render弧alpha
                 // 直读e.vfxD, 0=无1=最亮) — 点光域写0(不照亮), resolve
                 // 聚合跳过(不覆盖其他流光发射器的亮度值)
@@ -4082,6 +4084,8 @@ void ParticleSystem::update(float dt) {
     // (满池全类型实例化会把FPS拖到个位数, 故按掩码跳过无发射器/无存活类型)
     uint64_t typeMask = cpuActiveTypeMask();   // 发射器(emitRate>0) ∪ lua spawn批
     typeMask |= stickyTypes_;
+    // 流光随机域也能生出萤火虫；绘制按压缩后的昆虫实例数调度。
+    if (lastInsectAlive_ > 0) typeMask |= 1ull << (int)ParticleType::Insect;
     // spawn_batch出生类型并入(无emitter的类型渲染掩码缺口)
     typeMask |= luaSpawnTypeMask_;
     // #2491 泡泡(v9)/气球(v6-8)破裂直生子粒子(t8水滴/t3碎片)无发射器:
@@ -6178,7 +6182,10 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
     case 4:  // Spark 流光(#2597 cs_emit_spark宿主恒全量) + (#2919)电场sv7渲染模块
              out.insert("bb_fn_efield.hlsl"); out.insert("bb_call_efield.hlsl");
-             break;
+             [[fallthrough]]; // 萤火虫与昆虫共享网格模块
+    case 16:
+             out.insert("fs_insect.hlsl");
+             out.insert("vs_insect_a.hlsl"); out.insert("vs_insect_b.hlsl"); break;
     case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块)
              out.insert("fs_insect.hlsl");
              out.insert("vs_bird_a.hlsl"); out.insert("vs_bird_b.hlsl"); break;
@@ -6210,9 +6217,6 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
     case 13: break;  // Firework 烟花(#2597 cs_emit_fw宿主恒全量)
     case 14: out.insert("fs_splash.hlsl"); break;      // Splash 旧独立水花
     case 15: out.insert("fs_water.hlsl"); break;       // Ripple 全图水波
-    case 16: // Insect 昆虫(翅膀/身体FS + VS形变a/渲染属性b)
-             out.insert("fs_insect.hlsl");
-             out.insert("vs_insect_a.hlsl"); out.insert("vs_insect_b.hlsl"); break;
     default: break;   // 0-3 billboard基础类型(叶/瓣/蒲公英/纸)=主文件骨架
     }
 }

@@ -1784,6 +1784,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if ((drawTypeMask_ & ((1ull << 4) | (1ull << 7))) != 0)
         rtContent = drawRainbow() || rtContent;
 
+    gpu_->lampDrawn = false;
     // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
     // 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback
     if (meshTotalVerts_ > 0 && (!gpu_->meshVS || !gpu_->meshPS))
@@ -2673,6 +2674,28 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 const int idv = (meshVarMaxVerts_[16] > 0) ? meshVarMaxVerts_[16]
                                                            : meshCounts_[16] / 10;
                 mp.uCurrentType = 16;
+                // 共用甲虫投影和尾灯锚点，仅向全屏光影域提交两个三角形。
+                if ((mask & (1ull << 4)) && lightFullW_ > 0 && lightFullH_ > 0) {
+                    gpu_->ensureLightRT(lightFullW_, lightFullH_);
+                    if (gpu_->ensureLampRT()) {
+                        mp.uLightNdc.x = screenW_ * lightScaleX_ / lightFullW_;
+                        mp.uLightNdc.y = screenH_ * lightScaleY_ / lightFullH_;
+                        mp.uLightNdc.z = 2.0f * lightOffX_ / lightFullW_;
+                        mp.uLightNdc.w = 2.0f * lightOffY_ / lightFullH_;
+                        mp.uHaloPass = mf.uHaloPass = 2;
+                        uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                        D3D11_VIEWPORT lightVp = {0, 0, (FLOAT)lightFullW_, (FLOAT)lightFullH_, 0, 1};
+                        ctx->RSSetViewports(1, &lightVp);
+                        ctx->OMSetRenderTargets(1, &gpu_->lampRtv, nullptr);
+                        ctx->ClearRenderTargetView(gpu_->lampRtv, k0);
+                        ctx->OMSetBlendState(gpu_->bsEnergyAdd, nullptr, 0xFFFFFFFF);
+                        dx11slot::audit("ps-inst"); ctx->DrawInstanced(6, drawInsectPad_, 0, 0);
+                        gpu_->lampDrawn = true;
+                        ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
+                        ctx->RSSetViewports(1, &vp);
+                    }
+                }
                 // halo遍: uHaloPass=1 → mesh顶点放大1.4x, FS输出halo色;
                 // blend=glow加色(RGB加亮+alpha零回写) — 背景全透出=柔亮光晕
                 ctx->OMSetBlendState(gpu_->bsGlowAdd, nullptr, 0xFFFFFFFF);
@@ -3579,9 +3602,29 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
 // ============================================================================
 void ParticleSystem::GPUResources::releaseLightRT() {  /*[S1#2563]*/
     SAFE_RELEASE(lightSrv); SAFE_RELEASE(lightRtv); SAFE_RELEASE(lightTex);
+    SAFE_RELEASE(lampSrv); SAFE_RELEASE(lampRtv);
+    lampDrawn = false;
     lightW = lightH = 0;
     lightBroken = false;   // 对象已释放, 重试有意义(releaseRenderState设备重建路径)
     // (#2563) lightSceneTex 快照族已删 — 共享 scenesnap (dx11Shutdown 统一释放)
+}
+
+bool ParticleSystem::GPUResources::ensureLampRT() {
+    if (lampRtv && lampSrv) return true;
+    if (!lightTex || lightBroken) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    lightTex->GetDesc(&td);
+    ID3D11Texture2D* tex = nullptr;
+    HRESULT hr = g_dx11.device->CreateTexture2D(&td, nullptr, &tex);
+    if (SUCCEEDED(hr)) hr = g_dx11.device->CreateRenderTargetView(tex, nullptr, &lampRtv);
+    if (SUCCEEDED(hr)) hr = g_dx11.device->CreateShaderResourceView(tex, nullptr, &lampSrv);
+    SAFE_RELEASE(tex);
+    if (FAILED(hr)) {
+        SAFE_RELEASE(lampRtv); SAFE_RELEASE(lampSrv);
+        LOGW("[particles] 萤火虫点光RT创建失败: 0x%08X\n", (unsigned)hr);
+        return false;
+    }
+    return true;
 }
 
 void ParticleSystem::GPUResources::ensureLightRT(int w, int h) {
@@ -3694,7 +3737,7 @@ void ParticleSystem::resolveLightToSceneDX() {
     // (#2564) 槽3 _p0=hdrOut: 1=场景快照线性光 — resolve 切线性 wrap 分支
     // (入口 pow1/2.2 解码显示域 → 原公式 → 出口 pow2.2 回线性, 公式零改动)
     float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
-                    sparkVfxD_, 0.0f /*uPass弃用*/,
+                    sparkVfxD_, gpu_->lampDrawn ? 1.0f : 0.0f,
                     dx11HdrOut() ? 1.0f : 0.0f,
                     weatherLightR_, weatherLightG_, weatherLightB_, 0.0f};
     uploadCb(gpu_->cbLight, lcb, sizeof(lcb));
@@ -3707,15 +3750,16 @@ void ParticleSystem::resolveLightToSceneDX() {
     ctx->PSSetShader(gpu_->lightPS, nullptr, 0);
     ctx->PSSetConstantBuffers(1, 1, &gpu_->cbLight);
     // t0=能量RT(分布+光色) t1=场景快照(PS直读恢复+染色absolute写出)
-    ID3D11ShaderResourceView* lSrvs[2] = {gpu_->lightSrv, lightSceneSrv};  /*[S1#2563]*/
-    ctx->PSSetShaderResources(0, 2, lSrvs);
+    ID3D11ShaderResourceView* lSrvs[3] = {gpu_->lightSrv, lightSceneSrv,
+                                          gpu_->lampDrawn ? gpu_->lampSrv : nullptr};
+    ctx->PSSetShaderResources(0, 3, lSrvs);
     ctx->IASetInputLayout(nullptr);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // 单draw: PS内完成 恢复×光色×(1+光色·cov)+光色加成(正亮度)/遮暗(负亮度)
     dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     // 恢复主循环管线状态
-    ID3D11ShaderResourceView* nullSrv[2] = {nullptr, nullptr};
-    ctx->PSSetShaderResources(0, 2, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[3] = {};
+    ctx->PSSetShaderResources(0, 3, nullSrv);
     ctx->PSSetSamplers(0, dxb::kSamplerCount, pvSam);
     for (int i = 0; i < dxb::kSamplerCount; i++)
         if (pvSam[i]) pvSam[i]->Release();

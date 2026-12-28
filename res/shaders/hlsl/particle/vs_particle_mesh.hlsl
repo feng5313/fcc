@@ -131,6 +131,7 @@ cbuffer ParticleMeshVS : register(b1) {
     float4 uShadowVP1;                  // 行1
     float4 uShadowVP2;                  // 行2
     float4 uShadowVP3;                  // 行3
+    float4 uLightNdc;                   // 粒子NDC→全屏点光NDC
 };
 // GLSL uniform 数组按 4/reg 打包(规范2C) — 同名访问函数保持语义
 int   uTexBase(int i)        { return uTexBaseArr[(i) >> 2][(i) & 3]; }
@@ -433,6 +434,10 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 雪雹pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
         // flake是平面billboard, 与stale深度互相冲突(随机杀片元) → 独立无深度通道
         bool flakeBB = (ti==8 && clamp((int)texIdxF_early-uTexBase(8),0,9)<=3);
+        // 萤火虫光晕只需两个三角形，普通甲虫没有光晕。
+        if(ti==16 && uHaloPass==1 && fvidx==5 && vi>=6){
+            o.pos=float4(0,-10,1,1); return o;
+        }
         if(uHailPassMode==1 && !(flakeBB && vi<6)){
             o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vLight=0;o.vCamPitch=0;o.vRim=0;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vVel=float3(0,0,0);o.vSeed=0.0;o.vAge=0.0;o.vImpact=float2(0,0);o.vImpactStr=0.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;
         }
@@ -667,6 +672,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 多昆虫发射器(不同variant)不再共享typeVfx_[16]/typeLight_[16]等被最后写入者覆盖的per-type值
         // 光照角度/强度/环境光 per-emitter 扩展到【所有类型】 —
         // 全部类型VS/FS按粒子归属emitter读取 (表仅越界回退)
+        bool firefly = false;
+        float lampHz = 0.0;
         float4 emVfx = uTypeVfx[16];   // 回退: per-type表 (单发射器/越界时行为一致)
         {
             int emId = (int)pdF(base+21); // extra.y = 发射器索引
@@ -676,6 +683,12 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                                  emitters[emId].velParams.y,   // y=vfxB 发光强度
                                  emitters[emId].velParams.z,   // z=vfxC 鼠标吸引
                                  uTypeVfx[16].w);
+                    firefly = emitters[emId].typeParams.x == 4.0;
+                    if(firefly){
+                        lampHz = clamp(emVfx.x, 0.0, 20.0);
+                        vSplash = clamp(emitters[emId].emitShift.z, -1.0, 1.0); // 昆虫域：带符号灯强
+                        emVfx.xy = float2(20.0, 0.0);
+                    }
                 }
                 vEmLight  = emitters[emId].lightParams;
                 vEmAniso  = emitters[emId].anisoParams;
@@ -723,6 +736,24 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         #include "type/vs_bird_a.hlsl"
 
         #include "type/vs_insect_a.hlsl"
+
+        // 甲虫纵轴为+Z，灯器中心位于体长的86%。光晕中心随身体一起变换。
+        if(uHaloPass == 2 && !firefly){ o.pos=float4(0,-10,1,1); return o; }
+        float lampLight = 0.0;
+        if(firefly){
+            size *= 0.1;
+            float3 lamp = float3(0.0, 0.0, 0.164);
+            if(uHaloPass != 0){
+                mpos = lamp;
+                muv = float2((vi==1 || vi==2 || vi==4) ? 1.0 : -1.0,
+                             (vi==2 || vi==4 || vi==5) ? 1.0 : -1.0);
+            } else {
+                float3 L = lamp - mpos;
+                float d2 = dot(L,L);
+                float incidence = abs(dot(mnor,L)) * rsqrt(d2 + 0.0001);
+                lampLight = (0.18 + 0.82 * incidence) / (1.0 + 22.0*d2);
+            }
+        }
 
         // ===== #2605 器物破损分档(#12304风主): piece位移/缺失 =====
         // (器物家族独立逻辑; 完整mesh=6片切割拼接(CPU splitArtifactMesh),
@@ -1204,9 +1235,11 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // === 光晕溢出pass: isv>=8发光昆虫放大mesh (uHaloPass=1) ===
         // mesh顶点向外扩展1.4倍, 产生mesh外光晕像素 (非additive, over blend)
         float3 rpHalo = rp;
-        if(uHaloPass == 1 && type == 16u){
+        if(uHaloPass != 0 && type == 16u){
             int isvH = clamp((int)texIdxF - 148, 0, 9);
-            if(isvH >= 8){
+            if(firefly){
+                rpHalo.xy += muv * 1.65 * (uHaloPass == 2 ? 2.0 : 1.0);
+            } else if(isvH >= 8){
                 // 只放大翅膀(X/Y平面), 不放大Z避免前后穿透
                 rpHalo.xy *= 1.4;
                 rpHalo.z *= 0.9;
@@ -1417,6 +1450,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // GL NDC z∈[-1,1]；D3D 裁剪 z∈[0,1]。负值被近平面裁掉=壳体正面消失、内腔露出。
         float zDxM = zNdcM * 0.5 + 0.5;
         o.pos = float4(screenPos / (uScreenSize * 0.5), zDxM, 1.0);
+        if(uHaloPass == 2) o.pos.xy = o.pos.xy * uLightNdc.xy + uLightNdc.zw;
         // #2566 阴影caster(-4): 输出光空间裁剪坐标(worldPos=世界px域3D位,
         // beh17/18恒persp=1 → worldPos未被透视除污染; 行主序uShadowVP×列向量)
         if (uCurrentType == -4) {
@@ -1567,7 +1601,7 @@ vRim=rimB*rimB;
  vType=type;
  // === 闪烁: 只对发光类型生效 ===
  float blinkFreq=0.0;
-  if(type==4u)blinkFreq=(vTexIdx==47)?1.2:3.0; // 萤火虫(slot47)慢闪
+  if(type==4u)blinkFreq=3.0;
  else if(type==9u)blinkFreq=3.5; // 轻闪, 禁止整段灭灯
  // Fire: 体积噪声自带闪烁, 禁止硬 blink 导致狂闪/验收抓黑帧
  else if(type==13u)blinkFreq=4.0;
@@ -1579,6 +1613,13 @@ vRim=rimB*rimB;
   }else{
    vBlink=1.0;
    }
+  if(firefly){
+      // 快亮慢熄；负值区分普通甲虫的全身辉光，vGlow存反射照度。
+      float cycle = frac(uTime * lampHz + seedN);
+      float pulse = smoothstep(0.0,0.12,cycle) * (1.0-smoothstep(0.16,0.65,cycle));
+      vBlink = -(lampHz > 0.0 ? lerp(0.055,1.0,pulse) : 1.0);
+      vGlow = -lampLight;
+  }
   }   // ← 主body块结束(与VSMain开头的局部镜像块配对)
 
     // 局部镜像 varying → 输出结构体 (早退return路径已单独写o字段)
