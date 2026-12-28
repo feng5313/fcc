@@ -2878,9 +2878,18 @@ static FcpFileHandle fcpOpenWriteHandle(const std::string& path) {
 static bool fcpPwriteAt(FcpFileHandle h, uint64_t off, const void* p, size_t n) {
     LARGE_INTEGER li;
     li.QuadPart = (LONGLONG)off;
-    if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) return false;
+    if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) {
+        dbgPrint("[fcp] (#3058) pwrite SetFilePointerEx失败 off=%llu err=%lu\n",
+                 (unsigned long long)off, (unsigned long)GetLastError());
+        return false;
+    }
     DWORD done = 0;
-    if (!WriteFile(h, p, (DWORD)n, &done, nullptr) || done != n) return false;
+    if (!WriteFile(h, p, (DWORD)n, &done, nullptr) || done != n) {
+        dbgPrint("[fcp] (#3058) pwrite WriteFile失败 off=%llu n=%zu done=%lu err=%lu\n",
+                 (unsigned long long)off, n, (unsigned long)done,
+                 (unsigned long)GetLastError());
+        return false;
+    }
     return true;
 }
 static void fcpFlushHandle(FcpFileHandle h) { FlushFileBuffers(h); }
@@ -3299,7 +3308,9 @@ static bool fcpMetaFlushOne(const std::string& path) {
     FcpFileHandle h = fcpOpenWriteHandle(path);
     if (h == kFcpFileInvalid) return fcpMetaFail(path, "写打开失败(文件占用/只读属性)");
 
-    bool metaDone = false, histDone = false;
+    // 无待写槽位=该槽已完成(否则 hasHistory=false 时 histDone 恒 false → 落盘
+    // 永远报失败, overlay 滞留内存无限重试, 退出时 flush 死等 — #4133 卡死根因)
+    bool metaDone = !pm.hasMeta, histDone = !pm.hasHistory;
     std::vector<FcpAppendOp> ops;
     std::vector<std::string> drops;
     std::map<std::string, uint32_t> patched;
@@ -3366,7 +3377,12 @@ static bool fcpMetaFlushOne(const std::string& path) {
     if (ok) fcpFlushHandle(h);
     fcpCloseHandle(h);
 
-    if (!ok) return fcpMetaFail(path, "条目写入失败");
+    if (!ok) {
+        dbgPrint("[fcp] (#3058) flushOne失败详情: metaDone=%d histDone=%d ops=%zu metaLen=%zu histLen=%zu fileEnd=%llu\n",
+                 (int)metaDone, (int)histDone, ops.size(), pm.meta.size(),
+                 pm.history.size(), (unsigned long long)size);
+        return fcpMetaFail(path, "条目写入失败");
+    }
 
     {
         std::lock_guard<std::mutex> lk(s_metaOvMtx);
