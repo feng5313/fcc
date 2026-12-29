@@ -1564,7 +1564,9 @@ void frame(float rainIntensity) {
         upSrvs[12] = s_lowSrv;
         drawQuad(rtv, g_dx11.width, g_dx11.height, s_psUp, upSrvs, 13,
                  &cb, sizeof(cb), sbX, sbY, sbW, sbH);
+        gpuprof::mark("ocprep");  // 诊断: 低分pass+上采样段(ocfft→此)
     } else {
+        gpuprof::mark("ocprep");  // 诊断: ocfft→海面PS前(hist/worley/准备)
         // (#2804) 全屏 quad 早退域差集 scissor: 网格在场时, ps_ocean 在内缩
         // 方形 [-r+60kW, r-60kW]² 内全部早退(输出=原图采样, 主RT已=pfx恢复
         // 的底图 → 不写=同输出, 数学等价)。该域投影屏幕 AABB 从绘制域差除,
@@ -1640,6 +1642,7 @@ void frame(float rainIntensity) {
                      sizeof(cb), psRects[r][0], psRects[r][1],
                      psRects[r][2], psRects[r][3]);
         }
+        gpuprof::mark("ocpsq");   // 诊断: 海面全屏 PS 段(ocfft→此)
 
         // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
         // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
@@ -1663,6 +1666,7 @@ void frame(float rainIntensity) {
             gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加
             dx11oceangrid::draw(gc);
         }
+        gpuprof::mark("ocgrid");  // 诊断: 3D 网格段(ocpsq→此)
     }
 
     // ── #10284 波面信息图 (图片UV域任意2D点→真实波高/浮力方向/流速) ──
