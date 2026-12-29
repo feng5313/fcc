@@ -4273,6 +4273,20 @@ static void runCloudMarch(const ImageXform& xf, const weather::Params& p,
             // 写 show 纹理 + 合成端 blend override」承担 (见下方), 周期
             // 率恒定 = 演化速率恒定, 交互期帧率≈基线 (cap=3 常态)。
             cycTgt = cycleBase;
+            // 供给平衡: 需求块率 64/cycTgt 不得超过预算供给 marchBudget×渲染率。
+            // 风驱下限 (0.15s → 427 块/s) 在 4K High (单块 ≈1.8ms, 预算 ≈2.75ms)
+            // 下供给 ≈1.5 块/帧, 需求永久超出 → 落后条款 cap×2 每帧烧 4 块
+            // (启动宽限结束后 sky 段跳升), 且 ROT 周期仍由预算决定 ≠ cycTgt
+            // (crossfade 揭示速率失真)。周期放宽到供给平衡点: march 稳定在预算
+            // 内, ROT 周期 = 声明值; 风驱 15m 目标在预算内尽力, 不足时按比例放宽
+            // (与低档"预算钳制自然承担"注释语义一致)。GPU 负载不增 (预算不变)。
+            {
+                double lfS = dx11GetLoopFps();
+                if (lfS > 1.0 && marchBudget > 0) {
+                    double supCycle = 64.0 / ((double)marchBudget * lfS);
+                    if (supCycle > cycTgt) cycTgt = supCycle;
+                }
+            }
             // (#3393) 启动宽限: 进程启动后 3s 内周期目标 ×3 — 周期率需求
             // (64块/cycTgt, 快风场景 0.33s 周期→194块/s)高于预算供给(基价
             // 1块/pass×60Hz=60块/s)时, 稳态靠 cap×2 追赶条款每 pass 烧 4块
