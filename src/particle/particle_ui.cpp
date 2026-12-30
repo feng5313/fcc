@@ -35,7 +35,7 @@
 #include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
 #include "gpu_profiler.h"        // gpuprof::mark (#2527 粒子update/render分段计时)
 #include "dx11_context.h"        // g_dx11 (#3119 GPU段真值探针)
-#include <cstdlib>               // getenv (#3119)
+#include "../diag_flags.h"       // (refine4 P1-5) 诊断 env 开关集中注册
 #include "crt_safe.h"            // fcc::envGet (FCC_DBG_SKIP诊断, #3086收口)
 
 // 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
@@ -695,7 +695,7 @@ static void updateGlobalWindEnv(Environment &env, float scale) {
   // 风向角(#11549 3D语义: 0=北+Z深处,90=东右,顺时针): 足够风才更新(风停保持; 与scale无关)
   float wx = wxB + wxA, wz = wzB + wzA;
   if (sqrtf(wx * wx + wz * wz) > 0.05f) {
-    float deg = atan2f(wx, wz) * (180.0f / 3.14159265f);
+    float deg = atan2f(wx, wz) * (180.0f / kPi);
     if (deg < 0.0f)
       deg += 360.0f;
     s_globalWindDirDeg = deg;
@@ -1754,6 +1754,7 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
 // === 以下代码追加到文件末尾 (updateAndRender + renderUI + 全局函数) ===
 
 #include "particle_ui.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace particles {
 
@@ -2549,7 +2550,7 @@ void ParticleUI::emitIconRotateBy(float dx, float dy, bool fine) {
     if (vfxE_ < 0.0f) vfxE_ += 360.0f;
     // 同步emitter: vfxE→emitParams.w(VS实时旋转) + dirX/dirY(发射初速
     // 方向, 同「喷射方向」滑条路径4619)
-    float jetRad = vfxE_ * 3.14159265f / 180.0f;
+    float jetRad = vfxE_ * kPi / 180.0f;
     if (!emitterIds_.empty() && g_particleSystem) {
       for (int id : emitterIds_) {
         EmitterConfig *emp = emById(id); // 路由(mode4恒主系统)
@@ -2685,16 +2686,10 @@ struct GpuSegProbe {
         return true;
     }
 };
-const bool g_segProbeOn = [] {
-    const char* e = getenv("FCC_UPDGPU");
-    return e && e[0] == '1';
-}();
+const bool g_segProbeOn = diag::updgpu();    // (refine4 P1-5) 集中注册
 // (#3119) 逐帧raw打印(FCC_UPDGPUF=1): upd段GPU ms + 队列深度qd + CPU墙钟
 // — 定位0.2ms~7.7ms方差机制(队列积压 vs GPU降频 vs 串行dispatch开销)
-const bool g_segProbeF = [] {
-    const char* e = getenv("FCC_UPDGPUF");
-    return e && e[0] == '1';
-}();
+const bool g_segProbeF = diag::updgpuf();    // (refine4 P1-5) 集中注册
 GpuSegProbe g_segUpd[kSegProbeN];
 GpuSegProbe g_segRnd[kSegProbeN];
 int g_segUpdWr = 0;
@@ -4835,7 +4830,7 @@ void ParticleUI::particleUiRenderVfxParams(bool isRipple) {
             anyVfxChanged = true;
             // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
             // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
-            float jetRad = vfxE_ * 3.14159265f / 180.0f;
+            float jetRad = vfxE_ * kPi / 180.0f;
             if (!emitterIds_.empty() && g_particleSystem) {
               for (int id : emitterIds_) {
                 EmitterConfig *emp = emById(id); // 路由
@@ -6061,7 +6056,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
    // 全局风向角(度, #11549 3D语义: 0=北+Z深处,90=东右,顺时针) — 微风/声浪实时合成方向
    // (updateGlobalWindEnv每帧更新, 风停保持上次值=方向稳定);
    // 2D消费投影向量=(sinθ,cosθ)=(右,上), 北风投影向上
-   const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
+   const float windRadG = s_globalWindDirDeg * kPi / 180.0f;
    const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
    // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
    // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
@@ -6429,7 +6424,7 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   // (粒子面板风已废除: 受风=全局微风/声浪+全局湍流, 上传层组装windEnv)
    // 全局风向角(#11549 3D语义: 0=北+Z深处,90=东右,顺时针; 微风/声浪合成, 风停保持;
    // 2D消费投影向量=(sinθ,cosθ)=(右,上))
-   const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
+   const float windRadG = s_globalWindDirDeg * kPi / 180.0f;
   const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
   // 逆风扩展 (mode0同款公式, 域=整屏): 风生粒子从屏外逆风侧生成再吹入
   float upShiftX = 0.0f, upShiftY = 0.0f, upSizeX = 0.0f, upSizeY = 0.0f;
@@ -6703,7 +6698,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         // 向量=(sinθ,cosθ); θ持久存angVel.w供VS/物理CS维持
         {
           float jetAng = std::clamp(e.vfxE < 0.0f ? 0.0f : e.vfxE, 0.0f, 360.0f);
-          float jetRad = jetAng * 3.14159265f / 180.0f;
+          float jetRad = jetAng * kPi / 180.0f;
           e.dirX = sinf(jetRad);
           e.dirY = cosf(jetRad);
         }

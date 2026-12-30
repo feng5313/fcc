@@ -22,11 +22,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace ptex {
 namespace {
 
-const float PI6 = 3.14159265f;
+const float PI6 = kPi;
 
 // 周期value noise: 格点坐标按 period 取模 — u经度方向无缝
 inline float vnoisePeriodic(float x, float y, int period) {

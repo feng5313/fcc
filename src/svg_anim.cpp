@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace svganim {
 
@@ -51,6 +52,16 @@ static std::vector<std::string> split(const std::string& s, char sep) {
     return out;
 }
 
+// (refine4 P1-6) atof → std::from_chars 双精度解析(尾指针由调用方扫描器保证/
+// 校验)。回退语义与 atof 对齐: 无数字/非法输入 → 0。注: from_chars 不支持
+// inf/nan/atof 可消费的前导空白, 本文件全部调用点 token 均为纯数字扫描器
+// 截取或 '%' 选择器数字前缀, 不触该边界。
+static double numOr0(std::string_view sv) {
+    double v = 0.0;
+    std::from_chars(sv.data(), sv.data() + sv.size(), v);
+    return v;
+}
+
 bool extractAttr(const std::string& body, const char* key, std::string& out) {
     return xattr(body, key, out);
 }
@@ -91,7 +102,7 @@ static bool isAnimTag(const std::string& n) {
 // (#3332) animateMotion 路径扁平化: SVG path d → 折线+累计弧长表。
 // 曲线(C/S/Q/T)与圆弧(A)固定细分; 数字扫描容错(空白/逗号分隔、符号作分隔、指数)。
 namespace {
-constexpr float kMPi = 3.14159265358979323846f;
+constexpr float kMPi = kPi;
 
 bool mpNum(const std::string& s, size_t& p, float& out) {
     while (p < s.size() && (s[p] == ' ' || s[p] == ',' || s[p] == '\t' ||
@@ -108,7 +119,7 @@ bool mpNum(const std::string& s, size_t& p, float& out) {
         if (p <= save + 1) p = save;                     // 非法指数回退
     }
     if (p == start) return false;
-    out = (float)atof(s.substr(start, p - start).c_str());
+    out = (float)numOr0(std::string_view(s).substr(start, p - start));
     return true;
 }
 
@@ -400,14 +411,14 @@ Track parseSmilTrack(const std::string& raw, const std::string& href,
     }
     std::vector<float> keyTimes;
     if (xattr(raw, "keyTimes", s))
-        for (auto& tok : split(s, ';')) keyTimes.push_back((float)atof(tok.c_str()));
+        for (auto& tok : split(s, ';')) keyTimes.push_back((float)numOr0(tok));
     std::vector<float> splines;                       // keySplines(分隔符容错)
     if (xattr(raw, "keySplines", s)) {
         for (size_t p = 0; p < s.size(); ) {
             while (p < s.size() && (s[p] == ' ' || s[p] == ',' || s[p] == ';')) p++;
             size_t q = p;
             while (q < s.size() && s[q] != ' ' && s[q] != ',' && s[q] != ';') q++;
-            if (q > p) splines.push_back((float)atof(s.substr(p, q - p).c_str()));
+            if (q > p) splines.push_back((float)numOr0(std::string_view(s).substr(p, q - p)));
             p = q;
         }
     }
@@ -557,7 +568,7 @@ bool parseColor(const std::string& str, uint8_t out[4]) {
         for (auto& tok : split(s.substr(open + 1, close - open - 1), ',')) {
             std::string t = trim(tok);
             if (!t.empty() && t.back() == '%') { pct = true; t.pop_back(); }
-            nums.push_back((float)atof(t.c_str()));
+            nums.push_back((float)numOr0(t));
         }
         if (nums.size() < 3) return false;
         for (int i = 0; i < 3; i++) out[i] = clampB(pct ? nums[i] * 2.55f : nums[i]);
@@ -581,7 +592,7 @@ bool parseNums(const std::string& s, std::vector<float>& out) {
         size_t q = p;
         while (q < t.size() && (isdigit((unsigned char)t[q]) || t[q] == '.' ||
                                 t[q] == '-' || t[q] == '+' || t[q] == 'e' || t[q] == 'E')) q++;
-        if (q > p) out.push_back((float)atof(t.substr(p, q - p).c_str()));
+        if (q > p) out.push_back((float)numOr0(std::string_view(t).substr(p, q - p)));
         else return false;
         while (q < t.size() && (t[q] == ',' || t[q] == ' ' || t[q] == '\t')) q++;
         p = q;
@@ -865,7 +876,7 @@ void parseCssAnimations(const std::string& svgText, std::vector<Track>& out) {
                     float off = 0.f;
                     if (s == "from") off = 0.f;
                     else if (s == "to") off = 1.f;
-                    else if (!s.empty() && s.back() == '%') off = std::clamp((float)atof(s.c_str()) / 100.f, 0.f, 1.f);
+                    else if (!s.empty() && s.back() == '%') off = std::clamp((float)numOr0(s) / 100.f, 0.f, 1.f);
                     else { continue; }   // 非百分比选择器忽略
                     for (auto& dtok : split(decls, ';')) {
                         std::string d = trim(dtok);
@@ -1178,8 +1189,12 @@ static void interpAt(const Track& tr, double u, Value& out) {
     EvalCache c;
     if (!buildVals(tr, c)) return;
     if (k0.calcMode == 3) {           // paced: 等速 — 段时长∝距离
-        float dists[64]; float total = 0.f; int segs = n - 1;
-        for (int i = 0; i < segs && i < 64; i++) { dists[i] = valueDistance(c.vals[i], c.vals[i+1]); total += dists[i]; }
+        // (refine4 P0-1) 填充/消费统一 clamp 到 64 段: 键数>65 的 paced 轨道降级
+        // 为前 64 段等速(旧消费循环无上限读 dists[64..] 未初始化栈 = 崩溃级 UB,
+        // 且 total 只累加前 64 段语义本就失真)
+        float dists[64]; float total = 0.f;
+        int segs = std::min(n - 1, 64);
+        for (int i = 0; i < segs; i++) { dists[i] = valueDistance(c.vals[i], c.vals[i+1]); total += dists[i]; }
         float want = (float)u * total, acc = 0.f;
         for (int i = 0; i < segs; i++) {
             if (want <= acc + dists[i] || i == segs - 1) {
@@ -1324,7 +1339,7 @@ static bool parseXformFn(const std::string& s, float m[6]) {
     std::string fn = trim(t.substr(0, open));
     std::vector<float> ns;
     parseNums(t.substr(open + 1), ns);
-    const float PI = 3.14159265358979323846f;
+    const float PI = kPi;
     if (fn == "translate") {
         m[4] = ns.size() > 0 ? ns[0] : 0.f;
         m[5] = ns.size() > 1 ? ns[1] : 0.f;
@@ -1627,7 +1642,7 @@ void baseFromXml(const std::string& srcXml, Base& b) {
     auto opAttr = [&srcXml](const char* key, float dflt) {
         std::string v;
         if (!srcXml.empty() && xattr(srcXml, key, v))
-            return std::clamp((float)atof(v.c_str()), 0.f, 1.f);
+            return std::clamp((float)numOr0(v), 0.f, 1.f);
         return dflt;
     };
     b.fillOp = opAttr("fill-opacity", 1.f);
@@ -2097,7 +2112,7 @@ bool svgParseXform(float* out, const std::string& str) {
                 i++;
             }
             if (i == b) break;
-            a[got++] = (float)atof(str.substr(b, i - b).c_str());
+            a[got++] = (float)numOr0(std::string_view(str).substr(b, i - b));
             skipWs();
             if (i < str.size() && str[i] == ',') i++;
         }
@@ -2125,7 +2140,7 @@ bool svgParseXform(float* out, const std::string& str) {
         } else if (op == "scale" && got >= 1) {
             m[0] = a[0]; m[3] = (got >= 2) ? a[1] : a[0];
         } else if (op == "rotate" && got >= 1) {
-            const float pi = 3.14159265358979323846f;
+            const float pi = kPi;
             float rad = a[0] * pi / 180.f, cs = cosf(rad), sn = sinf(rad);
             m[0] = cs; m[1] = sn; m[2] = -sn; m[3] = cs;
             if (got >= 3) {   // rotate(a,cx,cy) = T+∘R∘T- 列向量(T-先作用, 与
@@ -2135,9 +2150,9 @@ bool svgParseXform(float* out, const std::string& str) {
                 m[5] = a[2] - sn * a[1] - cs * a[2];
             }
         } else if (op == "skewX" && got >= 1) {
-            m[2] = tanf(a[0] * 3.14159265358979323846f / 180.f);
+            m[2] = tanf(a[0] * kPi / 180.f);
         } else if (op == "skewY" && got >= 1) {
-            m[1] = tanf(a[0] * 3.14159265358979323846f / 180.f);
+            m[1] = tanf(a[0] * kPi / 180.f);
         } else {
             continue;   // 未知算子跳过
         }
@@ -2185,7 +2200,7 @@ bool svgFlattenPathD(const std::string& d, std::vector<float>& outPts) {
             else break;
         }
         if (i == b) return false;
-        v = atof(d.substr(b, i - b).c_str());
+        v = numOr0(std::string_view(d).substr(b, i - b));
         return true;
     };
     auto pt = [&](double& x, double& y) {
@@ -2217,7 +2232,7 @@ bool svgFlattenPathD(const std::string& d, std::vector<float>& outPts) {
             emit(x3, y3); cx = x3; cy = y3; return;
         }
         double rx = fabs(rx0), ry = fabs(ry0);
-        double phi = phiDeg * 3.14159265358979323846 / 180.0;
+        double phi = phiDeg * kPi / 180.0;
         double cp = cos(phi), sp = sin(phi);
         double dx2 = (x0 - x3) / 2, dy2 = (y0 - y3) / 2;
         double x1p =  cp * dx2 + sp * dy2;
@@ -2240,9 +2255,9 @@ bool svgFlattenPathD(const std::string& d, std::vector<float>& outPts) {
         };
         double th1 = ang(1, 0, (x1p-cxp)/rx, (y1p-cyp)/ry);
         double dth = ang((x1p-cxp)/rx, (y1p-cyp)/ry, (-x1p-cxp)/rx, (-y1p-cyp)/ry);
-        if (!sf && dth > 0) dth -= 2*3.14159265358979323846;
-        if (sf && dth < 0) dth += 2*3.14159265358979323846;
-        int segs = (int)ceil(fabs(dth) / (3.14159265358979323846/2));
+        if (!sf && dth > 0) dth -= 2*kPi;
+        if (sf && dth < 0) dth += 2*kPi;
+        int segs = (int)ceil(fabs(dth) / (kPi/2));
         if (segs < 1) segs = 1;
         for (int k = 1; k <= segs; k++) {
             double t1 = th1 + dth * k / segs, t0 = th1 + dth * (k - 1) / segs;

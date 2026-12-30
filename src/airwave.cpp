@@ -19,6 +19,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace airwave {
 
@@ -68,7 +69,7 @@ void AirWaveSystem::runAnalysisSystemAudio() {
     static int s_hannSize = 0;
     if (s_hannSize != windowSize) {
         for (int i = 0; i < windowSize; i++)
-            s_hann[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979f *
+            s_hann[i] = 0.5f - 0.5f * cosf(2.0f * kPi *
                                            (float)i / (float)(windowSize - 1));
         s_hannSize = windowSize;
     }
@@ -94,7 +95,7 @@ void AirWaveSystem::runAnalysisSystemAudio() {
         for (int b = 0; b < 32; b++) {
             int k = (int)(windowSize * freqs[b] / sysSampleRate + 0.5f);
             if (k < 1) k = 1;
-            float omega = 2.0f * 3.14159265358979f * k / windowSize;
+            float omega = 2.0f * kPi * k / windowSize;
             float coeff = 2.0f * cosf(omega);
             float s1 = 0, s2 = 0;
             for (int i = 0; i < windowSize; i++) {
@@ -256,7 +257,7 @@ void AirWaveSystem::pushLoudnessSample(float totalEnergy) {
         const float thMax = std::asin(0.6f);
         const float r01 = float(frand::u32() & 0x00FFFFFFu) * (1.0f / 16777216.0f);
         float th = (2.0f * r01 - 1.0f) * thMax;
-        if (frand::u32() & 1u) th += 3.14159265f;
+        if (frand::u32() & 1u) th += kPi;
         const float c = std::cos(th), s = std::sin(th);
         m_turnX = c * sx + s * ux;
         m_turnY = c * sy + s * uy;
@@ -706,11 +707,11 @@ void AirWaveSystem::applyForces(float dt) {
     if (m_dirTimer <= 0) {
         m_dirTimer = 0.2f + (float)(frand::u32() % 100) / 100.0f * 0.3f;
         if (m_direction < 0.0f) {
-            float angle = (float)(frand::u32() % 360) / 360.0f * 2.0f * 3.14159265f;
+            float angle = (float)(frand::u32() % 360) / 360.0f * 2.0f * kPi;
             m_dirX = sinf(angle);
             m_dirZ = cosf(angle);
         } else {
-            float angle = m_direction * 3.14159265f / 180.0f;
+            float angle = m_direction * kPi / 180.0f;
             angle += ((float)(frand::u32() % 100) / 100.0f - 0.5f) * 0.52f;
             m_dirX = sinf(angle);
             m_dirZ = cosf(angle);
@@ -722,11 +723,11 @@ void AirWaveSystem::applyForces(float dt) {
     if (m_aeroDirTimer <= 0) {
         m_aeroDirTimer = 0.2f + (float)(frand::u32() % 100) / 100.0f * 0.3f;
         if (m_aeroDirection < 0.0f) {
-            float angle = (float)(frand::u32() % 360) / 360.0f * 2.0f * 3.14159265f;
+            float angle = (float)(frand::u32() % 360) / 360.0f * 2.0f * kPi;
             m_aeroDirX = sinf(angle);
             m_aeroDirZ = cosf(angle);
         } else {
-            float angle = m_aeroDirection * 3.14159265f / 180.0f;
+            float angle = m_aeroDirection * kPi / 180.0f;
             angle += ((float)(frand::u32() % 100) / 100.0f - 0.5f) * 0.52f;
             m_aeroDirX = sinf(angle);
             m_aeroDirZ = cosf(angle);

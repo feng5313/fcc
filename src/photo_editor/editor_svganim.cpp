@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace editor {
 
@@ -546,12 +547,12 @@ static const std::vector<Layer::CurvePt>& svgFrameDiffXfAnchors(
     };
     const bool kXf = hasXf(kl), hXf = hasXf(host);
     if (!kXf && !hXf) return a;
-    const float krad = (float)(kl.rotation * 3.14159265358979323846 / 180.0);
+    const float krad = (float)(kl.rotation * kPi / 180.0);
     const float krc = std::cos(krad), krs = std::sin(krad);
     const float ksx = std::max(kl.scaleX, 1e-3f), ksy = std::max(kl.scaleY, 1e-3f);
     const float kcx = kl.effOffX() + kl.w * 0.5f;
     const float kcy = kl.effOffY() + kl.h * 0.5f;
-    const float hrad = (float)(host.rotation * 3.14159265358979323846 / 180.0);
+    const float hrad = (float)(host.rotation * kPi / 180.0);
     const float hrc = std::cos(hrad), hrs = std::sin(hrad);
     const float hsxInv = 1.f / std::max(host.scaleX, 1e-3f);
     const float hsyInv = 1.f / std::max(host.scaleY, 1e-3f);
@@ -959,7 +960,7 @@ std::vector<svganim::Track> svgFrameDiffTracks(
                             } else if (allRot) {
                                 for (int k = 0; k < N; ++k)
                                     vals[k] = svgNum(std::atan2(aff[k * 6 + 3], aff[k * 6 + 0])
-                                                     * (float)(180.0 / 3.14159265358979323846));
+                                                     * (float)(180.0 / kPi));
                                 svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vals), st, false, { ci });
                             } else if (allUni) {
                                 for (int k = 0; k < N; ++k) vals[k] = svgNum(aff[k * 6 + 0]);
@@ -974,7 +975,7 @@ std::vector<svganim::Track> svgFrameDiffTracks(
                                     float sx = std::hypot(mk[0], mk[3]);
                                     float sy = mk[4] * std::cos(theta) - mk[1] * std::sin(theta);
                                     vt[k] = svgNum(mk[2]) + "," + svgNum(mk[5]);
-                                    vr[k] = svgNum(theta * (float)(180.0 / 3.14159265358979323846));
+                                    vr[k] = svgNum(theta * (float)(180.0 / kPi));
                                     vs[k] = svgNum(sx) + "," + svgNum(sy);
                                 }
                                 svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vt), st, true, { ci });

@@ -12,6 +12,8 @@
 
 namespace fbxm {
 
+// refine4 P1-4: 全仓 PI 常量单源 = src/math_const.h (mathc 域); 本处值与
+// 之逐位一致, 保持独立(fbxm 语义域自足, 不引跨域头依赖)。
 constexpr float kPi = 3.14159265358979f;
 constexpr float kInvPi = 1.0f / kPi;
 inline float radians(float deg) { return deg * (kPi / 180.0f); }

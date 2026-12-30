@@ -28,6 +28,7 @@
 #include "texture_cache.h"  // pixelCacheGet/Put + g_decoding(#2567 跨子系统解码去重)
 #include "zoom_step.h"      // 滚轮缩放像素步进(Shift=1显示像素)
 #include <mutex>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 // dx11_context 提供(全局命名空间符号, #2354): Intel真GPU默认UPLW立即呈现
 // 判定 — UPLW路径禁DComp呈现队列(dx11Init走hwndSwapChain), 先行图用同构
@@ -343,7 +344,7 @@ static void compositeFirstFit(const uint8_t* src, int iw, int ih,
         int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
         compositeAt(src, iw, ih, dst, dstStride, fbW, fbH, x0, y0, dw, dh);
     } else {
-        float rad = rotDeg * 3.14159265f / 180.0f;
+        float rad = rotDeg * kPi / 180.0f;
         compositeRotatedAt(src, iw, ih, dst, dstStride, fbW, fbH,
                            fbW * 0.5f, fbH * 0.5f, dispW, dispH, rad);
     }
@@ -705,7 +706,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
                 compositeUlwlLocked(x0, y0, dispW, dispH,
                                     fbW * 0.5f, fbH * 0.5f,
-                                    rotDeg * 3.14159265f / 180.0f);
+                                    rotDeg * kPi / 180.0f);
             }
             wicHold.reset();   // 所有权移交State
             s.ready = true;
@@ -894,7 +895,7 @@ bootRgn:
             if (dispH > (float)s.fitH) dispH = (float)s.fitH;
             int rot = s.baseRotDeg;
             float hw = dispW * 0.5f, hh = dispH * 0.5f;
-            float rad = rot * 3.14159265f / 180.0f;
+            float rad = rot * kPi / 180.0f;
             float c = fabsf(cosf(rad)), sn = fabsf(sinf(rad));
             float bbhw = c * hw + sn * hh;
             float bbhh = sn * hw + c * hh;
@@ -1235,7 +1236,7 @@ void pumpFrame() {
     float cx = s.fitW * 0.5f + s.userOffX;
     float cy = s.fitH * 0.5f + s.userOffY;
     // (#2557) 总角度=sidecar基础旋转+用户交互累计
-    float rotRad = (s.baseRotDeg + s.userRot) * 3.14159265f / 180.0f;
+    float rotRad = (s.baseRotDeg + s.userRot) * kPi / 180.0f;
     if (s.ulwMode) {
         // (#2678) UPLW: CPU直写 ulwlPixels(条带并行)→ULW直贴, 无staging/Map
         // (旧实现内部曾再锁同一把非递归锁=永久阻塞, 风主"交互完全无效"根因

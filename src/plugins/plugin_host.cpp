@@ -341,16 +341,27 @@ static void cb_config_set_float_runtime(const char* key, float val) {
 }
 
 // Viewer callbacks
+// (refine4 P0-2) 线程约定: set_* 类回调任意线程可调 — 写路径经
+// fcc::mainThreadPost 编组到主线程落地(lua worker 调 viewer_set_scale 等
+// 不再与主线程渲染并发裸写 g_viewer 非原子字段); get_* 类无法异步返回值,
+// 保持即时读 — **仅主线程调用**(约定与悬垂风险见 fcc_plugin_api.h
+// viewer 段注释块)。
 static float cb_viewer_get_scale() { return g_viewer.scale; }
-static void  cb_viewer_set_scale(float s) { g_viewer.targetScale = s; g_viewer.zoomAnimating = true; }
-static void  cb_viewer_set_scale_direct(float s) { g_viewer.scale = s; g_viewer.targetScale = s; g_viewer.zoomAnimating = false; }
+static void  cb_viewer_set_scale(float s) {
+    fcc::mainThreadPost([s] { g_viewer.targetScale = s; g_viewer.zoomAnimating = true; });
+}
+static void  cb_viewer_set_scale_direct(float s) {
+    fcc::mainThreadPost([s] { g_viewer.scale = s; g_viewer.targetScale = s; g_viewer.zoomAnimating = false; });
+}
 static float cb_viewer_get_offset_x() { return g_viewer.offsetX; }
 static float cb_viewer_get_offset_y() { return g_viewer.offsetY; }
 static void  cb_viewer_set_offset(float x, float y) {
-    g_viewer.offsetX = x; g_viewer.offsetY = y;
-    g_viewer.targetOffsetX = x; g_viewer.targetOffsetY = y;
-    g_viewer.offsetAnimating = false;
-    g_viewer.needsUpdate = true;
+    fcc::mainThreadPost([x, y] {
+        g_viewer.offsetX = x; g_viewer.offsetY = y;
+        g_viewer.targetOffsetX = x; g_viewer.targetOffsetY = y;
+        g_viewer.offsetAnimating = false;
+        g_viewer.needsUpdate = true;
+    });
 }
 // v50 (#2946 拖拽闪烁取证): 拖拽手势态程序化注入 — 渲染/region/呈现队列
 // 走真实 isDragging 路径(物理 GetAsyncKeyState 无法被自动化合成)
@@ -360,9 +371,11 @@ static void  cb_viewer_set_offset(float x, float y) {
 // → 上轮所有合成测试 drag 恒 false, isDragging=true 路径从未被覆盖
 // (RgnDiag drag=0 铁证)。刷新后连续注入(<0.5s 间隔)期间手势态稳定。
 static void  cb_viewer_set_dragging(bool active) {
-    g_viewer.isDragging = active;
-    if (active) g_viewer.mouseDownTime = platformGetTime();
-    g_viewer.needsUpdate = true;
+    fcc::mainThreadPost([active] {
+        g_viewer.isDragging = active;
+        if (active) g_viewer.mouseDownTime = platformGetTime();
+        g_viewer.needsUpdate = true;
+    });
 }
 // v52 (#2946二轮): 合成拖拽光标注入 — 渲染段拖拽即时重算(#2703风主令块)
 // 读物理 GetCursorPos, 合成 offset 每帧被锚定回静止光标(42帧截图零差异
@@ -374,19 +387,22 @@ static void  cb_viewer_set_dragging(bool active) {
 // → 结束 set_dragging(false) + inject(0,0,false)。
 static void cb_viewer_inject_cursor(float x, float y, bool active) {
     extern void fccSetDragCursorInject(bool, float, float);
-    static bool s_wasActive = false;   // 仅主线程语义(取证通道)
-    const bool opening = active && !s_wasActive;
-    if (opening && g_viewer.isDragging) {
-        // 开启沿: 等效 WM_LBUTTONDOWN 的按下时刻状态初始化
-        g_viewer.dragStartX = x;
-        g_viewer.dragStartY = y;
-        g_viewer.dragOffX = g_viewer.offsetX;
-        g_viewer.dragOffY = g_viewer.offsetY;
-        g_viewer.hasDragged = false;
-    }
-    s_wasActive = active;
-    fccSetDragCursorInject(active, x, y);
-    g_viewer.needsUpdate = true;
+    // (refine4 P0-2) 整体编组主线程: s_wasActive 沿状态与 g_viewer 写同线程
+    fcc::mainThreadPost([x, y, active] {
+        static bool s_wasActive = false;   // 仅主线程语义(取证通道)
+        const bool opening = active && !s_wasActive;
+        if (opening && g_viewer.isDragging) {
+            // 开启沿: 等效 WM_LBUTTONDOWN 的按下时刻状态初始化
+            g_viewer.dragStartX = x;
+            g_viewer.dragStartY = y;
+            g_viewer.dragOffX = g_viewer.offsetX;
+            g_viewer.dragOffY = g_viewer.offsetY;
+            g_viewer.hasDragged = false;
+        }
+        s_wasActive = active;
+        fccSetDragCursorInject(active, x, y);
+        g_viewer.needsUpdate = true;
+    });
 }
 // v53 (#2946二轮取证): RPC合成拖拽三段沿 — 排队由主线程 processWin32Input
 // 消费并执行与真实键鼠**同一实现**(fccDragBeginAt/fccDragMoveTo), 覆盖输入侧
@@ -404,24 +420,33 @@ static void cb_viewer_drag_release(void) {
     fccRequestSynthDrag(3, 0.0, 0.0);
 }
 static int   cb_viewer_get_rotation() { return g_viewer.rotation; }
-static void  cb_viewer_set_rotation(int r) { g_viewer.rotation = r; g_viewer.needsUpdate = true; }
+static void  cb_viewer_set_rotation(int r) {
+    fcc::mainThreadPost([r] { g_viewer.rotation = r; g_viewer.needsUpdate = true; });
+}
 static void  cb_viewer_get_screen_size(int* w, int* h) { *w = (int)g_viewer.screenW; *h = (int)g_viewer.screenH; }
 static void  cb_viewer_get_image_size(int* w, int* h) { *w = g_viewer.currentNaturalW; *h = g_viewer.currentNaturalH; }
 static const char* cb_viewer_get_current_source() { return g_viewer.currentSource.c_str(); }
 static void  cb_viewer_navigate(int delta) {
     if (delta == 0) return;
-    int n = (int)g_viewer.images.size();
-    if (n == 0) return;
-    int newIdx = g_viewer.images.currentIndex() + delta;
-    while (newIdx < 0) newIdx += n;
-    while (newIdx >= n) newIdx -= n;
-    showImage(newIdx);
+    // (refine4 P0-2) showImage 换图链(含 UI/解码副作用)必须主线程执行
+    fcc::mainThreadPost([delta] {
+        int n = (int)g_viewer.images.size();
+        if (n == 0) return;
+        int newIdx = g_viewer.images.currentIndex() + delta;
+        while (newIdx < 0) newIdx += n;
+        while (newIdx >= n) newIdx -= n;
+        showImage(newIdx);
+    });
 }
 // Music display size control
 static void  cb_viewer_get_base_size(float* w, float* h) { *w = g_viewer.baseW; *h = g_viewer.baseH; }
-static void  cb_viewer_set_base_size(float w, float h) { g_viewer.baseW = w; g_viewer.baseH = h; g_viewer.needsUpdate = true; }
+static void  cb_viewer_set_base_size(float w, float h) {
+    fcc::mainThreadPost([w, h] { g_viewer.baseW = w; g_viewer.baseH = h; g_viewer.needsUpdate = true; });
+}
 static bool  cb_viewer_get_music_fullscreen() { return g_viewer.musicFullscreen; }
-static void  cb_viewer_set_music_fullscreen(bool fs) { g_viewer.musicFullscreen = fs; g_viewer.needsUpdate = true; }
+static void  cb_viewer_set_music_fullscreen(bool fs) {
+    fcc::mainThreadPost([fs] { g_viewer.musicFullscreen = fs; g_viewer.needsUpdate = true; });
+}
 static bool  cb_viewer_get_is_music() { return g_viewer.isMusic; }
 
 // Texture callbacks

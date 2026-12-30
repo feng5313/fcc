@@ -286,6 +286,28 @@ typedef struct FccHostApi {
     void        (*config_set_bool)(const char* key, bool val);
 
     // ---- Viewer / Display state ----
+    // (refine4 P0-2) THREADING CONTRACT for this whole viewer section:
+    //   * set_* callbacks (set_scale / set_scale_direct / set_offset /
+    //     set_rotation / set_dragging / set_base_size /
+    //     set_music_fullscreen / navigate / inject_cursor) are callable
+    //     from ANY thread: the host posts the write to the main thread
+    //     (mainThreadPost), so the g_viewer fields are only ever touched
+    //     on the main thread. Note the post is asynchronous — the value
+    //     lands on a later main-loop pump, not before the call returns.
+    //   * get_* callbacks (get_scale / get_offset_x / get_offset_y /
+    //     get_rotation / get_screen_size / get_image_size /
+    //     get_base_size / get_music_fullscreen / get_is_music /
+    //     get_current_source) CANNOT be marshalled (they return values /
+    //     pointers synchronously) and read g_viewer immediately on the
+    //     calling thread: MAIN THREAD ONLY. Calling them from a worker
+    //     thread races the main thread's writes (torn/stale reads) —
+    //     do it from main-thread contexts (update() runs there in the
+    //     DLL plugin lifecycle; lua worker scripts must not).
+    //   * viewer_get_current_source DANGER: the returned const char*
+    //     points INTO g_viewer.currentSource. A main-thread image change
+    //     (showImage) reassigns that std::string, leaving the pointer
+    //     DANGLING (use-after-free). Even from the main thread: copy the
+    //     string before yielding, and never hold it across calls.
     float (*viewer_get_scale)();
     void  (*viewer_set_scale)(float s);
     void  (*viewer_set_scale_direct)(float s); // set scale directly, skipping animation
@@ -1213,8 +1235,9 @@ typedef struct FccHostApi {
     // dx11SetInteractiveDrag present queue shrink / quick-exit exemption,
     // the full chain). Real drags are driven by the physical
     // GetAsyncKeyState level; automated tests cannot synthesize physical
-    // keys — this hook fills that gap. Any thread may call (direct
-    // write, same pattern as viewer_set_offset).
+    // keys — this hook fills that gap. Any thread may call (refine4
+    // P0-2: the write is posted to the main thread, async — same
+    // pattern as viewer_set_offset).
     void (*viewer_set_dragging)(bool active);
 
     // ---- v52: Synthetic drag cursor injection (#2946 round-2 forensics,
@@ -1231,8 +1254,9 @@ typedef struct FccHostApi {
     // -> high-frequency viewer_inject_cursor(x,y,true) to update the
     // trajectory (every <0.5s paired with set_dragging(true) to fend off
     // the watchdog) -> end with set_dragging(false) +
-    // inject_cursor(0,0,false). Main-thread semantics only (consumed by
-    // the render thread).
+    // inject_cursor(0,0,false). Any thread may call (refine4 P0-2:
+    // posted to the main thread, async; consumed by the render thread
+    // on a later pump).
     void (*viewer_inject_cursor)(float x, float y, bool active);
 
     // ---- v53: RPC synthetic drag three-edge sequence (#2946 round-2

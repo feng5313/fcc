@@ -66,6 +66,7 @@ static ImTextureID toImTex(uint32_t h){return h?(ImTextureID)dx11GetTextureSRV(h
 #include <chrono>     // 目标文件基线mtime
 #include <thread>     // 文件对话框独立线程
 #include <mutex>      // 元数据导入队列
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 namespace fs=std::filesystem;
 
 namespace editor {
@@ -3099,14 +3100,14 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
         float midY = texH * 0.5f;
         for(float x = 2.f; x < texW - 2.f; x += dabSpacing) {
             float t = x / (float)(texW - 4);
-            float y = midY + sinf(t * 3.14159265f * 4.f) * texH * 0.2f;
+            float y = midY + sinf(t * kPi * 4.f) * texH * 0.2f;
             dabX.push_back(x); dabY.push_back(y);
         }
     } else {
         float midX = texW * 0.5f;
         for(float y = 2.f; y < texH - 2.f; y += dabSpacing) {
             float t = y / (float)(texH - 4);
-            float x = midX + sinf(t * 3.14159265f * 4.f) * texW * 0.15f;
+            float x = midX + sinf(t * kPi * 4.f) * texW * 0.15f;
             dabX.push_back(x); dabY.push_back(y);
         }
     }
@@ -3459,8 +3460,8 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine(p2,tip,col,tk*0.8f);
         break;}
     case EDI_SelRect:{float x0=cx-s*0.6f,x1=cx+s*0.6f,y0=cy-s*0.55f,y1=cy+s*0.55f,d=s*0.16f;for(float p=x0;p<x1;p+=d*2){float e=std::min(p+d,x1);dl->AddLine({p,y0},{e,y0},col,tk);dl->AddLine({p,y1},{e,y1},col,tk);}for(float p=y0;p<y1;p+=d*2){float e=std::min(p+d,y1);dl->AddLine({x0,p},{x0,e},col,tk);dl->AddLine({x1,p},{x1,e},col,tk);}break;}
-    case EDI_SelEllipse:{for(int i=0;i<24;i+=2){float a0=i*2.f*3.14159265f/24,a1=(i+1)*2.f*3.14159265f/24;dl->AddLine({cx+cosf(a0)*s*0.6f,cy+sinf(a0)*s*0.5f},{cx+cosf(a1)*s*0.6f,cy+sinf(a1)*s*0.5f},col,tk);}break;}
-    case EDI_SelLasso:{dl->PathClear();for(int i=0;i<=20;i++){float t=(float)i/20,a=t*2.f*3.14159265f,r=s*(0.5f+0.08f*sinf(a*3));dl->PathLineTo({cx+cosf(a)*r*0.9f,cy+sinf(a)*r*0.6f-s*0.05f});}dl->PathStroke(col,tk,ImDrawFlags_Closed);break;}
+    case EDI_SelEllipse:{for(int i=0;i<24;i+=2){float a0=i*2.f*kPi/24,a1=(i+1)*2.f*kPi/24;dl->AddLine({cx+cosf(a0)*s*0.6f,cy+sinf(a0)*s*0.5f},{cx+cosf(a1)*s*0.6f,cy+sinf(a1)*s*0.5f},col,tk);}break;}
+    case EDI_SelLasso:{dl->PathClear();for(int i=0;i<=20;i++){float t=(float)i/20,a=t*2.f*kPi,r=s*(0.5f+0.08f*sinf(a*3));dl->PathLineTo({cx+cosf(a)*r*0.9f,cy+sinf(a)*r*0.6f-s*0.05f});}dl->PathStroke(col,tk,ImDrawFlags_Closed);break;}
     case EDI_SelMagic:{ // 魔术棒: 经典魔杖 — 4条短线闪光(发光端) + 细杆, 棒子精确穿过闪光中心
         ImVec2 starC=P(15,7);
         // 棒子: 从闪光中心(starC)延伸到左下
@@ -3489,7 +3490,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         float fw=s*0.07f;  // 线宽
         float gap2=3.0f;    // 中心固定3像素间隙, 确保5条线分开
         for(int k=0;k<5;k++){
-            float ang=-3.14159265f*0.5f+36.f*3.14159265f/180.f+k*2.f*3.14159265f/5.f; // 从正上方偏移36°开始, 72°间隔
+            float ang=-kPi*0.5f+36.f*kPi/180.f+k*2.f*kPi/5.f; // 从正上方偏移36°开始, 72°间隔
             float ddx=cosf(ang), ddy=sinf(ang);
             // 垂直方向(用于线宽)
             float ppx=-ddy, ppy=ddx;
@@ -3627,14 +3628,14 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 上弧线 (从左到右弧形)
         dl->PathClear();
         for(int i=0;i<=12;i++){
-            float t=(float)i/12,ang=t*3.14159265f;
+            float t=(float)i/12,ang=t*kPi;
             dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});
         }
         dl->PathStroke(col,s*0.08f,0);
         // 下弧线
         dl->PathClear();
         for(int i=0;i<=12;i++){
-            float t=(float)i/12,ang=t*3.14159265f;
+            float t=(float)i/12,ang=t*kPi;
             dl->PathLineTo({cx-ew+2*ew*t,cy+eh*sinf(ang)});
         }
         dl->PathStroke(col,s*0.08f,0);
@@ -3646,11 +3647,11 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         ImU32 dimCol=mpTextDim2(200); // 暗弧线 — 主题派生
         // 上弧线
         dl->PathClear();
-        for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*3.14159265f;dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});}
+        for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*kPi;dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});}
         dl->PathStroke(dimCol,s*0.06f,0);
         // 下弧线
         dl->PathClear();
-        for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*3.14159265f;dl->PathLineTo({cx-ew+2*ew*t,cy+eh*sinf(ang)});}
+        for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*kPi;dl->PathLineTo({cx-ew+2*ew*t,cy+eh*sinf(ang)});}
         dl->PathStroke(dimCol,s*0.06f,0);
         // 划线
         dl->AddLine({cx-ew*0.9f,cy-eh*1.1f},{cx+ew*0.9f,cy+eh*1.1f},col,s*0.09f);
@@ -3683,7 +3684,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_AI:{ // 星星+火花 (AI编辑)
         dl->AddLine({cx,cy-s*0.45f},{cx,cy+s*0.45f},col,s*0.08f);
         dl->AddLine({cx-s*0.45f,cy},{cx+s*0.45f,cy},col,s*0.08f);
-        for(int i=0;i<4;i++){float a0=i*3.14159265f*0.5f;dl->AddLine({cx,cy},{cx+cosf(a0)*s*0.45f,cy+sinf(a0)*s*0.45f},col,s*0.06f);} 
+        for(int i=0;i<4;i++){float a0=i*kPi*0.5f;dl->AddLine({cx,cy},{cx+cosf(a0)*s*0.45f,cy+sinf(a0)*s*0.45f},col,s*0.06f);} 
         break;}
     case EDI_Undo:{ // 左转弧形箭头
         float r=s*0.5f;dl->PathArcTo({cx+r*0.3f,cy},r,-2.4f,-0.7f,12);dl->PathStroke(col,s*0.1f,0);
@@ -3792,7 +3793,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddRectFilled({cx-a*0.7f,cy},{cx+a*0.7f,cy+a*0.85f},col,2.f);
         // 锁环: 上方半圆弧 (闭合)
         dl->PathClear();
-        dl->PathArcTo({cx,cy},a*0.7f,3.14159265f,2.f*3.14159265f,10);
+        dl->PathArcTo({cx,cy},a*0.7f,kPi,2.f*kPi,10);
         dl->PathStroke(col, s*0.11f, 0);
         break;}
     case EDI_Unlock:{ // 解锁: 开口挂锁(锁环倾斜开口)
@@ -3801,7 +3802,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddRectFilled({cx-a*0.7f,cy},{cx+a*0.7f,cy+a*0.85f},col,2.f);
         // 锁环: 上方3/4圆弧(右侧开口)
         dl->PathClear();
-        dl->PathArcTo({cx+a*0.3f,cy-a*0.1f},a*0.6f,-0.5f,3.14159265f+0.5f,10);
+        dl->PathArcTo({cx+a*0.3f,cy-a*0.1f},a*0.6f,-0.5f,kPi+0.5f,10);
         dl->PathStroke(col, s*0.11f, 0);
         break;}
     case EDI_FlipH:{ // 水平翻转: 左右箭头
@@ -3832,7 +3833,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         float tk2=s*0.07f;
         // 下方椭圆(闭合, 稍宽): 中心cy+0.237s, rx 0.189s, ry 0.266s
         dl->PathClear();
-        for(int k=0;k<20;k++){float a=k*2.f*3.14159265f/20;
+        for(int k=0;k<20;k++){float a=k*2.f*kPi/20;
             dl->PathLineTo({cx+cosf(a)*s*0.189f,cy+s*0.237f+sinf(a)*s*0.266f});}
         dl->PathStroke(col,tk2,ImDrawFlags_Closed);
         // 上方椭圆(更高瘦, 顶部开口): 中心cy-0.218s, rx 0.163s, ry 0.284s, 半开口角30°
@@ -3846,11 +3847,11 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_LinkOn:{ // 链接(已选中): 上下双椭圆均闭合
         float tk2=s*0.07f;
         dl->PathClear();
-        for(int k=0;k<20;k++){float a=k*2.f*3.14159265f/20;
+        for(int k=0;k<20;k++){float a=k*2.f*kPi/20;
             dl->PathLineTo({cx+cosf(a)*s*0.189f,cy+s*0.237f+sinf(a)*s*0.266f});}
         dl->PathStroke(col,tk2,ImDrawFlags_Closed);
         dl->PathClear();
-        for(int k=0;k<20;k++){float a=k*2.f*3.14159265f/20;
+        for(int k=0;k<20;k++){float a=k*2.f*kPi/20;
             dl->PathLineTo({cx+cosf(a)*s*0.163f,cy-s*0.218f+sinf(a)*s*0.284f});}
         dl->PathStroke(col,tk2,ImDrawFlags_Closed);
         break;}
@@ -4836,7 +4837,7 @@ static void layerWarpAffine(const Layer* l, float outL2C[6], float outC2L[6]){
     float sx=l->scaleX, sy=l->scaleY;
     if(std::abs(sx)<0.001f) sx=sx<0.f?-0.001f:0.001f;
     if(std::abs(sy)<0.001f) sy=sy<0.f?-0.001f:0.001f;
-    float rot=l->rotation*3.14159265358979f/180.f;
+    float rot=l->rotation*kPi/180.f;
     float c=std::cos(rot), s=std::sin(rot);
     outL2C[0]=sx*c;      outL2C[1]=-sy*s; outL2C[2]=l->effOffX()+lcx-lcx*outL2C[0]-lcy*outL2C[1];   // (#3046) 有效偏移
     outL2C[3]=sx*s;      outL2C[4]=sy*c;  outL2C[5]=l->effOffY()+lcy-lcx*outL2C[3]-lcy*outL2C[4];
@@ -7050,7 +7051,7 @@ static void renderLeftPaletteBlock(EditorContext& ctx){
         ImGui::InvisibleButton("##swap",ImVec2(icSz,icSz));
         bool swHov=ImGui::IsItemHovered();
 
-        const float PI=3.14159265f,A=PI/180.f;
+        const float PI=kPi,A=PI/180.f;
         ImVec2 C={icMin.x+icSz*0.42f,icMin.y+icSz*0.72f};   // 圆心(图标区左下)
         float R=icSz*0.40f, tk2=(std::max)(1.2f,icSz*0.055f), hs=icSz*0.13f;
         ImU32 arcCol=swHov?IM_COL32(255,255,255,240):IM_COL32(215,218,226,200);
@@ -8174,7 +8175,7 @@ static void renderLeftMoveProps(EditorContext& ctx){
             }
             if(std::abs(rotDeg-prevRot)>0.01f){
                 if(isCurve) s_curveRotDeg = rotDeg;
-                float deltaRad=(rotDeg-prevRot)*3.14159265358979f/180.f;
+                float deltaRad=(rotDeg-prevRot)*kPi/180.f;
                 float cosA=cosf(deltaRad), sinA=sinf(deltaRad);
                 // 归一化坐标旋转需考虑宽高比, 否则非正方形画布会变形
                 float aspect=(float)ctx.canvasW/(float)ctx.canvasH;
@@ -14331,7 +14332,7 @@ static void handleKeys(){
                     float cx2=v.screenW*0.5f+v.offsetX,cy2=v.screenH*0.5f+v.offsetY;
                     ImVec2 mouseNorm=ImVec2((io.MousePos.x-cx2)/(dispW*0.5f),(io.MousePos.y-cy2)/(dispH*0.5f));
                     // 考虑旋转
-                    float rotRad=(float)v.rotation*3.14159265358979f/180.f;
+                    float rotRad=(float)v.rotation*kPi/180.f;
                     float rx=mouseNorm.x*cosf(rotRad)+mouseNorm.y*sinf(rotRad);
                     float ry=-mouseNorm.x*sinf(rotRad)+mouseNorm.y*cosf(rotRad);
                     if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}

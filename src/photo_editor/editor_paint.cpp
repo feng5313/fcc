@@ -28,6 +28,7 @@
 // UTF-8 → UTF-16 转换：由 str_convert.h 提供。
 // 注意：必须放在 namespace editor 之外，否则 using 会嵌套出 editor::fcc::。
 #include "str_convert.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace editor {
 
@@ -1282,7 +1283,7 @@ static void layerCanvasAffine(const Layer* l, float l2c[6], float c2l[6]) {
     float sx = l->scaleX, sy = l->scaleY;
     if (std::abs(sx) < 0.001f) sx = sx < 0.f ? -0.001f : 0.001f;
     if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
-    float rot = l->rotation * 3.14159265358979f / 180.f;
+    float rot = l->rotation * kPi / 180.f;
     float c = std::cos(rot), s = std::sin(rot);
     l2c[0] = sx * c;  l2c[1] = -sy * s;
     l2c[2] = l->effOffX() + lcx - lcx * l2c[0] - lcy * l2c[1];   // (#3046) 有效偏移
@@ -1435,7 +1436,7 @@ static void buildLayerCanvasMvpLocal(render::Mat4& mvp, Layer* l,
     Slayer[0] = std::max(l->scaleX, 0.001f);
     Slayer[5] = std::max(l->scaleY, 0.001f);
     Slayer[10] = 1.0f; Slayer[15] = 1.0f;
-    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrad = l->rotation * kPi / 180.0f;
     float lrc = cosf(lrad), lrs = sinf(lrad);
     render::Mat4 Rlayer;
     for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;

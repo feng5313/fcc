@@ -16,10 +16,11 @@
 #include "particle_textures.h"
 #include <cmath>
 #include <vector>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace particles {
 
-static const float PI = 3.14159265f;
+static const float PI = kPi;
 
 static inline void pushTri(std::vector<uint32_t>& idx, uint32_t a, uint32_t b, uint32_t c) {
     idx.push_back(a); idx.push_back(b); idx.push_back(c);

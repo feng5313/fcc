@@ -49,6 +49,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 extern HWND g_hwnd;
 extern ViewerState g_viewer;
@@ -117,7 +118,7 @@ ImageXform makeImageXform() {
     m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
     m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
     m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float rad = g_viewer.rotation * kPi / 180.0f;
     m.cosR = cosf(rad);
     m.sinR = sinf(rad);
     m.ok = true;
@@ -1970,8 +1971,8 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
 
     // 光照参数: 从 roll/pitch 计算 2D 光源方向
     {
-        float rollRad = p.lightRoll * 3.14159265358979f / 180.0f;
-        float pitchRad = p.lightPitch * 3.14159265358979f / 180.0f;
+        float rollRad = p.lightRoll * kPi / 180.0f;
+        float pitchRad = p.lightPitch * kPi / 180.0f;
         // 水平方向投影: cos(roll) 决定 X, sin(roll) 决定 Y
         // 俯仰角影响光源高度: pitch=90°为水平光(最强高光), pitch=0°为顶光(弱高光)
         float pitchFactor = sin(pitchRad);
@@ -3066,7 +3067,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     {
         const weather::Params& fp = weather::params();
         if (fp.flowSpeed > 0.001f) {
-            float fd = fp.flowDir * 3.14159265f / 180.0f;
+            float fd = fp.flowDir * kPi / 180.0f;
             float fx = sinf(fd) * fp.flowSpeed;
             float fz = cosf(fd) * fp.flowSpeed;
             float asp = (std::max)(xf.dw, 1e-4f) / (std::max)(xf.dh, 1e-4f);
@@ -3195,7 +3196,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         if (s_worldOn) {
             const weather::Params& fpw = weather::params();
             if (fpw.flowSpeed > 0.001f) {
-                float fd = fpw.flowDir * 3.14159265f / 180.0f;
+                float fd = fpw.flowDir * kPi / 180.0f;
                 s_worldAdv[0] += sinf(fd) * fpw.flowSpeed * (float)kSimDt;
                 s_worldAdv[1] += cosf(fd) * fpw.flowSpeed * (float)kSimDt;
             }

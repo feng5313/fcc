@@ -1689,6 +1689,7 @@ static void processRawInputImpl() {
 // ============================================================================
 #include <deque>
 #include <mutex>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 static std::mutex s_uiActionMtx;
 static std::deque<std::string> s_uiActionQueue;   // 待主线程执行的动作名
@@ -4758,10 +4759,10 @@ static void pmRmbCtrlPtRotate(ViewerState &v, const POINT &cursorPos,
     if (s_rmbRotMoved ||
         std::abs(rotDx) + std::abs(rotDy) > g_config.dragThreshold) {
       float dAng = ang - s_rmbRotAng;
-      if (dAng > 3.14159265f)
-        dAng -= 2.0f * 3.14159265f;
-      else if (dAng < -3.14159265f)
-        dAng += 2.0f * 3.14159265f;
+      if (dAng > kPi)
+        dAng -= 2.0f * kPi;
+      else if (dAng < -kPi)
+        dAng += 2.0f * kPi;
       if (!s_rmbRotMoved) {
         s_rmbRotMoved = true;
         if (!editor::isEditorActive())

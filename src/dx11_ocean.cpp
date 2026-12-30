@@ -51,6 +51,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 extern ViewerState g_viewer;
 
@@ -74,7 +75,7 @@ ImageXform makeImageXform() {
     m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
     m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
     m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float rad = g_viewer.rotation * kPi / 180.0f;
     m.cosR = cosf(rad);
     m.sinR = sinf(rad);
     m.ok = true;
@@ -1129,7 +1130,7 @@ void frame(float rainIntensity) {
     // 细节毛细波方向全部消费本向量, 单点改动全链生效。
     // wl (云风) 仅供谱能量类系数, 下文 horizGain 封顶仍用
     float wl = sqrtf(st.cloudWindX * st.cloudWindX + st.cloudWindZ * st.cloudWindZ);
-    float fdirW = p.flowDir * 3.14159265f / 180.0f;
+    float fdirW = p.flowDir * kPi / 180.0f;
     cb.windXZ[0] = sinf(fdirW);
     cb.windXZ[1] = cosf(fdirW);
     // #2218: 几何波高已按 Hs=4σ=waveHeight 精确标定 (fft dispScale 归一化,
@@ -1174,7 +1175,7 @@ void frame(float rainIntensity) {
     // #2293 波场主向(上)与平流方向同 = flowDir → 波形不变形整体输运
     // #10288 涟漪HF平流=采样域偏移(r24.zw, CPU积分与注入端严格同源)
     {
-        float fdir = p.flowDir * 3.14159265f / 180.0f;
+        float fdir = p.flowDir * kPi / 180.0f;
         cb.flowVX = sinf(fdir) * p.flowSpeed;
         cb.flowVZ = cosf(fdir) * p.flowSpeed;
         cb.hgPad[1] = dx11ripples::getFieldTransform(cb.pad26, cb.rippleOffset);

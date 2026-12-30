@@ -23,6 +23,7 @@
 #include "viewer.h"          // g_viewer.showToast（#14011 无星点击提示）
 
 #include <windows.h>  // ShellExecuteW（进展 PR 链接打开）
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace wish {
 namespace {
@@ -97,7 +98,7 @@ constexpr size_t kMinPublishBytes = 10;  // 发布最短字节数（过短无意
 
 // starPts — 五角星 10 顶点（外半径 r、内凹点 r*0.382、尖端朝上）：实心/空心星共用几何
 void starPts(ImVec2* pts, ImVec2 c, float r) {
-    constexpr float kPi = 3.14159265358979323846f;  // IM_PI 在 imgui_internal.h，本文件不依赖
+    // PI 单源: math_const.h kPi (原本地 IM_PI 垫片已删)
     const float ri = r * 0.382f;
     for (int i = 0; i < 10; ++i) {
         const float a = -kPi / 2.0f + (float)i * (kPi / 5.0f);

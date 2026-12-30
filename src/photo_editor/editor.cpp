@@ -2573,7 +2573,7 @@ bool editorVectorBakePlacement(Layer& l, int canvasW, int canvasH) {
                        std::abs(sx - 1.f) > 0.001f || std::abs(sy - 1.f) > 0.001f;
     if (!hasXf) return true;   // 无变换=已烘焙
     const float cxL = l.effOffX() + l.w * 0.5f, cyL = l.effOffY() + l.h * 0.5f;
-    const float rad = l.rotation * 3.14159265358979f / 180.f;
+    const float rad = l.rotation * kPi / 180.f;
     const float cosR = cosf(rad), sinR = sinf(rad);
     // 变换到画布空间(含偏移) — 与显示quad正向变换逐点一致
     auto xfCanvas = [&](float nx, float ny, float& qx, float& qy) {
@@ -3304,7 +3304,7 @@ static void buildLayerRelMVP(render::Mat4& mvp, const Layer* l,
     Slayer[0] = std::max(l->scaleX, 0.001f);
     Slayer[5] = std::max(l->scaleY, 0.001f);
     Slayer[10] = 1.0f; Slayer[15] = 1.0f;
-    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrad = l->rotation * kPi / 180.0f;
     float lrc = cosf(lrad), lrs = sinf(lrad);
     render::Mat4 Rlayer;
     for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
@@ -3337,7 +3337,7 @@ static void layerCoverBBox(const Layer* l, float dx, float dy,
         return;
     }
     float lcx = l->w * 0.5f, lcy = l->h * 0.5f;
-    float rad = l->rotation * 3.14159265358979f / 180.f;
+    float rad = l->rotation * kPi / 180.f;
     float c = std::cos(rad), s = std::sin(rad);
     float corners[4][2] = {
         {-lcx * l->scaleX, -lcy * l->scaleY}, {lcx * l->scaleX, -lcy * l->scaleY},
@@ -3543,7 +3543,7 @@ static void buildLayerScaledMVP(render::Mat4& mvp, const Layer* l,
     Slayer[0] = std::max(l->scaleX, 0.001f);
     Slayer[5] = std::max(l->scaleY, 0.001f);
     Slayer[10] = 1.0f; Slayer[15] = 1.0f;
-    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrad = l->rotation * kPi / 180.0f;
     float lrc = cosf(lrad), lrs = sinf(lrad);
     render::Mat4 Rlayer;
     for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
@@ -3973,7 +3973,7 @@ void EditorContext::loadFromPixelData(PixelData& pd, const std::string& path) {
 // 逆翻转, 平移到画布左上原点。
 static void edOrientInverse(float& px, float& py, float rotDeg, bool flipH, bool flipV) {
     if (std::abs(rotDeg) > 0.001f) {
-        float rad = rotDeg * 3.14159265358979f / 180.f;
+        float rad = rotDeg * kPi / 180.f;
         float rc = std::cos(rad), rs = std::sin(rad);
         // 正向(buildImageMVP_FBO, 屏幕Y向下): x'=x·c-y·s, y'=x·s+y·c → 逆=转置
         float tx = px * rc + py * rs;
@@ -3987,7 +3987,7 @@ static void edOrientForward(float& px, float& py, float rotDeg, bool flipH, bool
     if (flipH) px = -px;
     if (flipV) py = -py;
     if (std::abs(rotDeg) > 0.001f) {
-        float rad = rotDeg * 3.14159265358979f / 180.f;
+        float rad = rotDeg * kPi / 180.f;
         float rc = std::cos(rad), rs = std::sin(rad);
         float tx = px * rc - py * rs;
         float ty = px * rs + py * rc;
@@ -4018,7 +4018,7 @@ void EditorContext::getCanvasScreenRect(float& x, float& y, float& w, float& h) 
     // 显示AABB(绕画布中心): 任意角旋转取包围盒(90°/270°=宽高互换), 翻转对称不影响
     float halfW = canvasW * viewScale * 0.5f;
     float halfH = canvasH * viewScale * 0.5f;
-    float rad = edViewRotDeg() * 3.14159265358979f / 180.f;
+    float rad = edViewRotDeg() * kPi / 180.f;
     float c = std::fabs(std::cos(rad)), s = std::fabs(std::sin(rad));
     float bbW = halfW * c + halfH * s;
     float bbH = halfW * s + halfH * c;
@@ -8240,8 +8240,8 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
                         }
                     } else {
                         float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046) 有效偏移
-                        float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
-                        float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
+                        float cosR = std::cos(l->rotation * kPi / 180.f);
+                        float sinR = std::sin(l->rotation * kPi / 180.f);
                         float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
                         for (int y = 0; y < ctx.canvasH; y++) {
                             uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
@@ -10213,6 +10213,7 @@ void editorSaveToPathAsync(const std::string& path,
 // (动画帧不叠加; 动画从选中的动画帧起播, 多选只播选中帧; v键/点击图片退出)
 // ============================================================================
 #include "../fcp_anim_player.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 static FcpAnimPlayer s_previewPlayer;
 // 预览显示帧跟踪(面板seek/stepFrame暂停态触发重绘; 进入预览时重置)
 static int s_previewLastFrame = -1;
@@ -10365,8 +10366,8 @@ void editorEnterPreviewMode() {
                         } else {
                             // 变换帧: 逆映射采样(最近邻, 中心锚点)
                             float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046)
-                            float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
-                            float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
+                            float cosR = std::cos(l->rotation * kPi / 180.f);
+                            float sinR = std::sin(l->rotation * kPi / 180.f);
                             float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
                             for (int y = 0; y < ctx.canvasH; y++) {
                                 uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
@@ -10790,7 +10791,7 @@ void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
     Tview[12] = fboW * 0.5f + screenOffX;
     Tview[13] = fboH * 0.5f + screenOffY;
     // viewer旋转
-    float vrad = viewRot * 3.14159265358979f / 180.0f;
+    float vrad = viewRot * kPi / 180.0f;
     float vrc = cosf(vrad), vrs = sinf(vrad);
     render::Mat4 Rview;
     for (int j = 0; j < 16; ++j) Rview[j] = 0.0f;
@@ -10810,7 +10811,7 @@ void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
     Slayer[5] = std::max(layerSY, 0.001f);
     Slayer[10] = 1.0f; Slayer[15] = 1.0f;
     // 图层旋转
-    float lrad = layerRot * 3.14159265358979f / 180.0f;
+    float lrad = layerRot * kPi / 180.0f;
     float lrc = cosf(lrad), lrs = sinf(lrad);
     render::Mat4 Rlayer;
     for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;

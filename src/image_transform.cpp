@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 // ============================================================================
 // 预乘/反预乘辅助 — 放大插值前先预乘，避免半透明边缘与透明像素混合发黑
@@ -178,7 +179,7 @@ std::vector<uint8_t> rotateRGBAAny(const uint8_t* rgba, int w, int h,
     // 顺时针旋转 θ（图像坐标 y 向下）: (x,y) → (x·cosθ + y·sinθ, -x·sinθ + y·cosθ)
     // 包围盒 X 范围 = |cx·cosθ| + |cy·sinθ|；Y 范围 = |cx·sinθ| + |cy·cosθ|
     const double cx = w * 0.5, cy = h * 0.5;
-    const double rad = deg * 3.14159265358979323846 / 180.0;
+    const double rad = deg * kPi / 180.0;
     const double cosA = std::cos(rad), sinA = std::sin(rad);
     double rangeX = std::fabs(cx * cosA) + std::fabs(cy * sinA);
     double rangeY = std::fabs(cx * sinA) + std::fabs(cy * cosA);

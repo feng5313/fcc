@@ -8,6 +8,7 @@
 // backing 由 viewer_access.h 从 g_viewer(或后续 WorldTree 几何节点)填充。
 // ============================================================================
 #include <cmath>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 struct ViewerFrameGeom {
     float screenW = 0, screenH = 0;
@@ -28,7 +29,7 @@ inline void viewerGeomImageToScreen(const ViewerFrameGeom& g,
                                     float xp, float yp, float& sx, float& sy) {
     const float u = (g.baseW > 0) ? xp / g.baseW - 0.5f : 0.f;
     const float v = (g.baseH > 0) ? yp / g.baseH - 0.5f : 0.f;
-    const float rad = (float)g.rotation * 3.14159265358979f / 180.0f;
+    const float rad = (float)g.rotation * kPi / 180.0f;
     const float c = std::cos(rad), s = std::sin(rad);
     const float ru = u * c - v * s;
     const float rv = u * s + v * c;

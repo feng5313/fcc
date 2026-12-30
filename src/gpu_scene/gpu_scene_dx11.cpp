@@ -59,6 +59,7 @@
 #include <windows.h> // SetThreadPriority (worker优先级)
 #include "dx11_context.h" // dx11CompileShader / dx11WaitD3dCreateDone / SAFE_RELEASE / g_dx11(主设备直渲)
 #include <d3d11.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace gpuscene {
 
@@ -1212,8 +1213,8 @@ struct SceneGpu::Impl {
         Lw[0] = 0.0f; Lw[1] = 1.0f; Lw[2] = 0.0f;
       }
     } else {
-      const float rr = p.lightRoll * (3.14159265358979f / 180.0f);
-      const float pr = p.lightPitch * (3.14159265358979f / 180.0f);
+      const float rr = p.lightRoll * (kPi / 180.0f);
+      const float pr = p.lightPitch * (kPi / 180.0f);
       Lw[0] = std::sin(rr) * std::cos(pr);
       Lw[1] = std::sin(pr);
       Lw[2] = std::cos(rr) * std::cos(pr);

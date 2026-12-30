@@ -152,6 +152,43 @@ int main() {
         check(trsS.empty(), "extract: self-closed feTurbulence -> no tracks");
     }
 
+    // ── 7. (refine4 P0-1) paced >65 键: dists[64] 消费越界回归 ──
+    // 修复前消费循环无上限读 dists[64..segs) 未初始化栈(崩溃级 UB)。修复后
+    // 填充/消费统一 clamp 到前 64 段等速: 70 键(69段) 只取前 64 段距离。
+    {
+        std::string vals, kt;
+        for (int i = 0; i < 70; i++) {
+            char b[64];
+            snprintf(b, sizeof b, "%s%d", i ? ";" : "", i);       // values = 0;1;...;69
+            vals += b;
+            snprintf(b, sizeof b, "%s%.6g", i ? ";" : "", i / 69.0);   // keyTimes 均分
+            kt += b;
+        }
+        std::string xml = std::string("<animate attributeName=\"opacity\" calcMode=\"paced\" ")
+                        + "values=\"" + vals + "\" keyTimes=\"" + kt + "\" dur=\"69s\"/>";
+        svganim::Track tr = svganim::parseSmilTrack(xml, "", "");
+        check(tr.keys.size() == 70 && tr.keys[0].calcMode == 3,
+              "paced: 70-key track parsed (calcMode=paced)");
+        // clamp 语义: paced 时间轴只用前 64 段距离(total=64, 段距等权1), 求值
+        // 映射 u→值只在该 64 段链内插值; u=1 钳到第 64 段末端(值=64, 降级口径)。
+        // dur=69s → u=t/69; 段 i 边界 t=69·i/64, 值=i。
+        const double TK = 69.0 / 64.0;   // 钳内段时长(u 空间 1/64 × dur)
+        svganim::Value v;
+        check(svganim::evalTrack(tr, 0.0, v) && v.kind == svganim::Value::Num
+              && nearf(v.num, 0.f), "paced70: t=0 -> 0");
+        check(svganim::evalTrack(tr, TK, v) && nearf(v.num, 1.f),
+              "paced70: t=69/64 -> 1 (boundary of clamped segment 1)");
+        check(svganim::evalTrack(tr, 0.5 * TK, v) && nearf(v.num, 0.5f),
+              "paced70: seg0 midpoint -> 0.5");
+        check(svganim::evalTrack(tr, 34.5 * TK, v) && nearf(v.num, 34.5f),
+              "paced70: seg34 midpoint -> 34.5 (inside clamp)");
+        check(svganim::evalTrack(tr, 63.0 * TK, v) && nearf(v.num, 63.f),
+              "paced70: boundary of segment 63 -> 63");
+        // t=69 恰为 dur 边界(u=1, rel>=dur 未 freeze → 非活跃); 取 u 逼近 1
+        check(svganim::evalTrack(tr, 69.0 * (1.0 - 1e-7), v) && nearf(v.num, 64.f, 1e-3f),
+              "paced70: u->1 -> clamped last seg end = 64 (uniform over first 64 only)");
+    }
+
 summary:
     printf("== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

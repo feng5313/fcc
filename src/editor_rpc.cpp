@@ -85,6 +85,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 #endif
 
 using nlohmann::json;
@@ -1077,7 +1078,7 @@ static bool rpcEditor_curve_transform(const char* op, const json& args, json& ou
                     return json{{"error", "curve_transform: editor not active"}};
                 auto& ctx = editor::editorCtx();
                 float aspect = (float)ctx.canvasW / (float)ctx.canvasH;
-                float rad = rotate * 3.14159265358979f / 180.f;
+                float rad = rotate * kPi / 180.f;
                 float ca = cosf(rad), sa = sinf(rad);
                 int n = 0;
                 for (int idx : ctx.getSelectedIndices()) {

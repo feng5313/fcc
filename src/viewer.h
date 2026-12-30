@@ -15,6 +15,7 @@
 #include "fcp_anim_player.h"
 #include "webm_player.h"
 #include "fbx_player.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 enum class WheelMode { Zoom, Switch };
 
@@ -461,7 +462,7 @@ struct ViewerState {
         float hh = baseH * scale * 0.5f;
         if (baseW <= 0 || baseH <= 0) { outX = 0; outY = 0; outW = 0; outH = 0; return; }
         // 等效角度归一化到 (-180, 180]（cos/sin 周期性，直接用原始弧度亦可）
-        float rad = (float)normRotation() * 3.14159265358979f / 180.0f;
+        float rad = (float)normRotation() * kPi / 180.0f;
         float c = std::cos(rad), s = std::sin(rad);
         // 旋转后的半宽/半高（旋转矩形 AABB 公式）
         float ehw = std::abs(c) * hw + std::abs(s) * hh;

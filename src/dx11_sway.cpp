@@ -50,6 +50,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 extern ViewerState g_viewer;
 
@@ -74,7 +75,7 @@ ImageXform makeImageXform() {
     m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
     m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
     m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float rad = g_viewer.rotation * kPi / 180.0f;
     m.cosR = cosf(rad);
     m.sinR = sinf(rad);
     m.ok = true;

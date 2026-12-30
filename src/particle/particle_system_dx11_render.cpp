@@ -55,6 +55,7 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace particles {
 
@@ -2050,8 +2051,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 } else {
                     const float roll = typeLight_[modelType][0];
                     const float pitch = typeLight_[modelType][1];
-                    const float rr = roll * (3.14159265358979f / 180.0f);
-                    const float pr = pitch * (3.14159265358979f / 180.0f);
+                    const float rr = roll * (kPi / 180.0f);
+                    const float pr = pitch * (kPi / 180.0f);
                     const float cr = std::cos(rr), sr = std::sin(rr);
                     const float A[3] = {cr * 0.3f - sr * 0.4f,
                                         sr * 0.3f + cr * 0.4f, 0.8f};
@@ -4067,7 +4068,7 @@ void ParticleSystem::trackSample() {
             if (sxz > 1e-4f) {
                 float cs = (vx * hx + vz * hz) / sxz;
                 float sn = (vx * hz - vz * hx) / sxz;
-                aDeg = std::atan2(sn, cs) * (180.0f / 3.14159265f);
+                aDeg = std::atan2(sn, cs) * (180.0f / kPi);
             }
             frame.push_back(aDeg);
         }
@@ -4075,7 +4076,7 @@ void ParticleSystem::trackSample() {
         frame.push_back(spd3);
         // 状态机状态: yawEMA=atan2(sin槽,cos槽)(权威朝向, f4航向块唯一
         // 写+出生锚角, b11/b12原槽位恢复), pitchEMA=typeColor.z+4
-        frame.push_back(std::atan2(b[11], b[12]) * (180.0f / 3.14159265f));
+        frame.push_back(std::atan2(b[11], b[12]) * (180.0f / kPi));
         frame.push_back(b[18] + 4.0f);
         // 真实渲染朝向与速度的3D夹角: 渲染头=Ry(yaw)Rx(pEMA)(0,0,-1)
         //   =(−cosP·sinYaw, sinP, −cosP·cosYaw), pEMA编码域守卫与VS一致
@@ -4092,7 +4093,7 @@ void ParticleSystem::trackSample() {
             if (spd3 > 1e-4f) {
                 float dot = (b[4] * nx + b[5] * ny + b[6] * nz) / spd3;
                 dot = std::max(-1.0f, std::min(1.0f, dot));
-                rDeg = std::acos(dot) * (180.0f / 3.14159265f);
+                rDeg = std::acos(dot) * (180.0f / kPi);
             }
             frame.push_back(rDeg);
         }

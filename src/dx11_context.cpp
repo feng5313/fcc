@@ -4375,7 +4375,7 @@ static void uplwImageGeomD(double* l, double* t, double* r, double* b) {
         shPx = g_config.shadowBlur + g_config.shadowSpread;
     const double dW = (double)g_viewer.baseW * g_viewer.scale;
     const double dH = (double)g_viewer.baseH * g_viewer.scale;
-    const double rad = (double)g_viewer.rotation * 3.14159265358979 / 180.0;
+    const double rad = (double)g_viewer.rotation * kPi / 180.0;
     const double rc = cos(rad), rs = sin(rad);
     const double ex = (fabs(rc) * dW + fabs(rs) * dH) * 0.5 + shPx;
     const double ey = (fabs(rs) * dW + fabs(rc) * dH) * 0.5 + shPx;
@@ -6262,6 +6262,7 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
 // ============================================================================
 #include <shlobj.h>
 #include <windows.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 static std::string s_shaderCacheWriteDir; // 非空 = 强制写入此目录
 

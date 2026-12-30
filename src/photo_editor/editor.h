@@ -30,6 +30,7 @@
 #include "editor_text.h"     // (#2947) TextItem 文本图层数据模型(fcc_textboxes 编解码同构)
 
 #include "../log.h"          // 日志输出: dbgPrint/LOGD/LOGI/LOGW(单一声明源, 消手抄漂移)
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 // 全局前向声明(视频面板/输入控制引用预览播放器; 定义在fcp_anim_player.h)
 class FcpAnimPlayer;
@@ -605,7 +606,7 @@ inline void canvasToLayerLocal(const Layer* l, float cx, float cy, float& lx, fl
     if (std::abs(sx) < 0.001f) sx = sx < 0.f ? -0.001f : 0.001f;
     if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
     if (std::abs(l->rotation) > 0.01f || sx != 1.f || sy != 1.f) {
-        float rotRad = l->rotation * 3.14159265358979f / 180.f;
+        float rotRad = l->rotation * kPi / 180.f;
         float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
         float rx2 = dx * cosR + dy * sinR;
         float ry2 = -dx * sinR + dy * cosR;
@@ -625,7 +626,7 @@ inline void layerLocalToCanvas(const Layer* l, float lx, float ly, float& cx, fl
     if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
     float ux = (lx - lcx) * sx, uy = (ly - lcy) * sy;
     if (std::abs(l->rotation) > 0.01f || sx != 1.f || sy != 1.f) {
-        float rotRad = l->rotation * 3.14159265358979f / 180.f;
+        float rotRad = l->rotation * kPi / 180.f;
         float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
         cx = ux * cosR - uy * sinR + l->effOffX() + lcx;
         cy = ux * sinR + uy * cosR + l->effOffY() + lcy;

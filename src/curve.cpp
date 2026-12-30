@@ -1842,6 +1842,7 @@ static std::ofstream openUtf8Ofstream(const std::string &path) {
 
 // fs::path → UTF-8 string：由 str_convert.h 提供（事务1631 Q2 收敛）
 #include "str_convert.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 using namespace fcc;
 
 
@@ -4080,7 +4081,7 @@ ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
                           bool flipH) {
   float lx = (npos.x - 0.5f) * dispW;
   float ly = (npos.y - 0.5f) * dispH;
-  float rad = rotationDeg * 3.14159265358979f / 180.0f;
+  float rad = rotationDeg * kPi / 180.0f;
   float rc = cosf(rad), rs = sinf(rad);
   float rx = rc * lx - rs * ly;
   float ry = rs * lx + rc * ly;
@@ -4099,7 +4100,7 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
   float sx = flipH ? (2.0f * centerX - spos.x) : spos.x;
   float dx = sx - centerX;
   float dy = spos.y - centerY;
-  float rad = rotationDeg * 3.14159265358979f / 180.0f;
+  float rad = rotationDeg * kPi / 180.0f;
   float rc = cosf(rad), rs = sinf(rad);
   float lx = rc * dx + rs * dy;
   float ly = -rs * dx + rc * dy;
@@ -4203,7 +4204,7 @@ int curveInflectionCount(const std::vector<ImVec2> &pathPx) {
     ang[(size_t)i] = atan2f(cross, dot); // (-pi, pi]
   }
   // 3. 噪声门限(1.5°): 平直段/抖动置0, 统计剩余角度序列的符号翻转次数
-  const float kNoiseRad = 1.5f * 3.14159265358979f / 180.0f;
+  const float kNoiseRad = 1.5f * kPi / 180.0f;
   int infl = 0;
   int lastSign = 0; // -1/0/+1
   for (int i = 0; i < n; i++) {
@@ -4461,7 +4462,7 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
   const int n = (int)anchors.size();
   if (n < 3)
     return anchors;
-  const float cosThresh = std::cos(cornerDeg * 3.14159265358979f / 180.0f);
+  const float cosThresh = std::cos(cornerDeg * kPi / 180.0f);
   auto vlen = [](const ImVec2 &v) {
     return std::sqrt(v.x * v.x + v.y * v.y);
   };
@@ -4840,7 +4841,7 @@ std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
   anchors.reserve(numAnchors);
   for (int i = 0; i < numAnchors; i++) {
     float angle =
-        baseAngle + (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
+        baseAngle + (float)i / (float)numAnchors * 2.0f * kPi;
     float sx = r_scr * cosf(angle);
     float sy = r_scr * sinf(angle);
     anchors.push_back(ImVec2(cx + sx / dispW, cy + sy / dispH));
@@ -4985,7 +4986,7 @@ float computeTotalSweepAngleDeg(const std::vector<ImVec2> &screenPoints) {
     float angle = atan2f(fabsf(cross), dot);
     totalAngle += angle;
   }
-  return totalAngle * 180.0f / 3.14159265358979f;
+  return totalAngle * 180.0f / kPi;
 }
 
 ChordSagitta computeChordSagitta(const std::vector<ImVec2> &screenPoints) {
@@ -5043,7 +5044,7 @@ circleAnchorsFromChord(const ImVec2 &chordStart, const ImVec2 &chordEnd,
   anchors.reserve(numAnchors);
   for (int i = 0; i < numAnchors; i++) {
     float angle =
-        baseAngle + (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
+        baseAngle + (float)i / (float)numAnchors * 2.0f * kPi;
     float sx = cx_scr + r_scr * cosf(angle);
     float sy = cy_scr + r_scr * sinf(angle);
     anchors.push_back(ImVec2(sx, sy));
@@ -5103,7 +5104,7 @@ ellipseAnchorsFromArc(const std::vector<ImVec2> &screenPoints,
   std::vector<ImVec2> anchors;
   anchors.reserve(numAnchors);
   for (int i = 0; i < numAnchors; i++) {
-    float t = (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
+    float t = (float)i / (float)numAnchors * 2.0f * kPi;
     float lx = a * cosf(t); // 沿弦方向
     float ly = b * sinf(t); // 沿垂直方?
     anchors.push_back(ImVec2(cx + lx * ux + ly * px,
@@ -5529,7 +5530,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   // (#2855) 拖拽合并反馈: 吸附目标锚点高亮环+停留进度弧(填满即合并)
   if (g_overlay.isDraggingPoint && g_overlay.mergeHoverCurveIdx >= 0 &&
       g_overlay.mergeHoverAnchorIdx >= 0) {
-    constexpr float kPi = 3.14159265358979323846f; // IM_PI在imgui_internal.h
+    // PI 单源: math_const.h kPi (原本地 IM_PI 垫片已删)
     int mc = g_overlay.mergeHoverCurveIdx, ma = g_overlay.mergeHoverAnchorIdx;
     if (mc < (int)curves.size() && ma < (int)curves[mc].anchors.size()) {
       ImVec2 p = normalizedToScreen(curves[mc].anchors[ma], centerX, centerY,

@@ -70,6 +70,7 @@ extern bool g_fastRenderMode;
 #include "dx11_context.h"
 #include "adaptive_quality.h" // effectsDisabled(): 特效级别=无时布料/柔体旁路
 #include <dxgi1_4.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 // ============================================================================
 // 配置快照
@@ -1146,12 +1147,12 @@ void updateSoftBody(float dt) {
       if (g_config.windDirection < 0.0f) {
         if (curTimeWind >= s_constDirNext) {
           s_constDirNext = curTimeWind + 2.0;
-          float angle = frand::unit() * 2.0f * 3.14159265f;
+          float angle = frand::unit() * 2.0f * kPi;
           s_constDirX = sinf(angle);
           s_constDirZ = cosf(angle);
         }
       } else {
-        float angle = g_config.windDirection * 3.14159265f / 180.0f;
+        float angle = g_config.windDirection * kPi / 180.0f;
         s_constDirX = sinf(angle);
         s_constDirZ = cosf(angle);
         s_constDirNext = curTimeWind; // 切回随机模式时立即重掷
@@ -1179,13 +1180,13 @@ void updateSoftBody(float dt) {
       float dirX, dirZ;
       if (g_config.windDirection < 0.0f) {
         // -1=随机
-        float angle = frand::unit() * 2.0f * 3.14159265f;
+        float angle = frand::unit() * 2.0f * kPi;
         dirX = sinf(angle);
         dirZ = cosf(angle);
       } else {
         // #11549风主令: 微风风向=3D空间风向 (与天空云风向同语义) —
         // 0°=+Z北(画面深处), 90°=+X东(右), 顺时针; 水平风无垂直分量
-        float angle = g_config.windDirection * 3.14159265f / 180.0f;
+        float angle = g_config.windDirection * kPi / 180.0f;
         dirX = sinf(angle);
         dirZ = cosf(angle);
       }
@@ -1201,7 +1202,7 @@ void updateSoftBody(float dt) {
       float t =
           (float)((curTimeWind - s_windStartTime) / g_config.windDuration);
       t = std::clamp(t, 0.0f, 1.0f);
-      float envelope = sinf(3.14159265f * t);
+      float envelope = sinf(kPi * t);
       breezeOnlyX = s_windForceX * envelope;
       breezeOnlyZ = s_windForceZ * envelope;
       s_windActive = true;

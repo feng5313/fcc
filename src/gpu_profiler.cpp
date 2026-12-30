@@ -1,6 +1,7 @@
 // GPU timestamp query 实现 — 见 gpu_profiler.h
 #include "gpu_profiler.h"
 #include "log.h"
+#include "diag_flags.h"   // (refine4 P1-5) 诊断 env 开关集中注册
 
 #include <chrono>
 #include <cstdio>
@@ -94,14 +95,8 @@ void readbackFrame(FrameQ& f) {
     // 未执行mark跳过) — 定位prnd/part段混入的非命令GPU时间(空闲/争用)。
     // 仅测量帧打印(1/4采样); env关闭=零影响。
     {
-        static bool s_pfInit = false;
-        static bool s_pfOn = false;
-        if (!s_pfInit) {
-            s_pfInit = true;
-            const char* e = getenv("FCC_PROFDBG");
-            s_pfOn = (e && e[0] == '1');
-        }
-        if (s_pfOn) {
+        // (refine4 P1-5) 集中注册: 一次性求值语义同原 s_pfInit/s_pfOn 对
+        if (diag::profdbg()) {
             std::string o = "[gprofF] n=";
             char b[64];
             snprintf(b, sizeof(b), "%d ", f.n);

@@ -26,6 +26,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 #endif
 
 namespace particles {
@@ -243,7 +244,7 @@ ParticleMesh generatePetalMesh(int sx, int sy, float curl, int seed) {
 ParticleMesh generateDandelionMesh(int seed) {
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
-    const float PI = 3.14159265f;
+    const float PI = kPi;
 
     // --- 核心�?(�? 低面�? ---
     {
@@ -531,7 +532,7 @@ ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
     std::vector<MeshVertex> soft;
     soft.reserve((size_t)(rings + 1) * (segs + 1));
     for (int j = 0; j <= rings; j++) {
-        float phi = (float)j / (float)rings * 3.14159265f;
+        float phi = (float)j / (float)rings * kPi;
         float sp = sinf(phi), cp = cosf(phi);
         for (int i = 0; i <= segs; i++) {
             float theta = (float)i / (float)segs * 6.2831853f;
@@ -600,7 +601,7 @@ ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
     else if (variant <= 5) { rings = 7;  segs = 12; }
     else                   { rings = 10; segs = 16; }
     const float TAU = 6.2831853f;
-    const float PI = 3.14159265f;
+    const float PI = kPi;
     const float radius = 0.42f;
 
     auto clampF01 = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); };
@@ -807,7 +808,7 @@ ParticleMesh generateEllipsoidMesh(float rx, float ry, float rz, int subdiv) {
     ParticleMesh m;
     for (int j = 0; j <= subdiv; j++) {
         for (int i = 0; i <= subdiv; i++) {
-            float phi = (float)j / subdiv * 3.14159265f;
+            float phi = (float)j / subdiv * kPi;
             float theta = (float)i / subdiv * 6.2831853f;
             MeshVertex v;
             float sx = sinf(phi)*cosf(theta), sy = cosf(phi), sz = sinf(phi)*sinf(theta);

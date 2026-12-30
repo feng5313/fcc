@@ -35,6 +35,7 @@ extern ViewerState g_viewer;
 #include "dx11_context.h"               // g_fastRenderMode
 #include "adaptive_quality.h"           // effectsDisabled(): 特效级别=无 #10189
 #include <random>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 // g_overlay (curve.cpp 定义) — 仅主线程访问 (面板/frameUpdate/load)
 struct OverlayState;
@@ -82,8 +83,8 @@ float airMass(float cosZenith) {
 
 // 太阳方位/仰角 → 世界方向 (+Y上, +Z视线中心; 方位绕Y从+Z起向+X)
 void yawElevToDir(float yawDeg, float elevDeg, float out[3]) {
-    float yaw = yawDeg * 3.14159265f / 180.0f;
-    float elev = elevDeg * 3.14159265f / 180.0f;
+    float yaw = yawDeg * kPi / 180.0f;
+    float elev = elevDeg * kPi / 180.0f;
     out[0] = sinf(yaw) * cosf(elev);
     out[1] = sinf(elev);
     out[2] = cosf(yaw) * cosf(elev);
@@ -176,7 +177,7 @@ void dragSky(float dxPx, float dyPx, float dispW, float dispH, bool stars) {
 //   R = Ru(starYaw/starPitch)·A(theta(tod))·M0(纬35°基变换)
 // 星场采样域 rq = R·rd (ps_sky rotM=本矩阵行), 恒星世界方向 = Rᵀ·sd
 void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
-    const float lat = 35.0f * 3.14159265f / 180.0f;
+    const float lat = 35.0f * kPi / 180.0f;
     const float sL = sinf(lat), cL = cosf(lat);
     const float M0[3][3] = { { 1, 0, 0 },
                              { 0, cL, sL },
@@ -186,8 +187,8 @@ void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
     float dtod = tod - 23.5f;
     if (dtod > 12.0f) dtod -= 24.0f;
     if (dtod < -12.0f) dtod += 24.0f;
-    const float theta = -2.0f * 3.14159265f
-                      - 0.3f * 2.0f * 3.14159265f / 24.0f * dtod;
+    const float theta = -2.0f * kPi
+                      - 0.3f * 2.0f * kPi / 24.0f * dtod;
     const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
     const float A[3][3] = {
         { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },
@@ -203,10 +204,10 @@ void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
     // 用户拖转 Ru=RotX(pitch)·RotY(yaw) 世界系左乘 (与 dragSky 星空增量对应)
     const Params& p = params();
     if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
-        const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
-        const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
-        const float cp = cosf(p.starPitch * 3.14159265f / 180.0f);
-        const float sp = sinf(p.starPitch * 3.14159265f / 180.0f);
+        const float cy = cosf(p.starYaw * kPi / 180.0f);
+        const float sy = sinf(p.starYaw * kPi / 180.0f);
+        const float cp = cosf(p.starPitch * kPi / 180.0f);
+        const float sp = sinf(p.starPitch * kPi / 180.0f);
         const float Ru[3][3] = {   // RotX(p)·RotY(y): 先绕Y(方位)再绕X(俯仰)
             { cy, 0.0f, sy },
             { sp * sy, cp, -sp * cy },
@@ -861,7 +862,7 @@ void frameUpdate(float dt) {
     // sunAzimuth = 视线中心方位角 (180=默认正南): 整条轨迹方位偏移 (#8)
     float azOffset = p.sunAzimuth - 180.0f;
     float sunYaw = ((t - 12.0f) / 12.0f) * 180.0f + azOffset;
-    float elevNorm = sinf(2.0f * 3.14159265f * (t - 6.0f) / 24.0f);
+    float elevNorm = sinf(2.0f * kPi * (t - 6.0f) / 24.0f);
     // #9656 夜间加深: 夜侧下沉幅值平滑切换到 ≥45° (午夜 -45° 深夜)
     float ampD = p.sunMaxElev
                + (((p.sunMaxElev > 45.0f) ? p.sunMaxElev : 45.0f) - p.sunMaxElev)
@@ -875,7 +876,7 @@ void frameUpdate(float dt) {
     // 被扭曲: 晨昏残留/正午骤降/轨迹混乱; 移除后恒为太阳反相干净弧线)。
     float tm = fmodf(t + 12.0f, 24.0f);
     float moonYaw = ((tm - 12.0f) / 12.0f) * 180.0f + azOffset;
-    float elevNormM = sinf(2.0f * 3.14159265f * (tm - 6.0f) / 24.0f);
+    float elevNormM = sinf(2.0f * kPi * (tm - 6.0f) / 24.0f);
     float ampDayM = p.sunMaxElev * 0.85f;
     float ampM = ampDayM
                + (((ampDayM > 40.0f) ? ampDayM : 40.0f) - ampDayM)
@@ -895,7 +896,7 @@ void frameUpdate(float dt) {
 
     // 月光: 月相照度 (sin²(π·phase)) — 满月=1
     float ph = p.moonPhase - floorf(p.moonPhase);
-    float illum = sinf(3.14159265f * ph);
+    float illum = sinf(kPi * ph);
     illum *= illum;
     g_state.moonI = illum * smoothstepf(-0.08f, 0.06f, g_state.moonDir[1]);
     // #12675 风主令: 月光受气溶胶消光 — 浊度拉满=浓雾月轮/月光全灭
@@ -906,7 +907,7 @@ void frameUpdate(float dt) {
     g_state.moonColor[2] = 1.00f * 0.25f;
 
     // 云风向量 (0°=+Z北, 90°=+X东)
-    float wd = p.cloudWindDir * 3.14159265f / 180.0f;
+    float wd = p.cloudWindDir * kPi / 180.0f;
     g_state.cloudWindX = sinf(wd) * p.cloudWind;
     g_state.cloudWindZ = cosf(wd) * p.cloudWind;
 

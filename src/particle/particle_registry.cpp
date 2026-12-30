@@ -58,6 +58,7 @@
 #include "../main_dispatch.h"    // #15669 dump_fish: fcc::mainThreadSync
 #include "../dx11_context.h"     // #15669 dump_fish: g_dx11 (D3D11 context)
 #include <d3d11.h>               // #15669 dump_fish: ID3D11Texture2D staging 回读
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 
 
@@ -1317,7 +1318,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
             if (itD != m->defDefaults.end() || itS != m->defDefaults.end()) {
                 float dir = itD != m->defDefaults.end() ? itD->second : 300.0f;
                 float str = itS != m->defDefaults.end() ? itS->second : 0.0f;
-                float rad = dir * 3.14159265f / 180.0f;
+                float rad = dir * kPi / 180.0f;
                 cfg.extWindX = sinf(rad) * str;
                 cfg.extWindY = cosf(rad) * str;
             }

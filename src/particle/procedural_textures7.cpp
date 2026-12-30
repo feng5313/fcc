@@ -16,11 +16,12 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace ptex {
 namespace {
 
-const float PI7 = 3.14159265f;
+const float PI7 = kPi;
 
 // 周期value noise(与textures6同式 — 特征对齐前提)
 inline float vnoiseP(float x, float y, int period) {

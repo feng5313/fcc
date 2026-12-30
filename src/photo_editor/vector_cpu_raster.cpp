@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace {
 
@@ -193,7 +194,7 @@ void fillShadeOverCPU(std::vector<float>& dst, int W, int H,
                 float rel = std::atan2((float)y - ay, (float)x - ax) -
                             std::atan2(dy, dx);
                 rel = std::atan2(std::sin(rel), std::cos(rel));
-                t = (rel + 3.14159265f) / 6.28318531f;
+                t = (rel + kPi) / 6.28318531f;
                 t = std::clamp(t, 0.f, 1.f);
             }
             float c[4];
@@ -395,7 +396,7 @@ bool rasterizeVectorLayerCPU(const fcp::FcpLayerInfo& l, int canvasW, int canvas
                             float rel = std::atan2(py_ - ay, px_ - ax) -
                                         std::atan2(dy, dx);
                             rel = std::atan2(std::sin(rel), std::cos(rel));
-                            t = (rel + 3.14159265f) / 6.28318531f;
+                            t = (rel + kPi) / 6.28318531f;
                         }
                         return std::clamp(t, 0.f, 0.9999f);
                     };

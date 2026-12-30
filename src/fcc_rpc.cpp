@@ -106,6 +106,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>  // GetTempPathA (app.screenshot 默认路径)
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 #endif
 
 // ---- audio 域 — 通用文件音频播放(WAV/OGG→XAudio2) ----
@@ -1949,8 +1950,8 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
             {"waveLength", p.waveLength}, {"choppy", p.waveChoppy},
             {"choppyGain", oceanChoppyGain(p.waveChoppy)},
             {"timeSec", st.timeSec},
-            {"flowX", sinf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
-            {"flowZ", cosf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
+            {"flowX", sinf(p.flowDir * kPi / 180.0f) * p.flowSpeed},
+            {"flowZ", cosf(p.flowDir * kPi / 180.0f) * p.flowSpeed},
             {"flowOffX", foX},   // #2218 r23.zw 积分偏移 (诊断同源)
             {"flowOffZ", foZ},
             {"camHeight", (std::max)(p.camHeight,
@@ -2003,7 +2004,7 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
             // #2218: 与 dx11_ocean.cpp CBOcean 同式 — 波高已按 Hs=4σ=wh
             // 精确标定, CB 锚点=wh 本值 (旧风增益已删)
             float cbWaveHeight = p.waveHeight;
-            float fdir = p.flowDir * 3.14159265f / 180.0f;
+            float fdir = p.flowDir * kPi / 180.0f;
             float flowX = sinf(fdir) * p.flowSpeed;
             float flowZ = cosf(fdir) * p.flowSpeed;
             // #2218 采样域偏移 = r23.zw CPU 积分 (拖滑条连续; 旧 u·t

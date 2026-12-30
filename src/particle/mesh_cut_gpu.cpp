@@ -22,6 +22,7 @@
 #include "dx11_context.h"      // g_dx11 / dx11CompileShader / SAFE_RELEASE
 #include "log.h"               // dbgPrint
 #include "shader_manager.h"    // shaderMgr::getSourceCopy
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace particles {
 namespace meshcut {
@@ -568,7 +569,7 @@ static bool selfTestImpl() {
     std::vector<float> sphere;
     sphere.reserve((size_t)nTri * 24);
     auto pushV = [&](float u, float v) {
-        const float th = u * 6.2831853f, ph = v * 3.14159265f;
+        const float th = u * 6.2831853f, ph = v * kPi;
         const float x = sinf(ph) * cosf(th);
         const float y = cosf(ph);
         const float z = sinf(ph) * sinf(th);

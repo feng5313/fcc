@@ -42,9 +42,9 @@
 #include "../softbody_render.h" // getBreezeEmitMult
 #include "../viewer.h"          // #2595 harness: g_viewer.shouldExit(快照后无人值守退出)
 #include "../media_gate.h"      // #2654 媒体前台期GPU物化让路判定
+#include "../diag_flags.h"      // (refine4 P1-5) 诊断 env 开关集中注册
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <climits>
@@ -57,6 +57,7 @@
 #include <atomic>
 #include <map>       // (#2354) range UAV缓存 — 真GPU驱动partial CPU box写静默丢弃
 #include <set>       // (#2661) collectPrecEnum fullSet 枚举去重
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace particles {
 
@@ -3294,7 +3295,7 @@ void ParticleSystem::uploadEmitterData() {
             g.dirCone[2] = 0.0f;
         }
         // coneAngle始终上传 — shape控制发射位置分布, coneAngle控制速度方向扩散
-        g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
+        g.dirCone[3] = em.coneAngle * kPi / 180.0f;
         }
         // (#2919)流光·电场(sv7): dirCone.z=影响半径px(单源直传, 不经方向归一化) —
         // cs_emit出生写入粒子extra3.z, cs_phys_post电场块按强度/湿度算有效半径存extra3.w
@@ -3809,10 +3810,7 @@ void ParticleSystem::update(float dt) {
     // (env关闭=零影响; 数组静态累计, 打印后清零)
     static double s_updPh[9] = {};
     static int s_updPhN = 0;
-    static const bool s_updDbgOn = [] {
-        const char* e = getenv("FCC_UPDPDBG");
-        return e && e[0] == '1';
-    }();
+    static const bool s_updDbgOn = diag::updpdbg();   // (refine4 P1-5) 集中注册
     auto phNow = [] {
         return std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now().time_since_epoch())
@@ -4503,10 +4501,7 @@ int ParticleSystem::physWindowCalc(int& fwBurstCap) {
     // — 决定性A/B: 窗口64 vs 容量级下 phys段GPU ms是否变化, 判定成本是否线程数驱动。
     // env未设置=零影响(生产路径不变)。
     {
-        static const int s_csForce = [] {
-            const char* e = getenv("FCC_CSFORCE");
-            return e ? std::max(atoi(e), 0) : 0;
-        }();
+        static const int s_csForce = diag::csforce();   // (refine4 P1-5) 集中注册
         if (s_csForce > 0) csRange = std::min(s_csForce, maxParticles_);
     }
     return csRange;
@@ -5058,10 +5053,7 @@ void ParticleSystem::physDispatchPass(int csRange, bool wmActivePhy,
         // (#3124诊断) FCC_PHYS_SKIP=<bitmask> 跳过对应物理单元dispatch(0..7位,
         // 255=全跳) — 决定性A/B: 全跳后phys段GPU ms是否归零, 判定成本是
         // dispatch执行还是段内固定开销(绑定/测量语义)。env未设置=零影响。
-        static const int s_physSkip = [] {
-            const char* e = getenv("FCC_PHYS_SKIP");
-            return e ? std::max(atoi(e), 0) : 0;
-        }();
+        static const int s_physSkip = diag::physskip();   // (refine4 P1-5) 集中注册
         // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→post;
         //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
         // (#2919)light单元随闪电类别删除; 电场模拟在post(species/field.hlsl)
@@ -5161,7 +5153,7 @@ void ParticleSystem::emitPass(int totalEmit, int csRange, bool anyFishBio, bool 
             if (wmActivePhy && oceanAlignA_[0] > 0.5f) {
                 const weather::Params& fwp = weather::params();
                 if (fwp.flowSpeed > 0.001f) {
-                    float fd = fwp.flowDir * 3.14159265f / 180.0f;
+                    float fd = fwp.flowDir * kPi / 180.0f;
                     float fx = sinf(fd), fz = cosf(fd);
                     float fl = sqrtf(fx * fx + fz * fz);
                     if (fl > 1e-4f) {

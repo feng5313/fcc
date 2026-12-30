@@ -1305,6 +1305,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 // fs::path → UTF-8 string：由 str_convert.h 提供
 #include "str_convert.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 using namespace fcc;
 
 // 保存原始命令行（供截图模式等子模块查询日志开关 --debug/--log 等）
@@ -1676,8 +1677,9 @@ bool g_bootWarmupAllow = false;      // 同上
     //   帧核心 setWeatherLight读 (主+FS双粒子系统; 值平缓同oceanAlign模式)
     static float s_weatherLight[3] = {1.0f, 1.0f, 1.0f};
     // FS层快照桥像素buffer(debug-server诊断请求wantPx驱动的staging回读消费,
-    // 零steady态回读; 顶行序附录A#4)
-    static uint8_t* s_fsPwPx = nullptr;
+    // 零steady态回读; 顶行序附录A#4)。refine4 P0-3: vector 承接原
+    // new/delete[] 只扩不缩语义(尺寸不变不复配)。
+    static std::vector<uint8_t> s_fsPwPx;
     static int s_fsPwPxSize = 0;
     // 粒子系统就绪判定(分帧收尾完成)
     // (#3313) 粒子域函数化: 原 lambda 纯搬运为文件级函数
@@ -1828,8 +1830,8 @@ static PwResult runParticleFrameDX(int particleW, int particleH, float particleD
                     }
                     // roll光源方位(0°=左/90°=顶部/180°=右/270°=下);
                     // pitch 0°=正面全亮(z大)/90°=方向侧光(z→0)
-                    const float rr = roll * 3.14159265f / 180.0f;
-                    const float pr = pitch * 3.14159265f / 180.0f;
+                    const float rr = roll * kPi / 180.0f;
+                    const float pr = pitch * kPi / 180.0f;
                     float lx = -cosf(rr), ly = sinf(rr);
                     float lz = cosf(pr) * 0.85f;
                     float lLen = std::sqrt(lx * lx + ly * ly + lz * lz);
@@ -1900,15 +1902,14 @@ static PwResult runParticleFrameDX(int particleW, int particleH, float particleD
                 r.fsH = fsh;
                 int fsNeed = fsw * fsh * 4;
                 if (fsNeed > s_fsPwPxSize) {
-                    delete[] s_fsPwPx;
-                    s_fsPwPx = new uint8_t[fsNeed];
+                    s_fsPwPx.assign((size_t)fsNeed, 0);
                     s_fsPwPxSize = fsNeed;
                 }
                 // 诊断快照请求(debug-server FS帧桥)驱动本帧staging回读+publish;
                 // 无请求wantPixels=false → 零CPU回读纯SRV直通(规范§0)
                 bool wantPx = g_fsFrameWant.exchange(false);
                 r.fsRendered = particles::g_particleUI->renderFsToPixels(
-                    s_fsPwPx, fsw, fsh, particleDt, g_dx11.width, g_dx11.height, wantPx);
+                    s_fsPwPx.data(), fsw, fsh, particleDt, g_dx11.width, g_dx11.height, wantPx);
                 coreTag("fs-pass");
                 if (r.fsRendered) {
                     if (particles::g_particleSystemFS) {
@@ -1919,7 +1920,7 @@ static PwResult runParticleFrameDX(int particleW, int particleH, float particleD
                             fsSrv)
                             r.fsSrv = fsSrv;
                     }
-                    if (wantPx) fsFramePublish(s_fsPwPx, fsw, fsh);  // FS层快照发布(顶行序)
+                    if (wantPx) fsFramePublish(s_fsPwPx.data(), fsw, fsh);  // FS层快照发布(顶行序)
                 }
             }
 
@@ -2960,7 +2961,7 @@ static void frameImg3dStep(bool doRender, bool contentReady, bool mediaReady,
                     + (std::max)(32.0f, imgShPx * psx);
         float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f
                     + (std::max)(32.0f, imgShPx * psy);
-        float prad = vacc::rotation() * 3.14159265f / 180.0f;
+        float prad = vacc::rotation() * kPi / 180.0f;
         float pcR = cosf(prad), psR = sinf(prad);
         float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
                         -pcR * phw - psR * phh, -pcR * phw + psR * phh};
@@ -4298,7 +4299,7 @@ static void frameOceanAlignStep() {
                 // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
                 //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
                 {
-                    float fd = wp.flowDir * 3.14159265f / 180.0f;
+                    float fd = wp.flowDir * kPi / 180.0f;
                     oa[8] = sinf(fd);
                     oa[9] = cosf(fd);
                     float peakLen = (std::max)(wp.waveLength, 4.0f);
@@ -4498,7 +4499,7 @@ static void frameSwayOrnStep(bool doRender, bool contentReady, unsigned dbgSkip,
                             gDx = sinf(ang);
                             gDy = cosf(ang);
                         } else {
-                            float ang = g_config.windDirection * 3.14159265f / 180.0f;
+                            float ang = g_config.windDirection * kPi / 180.0f;
                             gDx = sinf(ang);
                             gDy = -cosf(ang);
                         }
@@ -5196,7 +5197,7 @@ static void frameParticleRunStep(bool contentReady, bool doRender, double curTim
             const float vsyW = (float)g_dx11.height /
                                (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
             // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
-            const float rRadW = vacc::rotation() * 3.14159265f / 180.0f;
+            const float rRadW = vacc::rotation() * kPi / 180.0f;
             const float imgHScr = vacc::dimsLoaded()
                 ? vacc::scale() * (vacc::baseW() * fabsf(sinf(rRadW)) +
                                    vacc::baseH() * fabsf(cosf(rRadW)))

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <algorithm>
 #include <vector>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace ptex {
 
@@ -277,14 +278,14 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + (uint32_t)variant * 97u + 13u);
     const float inv = 2.0f / (float)sz;
-    const float PI = 3.14159265f;
+    const float PI = kPi;
     const float TAU = 6.2831853f;
 
     auto softLine = [](float d, float halfW) -> float {
         return clamp01(1.0f - d / std::max(0.001f, halfW));
     };
     auto fold60 = [](float ang) -> float {
-        const float PI = 3.14159265f, TAU = 6.2831853f;
+        const float PI = kPi, TAU = 6.2831853f;
         float a = ang;
         a = fmodf(a, TAU); if (a < 0) a += TAU;
         a = fmodf(a, PI / 3.0f);
@@ -292,7 +293,7 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
         return a;
     };
     auto hexRadius = [](float ang) -> float {
-        const float PI = 3.14159265f, TAU = 6.2831853f;
+        const float PI = kPi, TAU = 6.2831853f;
         float a = ang;
         a = fmodf(a, TAU); if (a < 0) a += TAU;
         a = fmodf(a, PI / 3.0f);
@@ -1084,7 +1085,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
     }
 
     auto fold60 = [](float ang) -> float {
-        const float PI = 3.14159265f, TAU = 6.2831853f;
+        const float PI = kPi, TAU = 6.2831853f;
         float a = ang;
         a = fmodf(a, TAU); if (a < 0) a += TAU;
         a = fmodf(a, PI / 3.0f);
@@ -1238,7 +1239,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 } else {
                     // --- 幻晶雪: 曼陀罗 — 主臂+30°辅臂+外环+六角核环 (紫青极光) ---
                     // 辅臂系: 折叠到30°方向
-                    float b6 = fabsf(fmodf(ang, 3.14159265f / 3.0f) - 3.14159265f / 6.0f);
+                    float b6 = fabsf(fmodf(ang, kPi / 3.0f) - kPi / 6.0f);
                     float alongS = rPx * cosf(b6), sideS = rPx * sinf(b6);
                     // 主臂 0.38 (宽2.2→0.7)
                     float armEnd = 0.38f * halfPx;

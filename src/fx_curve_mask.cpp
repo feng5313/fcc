@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "main_dispatch.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace fxcurvemask {
 namespace {
@@ -674,7 +675,7 @@ ImageMap currentImageMap(Slot slot) {
     m.centerY = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
     m.dispW = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
     m.dispH = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float rad = g_viewer.rotation * kPi / 180.0f;
     m.cosR = cosf(rad);
     m.sinR = sinf(rad);
     m.useMask = 1.0f;

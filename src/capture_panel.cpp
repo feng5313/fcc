@@ -43,6 +43,7 @@
 #include <shobjidl.h>  // IFileOpenDialog(FOS_PICKFOLDERS, 现代选目录方式)
 #include "watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
 #include "platform_win32.h"  // g_hwnd: 对话框owner(顶置模式不被主窗盖住)
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace capture {
 namespace {
@@ -198,7 +199,7 @@ void renderIndicator() {
         float hw = v.baseW * v.scale * 0.5f;
         float hh = v.baseH * v.scale * 0.5f;
         if (v.isRotated90()) std::swap(hw, hh);
-        float rad = v.rotation * 3.14159265f / 180.0f;
+        float rad = v.rotation * kPi / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bw = hw * c + hh * s, bh = hw * s + hh * c;
         cx = icx + bw - 144.0f;  // 距图片右缘内缩(#2311风主指示: 左移80px)

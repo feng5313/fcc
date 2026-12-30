@@ -23,11 +23,12 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace particles {
 namespace {
 
-const float PI = 3.14159265f;
+const float PI = kPi;
 
 inline void pushTri(std::vector<uint32_t>& idx, uint32_t a, uint32_t b, uint32_t c) {
     idx.push_back(a); idx.push_back(b); idx.push_back(c);

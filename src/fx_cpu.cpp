@@ -16,6 +16,7 @@ using namespace colorutil;
 #include "str_convert.h"      // fcc::utf8ToPath(Unicode 安全路径)
 #include "log.h"              // LOGW(sidecar解析失败诊断)
 #include "curve.h"  // sampleClosedCurve (CR采样/isRect直角化, 与编辑/看图同口径)
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace fxcpu {
 namespace {
@@ -771,7 +772,7 @@ bool rotateFlipRGBA(std::vector<uint8_t>& buf, int& w, int& h, float rotDeg, boo
     if (norm < 0.f) norm += 360.f;
     if (!flipH && norm == 0.f) return false;   // 无显示变换
 
-    float rad = norm * 3.14159265358979f / 180.f;
+    float rad = norm * kPi / 180.f;
     float rc = cosf(rad), rs = sinf(rad);
     int ow = (int)(std::fabs((float)w * rc) + std::fabs((float)h * rs) + 0.5f);
     int oh = (int)(std::fabs((float)w * rs) + std::fabs((float)h * rc) + 0.5f);

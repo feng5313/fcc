@@ -768,7 +768,7 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
     T[12] = fboW * 0.5f + offX;
     T[13] = fboH * 0.5f + offY;
 
-    float rad = rotDeg * 3.14159265358979f / 180.0f;
+    float rad = rotDeg * kPi / 180.0f;
     float rc = cosf(rad), rs = sinf(rad);
     render::Mat4 R;
     for (int i = 0; i < 16; ++i) R[i] = 0.0f;
@@ -2932,7 +2932,7 @@ static void svgJsPointerEvent(const inputcore::Event& ev) {
         (inputcore::drag(VK_LBUTTON).down || inputcore::drag(VK_RBUTTON).down ||
          inputcore::drag(VK_MBUTTON).down))
         return;
-    const float PI = 3.14159265358979f;
+    const float PI = kPi;
     const SvgJsHitLayer* hl = nullptr;
     const ViewerVecCacheEntry::JsHit* hit = nullptr;
     float qx = 0, qy = 0;
@@ -4206,7 +4206,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
             // 视野宽度的权衡 — 小FOV边缘畸变小, 大FOV视野大但rectilinear拉伸感强。
             // 末两参: eyeHalf(占位, 未用) + outProj(输出投影,
             // 圆柱模式转动视角畸变恒定)。
-            const float kDeg2Rad = 3.14159265f / 180.0f;
+            const float kDeg2Rad = kPi / 180.0f;
             float tanHalf = tanf(g_config.vrFovDeg * 0.5f * kDeg2Rad);
             render::g_backend->setVrViewParams(
                 (int)vrProj, v.vrYaw, v.vrPitch, tanHalf, 1.5707964f,
@@ -4290,7 +4290,7 @@ bool viewerImageAreaScreen(float& l, float& t, float& r, float& b) {
     float cy = v.screenH * 0.5f + v.offsetY;
     float halfW = v.baseW * v.scale * 0.5f;
     float halfH = v.baseH * v.scale * 0.5f;
-    float rad = (float)v.rotation * 3.14159265f / 180.0f;
+    float rad = (float)v.rotation * kPi / 180.0f;
     float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
     float bbW = halfW * c + halfH * s;
     float bbH = halfW * s + halfH * c;
@@ -6828,6 +6828,7 @@ static void rfImGuiRenderEnd(ImFont* uiFont) {
 // ── 音乐封面显示（封面完全由插件 display override 提供，
 //    fcc.jpg 作为封面列表项由插件管理，切歌期间保持旧封面直到新封面一次性推送）──
 #include "stb_image.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 
 // 音乐模式：固定显示宽度，高度随封面宽高比变化

@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace weather {
 
@@ -106,7 +107,7 @@ struct Params {
     // fovV 弧度单一来源: 消费方=dx11_ocean CB/dx11_sky CB(×3)/
     // dx11_ripples(×2)/main_dx11 粒子对齐链 (替换全部 62° 硬编码)
     float fovVRad() const {
-        return camFov * 3.14159265f / 180.0f;
+        return camFov * kPi / 180.0f;
     }
     bool oceanWireframe = false;   // #2180 风主令: 海洋mesh线框叠加显示 (网格几何调试)
     float waterShallowR = 0.20f;   // 浅水色

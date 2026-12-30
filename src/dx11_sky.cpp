@@ -92,7 +92,7 @@ ImageXform makeImageXform() {
     m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
     m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
     m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float rad = g_viewer.rotation * kPi / 180.0f;
     m.cosR = cosf(rad);
     m.sinR = sinf(rad);
     m.ok = true;
@@ -861,7 +861,7 @@ static void ensureMicroBuf() {
             std::uniform_real_distribution<float> U(0.f, 1.f);
             for (auto& s : stars) {
                 float z = 2.f * U(rng) - 1.f;
-                float a = 2.f * 3.14159265f * U(rng);
+                float a = 2.f * kPi * U(rng);
                 float r = sqrtf(std::max(0.f, 1.f - z * z));
                 s.d[0] = r * cosf(a); s.d[1] = z; s.d[2] = r * sinf(a);
                 s.rank = U(rng);
@@ -870,7 +870,7 @@ static void ensureMicroBuf() {
                 float az = atan2f(s.d[0], s.d[2]);
                 float el = asinf(std::max(-1.f, std::min(1.f, s.d[1])));
                 int cx = (int)((az / 6.2831853f + 0.5f) * kMicroGX) & (kMicroGX - 1);
-                int cy = (int)((el / 3.14159265f + 0.5f) * kMicroGY);
+                int cy = (int)((el / kPi + 0.5f) * kMicroGY);
                 cy = std::max(0, std::min(kMicroGY - 1, cy));
                 s.cell = cy * kMicroGX + cx;
             }
@@ -942,11 +942,11 @@ static void ensureMicroBuf() {
 struct PlanetDef { float lon0, periodDays, amp, betaInc, betaNode; int colorIdx; };
 static const PlanetDef kPlanets[] = {
     { 52.0f,   8.0f,  3.2f,  0.0f,          0.0f,  2},  // 金星 (贴黄道, 晨星)
-    { 68.0f,  20.0f,  1.1f, -5.0f * 3.14159265f / 180.0f,
+    { 68.0f,  20.0f,  1.1f, -5.0f * kPi / 180.0f,
                                   -1.0f,  3},                 // 火星 (弧下 ~5°)
-    { 84.0f,  60.0f,  2.2f, -9.0f * 3.14159265f / 180.0f,
+    { 84.0f,  60.0f,  2.2f, -9.0f * kPi / 180.0f,
                                   -1.0f,  1},                 // 木星 (弧下 ~9°)
-    {106.0f, 120.0f,  1.0f, -13.0f * 3.14159265f / 180.0f,
+    {106.0f, 120.0f,  1.0f, -13.0f * kPi / 180.0f,
                                   -1.0f,  2},                 // 土星 (弧下 ~13°)
 };
 
@@ -1093,8 +1093,8 @@ static void ensureStarBuf() {
     for (int i = 0; i < n; i++) {
         const StarDef& s = kStars[i];
         stars[i].con = kStarCon[i];
-        float ra = s.raH * 3.14159265f / 12.0f;
-        float dec = s.dec * 3.14159265f / 180.0f;
+        float ra = s.raH * kPi / 12.0f;
+        float dec = s.dec * kPi / 180.0f;
         float cd = cosf(dec);
         // 赤道系: x=cos(dec)cos(ra), y=cos(dec)sin(ra), z=sin(dec)
         float ex = cd * cosf(ra), ey = cd * sinf(ra), ez = sinf(dec);
@@ -1110,7 +1110,7 @@ static void ensureStarBuf() {
         float az = atan2f(stars[i].d[0], stars[i].d[2]);
         float el = asinf(std::max(-1.f, std::min(1.f, stars[i].d[1])));
         int cx = (int)((az / 6.2831853f + 0.5f) * kStarGX) & (kStarGX - 1);
-        int cy = (int)((el / 3.14159265f + 0.5f) * kStarGY);
+        int cy = (int)((el / kPi + 0.5f) * kStarGY);
         cy = std::max(0, std::min(kStarGY - 1, cy));
         stars[i].cell = cy * kStarGX + cx;
     }
@@ -3021,6 +3021,7 @@ std::string cloudTrailFieldStats() { return trailFieldStatsJson(); }
 //   weather.cloudTrailDebug (bool) 青=种子线轨迹(2s渐隐) 白点=本帧stamps
 //   黄圈=带半径目标 L=|滑条|×图宽/2 (云带应从无限细线渐渐渐宽到黄圈处) ──
 #include "imgui.h"
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 void drawTrailDebugOverlay() {
     // env 惰性注册 (首次调用注册一次)
     static bool s_envDone = false;
@@ -3746,8 +3747,8 @@ const char* cloudProbeJson() {
         d.timeSec, d.swapT, d.blend, d.ageShow, d.cycleDur, windAz, altM,
         packGloom, packSunT, packAmb, packGnd, packSun);
     for (int i = 0; i < 9 && n > 0 && n < (int)sizeof(buf) - 700; i++) {
-        const float el = kEl[i / 3] * 3.14159265f / 180.0f;
-        const float az = (windAz + kAzOff[i % 3]) * 3.14159265f / 180.0f;
+        const float el = kEl[i / 3] * kPi / 180.0f;
+        const float az = (windAz + kAzOff[i % 3]) * kPi / 180.0f;
         const float rd[3] = { sinf(az) * cosf(el), sinf(el), cosf(az) * cosf(el) };
         const float rdy = (rd[1] > rdyFloor) ? rd[1] : rdyFloor;
         // 探针域中心 = oct(rd) texel
@@ -4809,7 +4810,7 @@ static void fillSkyComposite(const ImageXform& xf, const weather::Params& p,
         // 月亮 (weather独立公式) tod 增加均向右 → 行星沿 λ+ 走 = 与日月反向。
         // 现 λ 随游戏天递减: 行星沿弧向右下 = 与日月西移同向 (观感一致优先
         // — 本黄道本为锚定入画的虚构弧, 非真实天文黄道)
-        const float epsE = 23.44f * 3.14159265f / 180.0f;
+        const float epsE = 23.44f * kPi / 180.0f;
         float gDays;
         if (p.cycleSpeed > 0.01f)
             gDays = (float)(st.timeSec * p.cycleSpeed / 1440.0);
@@ -4821,7 +4822,7 @@ static void fillSkyComposite(const ImageXform& xf, const weather::Params& p,
             // 0.36.24 递增方向反了; 上轮 Rᵀ 翻转推导有误, 观感基准=与日月
             // 西移同向, 递减才正确)
             float lam = (kPlanets[i].lon0 - 360.0f * gDays / kPlanets[i].periodDays)
-                        * 3.14159265f / 180.0f;
+                        * kPi / 180.0f;
             // #2100六轮 轨道倾角: β=sin(λ-node)·inc → 黄道坐标(λ,β)直角化
             // 后转赤道系 (绕x轴 -ε), 行星轨迹散开成黄道带 4 条弧
             float beta = sinf(lam - kPlanets[i].betaNode) * kPlanets[i].betaInc;
@@ -4853,8 +4854,8 @@ static void fillSkyComposite(const ImageXform& xf, const weather::Params& p,
         // (黄经79.5°, 黄纬63.3°=90°-26.7°)。与行星方向同链: 黄道系→
         // 赤道系(同上式)→kStarAlign·kPlanetAlign 锚定→Rᵀ 挂天球随转。
         {
-            const float iS = 26.7f * 3.14159265f / 180.0f;
-            const float lS = 79.5f * 3.14159265f / 180.0f;
+            const float iS = 26.7f * kPi / 180.0f;
+            const float lS = 79.5f * kPi / 180.0f;
             const float nEcl[2][3] = {
                 { 0.0f, 0.0f, 1.0f },                                   // 木: 黄道面法向
                 { sinf(iS) * cosf(lS), sinf(iS) * sinf(lS), cosf(iS) },  // 土: 自转轴北极
@@ -5001,8 +5002,8 @@ static void skyLightAndDraw(const ImageXform& xf, const weather::Params& p,
         const float wMag = std::hypot(s_diag.realWind[0], s_diag.realWind[1]);
         static const float kThetaDeg[6] = {5, 15, 30, 45, 60, 85};
         for (int i = 0; i < 6; i++) {
-            float s = std::sin(kThetaDeg[i] * 3.1415926f / 180.0f);
-            s_diag.omega[i] = wMag * s * s / altB * (180.0f / 3.1415926f);
+            float s = std::sin(kThetaDeg[i] * kPi / 180.0f);
+            s_diag.omega[i] = wMag * s * s / altB * (180.0f / kPi);
         }
         s_diag.shearRatio = s_diag.omega[5] / std::max(s_diag.omega[0], 1e-4f);
         s_diag.anchorErrShow = (s_showT > 0) ? (cb.ageShow + s_showT - st.timeSec) : 0.0;

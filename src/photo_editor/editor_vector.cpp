@@ -30,6 +30,7 @@
 #include <list>             // (#3363) AnimVecSlot::ownedSynth — JS活性同步节点稳定
 #include <unordered_set>   // (#3363) miss建槽 live 指针过滤
 #include <deque>           // (#3385) s_animVecSlots 容器: push_back分段存储不迁移元素
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 
 namespace editor {
 
@@ -595,7 +596,7 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
 // → butt平端/square外延r/round扇形/miter尖/bevel弦/miterlimit截断/dash端点
 // 全部解析精确(替代dab链圆头双端近似)。仅SVG曲线(st.svg=1)走本链;
 // fcc自绘曲线保持dab链压感语义零回归。
-static const float kBandPi = 3.14159265358979f;
+static const float kBandPi = kPi;
 
 static inline ImVec2 bandPerp(const ImVec2& d) { return ImVec2(-d.y, d.x); }
 static inline ImVec2 bandDir(const ImVec2& a, const ImVec2& b) {
@@ -1328,7 +1329,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                             // 消除atan2分支线处的水平硬接缝)
                             float rel = std::atan2(py_ - ay, px_ - ax) - std::atan2(dy, dx);
                             rel = std::atan2(std::sin(rel), std::cos(rel));
-                            t = (rel + 3.14159265f) / 6.28318531f;
+                            t = (rel + kPi) / 6.28318531f;
                         }
                         return std::clamp(t, 0.f, 0.9999f);
                     };
@@ -1707,7 +1708,7 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
     float target = out.rasterScale;
     if (fboW > 0 && fboH > 0 && show > 1.f) {
         // 视口四角 → 画布坐标(逆 buildCanvasLayerShowMVP: p=c+Rinv(s-fbo/2-off)/show)
-        const double rad = (double)viewRot * 3.14159265358979323846 / 180.0;
+        const double rad = (double)viewRot * kPi / 180.0;
         const float rc = (float)std::cos(rad), rsin = (float)std::sin(rad);
         const float cx0 = (float)fboW * 0.5f + viewOffX;
         const float cy0 = (float)fboH * 0.5f + viewOffY;
@@ -2775,8 +2776,8 @@ static void geodbgStarCheck(int curveIdx, double t,
                              (float)((double)px[i].x - cx));
         if (i) {
             float d = a - prevA;
-            while (d > 3.14159265f) d -= 6.28318531f;
-            while (d < -3.14159265f) d += 6.28318531f;
+            while (d > kPi) d -= 6.28318531f;
+            while (d < -kPi) d += 6.28318531f;
             if (d < -0.02f) {
                 viol++;
                 if (firstIdx < 0) { firstIdx = (int)i; firstRev = d; }

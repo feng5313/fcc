@@ -21,6 +21,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_SYNTHESIS_H
+#include "math_const.h"   // refine4 P1-4: PI 常量单源
 #endif
 
 namespace fccedit {
@@ -1188,7 +1189,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
     if (work.lines.empty()) return;
     GlyphSource src;
     gsInit(src, work);
-    const float PI = 3.14159265f;
+    const float PI = kPi;
     const float shadowDx = std::cos(work.shadowAngleDeg * PI / 180.f) * work.shadowDistPx;
     const float shadowDy = std::sin(work.shadowAngleDeg * PI / 180.f) * work.shadowDistPx;
     const int outlineR = (int)(work.outlineWidthPx + 0.5f);
