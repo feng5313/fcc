@@ -40,8 +40,6 @@ full use of it.
 
 - **本软件为非商用免费开源软件**，采用 PolyForm Noncommercial License 1.0.0 授权：个人学习研究、私人娱乐、业余爱好及慈善/教育/科研/公益等非商业用途免费使用；**商业用途须获得作者书面授权**。完整条款见 [LICENSE](./LICENSE)。
   **This software is free and open source for noncommercial use**, licensed under the PolyForm Noncommercial License 1.0.0: free for personal study, research, private entertainment, hobby projects, and charitable/educational/research organizations; **commercial use requires a separate written license from the author**. Full terms: [LICENSE](./LICENSE).
-- **自愿捐赠**：软件完全免费，无任何付费义务；您可通过支付宝或 PayPal 自愿捐赠支持本项目，捐赠无任何回报或权益。
-  **Voluntary donations**: the software is completely free with no payment obligation; you may voluntarily donate via Alipay or PayPal to support the project. Donations carry no rewards or benefits.
 - **风险自担**：本软件按「现状」提供，不附带任何明示或默示担保；使用者须自行承担运行本软件的一切风险与后果。
   **Use at your own risk**: provided "as is" without any express or implied warranty; users bear all risks and consequences of running this software.
 - **隐私政策**：见 [Privacy-Policy.md](./Privacy-Policy.md)。
@@ -57,6 +55,3 @@ full use of it.
 - `assets/` 内的演示照片、示意图与视频由作者拍摄/制作；其中天体贴图、音效等随软件分发的素材来源与许可见上述第三方许可清单。
   The demo photo, sketches, and videos under `assets/` were taken/produced by the author; sources and licenses of the assets shipped with the software (celestial maps, sound clips, etc.) are listed in the third-party licenses document above.
 
-
-## ⚠️ 开发中，永久免费。 **
-## **Under development — permanently free.**
