@@ -287,11 +287,20 @@ static void makeThemeSurfacesOpaque(ImVec4* colors) {
         colors[col].w = 1.0f;
 }
 
+// (#4319) 风主令：任何弹窗/导航都不压暗背景（ImGui Dark 默认 Modal 0.35、
+// NavWindowing 0.20 半透明黑遮罩，过时做法）。快照阶段归零 → 默认主题恢复路径、
+// 自定义主题派生路径、applyUITheme 显式置零三处基准一致。
+static void makeThemeNoDimBackground(ImVec4* colors) {
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.0f);
+    colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0, 0, 0, 0.0f);
+}
+
 void saveDefaultUITheme() {
     const ImVec4* colors = ImGui::GetStyle().Colors;
     for (int i = 0; i < ImGuiCol_COUNT; i++)
         s_defaultThemeColors[i] = colors[i];
     makeThemeSurfacesOpaque(s_defaultThemeColors);
+    makeThemeNoDimBackground(s_defaultThemeColors);
     s_defaultThemeSaved = true;
 }
 
@@ -304,6 +313,7 @@ void restoreDefaultUITheme() {
         // 未保存过快照（理论上不会发生）：直接用 ImGui 内置 Dark 主题
         ImGui::StyleColorsDark();
         makeThemeSurfacesOpaque(ImGui::GetStyle().Colors);
+        makeThemeNoDimBackground(ImGui::GetStyle().Colors);
     }
 }
 
@@ -519,8 +529,8 @@ static void applyUITheme() {
     colors[ImGuiCol_DragDropTarget] = withA(clampV(mix(accentLight, ImVec4(1, 1, 1, 1), 0.3f)), acAlpha);
     colors[ImGuiCol_NavCursor] = withA(grabCol, acAlpha);
     colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1, 1, 1, 0.7f);
-    colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0, 0, 0, 0.5f);
-    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.0f);  // 风主令：弹窗不压暗图片
+    colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0, 0, 0, 0.0f);
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.0f);  // 风主令：弹窗不压暗图片(#4299/#4319)
     colors[ImGuiCol_UnsavedMarker] = s_defaultThemeColors[ImGuiCol_UnsavedMarker];
 }
 
