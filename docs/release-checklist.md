@@ -100,22 +100,19 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ---
 
-## 7. 付费体系发布节（2026-10-20 更新；付费方式：仅年度付费）
+## 7. 捐赠体系发布节（2026-12-31 更新；开源 MIT + 自愿捐赠，无计费）
 
-> 适用于任何包含付费体系（src/pay/、tools/paycrypt、seal 流程）的发布。
-> 付费方式实况（2026-11-27 更新，事务#2877）：**仅年付**，固定 18.00（CNY/USD 1:1）；
-> **通道无选择页、全自动决策（风主钦定）**：当且仅当 地址为中国大陆 且
-> 界面语言=简体中文 → 支付宝（人民币区 ¥18.00/年），其余一律 PayPal
-> （美元区 $18.00/年）——打开对话框即确认页；月付/结清/顶格
-> 方案、首月礼遇入口与奖励（崩溃奖励/加星免计费）机制已按风主令移除；提前付费
-> =捐赠（有机会获不计费使用时长，倍率纯内部）：跨度 >2 年→本机本账户永久停止
-> 计费，≤2 年→暂停计费 N 天后恢复；超过一年需多次付费（每次固定一年金额）。
+> 适用于任何包含捐赠模块（src/pay/、tools/paycrypt、seal 流程）的发布。
+> 模型实况（2026-12-31，开源化改造）：fcc 主体为 **MIT 开源免费**，
+> **无任何计费/付费义务**；捐赠完全**自愿**，捐赠无任何回报/权益
+> （原"提前付费赠送免费时长"等权益表述全部删除）。
+> 通道：支付宝 / PayPal，金额自愿。捐赠模块代码仍密封保护（seal 流程不变）。
 > 事件驱动模型（#10811）：Working 页两按钮「取消支付/我已完成支付」，任一点击
 > 触发一次真实检测；未点击不自动轮询/无脑重试；单次通道故障即豁免（30 天延迟
-> 提醒）。注册表键 = HKCU\Software\FanSeeSee（计费/文件关联均挂此键，值名 pay）。
+> 提醒）。注册表键 = HKCU\Software\FanSeeSee（文件关联等挂此键，值名 pay）。
 > 通道实况（2026-10-20 更新）：PayPal = **托管按钮+PDT 验真唯一形态**（Orders API
 > client_id/secret 通道已按作者要求移除）：webscr 收款 + return=127.0.0.1 回跳捕获
-> tx + cmd=_notify-synch 官方验真四重校验 Completed/mc_gross=18.00/USD/invoice 后
+> tx + cmd=_notify-synch 官方验真四重校验 Completed/USD/invoice 后
 > 落账；hosted_button_id 与 pdt_identity_token 均内嵌默认值（作者 paypal.com 实际
 > 配置；token 仅交易查询权限泄露无害），`FCC_PAY_CREDS_FILE` JSON 可覆盖；token
 > 缺失时诚实 Fail 绝不落账。支付宝当面付 = precreate 出码 + 按钮触发单次
@@ -183,13 +180,11 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ### 7.6 LICENSE 与文档
 
-- [ ] LICENSE 中英文条款逐条严格一致（第二条 2.1~2.7：后付费/金额以付费界面
-  为准/提前付费捐赠+随机倍率免费时长（UI 不提倍率，LICENSE 保持泛化表述）；
-  6.4 中英不一致以中文为准）；金额与倍率语义与 `src/pay/pay_core.cpp`
-  实现一致（年费 1800 分、drawBonusMult 2~5=纯内部随机，捐赠跨度>2年=永久
-  停止计费/≤2年=暂停计费，UI 文案按风主 #10877 定稿）
+- [ ] LICENSE = MIT License 全文（开源免费，无计费条款）；文档中不得残留
+  后付费/免费时长/权益类表述；捐赠表述统一为"自愿捐赠、无回报/权益"
 - [ ] AGENTS.md / pay_stub.h 文件头 / paycrypt --help 三处
-  AI 协作协议声明一致（docs/pay.md 已作废删除，2026-10-20）
+  AI 协作协议声明一致（开源 MIT；捐赠模块仍加密保护，AI 不得篡改/绕过
+  捐赠与保护逻辑）
 - [ ] 第三方许可：`3rd/THIRD_PARTY_LICENSES.md` 与实际链接/分发组件一致
   （新增 3rd 组件、`res/` 素材或 plugins 时同步更新清单与许可全文；
   LGPL 组件 LibRaw/libmpv 的源码获取说明有效）

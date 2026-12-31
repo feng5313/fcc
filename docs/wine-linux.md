@@ -92,7 +92,7 @@ DWM 交互（`DwmFlush` 等）：项目未使用（合成交给 DComp/UPLW），
 | 录屏/AV1 硬编（`capture_recorder.cpp`） | 经 `avif_hw_mf` 抽象 | 同 §3.2：硬件枚举失败→软编回退，可用但慢 |
 | 自更新/安装器（`updater.cpp`/`self_installer.cpp`） | WinHTTP + 注册表 + .lnk | WinHTTP 完整支持；.lnk/开始菜单写入 wine 虚拟开始菜单；Linux 下建议目录解压运行（绿色化，P2 文档） |
 | 崩溃报告（`crash_report.cpp`） | `MiniDumpWriteDump`(dbghelp) + 向量异常 | wine dbghelp 有 minidump 实现，可用性一般但不崩溃 |
-| 许可/付费（`pay/`） | `MachineGuid` 注册表 + C:\ 卷序列号 | wine prefix 自动生成 MachineGuid、GetVolumeInformation 可用 → 授权机制在 wine 下工作。**LICENSE 约束：不修改付费逻辑** |
+| 捐赠模块（`pay/`） | `MachineGuid` 注册表 + C:\ 卷序列号 | wine prefix 自动生成 MachineGuid、GetVolumeInformation 可用 → 捐赠模块在 wine 下工作。**捐赠模块密封保护：不得篡改/绕过** |
 | UI 自动化（`ui_automation.cpp`） | UI Automation | wine 无 UIA → 自动化测试接口失效（仅测试用途，不影响用户功能） |
 | 网络（`net/net_http.cpp`） | WinHTTP/WinINET | 完整支持 |
 

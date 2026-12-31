@@ -36,12 +36,14 @@ full use of it.
 
 ---
 
-## ⚖️ 用户协议 / User Agreement
+## ⚖️ 开源许可 / License
 
-- **本软件并非免费**，完整条款见 [LICENSE](./LICENSE)（《用户协议》）。
-  **This software is NOT free.** Full terms: [LICENSE](./LICENSE).
-- **风险自担**：本软件按「现状」提供，不附带任何明示或默示担保；使用者须自行承担运行本软件的一切风险与后果。不得使用软件内未提供的沟通方式打扰作者。
-  **Use at your own risk**: provided "as is" without any express or implied warranty; users bear all risks and consequences of running this software. Do not contact the author through channels not provided within the software.
+- **本软件为开源免费软件**，采用 MIT License 授权，完整条款见 [LICENSE](./LICENSE)。
+  **This software is free and open source**, licensed under the MIT License. Full terms: [LICENSE](./LICENSE).
+- **自愿捐赠**：软件完全免费，无任何付费义务；您可通过支付宝或 PayPal 自愿捐赠支持本项目，捐赠无任何回报或权益。
+  **Voluntary donations**: the software is completely free with no payment obligation; you may voluntarily donate via Alipay or PayPal to support the project. Donations carry no rewards or benefits.
+- **风险自担**：本软件按「现状」提供，不附带任何明示或默示担保；使用者须自行承担运行本软件的一切风险与后果。
+  **Use at your own risk**: provided "as is" without any express or implied warranty; users bear all risks and consequences of running this software.
 - **隐私政策**：见 [Privacy-Policy.md](./Privacy-Policy.md)。
   **Privacy policy**: see [Privacy-Policy.md](./Privacy-Policy.md).
 
@@ -56,5 +58,5 @@ full use of it.
   The demo photo, sketches, and videos under `assets/` were taken/produced by the author; sources and licenses of the assets shipped with the software (celestial maps, sound clips, etc.) are listed in the third-party licenses document above.
 
 
-## ⚠️ 开发中，限时免费。 **
-## **Under development — free for a limited time.**
+## ⚠️ 开发中，永久免费。 **
+## **Under development — permanently free.**

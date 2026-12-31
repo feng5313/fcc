@@ -259,7 +259,7 @@ StructuredBuffer、Append/ConsumeBuffer、UAV 计数、字节地址寻址等特�
 - 渲染：**Metal**（或 MoltenVK）+ DXC→MSL；UIKit/SwiftUI 外壳。
 - 沙盒文件模型（Files app/Share Extension 集成）；触摸手势替代鼠标/键盘。
 - **LuaJIT 无 JIT**：解释器模式性能降级 2–5×（备选 Lua 5.4，需 API 迁移评估）。
-- App Store 审核约束（付费体系 LICENSE 兼容、无后台常驻——壁纸/音乐模式重新定义）。
+- App Store 审核约束（开源 MIT 许可兼容、无后台常驻——壁纸/音乐模式重新定义）。
 - 工作量估算：**4–6 人月**（含 iOS 特有适配与审核打磨）。
 
 ---

@@ -2,8 +2,8 @@
 
 - 版本 / Version: 1.0
 - 生效日期 / Effective: 2026-11-08
-- 本政策与《用户协议》（[LICENSE](./LICENSE)）配套，构成您与作者之间关于个人信息处理的完整约定。
-- This policy accompanies the User Agreement ([LICENSE](./LICENSE)) and governs the processing of your personal information.
+- 本政策与开源许可（MIT，[LICENSE](./LICENSE)）配套，说明您与作者之间关于个人信息处理的事项。
+- This policy accompanies the open-source license (MIT, [LICENSE](./LICENSE)) and describes the processing of your personal information.
 - 中英文本不一致时，以中文版为准。/ The Chinese text prevails in case of any inconsistency.
 
 ---
@@ -32,7 +32,7 @@
 | 用户设置 | `%LOCALAPPDATA%\fcc\fcc.json` | 界面/显示/交互偏好、更新开关、AI 助手配置（若您填写：API 地址、提示词历史；API 密钥经 Windows DPAPI 当前用户加密后保存，不以明文落盘） |
 | 图片伴随数据 | 图片所在目录 `.fcc_cache\`（`<文件名>.fcc.json`、`<文件名>.fcc.history.json`） | 每张图的效果参数与编辑撤销历史，随图片存放、可随时删除 |
 | 缓存 | `%LOCALAPPDATA%\fcc\.cache\`、程序目录 `.cache\` | 着色器/纹理/模型缓存等，可整目录删除 |
-| 计费账本（加密） | 注册表 `HKCU\Software\FanSeeSee`、`%LOCALAPPDATA%\fcc\pay.dat` 及安装目录副本（三副本仲裁） | 为实施《用户协议》"后付费"原则：AES-GCM 加密保存硬件指纹摘要、账户名摘要、累计使用天数、已付/应付金额、订单记录（订单号、渠道、金额、时间、状态、第三方交易号）。**硬件指纹 = SHA-256(Windows MachineGuid ‖ C 盘卷序列号 ‖ 用户 SID) 前 16 字节，单向散列，原文不出本机** |
+| 捐赠账本（加密） | 注册表 `HKCU\Software\FanSeeSee`、`%LOCALAPPDATA%\fcc\pay.dat` 及安装目录副本（三副本仲裁） | 记录自愿捐赠：AES-GCM 加密保存硬件指纹摘要、账户名摘要、捐赠订单记录（订单号、渠道、金额、时间、状态、第三方交易号）。**硬件指纹 = SHA-256(Windows MachineGuid ‖ C 盘卷序列号 ‖ 用户 SID) 前 16 字节，单向散列，原文不出本机** |
 | 崩溃报告文本 | 程序目录 `crash\` 子目录（默认安装即 `%LOCALAPPDATA%\fcc\crash\`；安装器/分享程序运行期写入 `%TEMP%\fcc_installer\crash`） | 见 5.2，未提交前仅存本地 |
 | GitHub 访问令牌 | `%LOCALAPPDATA%\fcc\gh.token` | 可选；仅当您主动配置时存在，仅用于插件市场提升 GitHub API 限流；Windows DPAPI（当前用户）加密 |
 | 插件试用/付费记录 | 注册表 `HKCU\Software\FanSeeSee\ExtPay\` | 插件试用期状态（本地加盐校验），不含个人身份信息 |
@@ -63,14 +63,14 @@
 - **传输字段**：搜索关键词/仓库名；已配置 GitHub PAT（同 5.2 的令牌）时附带 `Authorization` 头以提升限额。**注意**：当 API 请求回退镜像站时，携带令牌的请求同样经镜像站转发（镜像站理论上可见令牌）。若介意请勿配置 PAT——匿名模式功能完整，仅限额较低。
 - **关闭方式**：不使用插件市场功能。
 
-### 5.4 付费功能（您主动打开付费窗口时）
+### 5.4 捐赠功能（您主动打开捐赠窗口时）
 
-- **中国大陆（支付宝当面付）**：`https://openapi.alipay.com/gateway.do` — 发送订单号（格式 `FCC+时间戳+随机数`，**不含任何设备/账户信息**）、金额（分）、主题 "fcc support"；生成二维码供您扫码；轮询订单状态。受[支付宝隐私政策](https://openhome.alipay.com/)约束。
-- **其他地区（PayPal）**：浏览器打开 PayPal 托管按钮付款页；付款完成后浏览器回跳 `127.0.0.1` 本地端口接收交易号，并经 PayPal 官方 PDT 接口验真（校验金额与订单号）；软件重启后对未完结订单经 PayPal Transaction Search API（`api-m.paypal.com`）回查。受 [PayPal 隐私政策](https://www.paypal.com/webapps/mpp/ua/privacy-full)约束。
-- **官网订单同步（fcc.zyfun.com，作者服务器）**：支付成功后，每日至多 2 次将"已结算订单"上传至官网：**设备标识 + 订单记录（订单号、渠道、金额、时间、第三方交易号）**。设备标识 = `SHA-256(小写归一 Windows 账户名 ‖ 硬件指纹16字节)` 的 64 位十六进制**单向散列**——不传输明文账户名、不传输 MachineGuid/卷序列号/SID 原文。用途：跨设备/重装后的付费状态识别与防重复。官网亦可查询（每日至多 2 次，返回已支付订单数与支付时间）。服务器侧仅保存该单向散列与订单记录，**不含也无法还原任何硬件信息、账户名或个人身份信息**，因此不构成可识别到个人的数据。
+- **中国大陆（支付宝当面付）**：`https://openapi.alipay.com/gateway.do` — 发送捐赠订单号（格式 `FCC+时间戳+随机数`，**不含任何设备/账户信息**）、金额（分）、主题 "fcc support"；生成二维码供您扫码；轮询订单状态。受[支付宝隐私政策](https://openhome.alipay.com/)约束。
+- **其他地区（PayPal）**：浏览器打开 PayPal 托管按钮捐赠页；捐赠完成后浏览器回跳 `127.0.0.1` 本地端口接收交易号，并经 PayPal 官方 PDT 接口验真（校验金额与订单号）；软件重启后对未完结订单经 PayPal Transaction Search API（`api-m.paypal.com`）回查。受 [PayPal 隐私政策](https://www.paypal.com/webapps/mpp/ua/privacy-full)约束。
+- **官网订单同步（fcc.zyfun.com，作者服务器）**：捐赠成功后，每日至多 2 次将"已结算订单"上传至官网：**设备标识 + 订单记录（订单号、渠道、金额、时间、第三方交易号）**。设备标识 = `SHA-256(小写归一 Windows 账户名 ‖ 硬件指纹16字节)` 的 64 位十六进制**单向散列**——不传输明文账户名、不传输 MachineGuid/卷序列号/SID 原文。用途：跨设备/重装后的捐赠记录识别与防重复。官网亦可查询（每日至多 2 次，返回已捐赠订单数与捐赠时间）。服务器侧仅保存该单向散列与订单记录，**不含也无法还原任何硬件信息、账户名或个人身份信息**，因此不构成可识别到个人的数据。
 - **官网访问链接**：软件"关于"页中的官网链接附带设备识别参数（加密形式）——内容仅为上述 SHA-256 单向散列设备标识本身，不含硬件信息、账户名或任何可还原的个人数据，用于作者官网识别访问来源设备。
 - **安装与活跃统计（fcc.zyfun.com）**：安装器在安装开始与安装成功时各上报一次"安装"事件；软件启动时按周期上报"活跃"事件（安装起前 7 日每日至多 1 次，其后每月至多 1 次；传输超时 3 秒，失败当日不重发）。字段仅含：上述 SHA-256 单向散列设备标识、事件类型（install/install_ok/active）、软件版本、界面语言。**不含任何使用行为或内容数据**；服务器按国家级 IP 段库进行地区聚合统计（不保存精确位置）。用途：统计安装量、安装成功率与活跃度，用于改进产品质量。
-- **关闭方式**：不使用付费功能即零传输（账本数据仍按第 4 节本地保存）。
+- **关闭方式**：不使用捐赠功能即零传输（账本数据仍按第 4 节本地保存）。
 
 ### 5.5 AI 助手（完全可选；未配置端点前零请求）
 
@@ -95,8 +95,8 @@
 | 接收方 | 功能 | 所在地 |
 |---|---|---|
 | GitHub（Microsoft） | 插件市场、组件下载 | 美国 |
-| 支付宝（Alipay） | 大陆付费 | 中国 |
-| PayPal | 国际付费 | 美国/新加坡等 |
+| 支付宝（Alipay） | 大陆捐赠 | 中国 |
+| PayPal | 国际捐赠 | 美国/新加坡等 |
 | Bing（Microsoft） | AI 联网搜索 | 中国/美国 |
 | 镜像站（gh-proxy.com 等） | 下载回退 | 以站点公示为准（仅见 URL+IP） |
 | fcc.zyfun.com（作者官网） | 订单同步/查询/访问识别/安装活跃统计 | 中国 |
@@ -111,7 +111,7 @@
 
 ## 8. 保留与删除
 
-- 本地数据保留至您删除为止：可直接删除第 4 节列出的文件/目录；注册表项可经 `regedit` 删除 `HKCU\Software\FanSeeSee`。注意：删除计费账本会影响计费连续性（见《用户协议》2.7）。
+- 本地数据保留至您删除为止：可直接删除第 4 节列出的文件/目录；注册表项可经 `regedit` 删除 `HKCU\Software\FanSeeSee`。注意：删除捐赠账本会清除本机捐赠记录。
 - 卸载软件可移除程序文件；`%LOCALAPPDATA%\fcc\` 与注册表数据请按需手动清理。
 - 官网订单数据：服务器仅保存单向散列设备标识与订单记录（无法关联或还原到具体设备、账户或个人），用于对账与防重复。
 
@@ -122,7 +122,7 @@
 | 停止更新检查/提醒/自动安装 | 设置 → 更新（提醒与自动安装独立开关） |
 | 拒绝崩溃上传 | 不在崩溃报告窗口确认提交（默认即不上传） |
 | 避免 AI 数据外发 | 不配置远程端点（或配置本地服务）；清除 API 密钥 |
-| 不使用付费/订单同步 | 不打开付费功能 |
+| 不使用捐赠/订单同步 | 不打开捐赠功能 |
 | 不使用插件市场/镜像 | 不使用该功能 |
 | 查阅/复制/更正/删除本地数据 | 第 4 节路径均为普通文件/注册表，可直接访问 |
 | 撤回同意 | 关闭对应功能并删除对应本地数据 |
@@ -141,7 +141,7 @@
 
 ## 13. 法律适用
 
-本政策适用中华人民共和国法律，履约地与争议解决地均为作者所在地（与《用户协议》一致）。
+本政策适用中华人民共和国法律，履约地与争议解决地均为作者所在地。
 
 ---
 
@@ -173,7 +173,7 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 | Settings | `%LOCALAPPDATA%\fcc\fcc.json` | UI/display preferences, update options; if configured: AI endpoint URL, prompt history; the API key is stored DPAPI-encrypted (current user), never in plaintext |
 | Per-image sidecars | `.fcc_cache\` next to your images | Effect parameters and undo history per image; delete anytime |
 | Caches | `%LOCALAPPDATA%\fcc\.cache\`, install-dir `.cache\` | Shader/texture/model caches |
-| Billing ledger (encrypted) | Registry `HKCU\Software\FanSeeSee`, `%LOCALAPPDATA%\fcc\pay.dat`, install-dir copy | AES-GCM encrypted: hardware-fingerprint digest, account-name digest, days used, paid/owed amounts, order records. **Hardware fingerprint = first 16 bytes of SHA-256(Windows MachineGuid ‖ C: volume serial ‖ user SID) — one-way hash, raw values never leave the device** |
+| Donation ledger (encrypted) | Registry `HKCU\Software\FanSeeSee`, `%LOCALAPPDATA%\fcc\pay.dat`, install-dir copy | AES-GCM encrypted: hardware-fingerprint digest, account-name digest, donation order records. **Hardware fingerprint = first 16 bytes of SHA-256(Windows MachineGuid ‖ C: volume serial ‖ user SID) — one-way hash, raw values never leave the device** |
 | Crash report text | `crash\` subfolder of the program directory (default install: `%LOCALAPPDATA%\fcc\crash\`; installer/share-program runs write to `%TEMP%\fcc_installer\crash`) | Local until submitted (see 5.2) |
 | GitHub access token | `%LOCALAPPDATA%\fcc\gh.token` | Optional; only if you configure one, used solely to raise the plugin market's GitHub API rate limit; DPAPI-encrypted |
 | Plugin trial records | Registry `HKCU\Software\FanSeeSee\ExtPay\` | Trial states with anti-tamper check |
@@ -187,12 +187,12 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 
 **5.3 Plugin market (user-initiated)** — GitHub API searches/downloads for `fcc-plugin-`/`fcc-extension-` repositories; falls back to mirror proxies (e.g., gh-proxy.com — the mirror sees the URL and your IP). Your PAT, if configured, is attached to GitHub API calls to raise rate limits; **on mirror fallback the authorized request is relayed through the mirror (the mirror could theoretically see the token)** — do not configure a PAT if this concerns you; anonymous mode is fully functional with lower rate limits.
 
-**5.4 Payments (user-initiated)** —
-- **Mainland China**: Alipay face-to-face payment (`openapi.alipay.com`): order number (`FCC+timestamp+random`, no device data), amount, subject "fcc support"; QR code + status polling.
+**5.4 Donations (user-initiated, voluntary)** —
+- **Mainland China**: Alipay face-to-face donation (`openapi.alipay.com`): donation order number (`FCC+timestamp+random`, no device data), amount, subject "fcc support"; QR code + status polling.
 - **Other regions**: PayPal hosted button in your browser; the browser returns a transaction token to a `127.0.0.1` port, verified via PayPal PDT; pending orders are re-checked via the PayPal Transaction Search API after restart.
-- **Official-site order sync (fcc.zyfun.com)**: after a successful payment, at most 2 requests/day upload settled orders (order no., channel, amount, time, transaction id) together with a **device identifier = SHA-256(lowercased Windows account name ‖ hardware fingerprint) — a one-way hash; the plaintext account name and raw hardware values are never transmitted**. Purpose: cross-device payment recognition and de-duplication. The server stores only this one-way hash and the order records — **no hardware values, account names, or personal identities that could be linked back to you**. The About-page website link carries a device-recognition parameter (in encrypted form) whose content is nothing more than that same one-way SHA-256 device identifier — no hardware values, account names, or any reversible personal data — so the official site can recognize the visiting device.
+- **Official-site order sync (fcc.zyfun.com)**: after a successful donation, at most 2 requests/day upload settled orders (order no., channel, amount, time, transaction id) together with a **device identifier = SHA-256(lowercased Windows account name ‖ hardware fingerprint) — a one-way hash; the plaintext account name and raw hardware values are never transmitted**. Purpose: cross-device donation-record recognition and de-duplication. The server stores only this one-way hash and the order records — **no hardware values, account names, or personal identities that could be linked back to you**. The About-page website link carries a device-recognition parameter (in encrypted form) whose content is nothing more than that same one-way SHA-256 device identifier — no hardware values, account names, or any reversible personal data — so the official site can recognize the visiting device.
 - **Install & active statistics (fcc.zyfun.com)**: the installer reports one "install" event at install start and one at install success; the app reports an "active" event at startup on a fixed cadence (at most once per day for the first 7 days after install, then at most once per month; 3-second timeout, no retry the same day on failure). Fields: the one-way SHA-256 device identifier, event type (install/install_ok/active), app version, UI language — **no usage-behavior or content data**. The server aggregates regions with a country-level IP-range database (no precise location stored). Purpose: measuring install volume, install success rate, and activity to improve the product.
-- Do not use the payment feature = zero transfers.
+- Do not use the donation feature = zero transfers.
 
 **5.5 AI assistant (optional; zero requests until configured)** — Connects only to the **user-configured** OpenAI-compatible endpoint (a local inference server keeps data on-device). Sends: your prompts and conversation history; screenshots you attach (base64 PNG); tool-execution context (app operations, Lua, file read/write/search in the working directory, command output per your instructions). The web_search tool sends queries to Bing (`cn.bing.com` when the system locale is mainland China, `www.bing.com` otherwise); ripgrep is downloaded from GitHub on first use of agent tooling.
 
@@ -210,11 +210,11 @@ AES-256-GCM encrypted ledger/order records with tamper checks; SHA-256 one-way d
 
 ## 8. Retention and deletion
 
-Local data is kept until you delete it (paths in Section 4; the registry key `HKCU\Software\FanSeeSee` can be removed via regedit — note this resets billing continuity per the User Agreement §2.7). Official-site order data consists solely of one-way device hashes and order records — nothing that can be linked back to a device, account, or person.
+Local data is kept until you delete it (paths in Section 4; the registry key `HKCU\Software\FanSeeSee` can be removed via regedit — note this clears the local donation records). Official-site order data consists solely of one-way device hashes and order records — nothing that can be linked back to a device, account, or person.
 
 ## 9. Your rights and controls
 
-Update reminders/auto-install toggles; crash uploads impossible without your confirmation in the crash report window; AI requests impossible without a configured endpoint; payments optional; all local data directly accessible as ordinary files; consent withdrawable by disabling features and deleting the corresponding local data.
+Update reminders/auto-install toggles; crash uploads impossible without your confirmation in the crash report window; AI requests impossible without a configured endpoint; donations optional and voluntary; all local data directly accessible as ordinary files; consent withdrawable by disabling features and deleting the corresponding local data.
 
 ## 10. Children
 
@@ -230,4 +230,4 @@ The in-app About page feedback entry (please omit sensitive personal data; the w
 
 ## 13. Governing law
 
-The laws of the People's Republic of China, consistent with the User Agreement.
+The laws of the People's Republic of China.

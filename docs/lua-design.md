@@ -32,7 +32,7 @@
 ### 1.3 非目标
 
 - 不重写渲染核心（dx11_sky/ocean/particle 渲染路径零改动，只加参数/事件出口）。
-- 不改付费体系（`src/pay/`、`tools/paycrypt`，见 LICENSE）。
+- 不改捐赠模块（`src/pay/`、`tools/paycrypt`，密封保护，不得篡改/绕过）。
 - 不引入第二种脚本语言；继续 LuaJIT 2.1。
 - 不做脚本市场/签名分发（复用现有 `market` 域与扩展包机制）。
 - 不承诺跨进程编排（单实例内完成；进程间走既有 debug-server HTTP）。

@@ -40,7 +40,7 @@ FCC is developed on the principle of "make full use of the hardware you already 
 ### Install
 
 1. Download `fcc-setup-<version>-x64.exe` from the downloads page at https://fcc.zyfun.com/downloads.
-2. Double-click it. The first screen is the **User Agreement**; accept it to reach the install options.
+2. Double-click it. The first screen is the **open-source license (MIT)**; read it to reach the install options.
 3. If your machine is not powerful enough, FCC says "Insufficient hardware, effects recommended off" — keeping effects off is smoother (you can force them on, but performance will be poor).
 4. When you install, it puts the program into your own user folder, registers "open images with FCC" on double-click, adds picture thumbnails to File Explorer, and creates shortcuts plus uninstall information.
    - If a Windows permission (UAC) window appears on the way, just click "Yes".
@@ -402,7 +402,7 @@ See the next section.
 
 ### About
 
-Version and build time, software introduction, the full User Agreement, third-party open-source licences, **Check for Updates**, **Pay or Donate**, **Wish tree**, **Open Install Folder**, crash-report settings. You can also repack the current install folder into a setup file, handy for carrying it to another machine.
+Version and build time, software introduction, the full open-source license (MIT), third-party open-source licences, **Check for Updates**, **Donate**, **Wish tree**, **Open Install Folder**, crash-report settings. You can also repack the current install folder into a setup file, handy for carrying it to another machine.
 
 ---
 
@@ -420,26 +420,23 @@ Version and build time, software introduction, the full User Agreement, third-pa
 
 ### Cost
 
-- The software is still under development: **free for a limited time**.
-- **The software is not free**: you may not redistribute it to others.
-- The principle is **"use first, pay later"**: if you have used it for a full year and are happy with it, please pay to support it; if you are not happy, stop using it and delete it — no payment needed.
-- Payment channels: **Alipay** (CNY) or **PayPal** (USD), opened from the About page. If you insist on paying early, anything beyond your billed time counts as an unconditional donation; donors may receive unbilled usage time.
-- Billing is paused while you hold at least **5 wish stars**, and also during the donation thank-you period.
+- The software is **free and open source** (MIT License) and **permanently free**, with no payment obligation whatsoever.
+- Donations are entirely **voluntary**: you may donate via **Alipay** (CNY) or **PayPal** (USD), opened from the About page, to support the project. Donations carry no rewards or benefits.
 
 ### Wish tree
 
 - The **Wish tree** on the About page is where everyone posts feature wishes.
 - Spending **1 wish star** publishes a new wish, or a branch wish underneath an existing one; you can also add a star to wishes you support or take one away from dubious ones (opposing a malicious wish may get your star back plus a reward, decided by moderation).
 - Every wish has a status (discussing, evaluating, rejected, in development) and progress notes.
-- How wish stars are earned: **creating a share program and sharing it successfully**, and **paying or donating**.
+- How wish stars are earned: **creating a share program and sharing it successfully**, and **donating**.
 
 ### Privacy (short version)
 
 - By default only **checking for updates** touches the network (automatically installing updates is off by default).
 - **Crash reports are not uploaded by default**: nothing is sent unless you click Submit yourself, and file names are masked by default (your photo names stay private). Submitting needs a personal access key for GitHub, entered once, used only for crash reports and stored encrypted on your machine.
 - The **AI assistant** (**Ctrl + I**) is entirely optional: until you supply a service address and key it never makes a network request. If you provide your own AI endpoint (an OpenAI-compatible interface; it can even be a local service), you can ask it in plain language to tune the effects for you.
-- The extension market and the payment page only connect when you open them yourself; an extension's own checkout page belongs to a third party.
-- Full terms are in the software's **User Agreement** and the privacy policy.
+- The extension market and the donation page only connect when you open them yourself; an extension's own checkout page belongs to a third party.
+- License terms are in the software's **open-source license (MIT)** and the privacy policy.
 
 ---
 
