@@ -2,8 +2,8 @@
 
 - 版本 / Version: 1.0
 - 生效日期 / Effective: 2026-11-08
-- 本政策与开源许可（MIT，[LICENSE](./LICENSE)）配套，说明您与作者之间关于个人信息处理的事项。
-- This policy accompanies the open-source license (MIT, [LICENSE](./LICENSE)) and describes the processing of your personal information.
+- 本政策与开源许可（PolyForm Noncommercial 1.0.0，[LICENSE](./LICENSE)）配套，说明您与作者之间关于个人信息处理的事项。
+- This policy accompanies the open-source license (PolyForm Noncommercial 1.0.0, [LICENSE](./LICENSE)) and describes the processing of your personal information.
 - 中英文本不一致时，以中文版为准。/ The Chinese text prevails in case of any inconsistency.
 
 ---

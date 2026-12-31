@@ -34,7 +34,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "log.h"
 #include "wake_registry.h"   // 序14/16: pending进入编辑器即时唤醒
 #include "shader_manager.h"  // getLuaInjectsJson(#9628 扩展着色器编译状态)
-#ifdef GITHUB  // 付费挂载点仅 GitHub 版（docs/pay.md §3.1；实现位于密文模块）
+#ifdef GITHUB  // 捐赠挂载点仅 GitHub 版（docs/pay.md §3.1；实现位于密文模块）
 #include "pay/pay_stub.h"
 #endif
 #include "updater.h"      // 关于页更新区块挂载点（明文通用模块）
@@ -834,7 +834,7 @@ void openSettingsToTab(int tab) {
 }
 // Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins, 4=About
 
-// 角标/付费对话框入口 — 打开设置窗口并切到「关于」页（通用机制，无付费语义）
+// 捐赠对话框入口 — 打开设置窗口并切到「关于」页（通用机制，无捐赠语义）
 void openSettingsToAbout() { openSettingsToTab((int)SettingsTab::About); }
 
 void toggleKeybindSettings() {
@@ -7445,20 +7445,19 @@ static void renderAboutTab() {
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 6));
 
-      // 用户协议: 展开/收起按钮 + i18n 版全文（#13868：完全展开无内滚动条，
+      // 开源许可(MIT): 展开/收起按钮 + i18n 版全文（#13868：完全展开无内滚动条，
       // 外部 about_scroll 滚动；点击文本框外部收起）
       {
         static bool s_uaShown = false;
         static int s_uaOpenFrame = -1;
-        if (ImGui::Button(s_uaShown ? _("隐藏用户协议") : _("用户协议"))) {
+        if (ImGui::Button(s_uaShown ? _("隐藏开源许可") : _("开源许可"))) {
           s_uaShown = !s_uaShown;
           if (s_uaShown) s_uaOpenFrame = ImGui::GetFrameCount();
         }
         if (s_uaShown) {
-          // (#16316 风主令) 与安装/分享向导协议页统一: i18n 版用户协议
-          // (selfinst::userAgreementText 组装, zh=LICENSE 中文全文,
-          // 非中文=本地化概要+以中文版为准+中文全文; 语言切换后重新
-          // 展开即生效)。
+          // (#16316 风主令) 与安装/分享向导许可页统一: i18n 版开源许可
+          // (selfinst::userAgreementText 组装, 各语言=LICENSE(MIT 英文全文)
+          // 原样展示; 语言切换后重新展开即生效)。
           const std::string& ua = selfinst::userAgreementText();
           if (ImGui::BeginChild(
                   "##uaFull", ImVec2(-1, 0),
@@ -7547,11 +7546,11 @@ static void renderAboutTab() {
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           FCC_BUILD_DATE, FCC_BUILD_TIME);
 
-      // GitHub 版专属区块（FCC_GITHUB）: 「付费或捐赠」(docs/pay.md §4.2.1, 渲染
+      // GitHub 版专属区块（FCC_GITHUB）: 「捐赠支持」(docs/pay.md §4.2.1, 渲染
       // 语义全在密文模块)。「反馈与贡献」区块（token 管理 + 加星支持）已按
       // 作者要求移除（2026-10-20）；token 配置入口在崩溃报告窗口内嵌区。
       // 崩溃报告 UI 在独立窗口。非 GitHub 版不编译 → 关于页无此区块。
-      // 安装程序版不显示（风主令: 安装向导场景无付费语义）。
+      // 安装程序版不显示（风主令: 安装向导场景无捐赠语义）。
 #ifdef GITHUB
       if (!selfinst::g_installerMode)
         pay::renderAboutPaySection();
@@ -7562,7 +7561,7 @@ static void renderAboutTab() {
       wish::renderAboutWishSection();
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
-      // 挂载于「付费或捐赠」与「安装目录」之间）
+      // 挂载于「捐赠支持」与「安装目录」之间）
       upd::renderAboutUpdateSection();
 
       // ---- 安装目录操作 ----

@@ -33,7 +33,7 @@
 #include "env.h"              // debugServerPort 记录
 #include "llm/llm_ui.h"       // toggle_llm_chat 动作(AI助手窗口)
 #include "pay/pay_stub.h"
-#include "updater.h"  // check_update/update_download 动作（关于页按钮同款）     // 付费对话框动作 open_pay_dialog/pay_*（密文侧分发）
+#include "updater.h"  // check_update/update_download 动作（关于页按钮同款）     // 捐赠对话框动作 open_pay_dialog/pay_*（密文侧分发）
 #include "dx11_context.h" // g_fastRenderMode
 #include "dx11_sky.h"     // #2762 天空右键拖动 shouldRun 判定
 #include "warp_boot.h"    // #2785 WARP先行期右键菜单门卫(holdsPresentation)
@@ -1777,7 +1777,7 @@ static bool duaCaptureShareActions(const std::string &action, ViewerState &v) {
   return false;
 }
 
-// 设置窗口/扩展页/安装目录/付费对话框/检查更新/下载更新/键位设置
+// 设置窗口/扩展页/安装目录/捐赠对话框/检查更新/下载更新/键位设置
 static bool duaSettingsSystemActions(const std::string &action, ViewerState &v) {
   if (action == "toggle_settings") {
     if (isSettingsOpen())

@@ -21,12 +21,13 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 列出仅为致谢归属。
 
 本文件随安装包分发（安装目录 `THIRD_PARTY_LICENSES.md`，软件「关于」页可查看）。
-fcc 主体采用 MIT License（见 LICENSE）；各第三方组件按其自身许可条款授权，
-与 MIT License 冲突的，就该组件而言以其自身许可为准。
+fcc 主体采用 PolyForm Noncommercial License 1.0.0（见 LICENSE）；各第三方组件按其自身许可条款授权，
+与 PolyForm Noncommercial 冲突的，就该组件而言以其自身许可为准。
 This file ships inside the installer (`THIRD_PARTY_LICENSES.md` in the install
 directory, viewable from the About dialog). The fcc core is licensed under the
-MIT License (see LICENSE); each third-party component is licensed under its own
-terms, which prevail over the MIT License for that component in case of conflict.
+PolyForm Noncommercial License 1.0.0 (see LICENSE); each third-party component
+is licensed under its own terms, which prevail over the PolyForm Noncommercial
+License for that component in case of conflict.
 
 | Component | Directory | License | Notes |
 |---|---|---|---|
@@ -45,7 +46,7 @@ terms, which prevail over the MIT License for that component in case of conflict
 | [fastgltf](https://github.com/spnda/fastgltf) | `3rd/fastgltf` | MIT | glTF/GLB format parsing: mesh/skin/skeleton/animation (#1951) |
 | [simdjson](https://github.com/simdjson/simdjson) | `3rd/fastgltf/deps/simdjson` | Apache-2.0 (©2016- The simdjson authors) | JSON parsing backend required by fastgltf (#1951). The amalgamated files are fetched from the official simdjson single-header release and are not tracked by the fastgltf submodule; a local copy of the Apache-2.0 license is kept at `3rd/fastgltf/deps/simdjson/LICENSE` (same text as `3rd/AnimatedGIF/LICENSE`), and the full Apache-2.0 text is reproduced at the bottom of this document to satisfy Apache-2.0 §4(a) for binary distribution |
 | [Clipper2](https://github.com/AngusJohnson/Clipper2) | `3rd/clipper2` | Boost Software License 1.0 | Polygon boolean ops (wireframe merge/dedup, #1702). Upstream migrated from zlib to BSL-1.0 in 2023; `3rd/clipper2/LICENSE` carries the BSL-1.0 text |
-| [LibRaw](https://www.libraw.org) | `3rd/LibRaw` | LGPL-2.1-or-later OR CDDL-1.0 (dual; LGPL-2.1 elected) | RAW camera-sensor image decoding (CRW/CR2/CR3, NEF/NRW, ARW/SRF/SR2, DNG, RAF, ORF, RW2, PEF, X3F, IIQ ...). Built from the unmodified official source set (`Makefile.am` `lib_libraw_a_SOURCES`) as a static library (`LIBRAW_NODLL`) and linked into `FanSeeSee.exe`. LGPL-2.1 §6 compliance: (a) the complete corresponding machine-readable source code of LibRaw (unmodified) and of the whole work that uses it (fcc itself, including build scripts) is publicly obtainable from https://github.com/feng5313/fcc (tag matching the distributed release) and https://www.libraw.org — every user can modify LibRaw and relink it with fcc to produce a modified executable; the fcc MIT License explicitly grants the use, modification, and relink/replace rights required by LGPL-2.1 §6 and does not restrict reverse engineering for debugging such modifications; (b) the full LGPL-2.1 text is reproduced at the bottom of this document. LibRaw itself embeds dcraw-derived code (Dave Coffin), DCB/FBDD (BSD-3, Jacek Gozdz), X3F (BSD, Roland Karlsson) and Adobe DNG SDK 1.4 (MIT) per upstream `COPYRIGHT` |
+| [LibRaw](https://www.libraw.org) | `3rd/LibRaw` | LGPL-2.1-or-later OR CDDL-1.0 (dual; LGPL-2.1 elected) | RAW camera-sensor image decoding (CRW/CR2/CR3, NEF/NRW, ARW/SRF/SR2, DNG, RAF, ORF, RW2, PEF, X3F, IIQ ...). Built from the unmodified official source set (`Makefile.am` `lib_libraw_a_SOURCES`) as a static library (`LIBRAW_NODLL`) and linked into `FanSeeSee.exe`. LGPL-2.1 §6 compliance: (a) the complete corresponding machine-readable source code of LibRaw (unmodified) and of the whole work that uses it (fcc itself, including build scripts) is publicly obtainable from https://github.com/feng5313/fcc (tag matching the distributed release) and https://www.libraw.org — every user can modify LibRaw and relink it with fcc to produce a modified executable; the fcc license (PolyForm Noncommercial, see LICENSE) does not restrict reverse engineering for debugging such modifications, and LGPL-2.1 rights for LibRaw itself are unaffected by fcc's license; (b) the full LGPL-2.1 text is reproduced at the bottom of this document. LibRaw itself embeds dcraw-derived code (Dave Coffin), DCB/FBDD (BSD-3, Jacek Gozdz), X3F (BSD, Roland Karlsson) and Adobe DNG SDK 1.4 (MIT) per upstream `COPYRIGHT` |
 | [psd_sdk](https://github.com/MolecularMatters/psd_sdk) | `3rd/psd_sdk` | BSD-2-Clause (©2011-2020 Molecular Matters GmbH) | PSD/PSB file format |
 | [UserChoiceLatestHash](https://github.com/cssxn/UserChoiceLatestHash) | `src/ucl_hash` (vendored) | MIT © 2026 cssxn | Windows `UserChoice` registry-hash implementation (file association). Upstream files vendored unmodified (`HashCommon.h`, `HashCodec.cpp`, `HashTables.cpp`, `UserChoiceLatestHashTables.inc`) with `LICENSE.upstream`/`VENDOR.md`; `ucl_hash_api.*` are fcc wrappers |
 | [miniz](https://github.com/richgel999/miniz) | `3rd/miniz` | MIT (©RAD Game Tools, Valve Software, Rich Geldreich) | Deflate for the installer payload ZIP and self-extracting stub |

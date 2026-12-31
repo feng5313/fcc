@@ -93,7 +93,7 @@ using namespace fcc;
 #include <thread>
 #include <vector>
 
-#include "pay/pay_stub.h" // 付费角标/对话框每帧挂载点（实现位于密文模块）
+#include "pay/pay_stub.h" // 捐赠对话框每帧挂载点（实现位于密文模块）
 #include "ext_pay.h"      // 插件/扩展付费对话框每帧渲染（插件单独收费）
 #include "fcp_password_ui.h"   // (#3038) fcc加密密码框每帧渲染(任意模式)
 #include "fcp_crypto.h"       // (#3036) needsPassword — 弹框取消后锁定档提示层
@@ -520,7 +520,7 @@ static void applyUITheme() {
     colors[ImGuiCol_NavCursor] = withA(grabCol, acAlpha);
     colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1, 1, 1, 0.7f);
     colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0, 0, 0, 0.5f);
-    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.5f);
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.0f);  // 风主令：弹窗不压暗图片
     colors[ImGuiCol_UnsavedMarker] = s_defaultThemeColors[ImGuiCol_UnsavedMarker];
 }
 
@@ -6583,7 +6583,7 @@ static void rfPanels(ViewerState& v) {
       renderAutoFitContourWindow(); // 自动匹配轮廓参数调节
       llm::renderChatWindow();      // AI助手交互窗口(L键开关)
       cursor_cross::render();       // 十字定位光标(#2299, cursor域RPC控制)
-      // 付费角标+付费/礼遇对话框（密文 pay_ui；w/h=图片内容矩形右下角，
+      // 捐赠对话框（密文 pay_ui；w/h=图片内容矩形右下角，
       // 原点=窗口左上；无图片内容时传 0 → 不画角标，对话框照常）
       {
         float payCx = v.screenW * 0.5f + v.offsetX;

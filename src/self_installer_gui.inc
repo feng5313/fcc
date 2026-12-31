@@ -65,7 +65,7 @@ static GuiL10n guiL10n() {
         _("安装目录"), _("浏览..."),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
-        _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
+        _("开源许可"), _("同意并继续"), _("退出"), _("退出"),
         _("正在安装..."),
         {_("提取文件"), _("注册缩略图扩展"), _("生成缓存"),
          _("关联文件类型"), _("快捷方式与注册表"), _("安装完成！")},
@@ -103,7 +103,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh);
 // 向导窗口大于图片区时必须扩全屏, 否则 UPLW/小 backbuffer 裁掉向导)。
 bool wizardOverlayActive() { return g_wizardActive; }
 
-// #11852(风主令): 安装程序启动直接进入安装向导(用户协议页) — 不停留
+// #11852(风主令): 安装程序启动直接进入安装向导(开源许可页) — 不停留
 // 在 fcc.jpg 主界面等待用户点击右下角安装入口。分享程序模式(#2410)
 // 保留原行为(演示意图, 右下角入口照常)。
 void installerAutoOpenWizard() {
@@ -119,7 +119,7 @@ void installerAutoOpenWizard() {
     g_wizardPage = s_wizPromptEnv ? 1 : 0;
     ++g_wizSerial;
     LOGI("[installer] 启动直接进入安装向导-%s页(#11852)\n",
-         s_wizPromptEnv ? "选项(自动弹框)" : "用户协议");
+         s_wizPromptEnv ? "选项(自动弹框)" : "开源许可");
 }
 
 void installOverlayButton() {
@@ -225,8 +225,8 @@ void installOverlayButton() {
         dl->AddText(font, fontSize, xt, xCol, xText);
     }
 
-    // 点击进入安装向导(左键): 每次都从用户协议页开始(
-    // 取消后再次点击必须重新弹用户协议, 不因已同意过而跳页)
+    // 点击进入安装向导(左键): 每次都从开源许可页开始(
+    // 取消后再次点击必须重新弹许可页, 不因已同意过而跳页)
     if (hovInstall && io.MouseClicked[0]) {
         g_wizardActive = true;
         g_wizardPage = 0;
@@ -2909,7 +2909,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
 // 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
 // ============================================================================
 // 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
-// 标准 ImGui 窗口; 页面: 0=License(用户协议) 1=Options(选项) 2=Installing 3=Done
+// 标准 ImGui 窗口; 页面: 0=License(开源许可) 1=Options(选项) 2=Installing 3=Done
 // 纯流式布局(参照声浪面板方式):
 //   - 无 SetCursorScreenPos/PushClipRect 手动坐标, 控件全部自动对齐
 //   - 窗口宽度按实测文本自适应(CalcTextSize), 不依赖固定像素
@@ -2997,7 +2997,7 @@ static void startWizardInstall() {
     g_installTh = std::thread(installThread, g_opts, &g_inst, false);
 }
 
-// 用户协议页文本(显示【完整 LICENSE 文件内容】而非内置概要,
+// 开源许可页文本(显示【完整 LICENSE 文件内容】而非内置概要,
 // 带滚动条的只读文本框展示)。
 // 数据源(与 makeInstaller 打包源同构):
 //   ①安装程序版: 自身尾部文件表中的 LICENSE(必然存在 — CMake installer
@@ -3041,62 +3041,132 @@ int silentInstall(bool fxUnlock) {
     return 0;
 }
 
-// (#16312/#16316 风主令) 用户协议完整标准 i18n — 安装/分享向导协议页与
-// 设置 About 页共用。中文源键照抄 LICENSE 中文区(字符级一致); 非中文 =
-// 完整本地化协议(8键翻译) + "以中文版为准"条款 + "中文版："节头 +
-// LICENSE 原文(中文在前)。zh = LICENSE 全文。LICENSE 文件本体不改动。
+// PolyForm Noncommercial 1.0.0 全文（LICENSE 文件缺失时的内置兜底；与仓库 LICENSE 一致）
+static const char* kMitLicenseText =
+    "PolyForm Noncommercial License 1.0.0\n"
+    "<https://polyformproject.org/licenses/noncommercial/1.0.0>\n"
+    "\n"
+    "## Acceptance\n"
+    "\n"
+    "In order to get any license under these terms, you must agree to them as\n"
+    "both strict obligations and conditions to all your licenses.\n"
+    "\n"
+    "## Copyright License\n"
+    "\n"
+    "The licensor grants you a copyright license for the software to do\n"
+    "everything you might do with the software that would otherwise infringe\n"
+    "the licensor's copyright in it for any permitted purpose. However, you\n"
+    "may only distribute the software according to Distribution License and\n"
+    "make changes or new works based on the software according to Changes and\n"
+    "New Works License.\n"
+    "\n"
+    "## Distribution License\n"
+    "\n"
+    "The licensor grants you an additional copyright license to distribute\n"
+    "copies of the software. Your license to distribute covers distributing\n"
+    "the software with changes and new works permitted by Changes and New\n"
+    "Works License.\n"
+    "\n"
+    "## Notices\n"
+    "\n"
+    "You must ensure that anyone who gets a copy of any part of the software\n"
+    "from you also gets a copy of these terms or the URL for them above, as\n"
+    "well as copies of any plain-text lines beginning with `Required Notice:`\n"
+    "that the licensor provided with the software. For example:\n"
+    "\n"
+    "    Required Notice: Copyright Yoyodyne, Inc. (http://example.com)\n"
+    "\n"
+    "## Changes and New Works License\n"
+    "\n"
+    "The licensor grants you an additional copyright license to make changes\n"
+    "and new works based on the software for any permitted purpose.\n"
+    "\n"
+    "## Patent License\n"
+    "\n"
+    "The licensor grants you a patent license for the software that covers\n"
+    "patent claims the licensor can license, or becomes able to license, that\n"
+    "you would infringe by using the software.\n"
+    "\n"
+    "## Noncommercial Purposes\n"
+    "\n"
+    "Any noncommercial purpose is a permitted purpose.\n"
+    "\n"
+    "## Personal Uses\n"
+    "\n"
+    "Personal use for research, experiment, and testing for the benefit of\n"
+    "public knowledge, personal study, private entertainment, hobby projects,\n"
+    "amateur pursuits, or religious observance, without any anticipated\n"
+    "commercial application, is use for a permitted purpose.\n"
+    "\n"
+    "## Noncommercial Organizations\n"
+    "\n"
+    "Use by any charitable organization, educational institution, public\n"
+    "research organization, public safety or health organization,\n"
+    "environmental protection organization, or government institution is use\n"
+    "for a permitted purpose regardless of the source of funding or\n"
+    "obligations resulting from the funding.\n"
+    "\n"
+    "## Fair Use\n"
+    "\n"
+    "You may have \"fair use\" rights for the software under the law. These\n"
+    "terms do not limit them.\n"
+    "\n"
+    "## No Other Rights\n"
+    "\n"
+    "These terms do not allow you to sublicense or transfer any of your\n"
+    "licenses to anyone else, or prevent the licensor from granting licenses\n"
+    "to anyone else. These terms do not imply any other licenses.\n"
+    "\n"
+    "## Patent Defense\n"
+    "\n"
+    "If you make any written claim that the software infringes or contributes\n"
+    "to infringement of any patent, your patent license for the software\n"
+    "granted under these terms ends immediately. If your company makes such a\n"
+    "claim, your patent license ends immediately for work on behalf of your\n"
+    "company.\n"
+    "\n"
+    "## Violations\n"
+    "\n"
+    "The first time you are notified in writing that you have violated any of\n"
+    "these terms, or done anything with the software not covered by your\n"
+    "licenses, your licenses can nonetheless continue if you come into full\n"
+    "compliance with these terms, and take practical steps to correct past\n"
+    "violations, within 32 days of receiving notice. Otherwise, all your\n"
+    "licenses end immediately.\n"
+    "\n"
+    "## No Liability\n"
+    "\n"
+    "***As far as the law allows, the software comes as is, without any\n"
+    "warranty or condition, and the licensor will not be liable to you for\n"
+    "any damages arising out of these terms or the use or nature of the\n"
+    "software, under any kind of legal claim.***\n"
+    "\n"
+    "## Definitions\n"
+    "\n"
+    "The **licensor** is the individual or entity offering these terms, and\n"
+    "the **software** is the software the licensor makes available under\n"
+    "these terms. **You** refers to the individual or entity agreeing to\n"
+    "these terms. **Your company** is any legal entity, sole proprietorship,\n"
+    "or other kind of organization that you work for, plus all organizations\n"
+    "that have control over, are under the control of, or are under common\n"
+    "control with that organization. **Control** means ownership of\n"
+    "substantially all the assets of an entity, or the power to direct its\n"
+    "management and policies by vote, contract, or otherwise. Control can be\n"
+    "direct or indirect. **Your licenses** are all the licenses granted to\n"
+    "you for the software under these terms.\n";
+
+// (#16312/#16316 风主令) 开源许可(PolyForm Noncommercial)完整标准 i18n — 安装/分享向导许可页与
+// 设置 About 页共用。许可为英文标准文本，各语言原样展示完整 LICENSE 全文
+// （开源界通行做法：许可条款以英文原文为准，不做翻译以避免法律歧义）。
+// LICENSE 文件本体即 PolyForm Noncommercial 全文（含中英导读）。
 const std::string& userAgreementText() {
-    static const char* kUaHead =
-        "风吹吹（FCC/Fan See See)\n"
-        "Copyright (c) 2024-2026 Feng\n"
-        "Homepage: https://fcc.zyfun.com\n"
-        "\n"
-        "用户协议（具有约束力的完整条款）";
-    static const char* kUaNotice =
-        "重要提示：本《用户协议》（下称\"本协议\"）是您与版权人（下称\"作者\"）之间就使用\"风吹吹\"（Fan See See / fcc，下称\"本软件\"）订立的具有法律约束力的合同。获取、安装或以任何方式使用本软件，即表示您已阅读、理解并同意受本协议全部条款的约束。若您不同意本协议，请勿获取、安装或使用本软件，并应立即删除其全部拷贝。";
-    static const char* kUaSec1 =
-        "第一条 使用许可与后付费\n"
-        "  1.1 本软件非免费软件。任何人均可获取、安装并使用本软件，但不得分享、传播或分发修改过的本软件。\n"
-        "  1.2 您不得修改、删除本软件和付费相关的代码。\n"
-        "  1.3 本软件对全部用户（不分个人或商业）统一适用后付费原则（第二条）。";
-    static const char* kUaSec2 =
-        "第二条 后付费原则\n"
-        "  2.1 本软件采用后付费原则：先使用，后付费。计费主体为指定电脑和账户。\n"
-        "  2.2 自您开始使用之日起使用满一年，且对使用体验感到满意的，请为该使用年度支付费用，金额以付费界面为准。\n"
-        "  2.3 若您不满意，可不支付费用，但应当停止使用本软件并删除其全部拷贝。\n"
-        "  2.4 支付费用代表您认可本软件的过往使用体验；作者不因接受支付而产生任何后续义务。\n"
-        "  2.5 使用从任何渠道获取的本软件拷贝，不能免除付费义务。\n"
-        "  2.6 使用未满一年提前支付费用的，超过计费时间的部分视为无条件捐赠，不可退款。但捐赠者有机会享受随机倍率的免费时长。\n"
-        "  2.7 操作系统重置、注册表变更、硬件更换等行为可能会导致计费重置，或使免费时长失效，用户应知悉并承担相应后果。";
-    static const char* kUaSec3 =
-        "第三条 再分发限制\n"
-        "  3.1 您不得修改、删除或掩盖本软件中的版权声明与许可信息。\n"
-        "  3.2 未经作者事先书面许可，您不得以任何形式、通过任何渠道再分发本软件的源代码或其编译产物，包括但不限于：上传至其他代码托管或下载站点、打包再发布、随其他软件或设备一同分发。\n"
-        "  3.3 本协议未明示授予您的权利，均由作者保留。";
-    static const char* kUaSec4 =
-        "第四条 风险自担与免责声明\n"
-        "  4.1 本软件按\"现状\"（AS IS）提供，不附带任何明示或默示的担保，包括但不限于对适销性、特定用途适用性及不侵权的担保。\n"
-        "  4.2 使用者须自行承担运行本软件的一切风险与后果。对于因使用或无法使用本软件而产生的任何直接、间接、附带、特殊或惩罚性损失（包括数据丢失、利润损失等），作者不承担任何责任。";
-    static const char* kUaSec5 =
-        "第五条 沟通方式\n"
-        "  5.1 作者仅通过本软件内部提供的沟通方式接收反馈（如适用）。\n"
-        "  5.2 您不得使用软件内未提供的沟通方式联系或打扰作者。";
-    static const char* kUaSec6 =
-        "第六条 其他\n"
-        "  6.1 本协议由位于中华人民共和国大陆地区的作者发布并履行；未尽事宜适用中华人民共和国法律，履约地与争议解决地均为作者所在地。中华人民共和国大陆地区以人民币计价，其他地区以美元计价，币种表述差异或定价差异不构成条款差异。\n"
-        "  6.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；继续使用即视为接受修改后的协议。\n"
-        "  6.3 若本协议任何条款被具有实权的法律机构认定为无效，不影响其余条款的效力。\n"
-        "  6.4 本协议分中文和英文版本，如果表述或理解不一致的，以中文版为准。";
-    static const char* kUaZhPrevails =
-        "如与中文版描述不一致，以中文版为准。";
-    static const char* kUaZhSection = "中文版：";
     static std::string s_text;
     static std::string s_lang;   // 组装语言(空=未组装)
     const std::string lang = I18n::instance().currentLanguageCode();
     if (!s_text.empty() && s_lang == lang) return s_text;
     s_lang = lang;
-    // LICENSE 中文全文: 安装程序版自身尾部文件表 → 磁盘 exe 旁+向上6级
-    // (开发树 build\Release → 仓库根) → 空(概要兜底)
+    // LICENSE 全文: 安装程序版自身尾部文件表 → 磁盘 exe 旁+向上6级
+    // (开发树 build\Release → 仓库根) → 内置 PolyForm Noncommercial 全文兜底
     std::string licFull;
     {
         std::vector<uint8_t> data;
@@ -3130,39 +3200,9 @@ const std::string& userAgreementText() {
             }
         }
     }
-    s_text.clear();
-    if (lang == "zh_CN") {
-        // 中文: LICENSE 全文即 i18n 版; 缺失时 8 段键原文组装兜底
-        if (licFull.empty()) {
-            const char* secs[8] = {kUaHead,  kUaNotice, kUaSec1, kUaSec2,
-                                   kUaSec3, kUaSec4,   kUaSec5, kUaSec6};
-            for (int i = 0; i < 8; i++) {
-                s_text += _s(secs[i]);
-                s_text += "\n\n";
-            }
-            if (!s_text.empty()) s_text.resize(s_text.size() - 2);
-        } else {
-            s_text = licFull;
-        }
-    } else {
-        // 非中文: 完整本地化协议(8 键翻译) + 以中文版为准 + 中文版全文
-        const char* secs[8] = {kUaHead,  kUaNotice, kUaSec1, kUaSec2,
-                               kUaSec3, kUaSec4,   kUaSec5, kUaSec6};
-        for (int i = 0; i < 8; i++) {
-            s_text += _s(secs[i]);
-            s_text += "\n\n";
-        }
-        s_text += _s(kUaZhPrevails);
-        if (!licFull.empty()) {
-            s_text += "\n\n";
-            s_text += _s(kUaZhSection);
-            s_text += "\n";
-            s_text += licFull;
-        }
-    }
-    LOGD("[wiz] UA i18n 组装: lang=%s zh=%d licFull=%zu total=%zu\n",
-         lang.c_str(), lang == "zh_CN" ? 1 : 0, licFull.size(),
-         s_text.size());
+    if (licFull.empty()) licFull = kMitLicenseText;
+    s_text = licFull;
+    LOGD("[wiz] license 组装: lang=%s licFull=%zu\n", lang.c_str(), s_text.size());
     return s_text;
 }
 
@@ -3259,7 +3299,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     // 各页内容高度(精确, 逐行同源模拟; +titleH 标题栏, 宁多勿少防滚动条):
     float titleH = fontH + st.FramePadding.y * 2.0f;  // 窗口标题栏
     float btnH0 = cbH;                                 // 底部按钮行高
-    // ---- 用户协议页: 完整 LICENSE 全文 → 带滚动条的只读文本框 ----
+    // ---- 开源许可页: 完整 LICENSE 全文 → 带滚动条的只读文本框 ----
     // 固定高度 child 滚动区(渲染同款公式), 高度恒定可预期
     // (全文数百行, CalcTextSize 估高会把窗口撑到屏幕上限)。
     // 渲染占位 = titleH + winPadY*2 + fontH(标题) + Separator + ItemSpacing +
@@ -3304,7 +3344,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                    st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/ +
                    (cleanCacheRowShow() ? st.ItemSpacing.y + cbH
                                         : 0.0f);  // (#2573) 清理勾选框行(仅显示时占高)
-    // ---- 三窗口(用户协议/选项/进度/完成)统一尺寸位置 ----
+    // ---- 三窗口(开源许可/选项/进度/完成)统一尺寸位置 ----
     // 高度取各页【最大值】(选项页含关联区块最高) → 翻页时窗口大小位置完全
     // 不变(视觉上同一窗口翻页); 内容不足的页(进度/完成)已有垂直居中布局。
     float ph = (std::max)({phLic, phOpts, phMid, phDone});
@@ -3375,7 +3415,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     }
 
     if (g_wizardPage == 0) {
-        // ---- 用户协议页: 完整 LICENSE 全文, 带滚动条的只读文本框 ----
+        // ---- 开源许可页: 完整 LICENSE 全文, 带滚动条的只读文本框 ----
         ImGui::TextUnformatted(L.licTitle);
         ImGui::Separator();
         float btnH = st.FramePadding.y * 2.0f + fontH;

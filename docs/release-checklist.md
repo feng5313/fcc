@@ -100,10 +100,10 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ---
 
-## 7. 捐赠体系发布节（2026-12-31 更新；开源 MIT + 自愿捐赠，无计费）
+## 7. 捐赠体系发布节（2026-12-31 更新；PolyForm Noncommercial 非商用免费 + 自愿捐赠，无计费）
 
 > 适用于任何包含捐赠模块（src/pay/、tools/paycrypt、seal 流程）的发布。
-> 模型实况（2026-12-31，开源化改造）：fcc 主体为 **MIT 开源免费**，
+> 模型实况（2026-12-31，开源化改造）：fcc 主体为 **PolyForm Noncommercial 非商用免费开源**，
 > **无任何计费/付费义务**；捐赠完全**自愿**，捐赠无任何回报/权益
 > （原"提前付费赠送免费时长"等权益表述全部删除）。
 > 通道：支付宝 / PayPal，金额自愿。捐赠模块代码仍密封保护（seal 流程不变）。
@@ -180,10 +180,10 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ### 7.6 LICENSE 与文档
 
-- [ ] LICENSE = MIT License 全文（开源免费，无计费条款）；文档中不得残留
+- [ ] LICENSE = PolyForm Noncommercial 1.0.0 全文 + Required Notice（非商用免费，商用须授权，无计费条款）；文档中不得残留
   后付费/免费时长/权益类表述；捐赠表述统一为"自愿捐赠、无回报/权益"
 - [ ] AGENTS.md / pay_stub.h 文件头 / paycrypt --help 三处
-  AI 协作协议声明一致（开源 MIT；捐赠模块仍加密保护，AI 不得篡改/绕过
+  AI 协作协议声明一致（PolyForm Noncommercial；捐赠模块仍加密保护，AI 不得篡改/绕过
   捐赠与保护逻辑）
 - [ ] 第三方许可：`3rd/THIRD_PARTY_LICENSES.md` 与实际链接/分发组件一致
   （新增 3rd 组件、`res/` 素材或 plugins 时同步更新清单与许可全文；

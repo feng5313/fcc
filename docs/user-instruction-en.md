@@ -40,7 +40,7 @@ FCC is developed on the principle of "make full use of the hardware you already 
 ### Install
 
 1. Download `fcc-setup-<version>-x64.exe` from the downloads page at https://fcc.zyfun.com/downloads.
-2. Double-click it. The first screen is the **open-source license (MIT)**; read it to reach the install options.
+2. Double-click it. The first screen is the **open-source license (PolyForm Noncommercial, free for noncommercial use)**; read it to reach the install options.
 3. If your machine is not powerful enough, FCC says "Insufficient hardware, effects recommended off" — keeping effects off is smoother (you can force them on, but performance will be poor).
 4. When you install, it puts the program into your own user folder, registers "open images with FCC" on double-click, adds picture thumbnails to File Explorer, and creates shortcuts plus uninstall information.
    - If a Windows permission (UAC) window appears on the way, just click "Yes".
@@ -402,7 +402,7 @@ See the next section.
 
 ### About
 
-Version and build time, software introduction, the full open-source license (MIT), third-party open-source licences, **Check for Updates**, **Donate**, **Wish tree**, **Open Install Folder**, crash-report settings. You can also repack the current install folder into a setup file, handy for carrying it to another machine.
+Version and build time, software introduction, the full open-source license (PolyForm Noncommercial), third-party open-source licences, **Check for Updates**, **Donate**, **Wish tree**, **Open Install Folder**, crash-report settings. You can also repack the current install folder into a setup file, handy for carrying it to another machine.
 
 ---
 
@@ -420,7 +420,7 @@ Version and build time, software introduction, the full open-source license (MIT
 
 ### Cost
 
-- The software is **free and open source** (MIT License) and **permanently free**, with no payment obligation whatsoever.
+- The software is licensed under the **PolyForm Noncommercial License 1.0.0**: **permanently free for noncommercial use** (personal study, research, private entertainment, hobby projects, charitable/educational/research organizations), with no payment obligation whatsoever; **commercial use requires a separate written license from the author**.
 - Donations are entirely **voluntary**: you may donate via **Alipay** (CNY) or **PayPal** (USD), opened from the About page, to support the project. Donations carry no rewards or benefits.
 
 ### Wish tree
@@ -436,7 +436,7 @@ Version and build time, software introduction, the full open-source license (MIT
 - **Crash reports are not uploaded by default**: nothing is sent unless you click Submit yourself, and file names are masked by default (your photo names stay private). Submitting needs a personal access key for GitHub, entered once, used only for crash reports and stored encrypted on your machine.
 - The **AI assistant** (**Ctrl + I**) is entirely optional: until you supply a service address and key it never makes a network request. If you provide your own AI endpoint (an OpenAI-compatible interface; it can even be a local service), you can ask it in plain language to tune the effects for you.
 - The extension market and the donation page only connect when you open them yourself; an extension's own checkout page belongs to a third party.
-- License terms are in the software's **open-source license (MIT)** and the privacy policy.
+- License terms are in the software's **open-source license (PolyForm Noncommercial)** and the privacy policy.
 
 ---
 

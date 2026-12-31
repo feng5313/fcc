@@ -270,18 +270,18 @@ static std::vector<ActionDef> defaultActionDefs() {
       {"open_about_settings", "打开设置「关于」页", "设置", false},
 
       // Pay dialog（无默认绑定；键位绑定与 debug-server 自动化入口）。
-      // hidden=true: 键鼠设置UI不显示付费分类（#2629风主令）；action注册
+      // hidden=true: 键鼠设置UI不显示捐赠分类（#2629风主令）；action注册
       // 保留 — debug-server ui.trigger 自动化与既有用户绑定仍可达。
-      {"open_pay_dialog", "打开付费或捐赠对话框", "付费", false, true},
-      {"pay_confirm", "付费对话框：确认支付", "付费", false, true},
-      {"pay_check", "付费对话框：我已完成支付", "付费", false,
-       true},
-      {"pay_cancel", "付费对话框：取消支付", "付费", false,
-       true},
-      {"pay_close", "付费对话框：关闭", "付费", false, true},
+      {"open_pay_dialog", "打开捐赠对话框", "捐赠", false, true},
+      {"pay_confirm", "捐赠对话框：确认捐赠", "捐赠", false, true},
+      {"pay_check", "捐赠对话框：我已完成支付", "捐赠", false,
+        true},
+      {"pay_cancel", "捐赠对话框：取消捐赠", "捐赠", false,
+        true},
+      {"pay_close", "捐赠对话框：关闭", "捐赠", false, true},
 
       // Updater（无默认绑定；debug-server 自动化入口，语义同关于页按钮；
-      // hidden 同付费动作 #2629 模式 — 键位设置 UI 不显示）
+      // hidden 同捐赠动作 #2629 模式 — 键位设置 UI 不显示）
       {"check_update", "手动检查更新", "更新", false,
        true},
       {"update_download", "下载并安装最新版本", "更新",
@@ -1247,7 +1247,7 @@ void KeyBindSystem::renderTab() {
 
   std::string currentCategory;
   for (auto &act : m_actions) {
-    if (act.hidden) continue;  // 隐藏action不渲染(#2629付费分类)
+    if (act.hidden) continue;  // 隐藏action不渲染(#2629捐赠分类)
     if (act.category != currentCategory) {
       currentCategory = act.category;
       // 分类标题跨两栏

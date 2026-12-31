@@ -124,7 +124,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "webp_player.h"
 #include "cursor_player.h"
 
-// 付费体系唯一明文入口（src/pay/pay_stub.h，实现位于 *.cpp.enc 密文模块）。
+// 捐赠体系唯一明文入口（src/pay/pay_stub.h，实现位于 *.cpp.enc 密文模块）。
 // 明文侧禁止 include pay_core.h 等密文模块内部头
 // （金额/资格语义不得泄漏到密文模块之外，docs/pay.md §3.1 / §4.1.3）。
 // P4：通道安装同样以本地声明触发（不 include pay_channel.h——该头引 pay_ui.h，
@@ -1010,7 +1010,7 @@ static void startupAssocCli(int argc, char** argv) {
         fccForceExitNow(0);
     }
 
-    // 付费卸载事件（fcc_uninstaller RunCmd 触发；无 UI 无输出）：由 pay_core
+    // 卸载计时事件（fcc_uninstaller RunCmd 触发；无 UI 无输出）：由 pay_core
     // （P2 起 *.cpp.enc 密文入库）写 unl=now、counter++ 并同步三副本后立即退出。
     // 明文侧仅此触发点，不含任何金额/资格语义（docs/pay.md §4.1.3）。
     // 注：声明而非 include pay_core.h —— 明文模块禁止触碰密文模块内部头（§3.1）。
@@ -2184,7 +2184,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         LOGD("[fcc] 无参数启动，显示 res/fcc.jpg\n");
     }
 
-    // ---- 付费体系启动接线（docs/pay.md §8 P2）：参数解析后、UI 前，明文侧仅触发 ----
+    // ---- 捐赠体系启动接线（docs/pay.md §8 P2）：参数解析后、UI 前，明文侧仅触发 ----
     // 三副本仲裁/删除期折算/落账重算由密文内核（src/pay/*.cpp.enc）完成；
     // 早于全部窗口创建与渲染循环（此处之后才是 I18n/设置/UI 初始化）。
     pay::init();

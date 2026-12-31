@@ -120,7 +120,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "webp_player.h"
 #include "cursor_player.h"
 
-// 付费体系唯一明文入口（src/pay/pay_stub.h，实现位于 *.cpp.enc 密文模块）。
+// 捐赠体系唯一明文入口（src/pay/pay_stub.h，实现位于 *.cpp.enc 密文模块）。
 // 明文侧禁止 include pay_core.h 等密文模块内部头
 // （金额/资格语义不得泄漏到密文模块之外，docs/pay.md §3.1 / §4.1.3）。
 // P4：通道安装同样以本地声明触发（不 include pay_channel.h——该头引 pay_ui.h，

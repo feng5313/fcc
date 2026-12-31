@@ -770,7 +770,7 @@ target_link_libraries(imgui PUBLIC freetype)
 # res/ 运行期直读(开发树向上探测)或经 fpk/res.fpk(安装包), 不再生成嵌入头文件
 
 # ============================================================================
-# 付费体系 P2/P3（docs/pay.md §8 / §4.4）：构建加密 + 防篡改
+# 捐赠体系 P2/P3（docs/pay.md §8 / §4.4）：构建加密 + 防篡改
 #   * paycrypt: host 工具（仅 WIN32，构建期使用，不进安装包 staging）
 #   * 密钥分片还原: A=本文件 _rs_cache_ca / B=build.bat PAY_SHARD_B(经 -D 注入)
 #     / C=paycrypt 内嵌 / D=src/pay/pay_stub.h kResCacheSalt4 / E=.enc 文件头
@@ -937,8 +937,8 @@ endif()
 # ---- fcc 源文件(DX11唯一后端, #10086 GL链清除) ----
 set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
 set(FCC_COMPILE_DEFS FCC_USE_DX11)
-# GitHub 版功能开关(#2221/风主令#10362): 付费或捐赠/反馈与贡献/加星区块及明文侧
-# 付费挂载点仅在定义宏 GITHUB 时编译。真源=本文件默认值(改它即生效): option() 不
+# GitHub 版功能开关(#2221/风主令#10362): 捐赠支持/反馈与贡献/加星区块及明文侧
+# 捐赠挂载点仅在定义宏 GITHUB 时编译。真源=本文件默认值(改它即生效): option() 不
 # 刷新已存在的缓存条目(#2221实测坑: 默认值改ON后旧build目录仍编出OFF版), 故用
 # FORCE 写缓存; 需临时反向覆盖时走环境变量 FCC_GITHUB=OFF/ON(同 PAY_SHARD_B 注入方式)。
 set(FCC_GITHUB_DESC "GitHub edition: pay system and its UI mounts")
@@ -1100,7 +1100,7 @@ if(WIN32)
 endif()
 
 # ============================================================================
-# 付费体系 P2（docs/pay.md §8 P2 / §4.4）：net_http 明文 + pay 密文解密编译
+# 捐赠体系 P2（docs/pay.md §8 P2 / §4.4）：net_http 明文 + pay 密文解密编译
 #   * net_http: WinHTTP 薄封装 — 纯传输，明文白名单（§3.1）
 #   * pay_core / pay_crypto: ${PAY_DEC_DIR} 下构建期解密产物（上方 P2 块生成）；
 #     pay_integrity.cpp = genint 产物（哈希常量表 + pay 函数指针表 + 表自 HMAC）

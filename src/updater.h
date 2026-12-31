@@ -97,7 +97,7 @@ void installNow();
 // 时已拉起新版本），1=失败（已回滚+写标记），2=其他实例仍在运行，推迟到下次退出。
 int runUpdateStage(const std::string& planPathUtf8, bool installOnly);
 
-// ---- UI（settings_ui.cpp 关于页「付费或捐赠」区块之后挂载；ImGui 渲染线程）----
+// ---- UI（settings_ui.cpp 关于页「捐赠支持」区块之后挂载；ImGui 渲染线程）----
 
 void renderAboutUpdateSection();
 

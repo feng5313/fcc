@@ -653,8 +653,8 @@ static bool DoUninstall(){
     //    (只杀安装目录内的实例, 不碰其他目录的 fcc.exe)
     bool wallpaperOn=ShouldRestoreDesktopWallpaper(dir);
     KillFccInDir(dir);
-    // 0a. 付费计时卸载事件: fcc.exe 密文内核写 unl/counter 并同步三副本后退出
-    //     (明文卸载器仅触发, 不含付费语义/加密栈; docs/pay.md §4.1.3)
+    // 0a. 使用计时卸载事件: fcc.exe 密文内核写 unl/counter 并同步三副本后退出
+    //     (明文卸载器仅触发, 不含计时语义/加密栈; docs/pay.md §4.1.3)
     RunCmd(exe,L"--pay-uninstall-event");
     // 0b. Desktop-wallpaper mode was active: restore the previous system wallpaper
     //     (headless path inside fcc.exe), then make sure nothing respawned
@@ -727,7 +727,7 @@ static bool DoUninstall(){
     }
     RemoveDirectoryW(sm.c_str());
     // 3. Delete registry entries — 仅卸载入口键。HKCU\Software\FanSeeSee
-    //    整键保留(#2624风主令): 热键/关联迁移态等注册表配置 + 付费域
+    //    整键保留(#2624风主令): 热键/关联迁移态等注册表配置 + 捐赠域
     //    (值 "pay" R1 副本, 子键 pay/pay_upd, po_<订单号> 订单记录)全部
     //    留给重装继承, 订单信息永不随卸载丢失。内部联动标记 msix_family
     //    为过期数据, 单独清除。

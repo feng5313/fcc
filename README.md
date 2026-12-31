@@ -38,8 +38,8 @@ full use of it.
 
 ## ⚖️ 开源许可 / License
 
-- **本软件为开源免费软件**，采用 MIT License 授权，完整条款见 [LICENSE](./LICENSE)。
-  **This software is free and open source**, licensed under the MIT License. Full terms: [LICENSE](./LICENSE).
+- **本软件为非商用免费开源软件**，采用 PolyForm Noncommercial License 1.0.0 授权：个人学习研究、私人娱乐、业余爱好及慈善/教育/科研/公益等非商业用途免费使用；**商业用途须获得作者书面授权**。完整条款见 [LICENSE](./LICENSE)。
+  **This software is free and open source for noncommercial use**, licensed under the PolyForm Noncommercial License 1.0.0: free for personal study, research, private entertainment, hobby projects, and charitable/educational/research organizations; **commercial use requires a separate written license from the author**. Full terms: [LICENSE](./LICENSE).
 - **自愿捐赠**：软件完全免费，无任何付费义务；您可通过支付宝或 PayPal 自愿捐赠支持本项目，捐赠无任何回报或权益。
   **Voluntary donations**: the software is completely free with no payment obligation; you may voluntarily donate via Alipay or PayPal to support the project. Donations carry no rewards or benefits.
 - **风险自担**：本软件按「现状」提供，不附带任何明示或默示担保；使用者须自行承担运行本软件的一切风险与后果。

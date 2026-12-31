@@ -253,7 +253,7 @@ void draw() {
     // 与"安装/X"入口同层(图片为 D3D 底层渲染, 仍在图片之上)。
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
-    // 字号(参照付费角标样式 pay_ui.cpp renderBadgeOverlay)
+    // 字号(参照原 pay_ui 角标样式)
     const float fontPx = 16.0f;
     ImGui::PushFont(nullptr, fontPx);
     ImVec2 ts = ImGui::CalcTextSize(s_text.c_str());
