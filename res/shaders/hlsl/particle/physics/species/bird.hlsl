@@ -58,7 +58,11 @@
             maxSpdB=20.0+activityB*4.0; seekFB=350.0; flapLiftB=50.0; glideB=0.15; flockB=0.0;
             turnMaxB=0.35; legPerB=12.0+frac(seed*0.371)*8.0; altB=0.55; zUseB=0.18; bankGB=0.7;
         } else if(bsv==4){     // 白鹤: 优雅大弧线, 中高空长途快速
-            maxSpdB=16.0+activityB*3.0; seekFB=260.0; flapLiftB=55.0; glideB=0.35; flockB=1.0;
+                                        // (#4489: C++定义为单鸟"长直翅优雅慢扑", 与大雁3同;
+                                        // 旧flockB=1.0走群分支但锚点链无白鹤专属 → anchor=
+                                        // anchorVel=0, 成员槽位vDirL=0归一化发散+钳cap飞向
+                                        // 世界原点 → 盒硬钳反射速度翻转=磕头状飞行)
+            maxSpdB=16.0+activityB*3.0; seekFB=260.0; flapLiftB=55.0; glideB=0.35; flockB=0.0;
             turnMaxB=0.60; legPerB=6.0+frac(seed*0.371)*4.0;  altB=0.35; zUseB=0.30; bankGB=0.9;
         } else if(bsv==5){     // 鸽群: 领飞梯队+快速大回路巡飞(赛鸽60-100km/h)
             maxSpdB=20.0+activityB*4.0; seekFB=500.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
